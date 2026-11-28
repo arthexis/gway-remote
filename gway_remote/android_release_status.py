@@ -5,6 +5,7 @@ or publication. GitHub GETs are fixed to the existing release repository.
 """
 from dataclasses import asdict
 from pathlib import Path
+import base64
 import json
 import os
 import re
@@ -111,7 +112,7 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
     started = clock()
     result = {"schema": SCHEMA, "published": None, "last_verified_installation": None,
               "latest_reserved": None, "active_candidate": None, "candidate_state": "unknown",
-              "main_sha": None, "accumulated_android_changes": None,
+              "main_sha": None, "publication_hold": None, "accumulated_android_changes": None,
               "operations": [], "operations_truncated": False, "blockers": [],
               "publication_admission": False}
     blockers = result["blockers"]
@@ -203,6 +204,18 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
             result["operations_truncated"] = ledger["runs_truncated"]
         elif published and "published_ledger_mismatch" not in blockers:
             result["candidate_state"] = "idle"
+
+    if main:
+        try:
+            row = get(f"contents/.github/workflows/android.yml?ref={main}")
+            require(row.get("encoding") == "base64" and isinstance(row.get("content"), str)
+                    and len(row["content"]) <= 100_000, "invalid_publication_policy")
+            source = base64.b64decode(row["content"]).decode("utf-8")
+            result["publication_hold"] = "ANDROID_PUBLICATION_HOLD_718" in source
+            if result["publication_hold"]:
+                blockers.append("publication_held")
+        except errors:
+            blockers.append("publication_policy_unverified")
 
     if published and main:
         base = published["source_sha"]
