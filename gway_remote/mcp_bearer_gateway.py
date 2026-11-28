@@ -8,6 +8,8 @@ import re
 import secrets
 import subprocess
 import sys
+import time
+import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -1005,6 +1007,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+class GatewayServer(ThreadingHTTPServer):
+    """Use the existing serve_forever loop for bounded idle artifact expiry."""
+
+    def service_actions(self):
+        api = getattr(self, "artifact_api", None)
+        if api is None:
+            return
+        now = time.monotonic()
+        if now < getattr(self, "_artifact_purge_after", 0):
+            return
+        self._artifact_purge_after = now + 60
+        try:
+            api.store.purge()
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            # Expiry is already enforced on every object access.
+            print("artifact_purge_deferred", file=sys.stderr, flush=True)
+
+
 def make_server(address, registry, upstream, backend_token, *, execution=None, bridge_sessions=None, bridge_transport=None, approved_sources=None, federation=None, lcd_sound_ingress_enabled=False, lcd_sound_dispatch=None, lcd_sound_grants_loader=None, activity_feed=None, health_probe_enabled=False, artifact_api=None):
     from urllib.parse import urlsplit
     parsed = urlsplit(upstream)
@@ -1014,7 +1034,7 @@ def make_server(address, registry, upstream, backend_token, *, execution=None, b
         raise ValueError("loopback_bind_required")
     if not backend_token:
         raise ValueError("backend_secret_required")
-    server = ThreadingHTTPServer(address, Handler)
+    server = GatewayServer(address, Handler)
     # Policy is supplied by trusted provisioning, never learned from the upstream response.
     approved_sources = {} if approved_sources is None else dict(approved_sources)
     for name, tool in approved_sources.items():

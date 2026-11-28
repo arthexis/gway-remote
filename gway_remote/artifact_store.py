@@ -100,11 +100,11 @@ class ArtifactStore:
             raise PermissionError("unsafe_object")
 
     @contextmanager
-    def _tx(self):
+    def _tx(self, *, timeout=3):
         self._check_dir(self.root)
         self._check_dir(self.objects)
         self._check_file(self.db.lstat())
-        con = sqlite3.connect(self.db, timeout=3)
+        con = sqlite3.connect(self.db, timeout=timeout)
         con.row_factory = sqlite3.Row
         try:
             con.execute("PRAGMA synchronous=FULL")
@@ -135,8 +135,14 @@ class ArtifactStore:
         con.execute("DELETE FROM objects WHERE expires<=?", (now,))
 
     def purge(self):
-        with self._tx() as con:
-            self._purge(con, int(self.clock()))
+        """Bounded idle cleanup for the already-running central gateway."""
+        with self._tx(timeout=0.05) as con:
+            rows = list(con.execute("SELECT id FROM objects WHERE expires<=? LIMIT 64",
+                                    (int(self.clock()),)))
+            for row in rows:
+                self._path(row["id"]).unlink(missing_ok=True)
+                con.execute("DELETE FROM objects WHERE id=?", (row["id"],))
+            return len(rows)
 
     @staticmethod
     def _public(row):

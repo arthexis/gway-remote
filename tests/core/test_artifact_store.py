@@ -18,7 +18,7 @@ from gway_remote.artifact_mcp import ArtifactAPI, ARTIFACT_NAMES, call_artifact
 from gway_remote.desktop_artifact import run
 from gway_remote.desktop_capture import CaptureDenied
 from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier
-from gway_remote.mcp_bearer_gateway import effective_catalog, make_server
+from gway_remote.mcp_bearer_gateway import GatewayServer, effective_catalog, make_server
 from gway_remote.mcp_principal_admission import owner_bound
 from tests.helpers.mcp_http import bearer_post, mcp_call
 
@@ -78,6 +78,19 @@ class ArtifactStoreTests(unittest.TestCase):
             self.store.info(OWNER, one["artifact_id"])
         self.assertEqual(self.store.list(OWNER), [])
         self.assertTrue(self.store.reserve(OWNER, "5"*32)[1])
+
+    def test_idle_gateway_purge_removes_expired_disk_object(self):
+        aid = self.store.reserve(OWNER, RID)[0]["artifact_id"]
+        self.store.put(OWNER, aid, self.data)
+        path = self.store.objects / (aid + ".png")
+        self.assertTrue(path.is_file())
+        self.now += 10
+        from types import SimpleNamespace
+        server = SimpleNamespace(artifact_api=SimpleNamespace(store=self.store))
+        GatewayServer.service_actions(server)
+        self.assertFalse(path.exists())
+        with self.assertRaises(LookupError):
+            self.store.info(OWNER, aid)
 
     def test_corruption_never_publishes_and_reconcile(self):
         aid = self.store.reserve(OWNER, RID)[0]["artifact_id"]

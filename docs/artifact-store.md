@@ -10,7 +10,8 @@ The legacy #797 desktop capture remains unchanged when the feature is disabled.
 
 Enable only with reviewed provisioning of a private dedicated directory at
 /var/lib/gway-mcp-exec/artifacts and GWAY_ARTIFACT_STORE_ENABLED=1 on the existing
-gateway. The directory must be owned by its existing OS identity, mode 0700,
+gateway. Use the explicit watchtower-artifact-store.yml staging playbook (no restart or
+activation); the directory must be owned by its existing OS identity, mode 0700,
 not a symlink; the path deliberately reuses the existing gateway writable sandbox. Pillow is needed for JPEG preview. Do not enable against an
 unreviewed live gateway. The producer must use the existing arthe identity on
 gway-001, with a private /var/lib/gway-desktop-artifacts directory, existing
@@ -41,10 +42,13 @@ Limits: PNG only for first producer; original compositor output scale, up to 16 
 32 million pixels; no fallback resize on capture. Central quota 1 GiB,
 source quota 64 MiB, central TTL 24h, source TTL 15min, 128 records per
 owner, 4096 global. Pending objects reserve maximum size before capture.
-Expired receipts are inaccessible regardless of cleanup; physical cleanup
-is lazy on store activity or explicit purge. Before production enablement,
-wire purge into existing maintenance (no separate service), confirm disk
-budget, file durability across crash, and staged-copy purge. No backups of
+Expired receipts are inaccessible regardless of cleanup. Central physical cleanup
+uses the existing gateway serve_forever loop at most once per minute, in batches
+of 64, plus cleanup on store activity; there is no new daemon or scheduler.
+Source cleanup is on transfer completion, explicit discard or subsequent store
+activity; idle source expiry is logical until cleanup. Before production
+enablement confirm disk budget, file durability across crash and source spool
+maintenance. No backups of
 private pixel data by default. This increment intentionally excludes generic
 uploads, audio/PDF producers, public URLs, cross-owner sharing and OCPP.
 
