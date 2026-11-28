@@ -33,7 +33,7 @@ class CompanionUpdateCheckTest {
             { throw IllegalStateException("offline") },
             { events.add("update") }, { events.add(it) }, { events.add("finished") }
         )
-        assertEquals(listOf("offline", "finished"), events)
+        assertEquals(listOf("Update check failed: offline", "finished"), events)
     }
 
     @Test fun nullErrorMessageUsesOriginalFallback() = runBlocking {
@@ -51,6 +51,6 @@ class CompanionUpdateCheckTest {
             { candidate }, { throw IllegalArgumentException("state") },
             { events.add(it) }, { events.add("finished") }
         )
-        assertEquals(listOf("state", "finished"), events)
+        assertEquals(listOf("Update check failed: state", "finished"), events)
     }
 }
