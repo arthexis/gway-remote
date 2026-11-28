@@ -9,6 +9,10 @@ import time
 from gway_remote.android_release_candidate import PACKAGE, health_is_authenticated, require
 
 MENU = "Abrir menú de módulos"
+CLOSE_MENU = "Cerrar el menú de navegación"
+DRAWER_ROWS = ("Benchmark", "Notifications", "Assigned Issues", "Oportunidades",
+               "Cotizaciones", "Deployments", "MCP Access", "GitHub Health",
+               "Liturgia", "App update", "Configuración")
 
 
 def _snapshot(device, serial, rotation, dimensions):
@@ -64,20 +68,54 @@ def fresh_health(device, serial, *, pause=time.sleep):
         device.adb(serial, "shell", "input", "tap", target["x"], target["y"])
         pause(0.35)
 
+    def drawer_top(tree):
+        # Opening the drawer does not reset its remembered scroll position.
+        # Only scroll inside an observed drawer, never the underlying module.
+        if not any(r.get("description") == CLOSE_MENU for r in tree["elements"]):
+            tap(tree, "description", MENU)
+            tree = observe()
+        for attempt in range(3):
+            close = _unique(tree, "description", CLOSE_MENU)
+            counts = [sum(r.get("text") == value and r.get("enabled") is True
+                          for r in tree["elements"]) for value in ("Inicio", "System")]
+            require(all(n <= 1 for n in counts), "health_target_ambiguous")
+            if counts == [1, 1]:
+                return tree
+            require(attempt < 2, "health_drawer_top_unconfirmed")
+            rows = [r for r in tree["elements"] if r.get("text") in DRAWER_ROWS
+                    and r.get("enabled") is True]
+            require(len(rows) >= 3 and len({r["text"] for r in rows}) == len(rows),
+                    "health_drawer_unrecognized")
+            points = [_point(r, dimensions) for r in rows]
+            points.sort(key=lambda p: p["y"])
+            first, last = points[0], points[-1]
+            edge = _point(close, dimensions)
+            x = first["x"]
+            require(0 < x < edge["x"] and last["y"] - first["y"] >= dimensions[1] // 4,
+                    "health_drawer_scroll_bounds")
+            # Resolve the full drawer again before using its observed geometry.
+            require(observe() == tree, "health_drawer_moved")
+            require(device.serial() == serial, "usb_identity_changed")
+            device.adb(serial, "shell", "input", "swipe", x, first["y"],
+                       x, last["y"], 450)
+            pause(0.35)
+            updated = observe()
+            require(updated != tree, "health_drawer_scroll_unconfirmed")
+            tree = updated
+        raise ValueError("health_drawer_top_unconfirmed")
+
     require(device.serial() == serial, "usb_identity_changed")
     # Fixed manifest activity, only inside the authorized hardware workflow.
     result = device.adb(serial, "shell", "am", "start", "-W", "-n",
                         PACKAGE + "/.MainActivity", timeout=20)
     require(b"Status: ok" in result and b"Error:" not in result, "stable_launch_unconfirmed")
     tree = observe()
-    tap(tree, "description", MENU)
-    drawer = observe()
+    drawer = drawer_top(tree)
     _unique(drawer, "text", "System")
     tap(drawer, "text", "Inicio")
     home = observe()
     _unique(home, "text", "Inicio")
-    tap(home, "description", MENU)
-    drawer = observe()
+    drawer = drawer_top(home)
     _unique(drawer, "text", "Inicio")
     tap(drawer, "text", "System")
     system = observe()

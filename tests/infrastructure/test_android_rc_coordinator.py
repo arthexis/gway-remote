@@ -5,7 +5,7 @@ from unittest.mock import Mock,patch
 from gway_remote.android_release_candidate import Candidate,CandidateLedger
 from gway_remote.android_rc_coordinator import (
     setup as setup_ledger,reserve,bind,tracked,workflow_step,advance,historical,artifact_step,pick_run,
-    CI,COMPOSE,INSTALL,ACCEPT,wait_current,acceptance_attempt,
+    CI,COMPOSE,INSTALL,ACCEPT,wait_current,acceptance_attempt,recover_install,
 )
 
 class CoordinatorTests(unittest.TestCase):
@@ -31,6 +31,81 @@ class CoordinatorTests(unittest.TestCase):
                 "head_sha":self.c.source_sha,"actor":{"login":"arthexis"},"triggering_actor":{"login":"arthexis"}}
     def step(self,adopt=None):
         return workflow_step(self.l,self.c,self.g,"ci",CI,self.c.source_sha,{},adopt=adopt)
+    def install_recovery_fixture(self):
+        self.l.record(self.c.candidate_id,"built",{"run_id":10})
+        self.l.record(self.c.candidate_id,"signed",{"run_id":13})
+        inputs={"source_sha":self.c.source_sha,"source_tree":self.c.source_tree,
+                "version_code":"800","mode":"install","artifact_id":"12",
+                "apk_sha256":"c"*64,"certificate_sha256":"d"*64,
+                "workflow_sha":self.c.source_sha}
+        old={"workflow":INSTALL,"revision":self.c.source_sha,"inputs":inputs}
+        reserve(self.l,self.c,"install",old,14)
+        revision="e"*40
+        title="Android RC install version 800 artifact 12"
+        run=dict(self.run_data(14,status="completed",conclusion="failure"),display_title=title)
+        steps=[{"name":name,"conclusion":result} for name,result in (
+            ("Verify exact signed candidate and physical prerequisites","failure"),
+            ("Preserve sanitized physical receipt","skipped"),
+            ("Reject blocked preflight","skipped"))]
+        jobs={"total_count":1,"jobs":[{"name":"physical","conclusion":"failure","steps":steps}]}
+        artifacts={"total_count":0,"artifacts":[]}
+        def api(path):
+            if path=="branches/main":return {"commit":{"sha":revision}}
+            if path=="actions/runs/14":return run
+            if path=="actions/runs/14/jobs?per_page=100":return jobs
+            if path=="actions/runs/14/artifacts?per_page=100":return artifacts
+            if path.startswith("actions/workflows/"):return {"total_count":0,"workflow_runs":[]}
+            raise AssertionError(path)
+        self.g.api.side_effect=api
+        self.g.create_run.return_value=15
+        kwargs=dict(revision=revision,inputs={**inputs,"workflow_sha":revision,
+                       "revision_ci_run":"30","backend_run":"31"},retry_run=14,title=title)
+        return old,kwargs,run,jobs,artifacts
+
+    def test_preinstall_recovery_archives_and_resumes_once(self):
+        old,kw,*_=self.install_recovery_fixture()
+        recover_install(self.l,self.c,self.g,**kw)
+        self.assertEqual(tracked(self.l,self.c,"install")[1],15)
+        record=self.l.db.execute("SELECT run_id,spec FROM coordinator_install_history").fetchone()
+        self.assertEqual(record,(14,self.l.encode(old)))
+        recover_install(self.l,self.c,self.g,**kw)
+        self.g.create_run.assert_called_once_with(INSTALL,**kw["inputs"])
+
+    def test_preinstall_recovery_blocks_physical_intent_even_unbound(self):
+        old,kw,*_=self.install_recovery_fixture()
+        self.l.claim_dispatch(self.c.candidate_id,"installed",{"workflow_sha":self.c.source_sha})
+        with self.assertRaisesRegex(ValueError,"installation_uncertain"):
+            recover_install(self.l,self.c,self.g,**kw)
+        self.assertEqual(tracked(self.l,self.c,"install"),(old,14))
+        self.g.create_run.assert_not_called()
+
+    def test_preinstall_recovery_blocks_receipt_or_unproven_failure(self):
+        old,kw,run,jobs,artifacts=self.install_recovery_fixture()
+        artifacts.update(total_count=1,artifacts=[{"name":"receipt"}])
+        with self.assertRaisesRegex(ValueError,"receipt_exists"):
+            recover_install(self.l,self.c,self.g,**kw)
+        artifacts.update(total_count=0,artifacts=[])
+        run["conclusion"]="success"
+        with self.assertRaisesRegex(ValueError,"terminal_failure"):
+            recover_install(self.l,self.c,self.g,**kw)
+        run["conclusion"]="failure"
+        jobs["jobs"][0]["steps"][0]["conclusion"]="success"
+        with self.assertRaisesRegex(ValueError,"step_unverified"):
+            recover_install(self.l,self.c,self.g,**kw)
+        self.assertEqual(tracked(self.l,self.c,"install"),(old,14))
+        self.g.create_run.assert_not_called()
+
+    def test_preinstall_recovery_lost_dispatch_stays_unknown(self):
+        _,kw,*_=self.install_recovery_fixture()
+        self.g.create_run.side_effect=RuntimeError("lost response")
+        with self.assertRaisesRegex(RuntimeError,"lost response"):
+            recover_install(self.l,self.c,self.g,**kw)
+        self.assertIsNone(tracked(self.l,self.c,"install")[1])
+        recover_install(self.l,self.c,self.g,**kw)
+        with self.assertRaisesRegex(ValueError,"dispatch_uncertain"):
+            workflow_step(self.l,self.c,self.g,"install",INSTALL,kw["revision"],kw["inputs"],title=kw["title"])
+        self.g.create_run.assert_called_once()
+
     def test_resume_exact_dispatch_and_terminal(self):
         self.g.create_run.return_value=11;self.runs[11]=self.run_data()
         self.assertEqual(self.step()[1]["status"],"waiting")
