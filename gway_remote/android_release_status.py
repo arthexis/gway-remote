@@ -13,7 +13,7 @@ import stat
 import subprocess
 import time
 
-from .android_release_candidate import Candidate, CandidateLedger, STAGES, SHA, require
+from .android_release_candidate import Candidate, CandidateLedger, STAGES, SHA, HEX, PACKAGE, require
 from .android_rc_coordinator import ACTIVE
 from . import android_release_gate as gate
 
@@ -72,6 +72,14 @@ def _snapshot(path):
                 receipt = data["installed"]
                 require(receipt.get("candidate_id") == c.candidate_id and receipt.get("device") == "gway-001",
                         "installation_receipt_invalid")
+                after = receipt.get("installed_after") or {}
+                signed = data["signed"]
+                require(receipt.get("status") == "installed" and after.get("package") == PACKAGE
+                        and after.get("version_code") == c.version_code
+                        and all(isinstance(signed.get(k), str) and HEX.fullmatch(signed[k])
+                                and receipt.get(k) == after.get(k) == signed[k]
+                                for k in ("apk_sha256", "certificate_sha256")),
+                        "installation_identity_invalid")
                 run = receipt.get("install_run_id")
                 require(type(run) is int and run > 0, "installation_receipt_invalid")
                 entry.update({"install_run_id": run, "evidence": "ledger_receipt",
@@ -113,7 +121,9 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
         remaining = 12 - (clock() - started)
         if remaining <= 0.5:
             raise TimeoutError("read_budget_exhausted")
-        return api(path, timeout=min(2.5, remaining))
+        response = api(path, timeout=min(2.5, remaining))
+        require(type(response) is dict, "invalid_github_response")
+        return response
 
     def valid_sha(value):
         require(isinstance(value, str) and SHA.fullmatch(value), "invalid_sha")
@@ -124,10 +134,10 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
         ledger = _snapshot(ledger_path or Path.home()/".local/state/gway-android-rc/ledger.sqlite")
         result["latest_reserved"] = ledger["latest"]
         result["last_verified_installation"] = ledger["installed"]
-    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
         blockers.append("ledger_unavailable_or_invalid")
 
-    errors = (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError)
+    errors = (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError)
     try:
         release = get("releases/latest")
         m = TAG.fullmatch(release["tag_name"])
@@ -209,6 +219,7 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
             paths = set()
             omitted = False
             for f in files:
+                require(type(f) is dict, "invalid_compare_entry")
                 for name in ("filename", "previous_filename"):
                     if name not in f:
                         if name == "filename": omitted = True
