@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from gway_remote.deploy_impact import SAFE_PATHS, ANDROID_DELIVERY_PATHS, AEON_DELIVERY_PATHS, POLICY_PATHS, classify_paths, classify_push
+from gway_remote.deploy_impact import SAFE_PATHS, ANDROID_DELIVERY_PATHS, AEON_DELIVERY_PATHS, ANDROID_LITURGIA_PATHS, POLICY_PATHS, classify_paths, classify_push
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -32,6 +32,33 @@ class PushImpactTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(classify_paths([*ANDROID_DELIVERY_PATHS, path]), "deploy")
                 self.assertEqual(classify_paths([*ANDROID_DELIVERY_PATHS, *POLICY_PATHS, path]), "deploy")
+
+    def test_exact_liturgia_client_only_and_mixed_pushes(self):
+        expected = {
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcLiturgiaContractTest.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/AuthenticatedLiturgiaSource.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/DhhLinks.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaModels.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaPanel.kt",
+            "android/app/src/test/java/com/arthexis/gwayremote/features/liturgia/DhhLinksTest.kt",
+        }
+        self.assertEqual(ANDROID_LITURGIA_PATHS, expected)
+        self.assertEqual(classify_paths(sorted(expected)), "skip")
+        self.assertEqual(classify_paths(sorted(expected | POLICY_PATHS)), "skip")
+        for p in expected:
+            self.assertEqual(classify_paths([p]), "skip")
+        for p in ("gway_remote/mobile_liturgia.py", "gway_remote/api.py",
+                  "gway_remote/mcp_http.py", "deploy.sh",
+                  "scripts/watchtower-auto-deploy.sh",
+                  "android/app/src/main/AndroidManifest.xml",
+                  "android/app/build.gradle.kts",
+                  "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/Unknown.kt",
+                  "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/DhhLinks.kt/extra"):
+            with self.subTest(path=p):
+                self.assertEqual(classify_paths(sorted(expected | {p})), "deploy")
+                self.assertEqual(classify_paths(sorted(expected | POLICY_PATHS | {p})), "deploy")
+        for p in POLICY_PATHS:
+            self.assertEqual(classify_paths(sorted(expected | {p})), "deploy")
 
     def test_policy_changes_require_paired_tests_and_no_runtime_paths(self):
         for path in POLICY_PATHS:
