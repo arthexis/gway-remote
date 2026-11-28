@@ -17,6 +17,15 @@ class DhhLinksTest {
             URLDecoder.decode(url!!, "UTF-8"))
     }
 
+    @Test fun compactDisplayPreservesDiscontinuousRanges() {
+        val reading = Reading("psalm", "Salmo", "Ps 95:1-2, 6-7ab", "unverified", emptyList(),
+            dhhPassages = listOf(DhhPassage("PSA",95,1,95,2), DhhPassage("PSA",95,6,95,7)))
+        assertEquals("Salmos 95:1-2, 6-7", dailyDisplayReference(reading))
+        assertEquals("Ps 95:1-2, 6-7ab", dailyDisplayReference(reading.copy(dhhPassages = emptyList())))
+        assertEquals("Apocalipsis 20:11-21:2, Apocalipsis 21:4", dailyDisplayReference(
+            reading.copy(dhhPassages = listOf(DhhPassage("REV",20,11,21,2), DhhPassage("REV",21,4)))))
+    }
+
     @Test fun malformedRangesNeverOpenAnUnrelatedUrl() {
         assertNull(dhhUrl(listOf(DhhPassage("https://evil.example", 1, 1))))
         assertNull(dhhUrl(listOf(DhhPassage("GEN", 0, 1))))

@@ -22,7 +22,7 @@ internal data class Reading(
 internal data class DayReadings(
     val date: LocalDate, val celebration: String?, val selectedForm: String?,
     val coverage: String, val status: String, val readings: List<Reading>,
-    val sources: List<String>, val selectionSource: String? = null
+    val sources: List<String>, val selectionSource: String? = null, val color: String? = null
 )
 internal data class Verse(val bookId: String, val chapter: Int, val number: Int, val text: String?) {
     val reference: String get() = "$bookId $chapter:$number"

@@ -80,16 +80,16 @@ class AndroidRcLiturgiaContractTest {
         val opened = CopyOnWriteArrayList<String>()
         rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
         rule.onNodeWithText("Fixture celebration").assertExists()
-        rule.onNodeWithText("Cobertura: partial").assertExists()
+        rule.onNodeWithText("Cobertura: partial").assertDoesNotExist()
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
         rule.onNodeWithText("Fixture reading").assertExists()
-        rule.onNodeWithText("Fixture psalm").assertExists()
+        rule.onNodeWithText("Salmo responsorial").assertExists()
         rule.onNodeWithText("Local range unavailable").assertDoesNotExist()
         rule.onNodeWithText("Fixture gospel").assertExists()
-        rule.onAllNodesWithText("Leer todas las lecturas en DHH").assertCountEquals(1)
-        rule.onNodeWithText("Leer en DHH").assertDoesNotExist()
+        rule.onAllNodesWithText("Leer en DHH").assertCountEquals(1)
         rule.onNodeWithText("Consultar GEN 1:1").assertDoesNotExist()
-        click("Leer todas las lecturas en DHH")
+        rule.onNodeWithText("Salmos 95:1-2, 6-7").assertExists()
+        click("Leer en DHH")
         assertEquals(1, opened.size)
         assertEquals("https://www.biblegateway.com/passage/?search=Génesis 1:1, Salmos 95:1-2, Salmos 95:6-7, Lucas 21:34-36&version=DHH",
             java.net.URLDecoder.decode(opened.single(), "UTF-8"))
@@ -98,8 +98,8 @@ class AndroidRcLiturgiaContractTest {
         val first = source.days.first().first
         click("›")
         rule.waitUntil(5000) { source.days.any { it.first == first.plusDays(1) } }
-        rule.onNodeWithText(first.plusDays(1).toString()).assertExists()
-        click("auto")
+        rule.onNodeWithText(first.plusDays(1).format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale("es", "MX")))).assertExists()
+        click("Automática")
         rule.onNodeWithText("Propia").performClick()
         rule.waitUntil(5000) { source.days.any { it == (first.plusDays(1) to "proper") } }
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
@@ -109,10 +109,12 @@ class AndroidRcLiturgiaContractTest {
         val source = Fixture(complete = false)
         val opened = CopyOnWriteArrayList<String>()
         rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
-        rule.onNodeWithText("Fixture psalm").assertExists()
+        rule.onNodeWithText("Salmo responsorial").assertExists()
+        rule.onNodeWithText("Local range unavailable").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Información litúrgica").performScrollTo().performClick()
         rule.onNodeWithText("Local range unavailable").assertExists()
+        rule.onNodeWithText("Cerrar").performClick()
         rule.onNodeWithText("El enlace completo no está disponible: faltan referencias verificadas.").assertExists()
-        rule.onNodeWithText("Leer todas las lecturas en DHH").assertDoesNotExist()
         rule.onNodeWithText("Leer en DHH").assertDoesNotExist()
         rule.onNodeWithText("Consultar GEN 1:1").assertDoesNotExist()
         assertTrue(opened.isEmpty())
@@ -127,14 +129,14 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithContentDescription("Volver a hoy").assertExists()
         val day = source.days.first().first.plusDays(1)
         rule.onNodeWithContentDescription("Día siguiente").performScrollTo().performClick()
-        click("auto")
+        click("Automática")
         rule.onNodeWithText("Propia").performClick()
         rule.waitUntil(5000) { source.days.contains(day to "proper") }
         val before = source.days.size
         restoration.emulateSavedInstanceStateRestore()
         rule.waitUntil(5000) { source.days.size > before && source.days.last() == (day to "proper") }
-        rule.onNodeWithText(day.toString()).assertExists()
-        rule.onNodeWithText("proper").assertExists()
+        rule.onNodeWithText(day.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale("es", "MX")))).assertExists()
+        rule.onNodeWithText("Propia").assertExists()
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
     }
 
