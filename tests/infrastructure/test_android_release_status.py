@@ -1,5 +1,5 @@
 """Read-only dashboard contract. No real GitHub, USB, secrets, or credentials."""
-from dataclasses import asdict
+import base64
 import json
 from pathlib import Path
 import tempfile
@@ -57,6 +57,8 @@ class ReleaseStatusTests(unittest.TestCase):
             "releases/latest": {"tag_name": "android-v0.2.799", "draft": False, "prerelease": False},
             "commits/android-v0.2.799": {"sha": BASE},
             "branches/main": {"commit": {"sha": HEAD}},
+            f"contents/.github/workflows/android.yml?ref={HEAD}": {
+                "encoding": "base64", "content": base64.b64encode(b"name: Android APK").decode()},
             f"compare/{BASE}...{HEAD}?per_page=1": {
                 "status": "ahead", "ahead_by": 3, "behind_by": 0,
                 "files": [{"filename": "android/app/X.kt"}, {"filename": "gway_remote/api.py"}]},
@@ -75,6 +77,7 @@ class ReleaseStatusTests(unittest.TestCase):
         self.assertFalse(result["last_verified_installation"]["live_device_verified"])
         self.assertIsNone(result["active_candidate"])
         self.assertEqual(result["candidate_state"], "idle")
+        self.assertIs(result["publication_hold"], False)
         self.assertEqual(result["accumulated_android_changes"]["android_paths"], ["android/app/X.kt"])
         self.assertIn("android_changes_not_reserved", result["blockers"])
         self.assertNotIn("DO_NOT_EXPORT", json.dumps(result))
@@ -112,6 +115,17 @@ class ReleaseStatusTests(unittest.TestCase):
         self.assertIsNone(result["published"])
         self.assertEqual(result["candidate_state"], "unknown")
         self.assertNotIn("SECRET_ERROR", json.dumps(result))
+
+    def test_publication_hold_is_observation_not_admission(self):
+        def held(path, *, timeout):
+            if path.startswith("contents/"):
+                return {"encoding": "base64", "content": base64.b64encode(
+                    b"# ANDROID_PUBLICATION_HOLD_718").decode()}
+            return self.api(path, timeout=timeout)
+        result = release_status(ledger_path=self.path, api=held)
+        self.assertIs(result["publication_hold"], True)
+        self.assertIn("publication_held", result["blockers"])
+        self.assertFalse(result["publication_admission"])
 
     def test_truncated_diff_is_not_complete(self):
         def truncated(path, *, timeout):
