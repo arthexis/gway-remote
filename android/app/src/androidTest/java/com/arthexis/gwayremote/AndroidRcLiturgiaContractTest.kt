@@ -52,7 +52,7 @@ class AndroidRcLiturgiaContractTest {
                 listOf(Reading("first", "Fixture reading", "GEN 1:1", "text_available",
                     listOf(Passage("GEN", 1, 1, 1)), verses = listOf(Verse("GEN", 1, 1, restricted)),
                     dhhPassages = listOf(DhhPassage("GEN", 1, 1))),
-                    Reading("psalm", "Fixture psalm", "PSA 95:1", "reference_only", emptyList(),
+                    Reading("psalm", "Fixture psalm", "PSA 95:1-2, 6-7", "unverified", emptyList(), note = "Local range unavailable",
                         dhhPassages = if (complete) listOf(DhhPassage("PSA", 95, 1, 95, 2), DhhPassage("PSA", 95, 6, 95, 7)) else emptyList()),
                     Reading("gospel", "Fixture gospel", "LUK 21:34-36", "reference_only", emptyList(),
                         dhhPassages = listOf(DhhPassage("LUK", 21, 34, 21, 36)))),
@@ -84,6 +84,7 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
         rule.onNodeWithText("Fixture reading").assertExists()
         rule.onNodeWithText("Fixture psalm").assertExists()
+        rule.onNodeWithText("Local range unavailable").assertDoesNotExist()
         rule.onNodeWithText("Fixture gospel").assertExists()
         rule.onAllNodesWithText("Leer todas las lecturas en DHH").assertCountEquals(1)
         rule.onNodeWithText("Leer en DHH").assertDoesNotExist()
@@ -109,6 +110,7 @@ class AndroidRcLiturgiaContractTest {
         val opened = CopyOnWriteArrayList<String>()
         rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
         rule.onNodeWithText("Fixture psalm").assertExists()
+        rule.onNodeWithText("Local range unavailable").assertExists()
         rule.onNodeWithText("El enlace completo no está disponible: faltan referencias verificadas.").assertExists()
         rule.onNodeWithText("Leer todas las lecturas en DHH").assertDoesNotExist()
         rule.onNodeWithText("Leer en DHH").assertDoesNotExist()

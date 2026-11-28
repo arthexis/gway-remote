@@ -205,7 +205,8 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(reading.label, style = MaterialTheme.typography.titleMedium)
                                 Text(reading.citation ?: "Referencia no disponible")
-                                ModuleNotice(reading.note)
+                                // Local text-parser warnings are not relevant to a verified online range.
+                                if (reading.dhhPassages.isEmpty()) ModuleNotice(reading.note)
                                 ModuleNotice(reading.dhhNote)
                             }
                         }
