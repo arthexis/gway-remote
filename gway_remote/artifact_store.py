@@ -195,6 +195,22 @@ class ArtifactStore:
                 raise ValueError("invalid_state")
             return self._public(self._get(con, owner, aid))
 
+    def put(self, owner, aid, data):
+        """Publish one locally captured object using a single bounded write."""
+        value = png_manifest(data)
+        with self._tx() as con:
+            row = self._get(con, owner, aid)
+            if row["state"] != "pending" or row["size"] is not None or row["received"]:
+                raise ValueError("invalid_state")
+            with os.fdopen(self._open(aid, os.O_CREAT | os.O_RDWR), "r+b") as stream:
+                stream.truncate(0)
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            con.execute("UPDATE objects SET size=?,sha256=?,width=?,height=?,received=?,state='available' WHERE id=?",
+                        (value["size"], value["sha256"], value["width"], value["height"], value["size"], aid))
+            return self._public(self._get(con, owner, aid))
+
     def append(self, owner, aid, offset, data):
         if type(offset) is not int or offset < 0 or type(data) is not bytes or not 0 < len(data) <= CHUNK:
             raise ValueError("invalid_chunk")

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 
-from .artifact_store import ArtifactStore, CHUNK, MAX_IMAGE, png_manifest, valid_id, valid_owner
+from .artifact_store import ArtifactStore, MAX_IMAGE, valid_id, valid_owner
 from .desktop_capture import read_consent, compositor_env, capture_png, CaptureDenied, CaptureFailed
 
 ROOT = Path("/var/lib/gway-desktop-artifacts")
@@ -41,12 +41,10 @@ def run(store, owner, name, args):
         if not created:
             return record  # never replay a capture
         try:
-            data = capture_png(env, scale=1.0, max_png=MAX_IMAGE)
+            data = capture_png(env, scale=None, max_png=MAX_IMAGE)
             if read_consent() != consent:
                 raise CaptureDenied("consent_changed")
-            record = store.set_manifest(owner, aid, png_manifest(data))
-            for offset in range(0, len(data), CHUNK):
-                record = store.append(owner, aid, offset, data[offset:offset + CHUNK])
+            record = store.put(owner, aid, data)
             if read_consent() != consent:
                 raise CaptureDenied("consent_changed")
             return record

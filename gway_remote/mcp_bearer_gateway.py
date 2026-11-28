@@ -191,7 +191,7 @@ def payload_is_exec(raw):
 SOURCE_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}__[a-z][a-z0-9_]{0,63}$")
 
 
-def federated_source_status(federation):
+def federated_source_status(federation, *, artifact_api=None):
     """Summarize the exact node-federated routes, without exposing transport details."""
     _, routes = federation.discover()
     sources = {}
@@ -201,7 +201,9 @@ def federated_source_status(federation):
             continue
         candidates = route[5].values() if len(route) > 5 else (route,)
         for candidate in candidates:
-            node, source, _, scope = candidate[:4]
+            node, source, operation, scope = candidate[:4]
+            if source == INTERNAL_SOURCE or (artifact_api is not None and source == "desktop" and operation == "capture"):
+                continue
             item = sources.setdefault((node, source), {
                 "source": source, "node": node, "enabled": True,
                 "status": "available", "tools": [],
@@ -633,7 +635,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload.get("params", {}).get("name") == "mcp_source_status" and
                 self.server.federation is not None):
             try:
-                selected = federated_source_status(self.server.federation)
+                selected = federated_source_status(self.server.federation, artifact_api=getattr(self.server, "artifact_api", None))
                 result = {"content": [{"type": "text",
                                       "text": json.dumps(selected, separators=(",", ":"))}]}
                 if version == "2026-07-28":
@@ -848,6 +850,9 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if (payload["method"] == "tools/call" and
+                re.search(r"(?:^|_)desktop_artifact__", payload["params"]["name"])):
+            return self.reject(403, reason="internal_artifact_route")
         # The field backend may still run legacy MCP. Adapt modern metadata
         # and complete results in this boundary without changing gway-001.
         adapt_modern = version == "2026-07-28"

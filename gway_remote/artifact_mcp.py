@@ -120,8 +120,13 @@ def preview(data):
         if image.format != "PNG" or image.width * image.height > 32_000_000:
             raise ValueError("invalid_png")
         image.thumbnail((960, 540))
+        image = image.convert("RGB")
         out = io.BytesIO()
-        image.convert("RGB").save(out, format="JPEG", quality=70)
+        image.save(out, format="JPEG", quality=70)
+        if out.tell() > 140_000:
+            image.thumbnail((480, 270))
+            out = io.BytesIO()
+            image.save(out, format="JPEG", quality=60)
     payload = out.getvalue()
     if len(payload) > 140_000:
         raise ValueError("preview_too_large")

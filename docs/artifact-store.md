@@ -37,7 +37,7 @@ binds every object and stable request ID; possession of an ID grants nothing.
    capture. Revoking it does not retroactively revoke an already authorized
    stored image; use artifact__delete. Source spool expires after 15 minutes.
 
-Limits: PNG only for first producer; original scale 1, up to 16 MiB and
+Limits: PNG only for first producer; original compositor output scale, up to 16 MiB and
 32 million pixels; no fallback resize on capture. Central quota 1 GiB,
 source quota 64 MiB, central TTL 24h, source TTL 15min, 128 records per
 owner, 4096 global. Pending objects reserve maximum size before capture.

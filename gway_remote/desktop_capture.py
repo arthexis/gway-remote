@@ -85,8 +85,11 @@ def capture_png(env, *, scale=0.5, max_png=MAX_PNG):
     deadline = time.monotonic() + TIMEOUT
     output = bytearray()
     try:
+        argv = ["/usr/bin/grim", "-t", "png"]
+        if scale is not None:
+            argv += ["-s", str(scale)]
         proc = subprocess.Popen(
-            ["/usr/bin/grim", "-t", "png", "-s", str(scale), "-"],
+            argv + ["-"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, env=env)
     except OSError:
