@@ -200,6 +200,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         from .periodic_health_contract import COMMAND, validate_probe
         slot = validate_probe(host, rid, submit=op == 'periodic_health_submit')
         if op == 'periodic_health_submit':
+            # Reuse the already authenticated five-minute maintenance cadence.
+            # Only gway-001's existing private desktop spool is eligible.
+            if host == "gway-001" and trusted_relay is True:
+                from .desktop_artifact import maintain_spool
+                maintain_spool()
             try:
                 jobs.submit(host, COMMAND, request_id=rid, periodic_slot=slot)
             except RuntimeError as exc:
