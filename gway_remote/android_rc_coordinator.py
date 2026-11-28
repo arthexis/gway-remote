@@ -1,6 +1,6 @@
 """Owner-run, resumable orchestration of the existing single-candidate pipeline.
 
-No allocation, signing authorization, environment approval, publication, PR merge,
+No allocation, environment approval, publication, PR merge,
 device actions or credential issuance. Existing protected workflows own those actions.
 """
 import argparse
@@ -168,7 +168,57 @@ def signing_pins(candidate,built,revision):
             "RC_APPROVED_BUILD_RUN":str(built["run_id"]),"RC_APPROVED_ARTIFACT_ID":str(built["artifact_id"]),
             "RC_APPROVED_VERSION_CODE":str(candidate.version_code)}
 
-def artifact_step(ledger,candidate,gate,stage,revision,artifact_dir):
+def automatic_review_signing_enabled(gate):
+    rows = gate.api(f"environments/{ENV}/variables?per_page=100")
+    require(rows.get("total_count")==len(rows["variables"]) and len(rows["variables"])<100,
+            "signing_policy_listing_incomplete")
+    values = [r.get("value") for r in rows["variables"]
+              if r.get("name")=="ANDROID_RC_AUTOMATIC_REVIEW_SIGNING"]
+    require(len(values)<=1 and all(v in {"true","false"} for v in values),
+            "automatic_signing_policy_unverified")
+    return values==["true"]
+
+
+def auto_review_pins(gate, candidate, built, revision):
+    """Authorize one verified candidate under standing owner policy."""
+    branch = gate.api("branches/main")
+    require(branch.get("protected") is True and branch["commit"]["sha"] == revision
+            and revision == candidate.source_sha, "automatic_signing_requires_protected_main")
+    env = gate.api(f"environments/{ENV}")
+    require(env.get("deployment_branch_policy") ==
+            {"protected_branches": False, "custom_branch_policies": True},
+            "signing_environment_branch_policy_unverified")
+    rules = gate.api(f"environments/{ENV}/deployment-branch-policies")
+    require(rules.get("total_count") == 1 and len(rules["branch_policies"]) == 1
+            and rules["branch_policies"][0].get("name") == "main"
+            and rules["branch_policies"][0].get("type") == "branch",
+            "signing_environment_branch_policy_unverified")
+    require(pin(gate, "ANDROID_RC_AUTOMATIC_REVIEW_SIGNING") == "true",
+            "automatic_signing_policy_disabled")
+    pins = signing_pins(candidate, built, revision)
+    enabled = pin(gate, "ANDROID_RC_SIGNING_ENABLED")
+    require(enabled in {"true", "false"}, "signing_switch_unknown")
+    if enabled == "true":
+        require(all(pin(gate,k)==v for k,v in pins.items()), "signing_authorization_changed")
+        return
+    for status in sorted(ACTIVE):
+        rows = gate.api(f"actions/workflows/{SIGN}/runs?status={status}&per_page=100")
+        require(rows.get("total_count")==0 and rows.get("workflow_runs")==[],
+                "another_signing_run_active")
+    def write(name, value):
+        gate.gh("variable","set",name,"--repo",gate.REPO,"--env",ENV,"--body",value)
+        require(pin(gate,name)==value,"signing_pin_write_unverified")
+    for name,value in pins.items():
+        write(name,value)
+    require(gate.api("branches/main")["commit"]["sha"] == revision,
+            "candidate_superseded")
+    require(pin(gate,"ANDROID_RC_AUTOMATIC_REVIEW_SIGNING")=="true"
+            and pin(gate,"ANDROID_RC_SIGNING_ENABLED")=="false"
+            and all(pin(gate,k)==v for k,v in pins.items()), "signing_authorization_changed")
+    write("ANDROID_RC_SIGNING_ENABLED","true")
+
+
+def artifact_step(ledger,candidate,gate,stage,revision,artifact_dir,*,review_evidence=None):
     state=ledger.read(candidate.candidate_id)
     if stage in state:
         return None
@@ -183,7 +233,12 @@ def artifact_step(ledger,candidate,gate,stage,revision,artifact_dir):
         if stage=="signed":
             validate_signing_revision(candidate,revision,gate)
             pins=signing_pins(candidate,state["built"],revision)
-            # No automatic signing grant or environment approval.
+            if review_evidence is not None and automatic_review_signing_enabled(gate):
+                require(review_evidence.get("build_run")==state["built"]["run_id"],
+                        "automatic_signing_evidence_mismatch")
+                require(not list_runs(gate,workflow,expected),"existing_build_or_sign_run_requires_reconciliation")
+                auto_review_pins(gate,candidate,state["built"],revision)
+            # Full physical mode retains explicit candidate authorization.
             if pin(gate,"ANDROID_RC_SIGNING_ENABLED")!="true" or any(pin(gate,k)!=v for k,v in pins.items()):
                 return outcome("operator_signing_authorization_required",stage=stage,required_pins=pins)
         require(not list_runs(gate,workflow,expected),"existing_build_or_sign_run_requires_reconciliation")
@@ -407,13 +462,23 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
     if wait: return wait
     compose,wait=workflow_step(ledger,candidate,gate,"compose",COMPOSE,original,{"profile":"phone"},adopt=compose_run)
     if wait: return wait
-    for stage in ("built","signed"):
-        wait=artifact_step(ledger,candidate,gate,stage,revision,artifact_dir)
-        if wait: return wait
+    wait=artifact_step(ledger,candidate,gate,"built",revision,artifact_dir)
+    if wait: return wait
+    state=ledger.read(candidate.candidate_id)
+    hosted=None
+    if review_only:
+        require(revision==original,"owner_review_requires_exact_main")
+        require("installed" not in state and read_intent(ledger,candidate,"installed") is None
+                and tracked(ledger,candidate,"install") is None,
+                "physical_install_already_reserved")
+        # Verify named hosted evidence BEFORE opening signing authorization.
+        hosted=reconcile(gate,candidate,ci_run=ci,compose_run=compose,build_run=state["built"]["run_id"])
+    wait=artifact_step(ledger,candidate,gate,"signed",revision,artifact_dir,review_evidence=hosted)
+    if wait: return wait
     state=ledger.read(candidate.candidate_id)
     a=local_artifact(ledger,candidate,artifact_dir)
-    # Verify actual named tests before hardware dispatch, not merely workflow success.
-    hosted=reconcile(gate,candidate,ci_run=ci,compose_run=compose,build_run=state["built"]["run_id"])
+    if hosted is None:
+        hosted=reconcile(gate,candidate,ci_run=ci,compose_run=compose,build_run=state["built"]["run_id"])
     extra={}
     if revision!=original:
         require(type(backend_run) is int and backend_run>0,"compatible_backend_evidence_required")

@@ -199,6 +199,75 @@ class CoordinatorTests(unittest.TestCase):
             advance(self.l,self.c,self.g,Path(self.tmp.name),revision=self.c.source_sha,review_only=True,install_run=42)
         self.g.create_run.assert_not_called()
 
+    def automatic_signing_fixture(self):
+        from gway_remote.android_rc_coordinator import signing_pins, ENV
+        built={"run_id":10,"artifact_id":12,"unsigned_sha256":"f"*64}
+        self.l.record(self.c.candidate_id,"built",built)
+        pins=signing_pins(self.c,built,self.c.source_sha)
+        values={"ANDROID_RC_AUTOMATIC_REVIEW_SIGNING":"true","ANDROID_RC_SIGNING_ENABLED":"false"}
+        branch={"protected":True,"commit":{"sha":self.c.source_sha}}
+        policies={"total_count":1,"branch_policies":[{"name":"main","type":"branch"}]}
+        active={"total_count":0,"workflow_runs":[]}
+        def api(path):
+            if path=="branches/main":return branch
+            if path==f"environments/{ENV}":return {"deployment_branch_policy":{"protected_branches":False,"custom_branch_policies":True}}
+            if path.endswith("/deployment-branch-policies"):return policies
+            if path.endswith("/variables?per_page=100"):
+                return {"total_count":len(values),"variables":[{"name":k,"value":v} for k,v in values.items()]}
+            if "/variables/" in path:
+                name=path.rsplit("/",1)[1]
+                return {"name":name,"value":values[name]}
+            if "runs?status=" in path:return active
+            return self.api(path)
+        self.g.api.side_effect=api
+        self.g.gh.side_effect=lambda *a:values.update({a[2]:a[-1]})
+        return built,pins,values,branch,policies,active
+
+    def test_automatic_review_pins_sets_exact_grant_once(self):
+        from gway_remote.android_rc_coordinator import auto_review_pins
+        built,pins,values,*_=self.automatic_signing_fixture()
+        auto_review_pins(self.g,self.c,built,self.c.source_sha)
+        self.assertEqual(values,{**pins,"ANDROID_RC_AUTOMATIC_REVIEW_SIGNING":"true","ANDROID_RC_SIGNING_ENABLED":"true"})
+        self.assertEqual(self.g.gh.call_count,7)
+        auto_review_pins(self.g,self.c,built,self.c.source_sha)
+        self.assertEqual(self.g.gh.call_count,7)
+
+    def test_automatic_review_pins_rejects_unsafe_policy_and_active_run(self):
+        from gway_remote.android_rc_coordinator import auto_review_pins
+        built,pins,values,branch,policies,active=self.automatic_signing_fixture()
+        branch["protected"]=False
+        with self.assertRaisesRegex(ValueError,"protected_main"):
+            auto_review_pins(self.g,self.c,built,self.c.source_sha)
+        branch["protected"]=True
+        policies["branch_policies"][0]["name"]="*"
+        with self.assertRaisesRegex(ValueError,"branch_policy"):
+            auto_review_pins(self.g,self.c,built,self.c.source_sha)
+        policies["branch_policies"][0]["name"]="main"
+        active.update(total_count=1,workflow_runs=[{"id":99}])
+        with self.assertRaisesRegex(ValueError,"another_signing_run_active"):
+            auto_review_pins(self.g,self.c,built,self.c.source_sha)
+        self.g.gh.assert_not_called()
+
+    def test_auto_signing_refuses_foreign_grant(self):
+        from gway_remote.android_rc_coordinator import auto_review_pins
+        built,pins,values,*_=self.automatic_signing_fixture()
+        values.update(pins,ANDROID_RC_SIGNING_ENABLED="true")
+        values["RC_APPROVED_VERSION_CODE"]="999"
+        with self.assertRaisesRegex(ValueError,"signing_authorization_changed"):
+            auto_review_pins(self.g,self.c,built,self.c.source_sha)
+        self.g.gh.assert_not_called()
+
+    def test_review_evidence_failure_precedes_signing(self):
+        self.l.record(self.c.candidate_id,"built",{"run_id":10})
+        with patch("gway_remote.android_rc_coordinator.workflow_step",side_effect=[(11,None),(12,None)]), \
+             patch("gway_remote.android_rc_coordinator.reconcile",side_effect=ValueError("contract_receipt_mismatch")), \
+             patch("gway_remote.android_rc_coordinator.auto_review_pins") as authorize:
+            with self.assertRaisesRegex(ValueError,"contract_receipt_mismatch"):
+                advance(self.l,self.c,self.g,Path(self.tmp.name),revision=self.c.source_sha,review_only=True)
+            authorize.assert_not_called()
+        self.g.create_run.assert_not_called()
+        self.g.gh.assert_not_called()
+
     def test_signing_requires_exact_existing_authorization(self):
         self.l.record(self.c.candidate_id,"built",{"run_id":10,"artifact_id":12,"unsigned_sha256":"f"*64})
         with patch("gway_remote.android_rc_coordinator.pin",return_value="false"):

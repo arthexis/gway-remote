@@ -142,3 +142,30 @@ The owner coordinator may accept `--retry-install OLD_RUN` on an independently C
 ### Fast signed APK for owner review
 
 Use the existing coordinator with `--execute --review-only --revision REVIEWED_MAIN` for an allocated candidate. It checks exact-source CI, hosted Compose contracts, build, signature and immutable artifact, then returns `signed_ready_for_owner_review` with signed artifact/run IDs and hashes. No physical install/acceptance dispatch, no device wake or credential mutation, no accepted or published evidence. The owner can download the signed GitHub Actions artifact and review it directly. Existing protected signing approvals remain required. The full physical path remains available on request. Review mode rejects physical retry/adoption arguments and refuses a candidate with an existing install reservation. The owner-review lane records review_ready independently of installed/accepted. After the owner actually reviews the exact signed artifact, dispatch the existing promotion workflow on the exact source main with confirmation PUBLISH_EXACT_OWNER_REVIEWED_APK, review_sign_run equal to its signed workflow and acceptance_run left at 0. The workflow independently reconciles the hosted evidence and signer and uses the existing exact digest/tag/draft/download checks. A separate explicit owner dispatch is required; review_ready alone does not permit publication. Historical authenticated full acceptance remains valid, and physical diagnostics remain available on request. Never fabricate an installed or accepted receipt.
+
+### Standing review-only signing authorization (proposed policy)
+
+For future exact-main review-only candidates, the coordinator can set the six
+candidate pins and enable the existing per-artifact signing switch automatically
+after successful original CI, Compose named-contract receipt and immutable build
+reconciliation. It verifies protected main, the main-only signing environment,
+absence of conflicting signing runs, exact pins and current source. The existing
+owner CLI, serialized ledger, isolated signer, reference certificate, artifact
+validation, terminal switch reset and uncertain-dispatch reconciliation remain.
+
+The standing owner setting is the nonsecret environment variable
+ANDROID_RC_AUTOMATIC_REVIEW_SIGNING=true. Missing or false retains the manual
+path. After CI, and only after the previously authorized signing run is terminal
+and reconciled, the owner may remove the per-run required-reviewer rule from
+android-release-signing while retaining its exact main-only branch policy and
+all existing secrets. This trades an independent human key-use gate for reviewed
+main, owner dispatch and immutable artifact checks; any workflow admitted to
+main that uses this environment is therefore within the signing trust boundary.
+Never modify a waiting run's approval policy to unblock it. Disable the standing
+variable and restore the reviewer rule to return to manual signing. The
+coordinator never modifies protection rules or approves deployments.
+
+Review readiness is not permission to publish. Owner-reviewed exact-APK
+promotion remains a separately authorized workflow; no installation or physical
+acceptance is dispatched. The legacy full-acceptance coordinator retains its
+manual per-artifact pin path.
