@@ -51,7 +51,18 @@ AEON_DELIVERY_PATHS = frozenset({
     "scripts/deploy-aeon-score.py",
     "tests/deployment/test_aeon_score_deploy.py",
 })
-SAFE_PATHS = EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+# Reviewed client-only Liturgia Kotlin sources and tests (#795/#802).
+# Do not use an Android directory prefix: manifests, build configuration and
+# unreviewed files retain the conservative deploy decision.
+ANDROID_LITURGIA_PATHS = frozenset({
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcLiturgiaContractTest.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/AuthenticatedLiturgiaSource.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/DhhLinks.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaModels.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaPanel.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/features/liturgia/DhhLinksTest.kt",
+})
+SAFE_PATHS = EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS | ANDROID_LITURGIA_PATHS
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a
 # runtime backend change. A policy-only change without tests remains deploy.
