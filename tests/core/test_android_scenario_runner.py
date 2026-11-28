@@ -214,7 +214,8 @@ class ScenarioContracts(unittest.TestCase):
         self.assertEqual(scopes["scenario_status"], "read")
         self.assertEqual(scopes["scenario_reconcile"], "execute")
         self.assertEqual(scopes["navigation_model"], "read")
-        self.assertEqual(len(TOOLS), 15)
+        self.assertEqual(scopes["release_status"], "read")
+        self.assertEqual(len(TOOLS), 16)
         for name in ("scenario_preview", "scenario_run"):
             with self.subTest(name=name):
                 err = call_tool(name, {"scenario_id": "../../etc/passwd"},
