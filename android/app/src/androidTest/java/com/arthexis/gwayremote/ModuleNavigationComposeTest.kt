@@ -79,6 +79,29 @@ class ModuleNavigationComposeTest {
         rule.runOnIdle { assertEquals(2, checks) }
     }
 
+    @Test fun failedAutomaticUpdateCheckCanBeRetriedWithoutDownloadOrInstall() {
+        var status by mutableStateOf("Update check failed: offline")
+        var busy by mutableStateOf(false)
+        var checks = 0
+        var transfers = 0
+        rule.setContent {
+            MaterialTheme {
+                ModuleUpdatePage(null, status, busy, false, { checks++ },
+                    { transfers++ }, { transfers++ })
+            }
+        }
+        rule.onNodeWithText("Reintentar").assertIsEnabled().performClick()
+        rule.runOnIdle {
+            assertEquals(2, checks) // entry plus explicit retry
+            assertEquals(0, transfers)
+            busy = true
+        }
+        rule.onNodeWithText("Reintentar").assertIsNotEnabled()
+        rule.runOnIdle { busy = false; status = "App is up to date" }
+        rule.onNodeWithText("Reintentar").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(2, checks); assertEquals(0, transfers) }
+    }
+
     @Test fun feedRemovesWholeReadCardOnlyAfterSuccess() {
         fun item(seq: Long) = FeedItem(seq, "Article $seq", "Summary $seq", "deployment", "success",
             "2026-11-24T10:00:00Z", "2026-11-24T10:00:00Z")

@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.test.platform.app.InstrumentationRegistry
 import com.arthexis.gwayremote.features.liturgia.*
 import org.junit.Assert.*
@@ -90,6 +91,42 @@ class AndroidRcLiturgiaContractTest {
         click("auto")
         rule.onNodeWithText("Propia").performClick()
         rule.waitUntil(5000) { source.days.any { it == (first.plusDays(1) to "proper") } }
+        rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
+    }
+
+    @Test fun daySelectionAndAccessibleDateControlsSurviveRestoration() {
+        val source = Fixture()
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        rule.onNodeWithContentDescription("Día anterior").assertExists()
+        rule.onNodeWithContentDescription("Volver a hoy").assertExists()
+        val day = source.days.first().first.plusDays(1)
+        rule.onNodeWithContentDescription("Día siguiente").performScrollTo().performClick()
+        click("auto")
+        rule.onNodeWithText("Propia").performClick()
+        rule.waitUntil(5000) { source.days.contains(day to "proper") }
+        val before = source.days.size
+        restoration.emulateSavedInstanceStateRestore()
+        rule.waitUntil(5000) { source.days.size > before && source.days.last() == (day to "proper") }
+        rule.onNodeWithText(day.toString()).assertExists()
+        rule.onNodeWithText("proper").assertExists()
+        rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
+    }
+
+    @Test fun submittedSearchAndPageSurviveRestoration() {
+        val source = Fixture()
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        click("Buscar")
+        rule.onNodeWithText("Palabra o frase").performScrollTo().performTextInput("amor")
+        rule.onAllNodesWithText("Buscar")[1].performScrollTo().performClick()
+        click("Más")
+        rule.waitUntil(5000) { source.searches.contains(25) }
+        val before = source.searches.size
+        restoration.emulateSavedInstanceStateRestore()
+        rule.waitUntil(5000) { source.searches.size > before && source.searches.last() == 25 }
+        rule.onNodeWithText("Resultados: amor").assertExists()
+        rule.onNodeWithText("GEN 1:26").assertExists()
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
     }
 

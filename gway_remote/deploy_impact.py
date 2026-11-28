@@ -62,7 +62,15 @@ ANDROID_LITURGIA_PATHS = frozenset({
     "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaPanel.kt",
     "android/app/src/test/java/com/arthexis/gwayremote/features/liturgia/DhhLinksTest.kt",
 })
-SAFE_PATHS = EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS | ANDROID_LITURGIA_PATHS
+# Reviewed residual Android UI sources and tests (#673/#803).
+ANDROID_RESIDUAL_UX_PATHS = frozenset({
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/ModuleNavigationComposeTest.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/CompanionUpdateCheck.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/ui/shell/ModuleShell.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/CompanionUpdateCheckTest.kt",
+})
+SAFE_PATHS = (EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+              | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a
 # runtime backend change. A policy-only change without tests remains deploy.
