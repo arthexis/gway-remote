@@ -100,6 +100,20 @@ class ReleaseStatusTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", json.dumps(result))
         self.assertFalse(result["publication_admission"])
 
+    def test_review_ready_keeps_actual_installation_separate(self):
+        c=self.candidate(800,HEAD)
+        self.allocate(c)
+        self.db.record(c.candidate_id,"built",{"run_id":1})
+        self.db.record(c.candidate_id,"signed",{"run_id":2,"artifact_id":3,"apk_sha256":DIGEST})
+        self.db.record(c.candidate_id,"review_ready",{"scope":"owner_review_ready_v1",
+            "candidate_id":c.candidate_id,"signing_run_id":2,"artifact_id":3,"apk_sha256":DIGEST})
+        result=self.status()
+        self.assertEqual(result["active_candidate"]["next_stage"],"approved")
+        self.assertEqual(result["active_candidate"]["physical_acceptance"],"not_run")
+        self.assertEqual(result["last_verified_installation"]["version_code"],799)
+        self.assertNotIn("authenticated_acceptance_pending",result["blockers"])
+        self.assertIn("publication_approval_pending",result["blockers"])
+
     def test_missing_ledger_does_not_create_it(self):
         missing = self.path.parent / "missing.sqlite"
         result = release_status(ledger_path=missing, api=self.api)

@@ -17,7 +17,7 @@ from gway_remote.android_release_candidate import (
 )
 from gway_remote.android_rc_contracts import successful_run, reconcile
 from gway_remote.android_rc_acceptance import identity, WORKFLOW as ACCEPT
-from gway_remote.android_rc_promotion import read_full_receipt, verify_release_asset
+from gway_remote.android_rc_promotion import read_full_receipt, verify_release_asset, verify_owner_ready
 
 BUILD = "android-release-candidate.yml"
 SIGN = "android-release-candidate-sign.yml"
@@ -227,6 +227,31 @@ def local_artifact(ledger,candidate,artifact_dir):
 
 def historical(ledger,candidate,gate,artifact_dir):
     state=ledger.read(candidate.candidate_id)
+    if "review_ready" in state:
+        a=local_artifact(ledger,candidate,artifact_dir)
+        ready=verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=a.signing_run_id)
+        if "published" not in state:
+            return outcome("signed_ready_for_owner_review",version_code=candidate.version_code,
+                           artifact_id=a.artifact_id,sign_run=a.signing_run_id,apk_sha256=a.apk_sha256,
+                           certificate_sha256=a.certificate_sha256,physical_acceptance="not_run")
+        published=state["published"]; tag=f"android-v{candidate.version_name}"
+        release=gate.api("releases/tags/"+tag)
+        verify_release_asset(a,release,draft=False,acceptance_run=None,review_sign_run=a.signing_run_id)
+        require(gate.api("commits/"+tag)["sha"]==candidate.source_sha,"published_tag_mismatch")
+        require(published=={"tag":tag,"source_sha":candidate.source_sha,"apk_sha256":a.apk_sha256,
+                           "certificate_sha256":a.certificate_sha256,"review_sign_run":a.signing_run_id,
+                           "review_mode":"owner_review_v1","approval_run":state["approved"]["approval_run"],
+                           "release_id":release["id"]},"published_ledger_mismatch")
+        import tempfile
+        from gway_remote.android_canary_certificate import certificate_sha256
+        with tempfile.TemporaryDirectory() as tmp:
+            gate.gh("release","download",tag,"-R",gate.REPO,"--pattern","gway-remote.apk","--dir",tmp)
+            downloaded=Path(tmp)/"gway-remote.apk"
+            require(downloaded.is_file() and not downloaded.is_symlink()
+                    and hashlib.sha256(downloaded.read_bytes()).hexdigest()==a.apk_sha256
+                    and certificate_sha256(downloaded)==a.certificate_sha256,"published_artifact_mismatch")
+        return outcome("published_verified",artifact_id=a.artifact_id,release_id=release["id"],
+                       tag=tag,review_mode="owner_review_v1",replayed=False)
     if "accepted" not in state:
         return None
     a=local_artifact(ledger,candidate,artifact_dir)
@@ -388,7 +413,7 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
     state=ledger.read(candidate.candidate_id)
     a=local_artifact(ledger,candidate,artifact_dir)
     # Verify actual named tests before hardware dispatch, not merely workflow success.
-    reconcile(gate,candidate,ci_run=ci,compose_run=compose,build_run=state["built"]["run_id"])
+    hosted=reconcile(gate,candidate,ci_run=ci,compose_run=compose,build_run=state["built"]["run_id"])
     extra={}
     if revision!=original:
         require(type(backend_run) is int and backend_run>0,"compatible_backend_evidence_required")
@@ -399,10 +424,16 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
     else:
         require(backend_run is None and revision_ci_run is None,"unexpected_compatibility_evidence")
     if review_only:
+        require(revision==original,"owner_review_requires_exact_main")
         require("installed" not in state and read_intent(ledger,candidate,"installed") is None
                 and tracked(ledger,candidate,"install") is None,
                 "physical_install_already_reserved")
         require(gate.api("branches/main")["commit"]["sha"]==revision,"candidate_superseded")
+        ready={"scope":"owner_review_ready_v1","candidate_id":candidate.candidate_id,
+               "artifact_id":a.artifact_id,"apk_sha256":a.apk_sha256,
+               "certificate_sha256":a.certificate_sha256,"signing_run_id":a.signing_run_id,
+               "hosted_evidence":hosted,"source_sha":original}
+        ledger.record(candidate.candidate_id,"review_ready",ready)
         return outcome("signed_ready_for_owner_review",version_code=candidate.version_code,
                        artifact_id=a.artifact_id,sign_run=a.signing_run_id,apk_sha256=a.apk_sha256,
                        certificate_sha256=a.certificate_sha256,ci_run=ci,compose_run=compose,
