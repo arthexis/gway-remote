@@ -9,9 +9,9 @@ The legacy #797 desktop capture remains unchanged when the feature is disabled.
 ## Contract
 
 Enable only with reviewed provisioning of a private dedicated directory at
-/var/lib/gway-artifacts and GWAY_ARTIFACT_STORE_ENABLED=1 on the existing
+/var/lib/gway-mcp-exec/artifacts and GWAY_ARTIFACT_STORE_ENABLED=1 on the existing
 gateway. The directory must be owned by its existing OS identity, mode 0700,
-not a symlink; Pillow is needed for JPEG preview. Do not enable against an
+not a symlink; the path deliberately reuses the existing gateway writable sandbox. Pillow is needed for JPEG preview. Do not enable against an
 unreviewed live gateway. The producer must use the existing arthe identity on
 gway-001, with a private /var/lib/gway-desktop-artifacts directory, existing
 root-managed compositor grant, and pinned stdio registration. No new listener,

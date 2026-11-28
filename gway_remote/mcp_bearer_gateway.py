@@ -1139,7 +1139,7 @@ def main():
         from pathlib import Path
         try:
             import PIL.Image
-            root = Path("/var/lib/gway-artifacts")
+            root = Path("/var/lib/gway-mcp-exec/artifacts")
             # No implicit directory creation at gateway startup: provisioning
             # owns this boundary. Failure leaves the existing MCP operational.
             if not root.is_dir():
