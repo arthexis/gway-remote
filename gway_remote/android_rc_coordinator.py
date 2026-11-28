@@ -364,7 +364,9 @@ def recover_install(ledger,candidate,gate,*,revision,inputs,retry_run,title):
 
 def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_run=None,
             compose_run=None,revision_ci_run=None,install_run=None,acceptance_run=None,
-            retry_acceptance=None,retry_install=None):
+            retry_acceptance=None,retry_install=None,review_only=False):
+    require(not review_only or all(v is None for v in (install_run, acceptance_run, retry_acceptance, retry_install)),
+            "review_mode_disallows_physical_operations")
     state=ledger.read(candidate.candidate_id)
     require(state.get("allocated")==asdict(candidate),"candidate_not_allocated")
     prior=historical(ledger,candidate,gate,artifact_dir)
@@ -396,6 +398,15 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
         extra={"revision_ci_run":str(rci),"backend_run":str(backend_run)}
     else:
         require(backend_run is None and revision_ci_run is None,"unexpected_compatibility_evidence")
+    if review_only:
+        require("installed" not in state and read_intent(ledger,candidate,"installed") is None
+                and tracked(ledger,candidate,"install") is None,
+                "physical_install_already_reserved")
+        require(gate.api("branches/main")["commit"]["sha"]==revision,"candidate_superseded")
+        return outcome("signed_ready_for_owner_review",version_code=candidate.version_code,
+                       artifact_id=a.artifact_id,sign_run=a.signing_run_id,apk_sha256=a.apk_sha256,
+                       certificate_sha256=a.certificate_sha256,ci_run=ci,compose_run=compose,
+                       physical_acceptance="not_run")
     inputs={"source_sha":original,"source_tree":candidate.source_tree,"version_code":str(candidate.version_code)}
     if "installed" not in state:
         inner=read_intent(ledger,candidate,"installed")
@@ -462,6 +473,7 @@ def main():
         p.add_argument("--"+name,type=int)
     p.add_argument("--retry-install",type=int,help="Explicitly reconcile a failed tracked install before physical intent on a reviewed compatible revision")
     p.add_argument("--retry-acceptance",type=int,help="Explicitly authorize one new read-only attempt after reviewing this failed tracked acceptance run")
+    p.add_argument("--review-only",action="store_true",help="Stop at verified signed APK for owner review; no physical installation or acceptance")
     p.add_argument("--execute",action="store_true",help="Owner authorization to advance this allocated candidate through acceptance only")
     p.add_argument("--wait-seconds",type=int,default=3600)
     args=p.parse_args()
@@ -494,7 +506,7 @@ def main():
             while True:
                 result=advance(ledger,c,gate,args.artifact_dir,revision=args.revision,backend_run=args.backend_run,
                     ci_run=args.ci_run,compose_run=args.compose_run,revision_ci_run=args.revision_ci_run,
-                    install_run=args.install_run,acceptance_run=args.acceptance_run,retry_acceptance=args.retry_acceptance,retry_install=args.retry_install)
+                    install_run=args.install_run,acceptance_run=args.acceptance_run,retry_acceptance=args.retry_acceptance,retry_install=args.retry_install,review_only=args.review_only)
                 print(json.dumps(result,sort_keys=True),flush=True)
                 if result["status"]!="waiting" or time.monotonic()>=deadline: break
                 if not wait_current(gate,result,deadline): break

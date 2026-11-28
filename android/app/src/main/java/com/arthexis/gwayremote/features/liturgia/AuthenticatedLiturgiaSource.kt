@@ -56,7 +56,7 @@ internal class AuthenticatedLiturgiaSource(private val endpoint: String, private
                     }.orEmpty(), it.optionalString("dhh_note"))
             }, data.getJSONArray("sources").objects().map {
                 listOfNotNull(it.optionalString("name"), it.optionalString("url")).joinToString(" · ")
-            }, data.optionalString("selection_source"))
+            }, data.optionalString("selection_source"), data.optionalString("color"))
     }
 
     override suspend fun verse(passage: Passage, edition: String, offset: Int): VersePage =

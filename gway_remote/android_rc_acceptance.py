@@ -157,8 +157,9 @@ class PhysicalSmoke:
         verify_deployment_guard(controls)
         checks["deployment_controls_visible"] = "pass"
         self.navigate("Liturgia", "Lecturas, Biblia y búsqueda")
-        self.wait(lambda t: self.has(t, "Esta edición solo tiene referencias disponibles para consulta remota.")
+        self.wait(lambda t: (self.has(t, "Esta edición solo tiene referencias disponibles para consulta remota.")
                   and any((r.get("text") or "").startswith("Cobertura: ") for r in t["elements"]))
+                  or (self.has(t, "Hoy") and self.has(t, "Leer en DHH")))
         checks["liturgia_today"] = "pass"
         return checks
 

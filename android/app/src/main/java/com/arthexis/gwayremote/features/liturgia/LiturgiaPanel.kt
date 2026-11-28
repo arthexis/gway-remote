@@ -5,6 +5,19 @@ import android.content.ActivityNotFoundException
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
@@ -105,6 +118,7 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
     var comparison by remember(source, edition, request, compareEdition) { mutableStateOf(Load<VersePage>()) }
     var statistics by remember(source, edition) { mutableStateOf(Load<BibleStats>()) }
     var retry by remember(source) { mutableIntStateOf(0) }
+    var info by remember(source, day, form) { mutableStateOf(false) }
 
     LaunchedEffect(source, retry) {
         editions = Load(loading = true)
@@ -161,13 +175,19 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
     }
 
     ModulePage {
-        ModuleHeader("Liturgia", "Lecturas, Biblia y búsqueda")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Lecturas, Biblia y búsqueda", style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f))
+            IconButton(onClick = { retry++ }) {
+                Icon(Icons.Default.Refresh, contentDescription = "Actualizar")
+            }
+        }
         ModuleNotice(if (browserError) "No se pudo abrir el navegador." else null, browserError)
-        ModuleLoading(editions.loading)
-        ModuleNotice(if (editions.error) "No se pudieron consultar las traducciones." else null, editions.error)
         val available = editions.value.orEmpty()
         val selected = available.firstOrNull { it.id == edition }
         if (tab != 0) {
+            ModuleLoading(editions.loading)
+            ModuleNotice(if (editions.error) "No se pudieron consultar las traducciones." else null, editions.error)
             Choice("Traducción", selected?.name ?: edition, available.map { it.id to it.name }) { edition = it }
             if (selected != null && !mayDisplayText(edition, selected.textAvailable)) {
                 ModuleNotice("Esta edición solo tiene referencias disponibles para consulta remota.")
@@ -188,39 +208,89 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                     OutlinedButton(onClick = { day = day.minusDays(1) },
                         modifier = Modifier.semantics { contentDescription = "Día anterior" }) { Text("‹") }
                     TextButton(onClick = { day = LocalDate.now(ZoneId.of("America/Monterrey")) },
-                        modifier = Modifier.semantics { contentDescription = "Volver a hoy" }) { Text(day.toString()) }
+                        modifier = Modifier.semantics { contentDescription = "Volver a hoy" }) {
+                        Text(day.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("es", "MX"))))
+                    }
                     OutlinedButton(onClick = { day = day.plusDays(1) },
                         modifier = Modifier.semantics { contentDescription = "Día siguiente" }) { Text("›") }
                 }
-                Choice("Formulario", form, listOf("auto" to "Auto", "ordinary" to "Ordinaria", "proper" to "Propia")) { form = it }
-                ModuleLoading(dayData.loading)
-                ModuleNotice(if (dayData.error) "Lecturas no disponibles." else null, dayData.error)
-                dayData.value?.let { result ->
-                    Text(result.celebration ?: "Celebración no identificada", style = MaterialTheme.typography.titleLarge)
-                    ModuleNotice(result.selectionSource)
-                    if (result.status != "available") ModuleNotice("Estado: " + result.status)
-                    ModuleNotice("Cobertura: " + result.coverage)
-                    result.readings.forEach { reading ->
-                        ElevatedCard(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(reading.label, style = MaterialTheme.typography.titleMedium)
-                                Text(reading.citation ?: "Referencia no disponible")
-                                // Local text-parser warnings are not relevant to a verified online range.
-                                if (reading.dhhPassages.isEmpty()) ModuleNotice(reading.note)
-                                ModuleNotice(reading.dhhNote)
+                var formMenu by remember { mutableStateOf(false) }
+                val forms = listOf("auto" to "Automática", "ordinary" to "Ordinaria", "proper" to "Propia")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Formulario", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                    Box {
+                        TextButton(onClick = { formMenu = true }) { Text(forms.first { it.first == form }.second) }
+                        DropdownMenu(expanded = formMenu, onDismissRequest = { formMenu = false }) {
+                            forms.forEach { (id, label) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = { form = id; formMenu = false })
                             }
                         }
                     }
+                }
+                ModuleLoading(dayData.loading)
+                ModuleNotice(if (dayData.error) "Lecturas no disponibles." else null, dayData.error)
+                dayData.value?.let { result ->
                     val all = allDailyDhhUrl(result)
-                    if (all != null) {
-                        Button(onClick = { openDhh(all) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Leer todas las lecturas en DHH")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        liturgicalColor(result.color)?.let { color ->
+                            Box(Modifier.size(12.dp).background(color, CircleShape)
+                                .semantics { contentDescription = "Color litúrgico: " + liturgicalColorName(result.color) })
+                            Spacer(Modifier.width(8.dp))
                         }
-                        ModuleNotice("Abre todos los pasajes bíblicos del formulario seleccionado en una sola página.")
-                    } else if (result.readings.isNotEmpty()) {
-                        ModuleNotice("El enlace completo no está disponible: faltan referencias verificadas.")
+                        Column(Modifier.weight(1f)) {
+                            Text(result.celebration ?: "Celebración no identificada",
+                                style = MaterialTheme.typography.titleMedium)
+                            Text(when (result.selectedForm) {
+                                "ordinary" -> "Liturgia ordinaria"
+                                "proper" -> "Liturgia propia"
+                                else -> "Formulario no disponible"
+                            }, style = MaterialTheme.typography.bodySmall)
+                        }
+                        IconButton(onClick = { info = true }) {
+                            Icon(Icons.Default.Info, contentDescription = "Información litúrgica")
+                        }
                     }
-                    result.sources.forEach { ModuleNotice(it) }
+                    if (info) AlertDialog(onDismissRequest = { info = false },
+                        title = { Text("Información litúrgica") },
+                        text = {
+                            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                ModuleNotice(result.selectionSource)
+                                Text("Pasajes bíblicos; no incluye las oraciones del misal.")
+                                result.readings.forEach { reading ->
+                                    reading.dhhNote?.let { note -> Text(listOfNotNull(reading.citation, note).joinToString(" · ")) }
+                                    if (reading.dhhPassages.isEmpty()) reading.note?.let { Text(it) }
+                                }
+                                result.sources.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }, confirmButton = { TextButton(onClick = { info = false }) { Text("Cerrar") } })
+                    Column(Modifier.fillMaxWidth().testTag("rc-liturgia-today"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        result.readings.forEachIndexed { index, reading ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                Text(if (reading.role == "psalm") "Salmo responsorial" else reading.label,
+                                    style = MaterialTheme.typography.titleSmall)
+                                Text(dailyDisplayReference(reading),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (index != result.readings.lastIndex) HorizontalDivider()
+                        }
+                        if (all != null) {
+                            Button(onClick = { openDhh(all) }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Leer en DHH")
+                                Spacer(Modifier.width(8.dp))
+                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                        } else {
+                            ModuleNotice(when (result.status) {
+                                "stale" -> "Las referencias están desactualizadas. Actualiza para consultar."
+                                "cache_unavailable", "calendar_only" -> "Las lecturas de este día no están disponibles."
+                                "form_unavailable" -> "El formulario seleccionado no está disponible."
+                                else -> "El enlace completo no está disponible: faltan referencias verificadas."
+                            })
+                        }
+                    }
+
                 }
             }
             1 -> {
@@ -324,8 +394,27 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                     onVerse = { openPassage(Passage(it.bookId, it.chapter, it.number, it.number)) }, onDhh = openDhh)
             }
         }
-        OutlinedButton(onClick = { retry++ }) { Text("Actualizar") }
     }
+}
+
+private fun liturgicalColor(value: String?): Color? = when (value?.lowercase(Locale.ROOT)) {
+    "green" -> Color(0xFF47804A)
+    "red" -> Color(0xFFC33C42)
+    "white" -> Color(0xFFE3D9BE)
+    "purple", "violet" -> Color(0xFF7852A2)
+    "rose", "pink" -> Color(0xFFD97F9D)
+    "black" -> Color(0xFF555555)
+    else -> null
+}
+
+private fun liturgicalColorName(value: String?): String = when (value?.lowercase(Locale.ROOT)) {
+    "green" -> "verde"
+    "red" -> "rojo"
+    "white" -> "blanco"
+    "purple", "violet" -> "morado"
+    "rose", "pink" -> "rosa"
+    "black" -> "negro"
+    else -> ""
 }
 
 internal fun parseRange(value: String): IntRange? {

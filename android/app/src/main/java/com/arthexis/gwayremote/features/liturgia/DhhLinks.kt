@@ -53,6 +53,23 @@ private fun formatDhh(p: DhhPassage): String? {
     return "$name ${p.chapter}:$first$tail"
 }
 
+/** Display only validated ranges, without changing the citation used for the URL.
+ * The source citation remains available when no complete mapping exists.
+ */
+internal fun dailyDisplayReference(reading: Reading): String {
+    val passages = reading.dhhPassages
+    if (passages.isEmpty() || passages.any { formatDhh(it) == null })
+        return reading.citation ?: "Referencia no disponible"
+    return passages.mapIndexed { index, p ->
+        val full = formatDhh(p)!!
+        val previous = passages.getOrNull(index - 1)
+        if (previous != null && previous.bookId == p.bookId && previous.chapter == p.chapter &&
+            previous.endChapter == p.chapter && p.endChapter == p.chapter && p.first != null)
+            full.substringAfter(':')
+        else full
+    }.joinToString(", ")
+}
+
 internal fun dhhUrl(passages: List<DhhPassage>): String? {
     if (passages.isEmpty() || passages.size > 40) return null
     val references = passages.map { formatDhh(it) ?: return null }.distinct()
