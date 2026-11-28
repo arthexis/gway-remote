@@ -1,0 +1,132 @@
+---
+# Independent opt-in. Never included in the appliance or browser deployment.
+- name: Stage native Wayland capture on gway-001 only
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+  vars:
+    desktop_root: /opt/gway-desktop
+    desktop_registry: /etc/gway-mcp-providers
+    desktop_policy: /etc/gway-desktop
+    desktop_source: gway_remote/desktop_capture.py
+  tasks:
+    - name: Require canary, exact revision and explicit install approval
+      ansible.builtin.assert:
+        that:
+          - ansible_hostname == 'gway-001'
+          - gway_desktop_authorize | default(false) | bool
+          - gway_desktop_revision | default('') is match('^[0-9a-f]{40}$')
+          - desktop_root == '/opt/gway-desktop'
+          - desktop_registry == '/etc/gway-mcp-providers'
+          - desktop_policy == '/etc/gway-desktop'
+          - desktop_source == 'gway_remote/desktop_capture.py'
+    - name: Verify exact committed checkout
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}/../..", rev-parse, HEAD]
+      register: desktop_head
+      changed_when: false
+      failed_when: desktop_head.rc != 0 or desktop_head.stdout != gway_desktop_revision
+    - name: Verify reviewed provider is unchanged
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}/../..", status, --porcelain, --untracked-files=all, --, "{{ desktop_source }}", ansible/playbooks/desktop-provider.yml]
+      register: desktop_source_status
+      changed_when: false
+      failed_when: desktop_source_status.rc != 0 or desktop_source_status.stdout != ''
+    - name: Inspect trusted directories
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /opt
+        - "{{ desktop_root }}"
+        - "{{ desktop_root }}/{{ gway_desktop_revision }}"
+        - "{{ desktop_registry }}"
+        - "{{ desktop_policy }}"
+      register: desktop_dirs
+    - name: Reject unsafe directories
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists or (item.stat.isdir and not item.stat.islnk and item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth)
+      loop: "{{ desktop_dirs.results }}"
+    - name: Create managed directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - "{{ desktop_root }}"
+        - "{{ desktop_root }}/{{ gway_desktop_revision }}"
+        - "{{ desktop_registry }}"
+        - "{{ desktop_policy }}"
+    - name: Inspect managed file destinations
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - "{{ desktop_root }}/{{ gway_desktop_revision }}/desktop-mcp"
+        - "{{ desktop_registry }}/desktop.json"
+        - "{{ desktop_policy }}/capture.json"
+      register: desktop_files
+    - name: Reject unsafe existing files
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists or (item.stat.isreg and not item.stat.islnk and item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth)
+      loop: "{{ desktop_files.results }}"
+    - name: Verify existing compositor executable
+      ansible.builtin.stat:
+        path: /usr/bin/grim
+        follow: false
+      register: desktop_grim
+    - name: Refuse installation if compositor tool is absent or untrusted
+      ansible.builtin.assert:
+        that:
+          - desktop_grim.stat.exists and desktop_grim.stat.isreg and not desktop_grim.stat.islnk
+          - desktop_grim.stat.uid == 0 and not desktop_grim.stat.wgrp and not desktop_grim.stat.woth
+    - name: Install reviewed standalone provider with fixed interpreter
+      ansible.builtin.copy:
+        content: "#!/usr/bin/python3 -I\n{{ lookup('file', playbook_dir + '/../../' + desktop_source) }}\n"
+        dest: "{{ desktop_root }}/{{ gway_desktop_revision }}/desktop-mcp"
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Validate declaration without capturing anything
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -c
+          - "import runpy,sys; d=runpy.run_path(sys.argv[1]); t=d['declarations'](); assert len(t)==1 and t[0]['name']=='capture' and t[0]['annotations']['readOnlyHint'] is False"
+          - "{{ desktop_root }}/{{ gway_desktop_revision }}/desktop-mcp"
+      changed_when: false
+    - name: Create disabled capture policy only if absent
+      ansible.builtin.copy:
+        content: '{"expires_at":0}'
+        dest: "{{ desktop_policy }}/capture.json"
+        owner: root
+        group: root
+        mode: '0644'
+        force: false
+    - name: Require separate explicit bounded grant or revocation
+      ansible.builtin.assert:
+        that:
+          - gway_desktop_capture_until | string is match('^[0-9]{1,10}$')
+          - (gway_desktop_capture_until | int == 0) or (gway_desktop_capture_authorize | default(false) | bool and gway_desktop_capture_until | int > ansible_date_time.epoch | int and gway_desktop_capture_until | int <= (ansible_date_time.epoch | int + 1800))
+      when: gway_desktop_capture_until is defined
+    - name: Apply separately requested temporary consent or revoke
+      ansible.builtin.copy:
+        content: "{{ {'expires_at': gway_desktop_capture_until | int} | to_json }}\n"
+        dest: "{{ desktop_policy }}/capture.json"
+        owner: root
+        group: root
+        mode: '0644'
+      when: gway_desktop_capture_until is defined
+    - name: Register only the pinned desktop provider
+      ansible.builtin.copy:
+        content: "{{ {'source_id': 'desktop', 'revision': gway_desktop_revision, 'executable': desktop_root + '/' + gway_desktop_revision + '/desktop-mcp', 'argv': [desktop_root + '/' + gway_desktop_revision + '/desktop-mcp']} | to_json }}\n"
+        dest: "{{ desktop_registry }}/desktop.json"
+        owner: root
+        group: root
+        mode: '0644'
