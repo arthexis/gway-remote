@@ -179,10 +179,10 @@ class CoordinatorTests(unittest.TestCase):
     def test_signed_review_only_never_dispatches_physical(self):
         from gway_remote.android_release_candidate import SignedArtifact
         self.l.record(self.c.candidate_id,"built",{"run_id":10})
-        self.l.record(self.c.candidate_id,"signed",{"run_id":13})
+        self.l.record(self.c.candidate_id,"signed",{"run_id":13,"artifact_id":12,"apk_sha256":"c"*64})
         a=SignedArtifact(self.c,"c"*64,"d"*64,12,13)
         with patch("gway_remote.android_rc_coordinator.local_artifact",return_value=a), \
-             patch("gway_remote.android_rc_coordinator.reconcile") as rec, \
+             patch("gway_remote.android_rc_coordinator.reconcile",return_value={"ci_run":11,"compose_run":12}) as rec, \
              patch("gway_remote.android_rc_coordinator.workflow_step",side_effect=[(11,None),(12,None)]) as step:
             result=advance(self.l,self.c,self.g,Path(self.tmp.name),revision=self.c.source_sha,review_only=True)
         self.assertEqual(result["status"],"signed_ready_for_owner_review")
@@ -191,7 +191,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertFalse(result["publication_admission"])
         self.assertEqual([call.args[3] for call in step.call_args_list],["ci","compose"])
         rec.assert_called_once()
-        self.assertEqual(set(self.l.read(self.c.candidate_id)),{"allocated","built","signed"})
+        self.assertEqual(set(self.l.read(self.c.candidate_id)),{"allocated","built","signed","review_ready"})
         self.g.create_run.assert_not_called()
 
     def test_review_only_rejects_physical_options(self):

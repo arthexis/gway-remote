@@ -144,7 +144,7 @@ class CandidateLedger:
             raise
 
     def record(self, candidate_id, stage, evidence):
-        require(stage in STAGES[1:] and isinstance(evidence, dict) and bool(evidence),
+        require(stage in (*STAGES[1:], "review_ready") and isinstance(evidence, dict) and bool(evidence),
                 "invalid_stage_evidence")
         payload = self.encode(evidence)
         self.db.execute("BEGIN IMMEDIATE")
@@ -155,7 +155,39 @@ class CandidateLedger:
                 require(prior[0] == payload, "immutable_evidence_conflict")
                 self.db.commit()
                 return False
-            predecessor = STAGES[STAGES.index(stage)-1]
+            state = self.read(candidate_id)
+            if stage == "review_ready":
+                require(set(state) == {"allocated", "built", "signed"}
+                        and evidence.get("scope") == "owner_review_ready_v1"
+                        and evidence.get("candidate_id") == candidate_id
+                        and evidence.get("artifact_id") == state["signed"].get("artifact_id")
+                        and evidence.get("apk_sha256") == state["signed"].get("apk_sha256")
+                        and evidence.get("signing_run_id") == state["signed"].get("run_id"),
+                        "review_ready_evidence_invalid")
+                require(self.db.execute("SELECT 1 FROM dispatch_intent WHERE candidate_id=? AND stage='installed'",(candidate_id,)).fetchone() is None,
+                        "physical_install_already_reserved")
+                if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_run'").fetchone():
+                    require(self.db.execute("SELECT 1 FROM coordinator_run WHERE candidate_id=? AND stage='install'",(candidate_id,)).fetchone() is None,
+                            "physical_install_already_reserved")
+                predecessor = "signed"
+            elif stage == "approved" and "review_ready" in state:
+                require(evidence.get("review_mode") == "owner_review_v1"
+                        and evidence.get("candidate_id") == candidate_id
+                        and evidence.get("apk_sha256") == state["review_ready"].get("apk_sha256")
+                        and evidence.get("review_sign_run") == state["review_ready"].get("signing_run_id")
+                        and type(evidence.get("approval_run")) is int and evidence["approval_run"] > 0,
+                        "owner_approval_evidence_invalid")
+                predecessor = "review_ready"
+            else:
+                require("review_ready" not in state or stage == "published",
+                        "owner_review_lane_conflict")
+                predecessor = STAGES[STAGES.index(stage)-1]
+            if stage == "published" and "review_ready" in state:
+                require(evidence.get("review_mode") == "owner_review_v1"
+                        and evidence.get("review_sign_run") == state["review_ready"].get("signing_run_id")
+                        and evidence.get("apk_sha256") == state["review_ready"].get("apk_sha256")
+                        and evidence.get("approval_run") == state.get("approved", {}).get("approval_run"),
+                        "owner_publication_evidence_invalid")
             require(self.db.execute("SELECT 1 FROM evidence WHERE candidate_id=? AND stage=?",
                                     (candidate_id, predecessor)).fetchone() is not None,
                     "previous_stage_missing")
@@ -268,6 +300,8 @@ class CandidateLedger:
         payload = self.encode(inputs)
         self.db.execute("BEGIN IMMEDIATE")
         try:
+            require(stage != "installed" or "review_ready" not in self.read(candidate_id),
+                    "owner_review_lane_conflict")
             prior = self.db.execute("SELECT inputs,run_id FROM dispatch_intent WHERE candidate_id=? AND stage=?",
                                     (candidate_id, stage)).fetchone()
             if prior:
@@ -839,7 +873,7 @@ def reconciliation_status(ledger, candidate, *, artifact_dir, gate):
         blockers.append("publication_held")
     return {"candidate_id": candidate.candidate_id, "version_code": candidate.version_code,
             "source_sha": candidate.source_sha, "current_main": main_sha,
-            "recorded_stages": [stage for stage in STAGES if stage in state],
+            "recorded_stages": [stage for stage in (*STAGES[:5], "review_ready", *STAGES[5:]) if stage in state],
             "upgrade_health": upgrade_health,
             "consecutive_upgrade_health": chain,
             "local_signed_artifact_verified": verified, "publication_hold": held,

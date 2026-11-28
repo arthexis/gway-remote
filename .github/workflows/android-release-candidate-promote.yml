@@ -1,5 +1,5 @@
 name: Android release candidate (exact artifact promotion)
-run-name: Promote RC ${{ inputs.version_code }} ${{ inputs.apk_sha256 }} acceptance ${{ inputs.acceptance_run }}
+run-name: Promote RC ${{ inputs.version_code }} ${{ inputs.apk_sha256 }} ${{ inputs.confirmation == 'PUBLISH_EXACT_OWNER_REVIEWED_APK' && format('owner-review {0}', inputs.review_sign_run) || format('acceptance {0}', inputs.acceptance_run) }}
 on:
   workflow_dispatch:
     inputs:
@@ -16,12 +16,17 @@ on:
         required: true
         type: string
       acceptance_run:
-        required: true
+        required: false
         type: string
+        default: '0'
+      review_sign_run:
+        required: false
+        type: string
+        default: '0'
       confirmation:
         required: true
         type: choice
-        options: [PLAN_ONLY, PUBLISH_EXACT_ACCEPTED_APK]
+        options: [PLAN_ONLY, PUBLISH_EXACT_ACCEPTED_APK, PUBLISH_EXACT_OWNER_REVIEWED_APK]
         default: PLAN_ONLY
 permissions:
   contents: read
@@ -31,7 +36,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   promote:
-    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && inputs.confirmation == 'PUBLISH_EXACT_ACCEPTED_APK'
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && (inputs.confirmation == 'PUBLISH_EXACT_ACCEPTED_APK' || inputs.confirmation == 'PUBLISH_EXACT_OWNER_REVIEWED_APK')
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 10
     permissions:
@@ -42,7 +47,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify full acceptance, explicit authorization and promote exact artifact
+      - name: Verify reviewed evidence, explicit authorization and promote exact artifact
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,6 +56,7 @@ jobs:
           VERSION: ${{ inputs.version_code }}
           DIGEST: ${{ inputs.apk_sha256 }}
           ACCEPTANCE: ${{ inputs.acceptance_run }}
+          REVIEW_SIGN_RUN: ${{ inputs.review_sign_run }}
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           set -euo pipefail
@@ -58,10 +64,18 @@ jobs:
           [[ "$(hostname -s)" == gway-001 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]]
           [[ "$VERSION" =~ ^[1-9][0-9]{0,9}$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          [[ "$ACCEPTANCE" =~ ^[1-9][0-9]{0,19}$ && "$CONFIRMATION" == PUBLISH_EXACT_ACCEPTED_APK ]]
+          case "$CONFIRMATION" in
+            PUBLISH_EXACT_ACCEPTED_APK)
+              [[ "$ACCEPTANCE" =~ ^[1-9][0-9]{0,19}$ && "$REVIEW_SIGN_RUN" == 0 ]]
+              EVIDENCE=(--acceptance-run "$ACCEPTANCE") ;;
+            PUBLISH_EXACT_OWNER_REVIEWED_APK)
+              [[ "$REVIEW_SIGN_RUN" =~ ^[1-9][0-9]{0,19}$ && "$ACCEPTANCE" == 0 ]]
+              EVIDENCE=(--review-sign-run "$REVIEW_SIGN_RUN") ;;
+            *) exit 2 ;;
+          esac
           STATE="$HOME/.local/state/gway-android-rc"
           [[ -d "$STATE" && ! -L "$STATE" && "$(stat -c '%a:%U' "$STATE")" == "700:$(id -un)" ]]
           python3 -B -m gway_remote.android_rc_promotion --ledger "$STATE/ledger.sqlite" \
             --artifact-dir "$STATE/artifacts" --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
-            --revision "$GITHUB_SHA" --acceptance-run "$ACCEPTANCE" --publish-run "$GITHUB_RUN_ID" \
+            --revision "$GITHUB_SHA" "${EVIDENCE[@]}" --publish-run "$GITHUB_RUN_ID" \
             --confirm "$CONFIRMATION" --digest "$DIGEST"
