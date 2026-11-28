@@ -289,9 +289,82 @@ def acceptance_attempt(ledger,candidate,gate,retry_run):
     raise ValueError("acceptance_attempt_limit")
 
 
+def recover_install(ledger,candidate,gate,*,revision,inputs,retry_run,title):
+    """Explicitly reserve a replacement only before any physical install intent.
+
+    Archive the failed outer reservation in the same transaction. The active
+    install key retains the existing release-status and receipt contracts.
+    An unknown new dispatch stays reserved with a NULL id, never replayed.
+    """
+    if retry_run is None:
+        return
+    require(type(retry_run) is int and retry_run > 0, "invalid_install_retry")
+    spec={"workflow":INSTALL,"revision":revision,"inputs":inputs}
+    ledger.db.execute("""CREATE TABLE IF NOT EXISTS coordinator_install_history (
+        candidate_id TEXT NOT NULL REFERENCES candidate(id),
+        run_id INTEGER NOT NULL, spec TEXT NOT NULL, successor_spec TEXT NOT NULL,
+        PRIMARY KEY(candidate_id,run_id))""")
+    old=tracked(ledger,candidate,"install")
+    history=ledger.db.execute(
+        "SELECT successor_spec FROM coordinator_install_history WHERE candidate_id=? AND run_id=?",
+        (candidate.candidate_id,retry_run)).fetchone()
+    if history:
+        require(old and old[0]==spec and json.loads(history[0])==spec,
+                "install_retry_intent_conflict")
+        return
+    require(old and old[1]==retry_run and old[0]["workflow"]==INSTALL,
+            "install_retry_not_tracked")
+    require(old[0]["revision"]!=revision,"install_retry_requires_reviewed_revision")
+    for key in ("source_sha","source_tree","version_code","mode","artifact_id","apk_sha256","certificate_sha256"):
+        require(old[0]["inputs"].get(key)==inputs.get(key),"install_retry_candidate_mismatch")
+    def no_physical_intent():
+        state=ledger.read(candidate.candidate_id)
+        require(set(state)=={"allocated","built","signed"}
+                and read_intent(ledger,candidate,"installed") is None
+                and ledger.read_upgrade_health(candidate.candidate_id) is None,
+                "installation_uncertain_reconcile_before_retry")
+    no_physical_intent()
+    run=verified_run(gate,INSTALL,retry_run,old[0]["revision"])
+    require(run["status"]=="completed" and run.get("conclusion")=="failure"
+            and run.get("display_title")==title,"install_retry_requires_terminal_failure")
+    jobs=gate.api(f"actions/runs/{retry_run}/jobs?per_page=100")
+    rows=jobs["jobs"]
+    require(jobs.get("total_count")==len(rows)==1 and rows[0].get("name")=="physical"
+            and rows[0].get("conclusion")=="failure","install_retry_job_unverified")
+    steps=rows[0].get("steps",[])
+    for name,result in (
+        ("Verify exact signed candidate and physical prerequisites","failure"),
+        ("Preserve sanitized physical receipt","skipped"),
+        ("Reject blocked preflight","skipped"),
+    ):
+        require(len([s for s in steps if s.get("name")==name and s.get("conclusion")==result])==1,
+                "install_retry_step_unverified")
+    listing=gate.api(f"actions/runs/{retry_run}/artifacts?per_page=100")
+    require(listing.get("total_count")==0 and listing.get("artifacts")==[],
+            "install_retry_receipt_exists_or_unknown")
+    require(not list_runs(gate,INSTALL,revision),"existing_install_run_requires_reconciliation")
+    require(gate.api("branches/main")["commit"]["sha"]==revision,"candidate_superseded")
+    ledger.db.execute("BEGIN IMMEDIATE")
+    try:
+        no_physical_intent()
+        require(tracked(ledger,candidate,"install")==old,"install_retry_intent_conflict")
+        ledger.db.execute("INSERT INTO coordinator_install_history VALUES (?,?,?,?)",
+                          (candidate.candidate_id,retry_run,ledger.encode(old[0]),ledger.encode(spec)))
+        ledger.db.execute("UPDATE coordinator_run SET spec=?,run_id=NULL WHERE candidate_id=? AND stage='install'",
+                          (ledger.encode(spec),candidate.candidate_id))
+        ledger.db.commit()
+    except BaseException:
+        ledger.db.rollback()
+        raise
+    require(gate.api("branches/main")["commit"]["sha"]==revision,"candidate_superseded")
+    run_id=gate.create_run(INSTALL,**inputs)
+    bind(ledger,candidate,"install",spec,run_id)
+    gate.await_dispatch_visibility(INSTALL,run_id,revision)
+
+
 def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_run=None,
             compose_run=None,revision_ci_run=None,install_run=None,acceptance_run=None,
-            retry_acceptance=None):
+            retry_acceptance=None,retry_install=None):
     state=ledger.read(candidate.candidate_id)
     require(state.get("allocated")==asdict(candidate),"candidate_not_allocated")
     prior=historical(ledger,candidate,gate,artifact_dir)
@@ -333,9 +406,14 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
             if install_run is not None: require(install_run==inner[0],"install_run_conflict")
             install_run=inner[0]
         title=f"Android RC install version {candidate.version_code} artifact {a.artifact_id}"
+        install_inputs={**inputs,"mode":"install","workflow_sha":revision,"artifact_id":str(a.artifact_id),
+                        "apk_sha256":a.apk_sha256,"certificate_sha256":a.certificate_sha256,**extra}
+        if retry_install is not None:
+            require(revision!=original,"install_retry_requires_reviewed_revision")
+            recover_install(ledger,candidate,gate,revision=revision,inputs=install_inputs,
+                            retry_run=retry_install,title=title)
         run,wait=workflow_step(ledger,candidate,gate,"install",INSTALL,revision,
-            {**inputs,"mode":"install","workflow_sha":revision,"artifact_id":str(a.artifact_id),
-             "apk_sha256":a.apk_sha256,"certificate_sha256":a.certificate_sha256,**extra},adopt=install_run,title=title)
+            install_inputs,adopt=install_run,title=title)
         if wait: return wait
         state=ledger.read(candidate.candidate_id)
         require(state.get("installed",{}).get("install_run_id")==run,"install_receipt_missing")
@@ -382,6 +460,7 @@ def main():
     p.add_argument("--revision")
     for name in ("backend-run","ci-run","compose-run","revision-ci-run","install-run","acceptance-run"):
         p.add_argument("--"+name,type=int)
+    p.add_argument("--retry-install",type=int,help="Explicitly reconcile a failed tracked install before physical intent on a reviewed compatible revision")
     p.add_argument("--retry-acceptance",type=int,help="Explicitly authorize one new read-only attempt after reviewing this failed tracked acceptance run")
     p.add_argument("--execute",action="store_true",help="Owner authorization to advance this allocated candidate through acceptance only")
     p.add_argument("--wait-seconds",type=int,default=3600)
@@ -415,7 +494,7 @@ def main():
             while True:
                 result=advance(ledger,c,gate,args.artifact_dir,revision=args.revision,backend_run=args.backend_run,
                     ci_run=args.ci_run,compose_run=args.compose_run,revision_ci_run=args.revision_ci_run,
-                    install_run=args.install_run,acceptance_run=args.acceptance_run,retry_acceptance=args.retry_acceptance)
+                    install_run=args.install_run,acceptance_run=args.acceptance_run,retry_acceptance=args.retry_acceptance,retry_install=args.retry_install)
                 print(json.dumps(result,sort_keys=True),flush=True)
                 if result["status"]!="waiting" or time.monotonic()>=deadline: break
                 if not wait_current(gate,result,deadline): break
