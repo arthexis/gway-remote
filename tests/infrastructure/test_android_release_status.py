@@ -1,0 +1,138 @@
+"""Read-only dashboard contract. No real GitHub, USB, secrets, or credentials."""
+from dataclasses import asdict
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from gway_remote import mcp_android
+from gway_remote.android_release_candidate import Candidate, CandidateLedger, PACKAGE
+from gway_remote.android_release_status import release_status
+
+BASE = "a" * 40
+HEAD = "b" * 40
+TREE = "c" * 40
+DIGEST = "d" * 64
+CERT = "e" * 64
+REPO = "arthexis/gway-remote"
+
+
+class ReleaseStatusTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "ledger.sqlite"
+        self.db = CandidateLedger(self.path)
+        self.addCleanup(self.db.close)
+        self.path.chmod(0o600)
+        self.stable = self.candidate(799, BASE)
+        self.allocate(self.stable, installed=True, published=True)
+        self.calls = []
+
+    def candidate(self, version, sha):
+        return Candidate(sha, TREE, version, f"0.2.{version}")
+
+    def allocate(self, c, *, installed=False, published=False):
+        self.db.allocate(c, published_version=0, installed_version=0)
+        if installed:
+            signed = {"apk_sha256": DIGEST, "certificate_sha256": CERT}
+            self.db.record(c.candidate_id, "built", {"run_id": 1})
+            self.db.record(c.candidate_id, "signed", signed)
+            self.db.record(c.candidate_id, "installed", {
+                **signed, "candidate_id": c.candidate_id, "device": "gway-001",
+                "status": "installed", "install_run_id": 20,
+                "installed_after": {**signed, "package": PACKAGE,
+                                    "version_code": c.version_code},
+                "private_fixture": "DO_NOT_EXPORT"})
+        if published:
+            for stage in ("accepted", "approved", "published"):
+                self.db.record(c.candidate_id, stage, {"fixture": True})
+
+    def api(self, path, *, timeout):
+        self.calls.append(path)
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, 2.5)
+        return {
+            "releases/latest": {"tag_name": "android-v0.2.799", "draft": False, "prerelease": False},
+            "commits/android-v0.2.799": {"sha": BASE},
+            "branches/main": {"commit": {"sha": HEAD}},
+            f"compare/{BASE}...{HEAD}?per_page=1": {
+                "status": "ahead", "ahead_by": 3, "behind_by": 0,
+                "files": [{"filename": "android/app/X.kt"}, {"filename": "gway_remote/api.py"}]},
+            "actions/runs/55": {"id": 55, "repository": {"full_name": REPO},
+                                "status": "in_progress", "conclusion": None},
+        }[path]
+
+    def status(self):
+        return release_status(ledger_path=self.path, api=self.api)
+
+    def test_published_idle_and_unreserved_android_changes(self):
+        before = self.path.read_bytes()
+        result = self.status()
+        self.assertEqual(result["published"]["version_code"], 799)
+        self.assertEqual(result["last_verified_installation"]["version_code"], 799)
+        self.assertFalse(result["last_verified_installation"]["live_device_verified"])
+        self.assertIsNone(result["active_candidate"])
+        self.assertEqual(result["candidate_state"], "idle")
+        self.assertEqual(result["accumulated_android_changes"]["android_paths"], ["android/app/X.kt"])
+        self.assertIn("android_changes_not_reserved", result["blockers"])
+        self.assertNotIn("DO_NOT_EXPORT", json.dumps(result))
+        self.assertEqual(before, self.path.read_bytes())
+        self.assertFalse(result["publication_admission"])
+
+    def test_new_reservation_and_unknown_dispatch_are_not_replayed(self):
+        c = self.candidate(800, HEAD)
+        self.allocate(c)
+        self.db.db.execute("INSERT INTO dispatch_intent VALUES (?,?,?,?)",
+                           (c.candidate_id, "built", "PRIVATE INPUT", None))
+        self.db.db.execute("CREATE TABLE coordinator_run(candidate_id TEXT, stage TEXT, spec TEXT, run_id INTEGER)")
+        self.db.db.execute("INSERT INTO coordinator_run VALUES (?,?,?,?)",
+                           (c.candidate_id, "ci", "PRIVATE SPEC", 55))
+        result = self.status()
+        self.assertEqual(result["active_candidate"]["next_stage"], "built")
+        self.assertEqual(result["candidate_state"], "reserved")
+        self.assertIn("dispatch_reconciliation_required", result["blockers"])
+        self.assertIn({"stage": "ci", "run_id": 55, "status": "in_progress"}, result["operations"])
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        self.assertFalse(result["publication_admission"])
+
+    def test_missing_ledger_does_not_create_it(self):
+        missing = self.path.parent / "missing.sqlite"
+        result = release_status(ledger_path=missing, api=self.api)
+        self.assertFalse(missing.exists())
+        self.assertEqual(result["candidate_state"], "unknown")
+        self.assertIn("ledger_unavailable_or_invalid", result["blockers"])
+
+    def test_github_error_preserves_receipt_but_not_idle_claim(self):
+        def offline(path, *, timeout):
+            raise OSError("SECRET_ERROR")
+        result = release_status(ledger_path=self.path, api=offline)
+        self.assertEqual(result["last_verified_installation"]["version_code"], 799)
+        self.assertIsNone(result["published"])
+        self.assertEqual(result["candidate_state"], "unknown")
+        self.assertNotIn("SECRET_ERROR", json.dumps(result))
+
+    def test_truncated_diff_is_not_complete(self):
+        def truncated(path, *, timeout):
+            if path.startswith("compare/"):
+                return {"status": "ahead", "ahead_by": 40, "behind_by": 0,
+                        "files": [{"filename": f"docs/file-{i}.md"} for i in range(300)]}
+            return self.api(path, timeout=timeout)
+        result = release_status(ledger_path=self.path, api=truncated)
+        diff = result["accumulated_android_changes"]
+        self.assertFalse(diff["complete"])
+        self.assertIsNone(diff["has_android_changes"])
+
+    def test_mcp_read_only_no_device_lock_or_trace(self):
+        tool = next(t for t in mcp_android.TOOLS if t["name"] == "release_status")
+        self.assertTrue(tool["annotations"]["readOnlyHint"])
+        self.assertFalse(tool["annotations"]["destructiveHint"])
+        with patch.object(mcp_android, "_device_session", side_effect=AssertionError("USB lock")), \
+             patch.object(mcp_android.diagnostics, "invocation", side_effect=AssertionError("trace")), \
+             patch.object(mcp_android.Device, "invoke", side_effect=AssertionError("ADB")), \
+             patch.object(mcp_android.releases, "release_status", return_value={"schema": "fixture"}) as read:
+            response = mcp_android.call_tool("release_status", {})
+            self.assertEqual(json.loads(response["content"][0]["text"]), {"schema": "fixture"})
+            self.assertTrue(mcp_android.call_tool("release_status", {"path": "/tmp/other"})["isError"])
+            read.assert_called_once_with()
