@@ -81,12 +81,12 @@ def compositor_env():
             "XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": "wayland-0"}
 
 
-def capture_png(env):
+def capture_png(env, *, scale=0.5, max_png=MAX_PNG):
     deadline = time.monotonic() + TIMEOUT
     output = bytearray()
     try:
         proc = subprocess.Popen(
-            ["/usr/bin/grim", "-t", "png", "-s", "0.5", "-"],
+            ["/usr/bin/grim", "-t", "png", "-s", str(scale), "-"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, env=env)
     except OSError:
@@ -98,11 +98,11 @@ def capture_png(env):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not selector.select(remaining):
                     raise CaptureFailed("capture_timeout")
-                chunk = os.read(proc.stdout.fileno(), min(65536, MAX_PNG + 1 - len(output)))
+                chunk = os.read(proc.stdout.fileno(), min(65536, max_png + 1 - len(output)))
                 if not chunk:
                     break
                 output.extend(chunk)
-                if len(output) > MAX_PNG:
+                if len(output) > max_png:
                     raise CaptureFailed("capture_too_large")
         remaining = deadline - time.monotonic()
         if remaining <= 0:

@@ -14,6 +14,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .mcp_bearer import BearerVerifier
 from .mcp_tool_scope import required_scope
 from .activity_feed_mcp import FEED_TOOLS, FEED_NAMES, call_feed
+from .artifact_mcp import ARTIFACT_TOOLS, ARTIFACT_NAMES, EXEC_NAMES as ARTIFACT_EXEC_NAMES, INTERNAL_SOURCE, call_artifact
 
 MAX_BODY = 65536
 MAX_RESPONSE = 262144
@@ -244,7 +245,7 @@ def inspect_federated_catalog(federation, *, builtins=()):
     return _project_catalog(*federation.discover(builtins=builtins))
 
 
-def effective_catalog(upstream_tools, *, federation=None, execution=None, activity_feed=None):
+def effective_catalog(upstream_tools, *, federation=None, execution=None, activity_feed=None, artifact_api=None):
     """Construct the *same* effective list for tools/list and mcp_catalog_inspect.
 
     No additional tool registrations, approvals, transports or lookups. The
@@ -253,6 +254,8 @@ def effective_catalog(upstream_tools, *, federation=None, execution=None, activi
     if type(upstream_tools) is not list:
         raise ValueError("invalid backend catalog")
     local_names = {tool["name"] for tool in NODE_TOOLS + EXEC_TOOLS} | FEED_NAMES
+    if artifact_api is not None:
+        local_names |= ARTIFACT_NAMES
     if any(type(tool) is not dict or type(tool.get("name")) is not str
            or tool["name"] in local_names for tool in upstream_tools):
         raise ValueError("invalid or shadowed backend tool")
@@ -264,12 +267,17 @@ def effective_catalog(upstream_tools, *, federation=None, execution=None, activi
         selected, routes = federation.discover(
             builtins=private_tools + list(NODE_TOOLS) + list(EXEC_TOOLS) + list(FEED_TOOLS))
         # These local declarations are appended in their original order below.
-        tools = [tool for tool in selected if tool["name"] not in local_names]
+        routes = {name: route for name, route in routes.items()
+                  if route[1] != INTERNAL_SOURCE and not (artifact_api is not None and route[1] == 'desktop' and route[2] == 'capture')}
+        tools = [tool for tool in selected if tool["name"] not in local_names
+                 and (tool["name"] in routes or tool in private_tools)]
     else:
         tools, routes = private_tools, {}
     tools = tools + list(NODE_TOOLS) + (list(EXEC_TOOLS) if execution is not None else [])
     if activity_feed is not None:
         tools += list(FEED_TOOLS)
+    if artifact_api is not None:
+        tools += list(ARTIFACT_TOOLS)
     projection = _project_catalog(tools, routes)
     scoped = [scoped_tool(tool, EXEC_SECURITY if row["required_scope"] == "gway:execute"
                           else READ_SECURITY)
@@ -497,7 +505,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 tools, _ = effective_catalog(
                     [], federation=self.server.federation,
-                    execution=self.server.execution, activity_feed=getattr(self.server, 'activity_feed', None))
+                    execution=self.server.execution, activity_feed=getattr(self.server, 'activity_feed', None),
+                    artifact_api=getattr(self.server, 'artifact_api', None))
             except (OSError, ValueError, RuntimeError, PermissionError, TypeError, KeyError):
                 return self.reject(502, failure_code="federation_unavailable")
             result = {"tools": tools}
@@ -567,6 +576,32 @@ class Handler(BaseHTTPRequestHandler):
             meta = payload.get("params", {}).get("_meta") if type(payload.get("params")) is dict else None
             if not isinstance(meta, dict) or meta.get("io.modelcontextprotocol/protocolVersion") != version:
                 return self.reject(400)
+        if payload["method"] == "tools/call" and payload.get("params", {}).get("name") in ARTIFACT_NAMES:
+            api = getattr(self.server, "artifact_api", None)
+            name = payload["params"]["name"]
+            if api is None and name != "desktop__capture":
+                return self.reject(403, reason="artifact_unavailable")
+            if api is not None:
+                if name in ARTIFACT_EXEC_NAMES and not has_exec:
+                    return self.reject(401, scope="gway:execute")
+                if "id" not in payload or set(payload["params"]) - {"name", "arguments", "_meta"}:
+                    return self.reject(400)
+                result = call_artifact(api, name, payload["params"].get("arguments", {}), token,
+                                       "execute" if has_exec else "read")
+                if version == "2026-07-28":
+                    result = {"resultType": "complete", **result}
+                body = json.dumps({"jsonrpc": "2.0", "id": payload["id"], "result": result},
+                                  separators=(",", ":")).encode()
+                if len(body) > MAX_RESPONSE:
+                    return self.reject(502)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("MCP-Protocol-Version", version)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
         if payload["method"] == "tools/call" and payload.get("params", {}).get("name") in FEED_NAMES:
             api = getattr(self.server, "activity_feed", None)
             if api is None:
@@ -644,7 +679,8 @@ class Handler(BaseHTTPRequestHandler):
                     backend_tools = json.loads(backend_reply)["result"]["tools"]
                 _, selected = effective_catalog(
                     backend_tools, federation=self.server.federation,
-                    execution=self.server.execution, activity_feed=getattr(self.server, 'activity_feed', None))
+                    execution=self.server.execution, activity_feed=getattr(self.server, 'activity_feed', None),
+                    artifact_api=getattr(self.server, 'artifact_api', None))
                 result = {"content": [{"type": "text",
                                       "text": json.dumps(selected, separators=(",", ":"))}]}
                 if version == "2026-07-28":
@@ -862,6 +898,9 @@ class Handler(BaseHTTPRequestHandler):
                 _, routes = self.server.federation.discover()
                 if name not in routes:
                     return self.reject(403, reason="federated_route_missing")
+                if routes[name][1] == INTERNAL_SOURCE or (getattr(self.server, "artifact_api", None)
+                        is not None and routes[name][1:3] == ("desktop", "capture")):
+                    return self.reject(403, reason="internal_artifact_route")
                 if routes[name][3] == "execute" and not has_exec:
                     return self.reject(401, scope="gway:execute")
                 # Reuse the same authenticated route snapshot used for
@@ -934,7 +973,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = upstream_payload["result"]
                 result["tools"], _ = effective_catalog(
                     result["tools"], federation=self.server.federation,
-                    execution=self.server.execution, activity_feed=getattr(self.server, "activity_feed", None))
+                    execution=self.server.execution, activity_feed=getattr(self.server, "activity_feed", None),
+                    artifact_api=getattr(self.server, "artifact_api", None))
                 body = json.dumps(upstream_payload, separators=(",", ":")).encode()
             except (ValueError, TypeError, KeyError, UnicodeError, OSError, RuntimeError, TimeoutError):
                 return self.reject(502)
@@ -960,7 +1000,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-def make_server(address, registry, upstream, backend_token, *, execution=None, bridge_sessions=None, bridge_transport=None, approved_sources=None, federation=None, lcd_sound_ingress_enabled=False, lcd_sound_dispatch=None, lcd_sound_grants_loader=None, activity_feed=None, health_probe_enabled=False):
+def make_server(address, registry, upstream, backend_token, *, execution=None, bridge_sessions=None, bridge_transport=None, approved_sources=None, federation=None, lcd_sound_ingress_enabled=False, lcd_sound_dispatch=None, lcd_sound_grants_loader=None, activity_feed=None, health_probe_enabled=False, artifact_api=None):
     from urllib.parse import urlsplit
     parsed = urlsplit(upstream)
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port or parsed.path != "/mcp" or parsed.query or parsed.fragment or parsed.username or parsed.password:
@@ -985,6 +1025,7 @@ def make_server(address, registry, upstream, backend_token, *, execution=None, b
         raise ValueError('invalid probe activation')
     server.health_probe_enabled=health_probe_enabled
     server.activity_feed = activity_feed
+    server.artifact_api = artifact_api
     server.lcd_sound_ingress_enabled = lcd_sound_ingress_enabled
     server.lcd_sound_dispatch = lcd_sound_dispatch
     server.lcd_sound_grants_loader = lcd_sound_grants_loader
@@ -1081,6 +1122,26 @@ def main():
         else:
             load_feed_grants()  # fail closed before creating storage
             activity_feed = ActivityFeedAPI(ActivityFeedStore(feed_path), verifier, load_feed_grants)
+    artifact_api = None
+    artifact_switch = os.environ.get("GWAY_ARTIFACT_STORE_ENABLED", "0")
+    if artifact_switch not in ("0", "1"):
+        raise ValueError("invalid artifact activation flag")
+    if artifact_switch == "1":
+        if federation is None:
+            raise PermissionError("artifact store requires existing pinned relay")
+        from .artifact_store import ArtifactStore
+        from .artifact_mcp import ArtifactAPI
+        from pathlib import Path
+        try:
+            import PIL.Image
+            root = Path("/var/lib/gway-artifacts")
+            # No implicit directory creation at gateway startup: provisioning
+            # owns this boundary. Failure leaves the existing MCP operational.
+            if not root.is_dir():
+                raise OSError("artifact volume absent")
+            artifact_api = ArtifactAPI(ArtifactStore(root), verifier, federation.transport)
+        except (ImportError, OSError, ValueError, RuntimeError, __import__("sqlite3").Error):
+            print("artifact_store_unavailable", file=sys.stderr, flush=True)
     from .mcp_bridge_bootstrap import start_bridge
     import signal
     previous_term = signal.getsignal(signal.SIGTERM)
@@ -1106,7 +1167,7 @@ def main():
                          token, execution=execution, approved_sources=approved_sources,
                          federation=federation,
                          lcd_sound_ingress_enabled=ingress_enabled, activity_feed=activity_feed,
-                         health_probe_enabled=os.environ.get("GWAY_MCP_HEALTH_PROBE_ENABLED")=="1", **options) as service:
+                         health_probe_enabled=os.environ.get("GWAY_MCP_HEALTH_PROBE_ENABLED")=="1", artifact_api=artifact_api, **options) as service:
             service.serve_forever()
     finally:
         if started is not None:
