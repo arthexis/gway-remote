@@ -45,7 +45,7 @@ class AndroidRcLiturgiaContractTest {
         override suspend fun books(edition: String) = listOf(BibleBook("GEN", "Fixture Genesis", "OT", listOf(1, 2)))
         override suspend fun readings(day: LocalDate, form: String, edition: String): DayReadings {
             days.add(day to form)
-            return DayReadings(day, "Fixture celebration", form, "partial", "partial",
+            return DayReadings(day, "Fixture celebration", if (form == "auto") "ordinary" else form, "partial", "partial",
                 listOf(Reading("first", "Fixture reading", "GEN 1:1", "text_available",
                     listOf(Passage("GEN", 1, 1, 1)), verses = listOf(Verse("GEN", 1, 1, restricted)),
                     dhhPassages = listOf(DhhPassage("GEN", 1, 1))),
