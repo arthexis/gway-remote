@@ -36,7 +36,8 @@ class AndroidRcLiturgiaContractTest {
         if (isolated) context.deleteSharedPreferences(prefsName)
     }
 
-    private inner class Fixture : LiturgiaSource {
+    private inner class Fixture(private val complete: Boolean = true) : LiturgiaSource {
+        val dailyEditions = CopyOnWriteArrayList<String>()
         val days = CopyOnWriteArrayList<Pair<LocalDate, String>>()
         val searches = CopyOnWriteArrayList<Int>()
         val reads = CopyOnWriteArrayList<Pair<String, Passage>>()
@@ -46,12 +47,13 @@ class AndroidRcLiturgiaContractTest {
         override suspend fun books(edition: String) = listOf(BibleBook("GEN", "Fixture Genesis", "OT", listOf(1, 2)))
         override suspend fun readings(day: LocalDate, form: String, edition: String): DayReadings {
             days.add(day to form)
+            dailyEditions.add(edition)
             return DayReadings(day, "Fixture celebration", if (form == "auto") "ordinary" else form, "partial", "partial",
                 listOf(Reading("first", "Fixture reading", "GEN 1:1", "text_available",
                     listOf(Passage("GEN", 1, 1, 1)), verses = listOf(Verse("GEN", 1, 1, restricted)),
                     dhhPassages = listOf(DhhPassage("GEN", 1, 1))),
                     Reading("psalm", "Fixture psalm", "PSA 95:1", "reference_only", emptyList(),
-                        dhhPassages = listOf(DhhPassage("PSA", 95, 1))),
+                        dhhPassages = if (complete) listOf(DhhPassage("PSA", 95, 1, 95, 2), DhhPassage("PSA", 95, 6, 95, 7)) else emptyList()),
                     Reading("gospel", "Fixture gospel", "LUK 21:34-36", "reference_only", emptyList(),
                         dhhPassages = listOf(DhhPassage("LUK", 21, 34, 21, 36)))),
                 listOf("Fixture source"))
@@ -80,10 +82,18 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithText("Fixture celebration").assertExists()
         rule.onNodeWithText("Cobertura: partial").assertExists()
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Fixture reading").assertExists()
+        rule.onNodeWithText("Fixture psalm").assertExists()
+        rule.onNodeWithText("Fixture gospel").assertExists()
+        rule.onAllNodesWithText("Leer todas las lecturas en DHH").assertCountEquals(1)
+        rule.onNodeWithText("Leer en DHH").assertDoesNotExist()
+        rule.onNodeWithText("Consultar GEN 1:1").assertDoesNotExist()
         click("Leer todas las lecturas en DHH")
         assertEquals(1, opened.size)
-        assertTrue(opened.single().contains("version=DHH"))
-        assertTrue(java.net.URLDecoder.decode(opened.single(), "UTF-8").contains("Lucas 21:34-36"))
+        assertEquals("https://www.biblegateway.com/passage/?search=Génesis 1:1, Salmos 95:1-2, Salmos 95:6-7, Lucas 21:34-36&version=DHH",
+            java.net.URLDecoder.decode(opened.single(), "UTF-8"))
+        assertTrue(source.reads.isEmpty())
+        assertTrue(source.dailyEditions.all { it == DEFAULT_EDITION })
         val first = source.days.first().first
         click("›")
         rule.waitUntil(5000) { source.days.any { it.first == first.plusDays(1) } }
@@ -92,6 +102,19 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithText("Propia").performClick()
         rule.waitUntil(5000) { source.days.any { it == (first.plusDays(1) to "proper") } }
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
+    }
+
+    @Test fun incompleteDailyReferencesHaveNoPartialLinks() {
+        val source = Fixture(complete = false)
+        val opened = CopyOnWriteArrayList<String>()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
+        rule.onNodeWithText("Fixture psalm").assertExists()
+        rule.onNodeWithText("El enlace completo no está disponible: faltan referencias verificadas.").assertExists()
+        rule.onNodeWithText("Leer todas las lecturas en DHH").assertDoesNotExist()
+        rule.onNodeWithText("Leer en DHH").assertDoesNotExist()
+        rule.onNodeWithText("Consultar GEN 1:1").assertDoesNotExist()
+        assertTrue(opened.isEmpty())
+        assertTrue(source.reads.isEmpty())
     }
 
     @Test fun daySelectionAndAccessibleDateControlsSurviveRestoration() {

@@ -88,7 +88,7 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
     var books by remember(source, edition) { mutableStateOf(Load<List<BibleBook>>(loading = true)) }
     var day by rememberSaveable(source, stateSaver = dateSaver) { mutableStateOf(LocalDate.now(ZoneId.of("America/Monterrey"))) }
     var form by rememberSaveable(source) { mutableStateOf("auto") }
-    var dayData by remember(source, edition, day, form) { mutableStateOf(Load<DayReadings>(loading = true)) }
+    var dayData by remember(source, day, form) { mutableStateOf(Load<DayReadings>(loading = true)) }
     var bookId by rememberSaveable(source, edition) { mutableStateOf("") }
     var chapter by rememberSaveable(source, edition) { mutableIntStateOf(1) }
     var verses by rememberSaveable(source, edition) { mutableStateOf("") }
@@ -114,9 +114,9 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
         books = Load(loading = true)
         books = load { source.books(edition) }
     }
-    LaunchedEffect(source, edition, day, form, retry) {
+    LaunchedEffect(source, day, form, retry) {
         dayData = Load(loading = true)
-        dayData = load { source.readings(day, form, edition) }
+        dayData = load { source.readings(day, form, DEFAULT_EDITION) }
     }
     LaunchedEffect(source, edition, request, retry) {
         val current = request
@@ -167,13 +167,15 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
         ModuleNotice(if (editions.error) "No se pudieron consultar las traducciones." else null, editions.error)
         val available = editions.value.orEmpty()
         val selected = available.firstOrNull { it.id == edition }
-        Choice("Traducción", selected?.name ?: edition, available.map { it.id to it.name }) { edition = it }
-        if (selected != null && !mayDisplayText(edition, selected.textAvailable)) {
-            ModuleNotice("Esta edición solo tiene referencias disponibles para consulta remota.")
-            if (edition == DEFAULT_EDITION) ModuleNotice("Los enlaces abren DHH, edición en línea, en tu navegador.")
-        }
-        if (available.isNotEmpty() && selected == null) {
-            ModuleNotice("La edición seleccionada no está instalada. Elige otra explícitamente.")
+        if (tab != 0) {
+            Choice("Traducción", selected?.name ?: edition, available.map { it.id to it.name }) { edition = it }
+            if (selected != null && !mayDisplayText(edition, selected.textAvailable)) {
+                ModuleNotice("Esta edición solo tiene referencias disponibles para consulta remota.")
+                if (edition == DEFAULT_EDITION) ModuleNotice("Los enlaces abren DHH, edición en línea, en tu navegador.")
+            }
+            if (available.isNotEmpty() && selected == null) {
+                ModuleNotice("La edición seleccionada no está instalada. Elige otra explícitamente.")
+            }
         }
         TabRow(selectedTabIndex = tab) {
             listOf("Hoy", "Biblia", "Buscar").forEachIndexed { i, title ->
@@ -198,42 +200,24 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                     ModuleNotice(result.selectionSource)
                     if (result.status != "available") ModuleNotice("Estado: " + result.status)
                     ModuleNotice("Cobertura: " + result.coverage)
-                    if (edition == DEFAULT_EDITION) {
-                        val all = allDailyDhhUrl(result)
-                        if (all != null) {
-                            Button(onClick = { openDhh(all) }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Leer todas las lecturas en DHH")
-                            }
-                            ModuleNotice("Pasajes bíblicos del formulario seleccionado; no incluye oraciones del misal.")
-                            if (result.readings.any { it.dhhNote != null })
-                                ModuleNotice("Consulta las notas de numeración y fragmentos de cada lectura.")
-                        } else if (result.readings.isNotEmpty()) {
-                            ModuleNotice("No se pudieron verificar todos los enlaces del día. Consulta los disponibles por separado.")
-                        }
-                    }
                     result.readings.forEach { reading ->
                         ElevatedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(reading.label, style = MaterialTheme.typography.titleMedium)
                                 Text(reading.citation ?: "Referencia no disponible")
                                 ModuleNotice(reading.note)
-                                if (edition == DEFAULT_EDITION) {
-                                    ModuleNotice(reading.dhhNote)
-                                    dhhUrl(reading.dhhPassages)?.let { url ->
-                                        TextButton(onClick = { openDhh(url) }) { Text("Leer en DHH") }
-                                    }
-                                }
-                                if (mayDisplayText(edition, selected?.textAvailable == true &&
-                                        reading.status == "text_available")) reading.verses.forEach { verse ->
-                                    verse.text?.let { Text(verse.reference + " · " + it, style = MaterialTheme.typography.bodyLarge) }
-                                }
-                                reading.ranges.forEach { range ->
-                                    TextButton(onClick = { openPassage(range) }) {
-                                        Text("Consultar ${range.bookId} ${range.chapter}:${range.first ?: 1}")
-                                    }
-                                }
+                                ModuleNotice(reading.dhhNote)
                             }
                         }
+                    }
+                    val all = allDailyDhhUrl(result)
+                    if (all != null) {
+                        Button(onClick = { openDhh(all) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Leer todas las lecturas en DHH")
+                        }
+                        ModuleNotice("Abre todos los pasajes bíblicos del formulario seleccionado en una sola página.")
+                    } else if (result.readings.isNotEmpty()) {
+                        ModuleNotice("El enlace completo no está disponible: faltan referencias verificadas.")
                     }
                     result.sources.forEach { ModuleNotice(it) }
                 }
