@@ -104,6 +104,9 @@ internal fun ModuleUpdatePage(
             else "Nueva versión: " + update.version)
         ModuleNotice(if (updatesEnabled) updateStatus else "",
                     isError = updateStatus.startsWith("Update check failed"))
+        if (updatesEnabled && updateStatus.startsWith("Update check failed")) {
+            OutlinedButton(onClick = onCheck, enabled = !updating) { Text("Reintentar") }
+        }
         if (updatesEnabled && update != null) {
             Button(onClick = onDownload, enabled = !updating) {
                 Text("Descargar y verificar APK")
