@@ -127,6 +127,10 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
                 "crm_opportunity_create", "crm_opportunity_update",
                 "crm_opportunity_stage_move"):
             options["timeout"] = 28
+        # The read-only release dashboard uses a bounded 12s GitHub/ledger
+        # observation budget. Keep transport margin without extending device calls.
+        if registration.source_id == "android" and tool == "release_status":
+            options["timeout"] = 18
         if registration.source_id == "android" and tool == "scenario_run":
             from .android_execution_contract import STDIO_SECONDS
             options["timeout"] = STDIO_SECONDS
