@@ -7,7 +7,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.arthexis.gwayremote.ui.components.*
 import kotlinx.coroutines.CancellationException
@@ -27,6 +32,38 @@ private suspend fun <T> load(block: suspend () -> T): Load<T> = try {
 private data class VerseRequest(val passage: Passage, val offset: Int = 0)
 private data class SearchPageRequest(val query: SearchRequest, val offset: Int = 0)
 
+// Save only local UI selections and reference metadata. Response pages,
+// protected verse text, credentials, transport and in-flight work are never saved.
+private val dateSaver = Saver<LocalDate, String>(
+    save = { it.toString() }, restore = { runCatching { LocalDate.parse(it) }.getOrNull() }
+)
+private val verseRequestSaver = listSaver<VerseRequest?, Any>(
+    save = { request -> request?.let {
+        listOf(SavedPassage(DEFAULT_EDITION, it.passage).encode(), it.offset)
+    }.orEmpty() },
+    restore = { values ->
+        if (values.size != 2) null else {
+            val passage = (values[0] as? String)?.let(SavedPassage::decode)?.passage
+            val offset = (values[1] as? Int)?.takeIf { it in 0..40000 }
+            if (passage != null && offset != null) VerseRequest(passage, offset) else null
+        }
+    }
+)
+private val searchRequestSaver = listSaver<SearchPageRequest?, Any>(
+    save = { request -> request?.let {
+        listOf(it.query.query, it.query.mode, it.query.operator,
+            it.query.testament.orEmpty(), it.query.bookId.orEmpty(), it.offset)
+    }.orEmpty() },
+    restore = { values ->
+        if (values.size != 6) null else runCatching {
+            val query = SearchRequest(values[0] as String, values[1] as String, values[2] as String,
+                (values[3] as String).ifEmpty { null }, (values[4] as String).ifEmpty { null })
+            val offset = values[5] as Int
+            SearchPageRequest(query, offset).takeIf { query.valid() && offset in 0..40000 }
+        }.getOrNull()
+    }
+)
+
 /** A dedicated module view; the shell will register it after transport acceptance. */
 @Composable
 internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLocalLibrary? = null,
@@ -44,27 +81,27 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
     val library = remember(context, libraryOverride) { libraryOverride ?: LiturgiaLocalLibrary(context) }
     var bookmarks by remember(library) { mutableStateOf(library.bookmarks()) }
     var history by remember(library) { mutableStateOf(library.history()) }
-    var readingMode by remember(source) { mutableStateOf(false) }
-    var tab by remember(source) { mutableIntStateOf(0) }
-    var edition by remember(source) { mutableStateOf(DEFAULT_EDITION) }
+    var readingMode by rememberSaveable(source) { mutableStateOf(false) }
+    var tab by rememberSaveable(source) { mutableIntStateOf(0) }
+    var edition by rememberSaveable(source) { mutableStateOf(DEFAULT_EDITION) }
     var editions by remember(source) { mutableStateOf(Load<List<Edition>>(loading = true)) }
     var books by remember(source, edition) { mutableStateOf(Load<List<BibleBook>>(loading = true)) }
-    var day by remember(source) { mutableStateOf(LocalDate.now(ZoneId.of("America/Monterrey"))) }
-    var form by remember(source) { mutableStateOf("auto") }
+    var day by rememberSaveable(source, stateSaver = dateSaver) { mutableStateOf(LocalDate.now(ZoneId.of("America/Monterrey"))) }
+    var form by rememberSaveable(source) { mutableStateOf("auto") }
     var dayData by remember(source, edition, day, form) { mutableStateOf(Load<DayReadings>(loading = true)) }
-    var bookId by remember(source, edition) { mutableStateOf("") }
-    var chapter by remember(source, edition) { mutableIntStateOf(1) }
-    var verses by remember(source, edition) { mutableStateOf("") }
-    var request by remember(source, edition) { mutableStateOf<VerseRequest?>(null) }
+    var bookId by rememberSaveable(source, edition) { mutableStateOf("") }
+    var chapter by rememberSaveable(source, edition) { mutableIntStateOf(1) }
+    var verses by rememberSaveable(source, edition) { mutableStateOf("") }
+    var request by rememberSaveable(source, edition, stateSaver = verseRequestSaver) { mutableStateOf<VerseRequest?>(null) }
     var passageData by remember(source, edition, request) { mutableStateOf(Load<VersePage>()) }
-    var query by remember(source) { mutableStateOf("") }
-    var mode by remember(source) { mutableStateOf("phrase") }
-    var operator by remember(source) { mutableStateOf("AND") }
-    var scope by remember(source, edition) { mutableStateOf("all") }
-    var searchBook by remember(source, edition) { mutableStateOf("") }
-    var searchRequest by remember(source, edition) { mutableStateOf<SearchPageRequest?>(null) }
+    var query by rememberSaveable(source) { mutableStateOf("") }
+    var mode by rememberSaveable(source) { mutableStateOf("phrase") }
+    var operator by rememberSaveable(source) { mutableStateOf("AND") }
+    var scope by rememberSaveable(source, edition) { mutableStateOf("all") }
+    var searchBook by rememberSaveable(source, edition) { mutableStateOf("") }
+    var searchRequest by rememberSaveable(source, edition, stateSaver = searchRequestSaver) { mutableStateOf<SearchPageRequest?>(null) }
     var searchData by remember(source, edition, searchRequest) { mutableStateOf(Load<VersePage>()) }
-    var compareEdition by remember(source, edition) { mutableStateOf("") }
+    var compareEdition by rememberSaveable(source, edition) { mutableStateOf("") }
     var comparison by remember(source, edition, request, compareEdition) { mutableStateOf(Load<VersePage>()) }
     var statistics by remember(source, edition) { mutableStateOf(Load<BibleStats>()) }
     var retry by remember(source) { mutableIntStateOf(0) }
@@ -146,9 +183,12 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
         when (tab) {
             0 -> {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    OutlinedButton(onClick = { day = day.minusDays(1) }) { Text("‹") }
-                    TextButton(onClick = { day = LocalDate.now(ZoneId.of("America/Monterrey")) }) { Text(day.toString()) }
-                    OutlinedButton(onClick = { day = day.plusDays(1) }) { Text("›") }
+                    OutlinedButton(onClick = { day = day.minusDays(1) },
+                        modifier = Modifier.semantics { contentDescription = "Día anterior" }) { Text("‹") }
+                    TextButton(onClick = { day = LocalDate.now(ZoneId.of("America/Monterrey")) },
+                        modifier = Modifier.semantics { contentDescription = "Volver a hoy" }) { Text(day.toString()) }
+                    OutlinedButton(onClick = { day = day.plusDays(1) },
+                        modifier = Modifier.semantics { contentDescription = "Día siguiente" }) { Text("›") }
                 }
                 Choice("Formulario", form, listOf("auto" to "Auto", "ordinary" to "Ordinaria", "proper" to "Propia")) { form = it }
                 ModuleLoading(dayData.loading)
