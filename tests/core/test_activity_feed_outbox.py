@@ -83,6 +83,35 @@ class OutboxTests(unittest.TestCase):
         response.read.return_value = b'{"seq":1}'
         self.assertEqual(publisher(value), "retry")
 
+    def test_explicit_receiver_denial_is_retained_without_retry(self):
+        from urllib.error import HTTPError
+        from io import BytesIO
+        from unittest.mock import MagicMock
+        token = self.root / "token"
+        token.write_text("gwr_" + "a"*24 + "_example")
+        token.chmod(0o600)
+        value = validate_event(event())
+        opener = MagicMock()
+        publisher = HTTPSPublisher({"endpoint":"https://example.test/api/feed/events",
+                                    "source":value["source"],"token_file":str(token),
+                                    "principal":"a"*24}, opener=opener)
+        def error(code, body):
+            return HTTPError("https://example.test/api/feed/events", code,
+                             "status", {}, BytesIO(body))
+        for code, body in ((401,b'{"error":"unauthorized"}'),
+                           (403,b'<html>denied</html>'),
+                           (403,b'{"error":"other"}'),
+                           (503,b'{"error":"unavailable"}')):
+            opener.open.side_effect = error(code,body)
+            self.assertEqual(publisher(value),"retry")
+        opener.open.side_effect = error(403,b'{"error":"forbidden"}')
+        self.box.enqueue(value)
+        self.assertEqual(self.box.flush(publisher)["dead"],1)
+        self.assertEqual(self.box.status()["dead"],1)
+        self.assertEqual(self.box.enqueue(value),"dead")
+        self.now += 3600
+        self.assertEqual(self.box.flush(lambda _:self.fail("denied event retried"))["attempted"],0)
+
     def test_route_binding_rejects_change_with_pending(self):
         directory = self.root / "bound"
         box = Outbox(directory, binding="old")

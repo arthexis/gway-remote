@@ -273,3 +273,22 @@ enqueue during flush or enqueue; operators can still explicitly purge dead rows.
 Delivered receipts may also be evicted earlier under capacity pressure. Central
 Feed retention and event identity are unchanged. Flush reports expired and purged
 counts separately from delivery attempts.
+
+### Explicit receiver denial
+
+A publisher receiving the fixed API response HTTP 403 with JSON
+`{"error":"forbidden"}` retains the original immutable event as dead
+under the existing 30-day-from-creation retention policy. It does not
+automatically retry a confirmed policy denial or widen a grant. HTTP 401,
+unrecognized 403 responses, unavailable transport and server errors retain
+bounded retry behavior. An operator must investigate authorization before
+any separately reviewed replay; the queue is not automatically purged on
+denial. Routine daily health reports are not implicitly authorized.
+
+The existing GitHub Health monitor is the only CI episode source. Its
+publisher derives the node from the configured /nodes/<node> source and
+never from GitHub metadata. Do not enable the hook until an operator
+verifies the existing principal's exact node, repository and CI-event
+grants. Do not add unrelated repositories to an AgentOps grant merely
+to activate CI, because the current grant lists form a cross-product.
+No historical replay or synthetic production CI event is required.
