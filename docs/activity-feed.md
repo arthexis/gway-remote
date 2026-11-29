@@ -292,3 +292,24 @@ verifies the existing principal's exact node, repository and CI-event
 grants. Do not add unrelated repositories to an AgentOps grant merely
 to activate CI, because the current grant lists form a cross-product.
 No historical replay or synthetic production CI event is required.
+
+### Operator-local producer policy audit (#705)
+
+On the existing authorized Watchtower console, use the maintenance entry point:
+
+    gway-remote feed-maintenance audit-grants --node gway-001
+
+This reports enabled and disabled policies for the exact node source,
+including repository and event-type allowlists, without principal IDs,
+credentials or event contents. If multiple policies match, the operator may
+select the exact stable root principal already configured on the producer
+using `--principal <existing-root-id>`; this is a nonsecret identifier,
+not the bearer. A matching policy does not prove an unexpired credential
+or successful delivery. Missing or ambiguous policy is not authorization.
+
+This is an operator-local read-only extension, not an MCP or HTTP endpoint.
+It does not read the credential database, provision identities, write grants,
+enable hooks, send events or perform backups. Default aggregate-only output
+is unchanged. Verify producer execution accounts and service opt-ins separately.
+OCPP Reports can run under a distinct service account: never copy the
+installation user's publisher token or relax private file permissions.
