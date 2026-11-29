@@ -68,3 +68,48 @@ class MaintenanceTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             with self.assertRaises(PermissionError):
                 check_volume(Path(tmp),"central")
+
+    def test_audit_grants_reports_exact_node_without_principal_ids(self):
+        from gway_remote.activity_feed_maintenance import audit_grants
+        import json
+        grant = {"enabled":True,"source":"/nodes/gway-001","nodes":["gway-001"],
+                 "repositories":["arthexis/gway-remote"],"types":["github.ci_opened"]}
+        grants = {"a"*24:grant, "b"*24:{**grant,"enabled":False},
+                  "c"*24:{**grant,"source":"/nodes/gway-002","nodes":["gway-002"]}}
+        self.assertEqual(audit_grants(grants),{"valid":True,"grants":3,"enabled":2})
+        result = audit_grants(grants,node="gway-001")
+        self.assertEqual(len(result["matching_policies"]),2)
+        self.assertFalse(result["unambiguous"])
+        self.assertFalse(result["credential_validity_checked"])
+        self.assertNotIn("a"*24,json.dumps(result))
+        self.assertNotIn("b"*24,json.dumps(result))
+        result = audit_grants(grants,node="gway-001",principal="a"*24)
+        self.assertTrue(result["unambiguous"])
+        self.assertEqual(result["matching_policies"],[grant])
+        self.assertFalse(audit_grants(grants,node="gway-001",principal="c"*24)["matching_policies"])
+        self.assertEqual(audit_grants(grants,node="gway-005")["matching_policies"],[])
+        with self.assertRaises(ValueError):
+            audit_grants(grants,node="*")
+        with self.assertRaises(ValueError):
+            audit_grants(grants,node="gway-001",principal="*")
+        with self.assertRaises(ValueError):
+            audit_grants(grants,principal="a"*24)
+
+    def test_audit_cli_uses_existing_local_registry_only(self):
+        from gway_remote.activity_feed_maintenance import main
+        from unittest.mock import patch
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import json
+        grant = {"enabled":True,"source":"/nodes/gway-001","nodes":["gway-001"],
+                 "repositories":[None],"types":["backup.verified"]}
+        with patch("gway_remote.activity_feed_http.load_feed_grants",return_value={"a"*24:grant}) as load:
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(["audit-grants","--node","gway-001","--principal","a"*24]),0)
+            self.assertEqual(json.loads(output.getvalue())["matching_policies"],[grant])
+            self.assertNotIn("a"*24,output.getvalue())
+            load.assert_called_once()
+            with redirect_stdout(StringIO()):
+                self.assertEqual(main(["status","--node","gway-001"]),1)
+            load.assert_called_once()

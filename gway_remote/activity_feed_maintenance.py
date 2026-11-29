@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -147,6 +148,33 @@ def check_volume(path, role):
             "maximum_bytes":budgets[role],"dedicated":True}
 
 
+def audit_grants(grants, *, node=None, principal=None):
+    """Local policy snapshot only; no bearer verification or registry writes."""
+    from .activity_feed_http import validate_grants
+    grants = validate_grants(grants)
+    result = {"valid": True, "grants": len(grants),
+              "enabled": sum(g["enabled"] for g in grants.values())}
+    if node is None and principal is None:
+        return result
+    if type(node) is not str or not re.fullmatch(r"gway-[0-9]{3,}|ocpp-abb-1", node):
+        raise ValueError("exact enrolled node required")
+    if principal is not None and (type(principal) is not str or
+                                  not re.fullmatch(r"[a-f0-9]{24}", principal)):
+        raise ValueError("invalid principal selector")
+    policies = []
+    for key, grant in sorted(grants.items()):
+        if principal is not None and key != principal:
+            continue
+        if grant["source"] != "/nodes/" + node or node not in grant["nodes"]:
+            continue
+        policies.append({k: grant[k] for k in
+                         ("enabled", "source", "nodes", "repositories", "types")})
+    return {**result, "node": node, "matching_policies": policies,
+            "principal_selected": principal is not None,
+            "credential_validity_checked": False,
+            "unambiguous": len(policies) == 1}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", default=os.environ.get("GWAY_ACTIVITY_FEED_DATABASE"))
@@ -154,8 +182,12 @@ def main(argv=None):
     parser.add_argument("--destination")
     parser.add_argument("--volume")
     parser.add_argument("--role", choices=("central","producer","backup"))
+    parser.add_argument("--node")
+    parser.add_argument("--principal")
     args = parser.parse_args(argv)
     try:
+        if args.operation != "audit-grants" and (args.node is not None or args.principal is not None):
+            raise ValueError("policy selectors require audit-grants")
         if args.operation == "check-volume":
             if not args.volume or not args.role:
                 raise ValueError("volume and role required")
@@ -163,7 +195,7 @@ def main(argv=None):
         elif args.operation == "audit-grants":
             from .activity_feed_http import load_feed_grants
             grants = load_feed_grants()
-            result = {"valid": True, "grants": len(grants), "enabled": sum(g["enabled"] for g in grants.values())}
+            result = audit_grants(grants, node=args.node, principal=args.principal)
         elif not args.database:
             raise ValueError("database path required")
         elif args.operation == "init":
