@@ -110,7 +110,22 @@ class HTTPSPublisher:
                 return "retry"
         except HTTPError as exc:
             code = exc.code
-            exc.close()
+            try:
+                # Explicit receiver policy denial is not a transient outage.
+                # Retain the immutable receipt in the existing dead-letter
+                # window; never silently widen grants or retry denied data.
+                if code == 403:
+                    raw = exc.read(257)
+                    if len(raw) <= 256:
+                        try:
+                            if json.loads(raw) == {"error": "forbidden"}:
+                                return "dead"
+                        except (ValueError, RecursionError):
+                            pass
+            except OSError:
+                pass
+            finally:
+                exc.close()
             return "dead" if code in (400, 409, 413, 415, 422) else "retry"
         except (OSError, ValueError, URLError, RecursionError):
             return "retry"
