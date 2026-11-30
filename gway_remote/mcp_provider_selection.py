@@ -32,3 +32,19 @@ def source_candidates(name, nodes):
             # across every enrolled node; normal canonical validation decides.
             candidates.add(source[len(prefix):])
     return validate_selection(sorted(candidates))
+
+
+def validate_tool_hint(selection, tool):
+    """A narrow Odoo routing hint, never a provider permission."""
+    if tuple(validate_selection(selection)) != ("odoo",):
+        raise ValueError("invalid_targeted_provider")
+    if type(tool) is not str or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", tool):
+        raise ValueError("invalid_targeted_tool")
+    return tool
+
+
+def catalog_params(registration, tool):
+    """Only Odoo understands this internal optional tools/list parameter."""
+    if registration.source_id == "odoo" and tool is not None:
+        return {"gway_requested_tool": validate_tool_hint(["odoo"], tool)}
+    return {}

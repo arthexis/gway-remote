@@ -25,7 +25,7 @@ def failure_category(exc):
     return 'invalid_catalog'
 
 
-def discover_node(transport, node, selection=None):
+def discover_node(transport, node, selection=None, requested_tool=None):
     """At most two read-only attempts; never retry authorization or invalid data."""
     started = time.monotonic()
     supports = getattr(transport, 'supports_discovery', None)
@@ -35,6 +35,10 @@ def discover_node(transport, node, selection=None):
         try:
             request = {'operation': 'provider_list'} if selection is None else {
                 'operation': 'provider_select', 'providers': list(selection)}
+            if requested_tool is not None:
+                from .mcp_provider_selection import validate_tool_hint
+                request = {'operation': 'provider_select_tool', 'providers': list(selection),
+                           'tool': validate_tool_hint(list(selection), requested_tool)}
             response = transport.invoke(node, request, trusted_scope='read')
             if selection is not None and any(p['provider'] not in selection
                                              for p in response['providers']):
@@ -110,14 +114,16 @@ class FederatedProviders:
         self._inflight = {}
         # Transport capability hint only: never a catalog or permission cache.
         self._select_support = {}
+        self._select_tool_support = {}
 
-    def _discover_shared(self, node, selection=None):
+    def _discover_shared(self, node, selection=None, requested_tool=None):
         """Coalesce overlapping live probes only; never cache a completed route.
 
         Every caller still passes public scope admission and the node's fresh
         declaration check. A denied or malformed catalog is never retried here.
         """
-        key = (node, selection) if selection is not None else node
+        key = ((node, selection, requested_tool) if requested_tool is not None else
+               (node, selection) if selection is not None else node)
         with self._discovery_lock:
             future = self._inflight.get(key)
             leader = future is None
@@ -126,7 +132,9 @@ class FederatedProviders:
                 self._inflight[key] = future
         if leader:
             try:
-                result = (discover_node(self.transport, node) if selection is None
+                result = (discover_node(self.transport, node, selection, requested_tool)
+                          if requested_tool is not None else
+                          discover_node(self.transport, node) if selection is None
                           else discover_node(self.transport, node, selection))
             except BaseException as exc:
                 with self._discovery_lock:
@@ -154,19 +162,25 @@ class FederatedProviders:
         from .mcp_provider_selection import source_candidates
         nodes = tuple(self.nodes())
         selection = source_candidates(name, nodes)
-        return self._discover(nodes=nodes, selection=selection)
+        hint = name.split("__", 1)[1] if selection == ("odoo",) else None
+        return self._discover(nodes=nodes, selection=selection, requested_tool=hint)
 
-    def _discover(self, builtins=(), *, nodes=None, selection=None):
+    def _discover(self, builtins=(), *, nodes=None, selection=None, requested_tool=None):
         replies, health = {}, {}
         nodes = tuple(self.nodes()) if nodes is None else nodes
         now = time.monotonic()
         with self._prior_lock:
             supported = {n for n, seen in self._select_support.items()
                          if n in nodes and 0 <= now - seen <= 300}
+            tool_supported = {n for n, seen in self._select_tool_support.items()
+                              if n in nodes and 0 <= now - seen <= 300}
         def discover_one(node):
             try:
                 if selection is not None and node in supported:
-                    response, status = self._discover_shared(node, selection)
+                    if requested_tool is not None and node in tool_supported:
+                        response, status = self._discover_shared(node, selection, requested_tool)
+                    else:
+                        response, status = self._discover_shared(node, selection)
                     if status.get("state") == "unavailable":
                         # Receiver rollback/transport failure: read-only full fallback.
                         # Never retry an invocation or downgrade a permission denial.
@@ -196,8 +210,16 @@ class FederatedProviders:
         with self._prior_lock:
             self._select_support = {n: stamp for n, stamp in self._select_support.items()
                                     if n in nodes and now - stamp <= 300}
+            self._select_tool_support = {n: stamp for n, stamp in self._select_tool_support.items()
+                                         if n in nodes and now - stamp <= 300}
             for node, response in replies.items():
                 providers = response["providers"]
+                if selection is None or "odoo" in selection:
+                    if any(p["provider"] == "odoo" and p.get("supports_provider_select_tool") is True
+                           for p in providers):
+                        self._select_tool_support[node] = now
+                    else:
+                        self._select_tool_support.pop(node, None)
                 if (health[node].get("selected") is True or
                         (providers and all(p.get("supports_provider_select") is True for p in providers))):
                     self._select_support[node] = now

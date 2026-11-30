@@ -247,10 +247,11 @@ def _check_tool_list(result):
     return tools
 
 
-def list_source_tools(registration, timeout=10):
+def list_source_tools(registration, timeout=10, *, requested_tool=None):
+    from .mcp_provider_selection import catalog_params
     with _Session(registration, timeout) as session:
         session.initialize()
-        return _check_tool_list(session.request(2, "tools/list", {}))
+        return _check_tool_list(session.request(2, "tools/list", catalog_params(registration, requested_tool)))
 
 
 def call_source_tool(registration, name, arguments, declared_tool, *, authorized_scope="read",
@@ -293,7 +294,8 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
         options = {"verified_principal": verified_principal, "authorized_scope": authorized_scope}
     with _Session(registration, timeout, **options) as session:
         session.initialize()
-        current = _check_tool_list(session.request(2, "tools/list", {}))
+        from .mcp_provider_selection import catalog_params
+        current = _check_tool_list(session.request(2, "tools/list", catalog_params(registration, name)))
         matching = [tool for tool in current if tool.get("name") == name]
         if live_catalog:
             # Validate the entire live catalog exactly as node discovery does.
