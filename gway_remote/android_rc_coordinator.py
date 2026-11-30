@@ -200,8 +200,23 @@ def auto_review_pins(gate, candidate, built, revision, *, compatible_review=Fals
     enabled = pin(gate, "ANDROID_RC_SIGNING_ENABLED")
     require(enabled in {"true", "false"}, "signing_switch_unknown")
     if enabled == "true":
-        require(all(pin(gate,k)==v for k,v in pins.items()), "signing_authorization_changed")
-        return
+        if all(pin(gate,k)==v for k,v in pins.items()):
+            return
+        # Only retire our own exact unconsumed grant after a compatible advance.
+        require(compatible_review, "signing_authorization_changed")
+        from gway_remote.android_rc_compatibility import delivery_compatible
+        prior=pin(gate,"RC_APPROVED_WORKFLOW_SHA")
+        delivery_compatible(gate,prior,revision)
+        old=signing_pins(candidate,built,prior)
+        require(all(pin(gate,k)==v for k,v in old.items()), "signing_authorization_changed")
+        require(not list_runs(gate,SIGN,prior), "existing_sign_run_requires_reconciliation")
+        for status in sorted(ACTIVE):
+            active=gate.api(f"actions/workflows/{SIGN}/runs?status={status}&per_page=100")
+            require(active.get("total_count")==0 and active.get("workflow_runs")==[],
+                    "another_signing_run_active")
+        gate.gh("variable","set","ANDROID_RC_SIGNING_ENABLED","--repo",gate.REPO,
+                "--env",ENV,"--body","false")
+        require(pin(gate,"ANDROID_RC_SIGNING_ENABLED")=="false", "signing_switch_restore_unverified")
     for status in sorted(ACTIVE):
         rows = gate.api(f"actions/workflows/{SIGN}/runs?status={status}&per_page=100")
         require(rows.get("total_count")==0 and rows.get("workflow_runs")==[],
@@ -219,6 +234,82 @@ def auto_review_pins(gate, candidate, built, revision, *, compatible_review=Fals
     write("ANDROID_RC_SIGNING_ENABLED","true")
 
 
+def prepare_build_recovery(ledger,candidate,gate,revision,request_id):
+    """Explicit, one-shot recovery of a confirmed orphan; archive the old intent."""
+    import re
+    import subprocess
+    from gway_remote.node_exec_worker import Jobs, unit_name, user_manager_env
+    from gway_remote.android_rc_compatibility import candidate_build_runs, reviewed_delivery
+    require(re.fullmatch(r"[0-9a-f]{32}",request_id) is not None,"invalid_recovery_request")
+    require(set(ledger.read(candidate.candidate_id))=={"allocated"},"build_recovery_stage_changed")
+    old=read_intent(ledger,candidate,"built")
+    base={"expected_sha":candidate.source_sha,"version_code":str(candidate.version_code)}
+    require(old is not None and old[0] is None and
+            {k:v for k,v in old[1].items() if k!="workflow_sha"}==base,
+            "build_recovery_intent_unverified")
+    jobs=Jobs()
+    require(jobs.reconcile(request_id)=="unknown","build_recovery_job_not_orphaned")
+    row=jobs.row(request_id)
+    command=row["command"]
+    require(row["status"]=="unknown" and row["node"]=="gway-001"
+            and candidate.source_sha in command and "gway_remote.android_rc_coordinator" in command
+            and re.search(r"--version\s+"+str(candidate.version_code)+r"(?:\s|$)",command)
+            and "--review-only" in command and "--execute" in command,
+            "build_recovery_job_identity_unverified")
+    unit=subprocess.run(["systemctl","--user","show",unit_name(request_id),"--property=ActiveState","--value"],
+                        env=user_manager_env(),check=True,capture_output=True,text=True,timeout=5)
+    require(unit.stdout.strip() in ("inactive","failed"),"build_recovery_worker_active")
+    protected_review_main(gate,candidate,revision=revision)
+    reviewed_delivery(gate,candidate,revision)
+    premerge_review(gate,candidate)
+    require(not candidate_build_runs(gate,candidate),"existing_build_or_sign_run_requires_reconciliation")
+    updated={**base,"workflow_sha":revision}
+    ledger.db.execute("""CREATE TABLE IF NOT EXISTS build_dispatch_recovery (
+        candidate_id TEXT PRIMARY KEY REFERENCES candidate(id), request_id TEXT UNIQUE NOT NULL,
+        old_inputs TEXT NOT NULL, new_inputs TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT 0)""")
+    ledger.db.execute("BEGIN IMMEDIATE")
+    try:
+        require(read_intent(ledger,candidate,"built")==old,"build_recovery_intent_changed")
+        require(ledger.db.execute("SELECT 1 FROM build_dispatch_recovery WHERE candidate_id=?",
+                                 (candidate.candidate_id,)).fetchone() is None,"build_recovery_already_authorized")
+        ledger.db.execute("INSERT INTO build_dispatch_recovery VALUES (?,?,?,?,0)",
+                          (candidate.candidate_id,request_id,ledger.encode(old[1]),ledger.encode(updated)))
+        ledger.db.execute("UPDATE dispatch_intent SET inputs=? WHERE candidate_id=? AND stage='built' AND run_id IS NULL",
+                          (ledger.encode(updated),candidate.candidate_id))
+        ledger.db.commit()
+    except BaseException:
+        ledger.db.rollback()
+        raise
+    return outcome("build_recovery_authorized",version_code=candidate.version_code,workflow_sha=revision)
+
+
+def dispatch_recovered_build(ledger,candidate,gate,revision,inputs):
+    from gway_remote.android_rc_compatibility import candidate_build_runs, delivery_compatible
+    table=ledger.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='build_dispatch_recovery'").fetchone()
+    if not table:
+        return None
+    row=ledger.db.execute("SELECT new_inputs,consumed FROM build_dispatch_recovery WHERE candidate_id=?",
+                          (candidate.candidate_id,)).fetchone()
+    if not row or row[1]!=0:
+        return None
+    require(json.loads(row[0])==inputs,"build_recovery_intent_changed")
+    delivery_compatible(gate,inputs["workflow_sha"],revision)
+    require(not candidate_build_runs(gate,candidate),"existing_build_or_sign_run_requires_reconciliation")
+    ledger.db.execute("BEGIN IMMEDIATE")
+    try:
+        require(read_intent(ledger,candidate,"built")== (None,inputs),"build_recovery_intent_changed")
+        cur=ledger.db.execute("UPDATE build_dispatch_recovery SET consumed=1 WHERE candidate_id=? AND consumed=0",
+                              (candidate.candidate_id,))
+        require(cur.rowcount==1,"build_recovery_already_consumed")
+        ledger.db.commit()
+    except BaseException:
+        ledger.db.rollback()
+        raise
+    run_id=gate.create_run(BUILD,**inputs)
+    ledger.bind_dispatch(candidate.candidate_id,"built",run_id)
+    return run_id
+
+
 def artifact_step(ledger,candidate,gate,stage,revision,artifact_dir,*,review_evidence=None,compatible_review=False):
     state=ledger.read(candidate.candidate_id)
     if stage in state:
@@ -229,6 +320,8 @@ def artifact_step(ledger,candidate,gate,stage,revision,artifact_dir,*,review_evi
     if intent:
         run_id,inputs=intent
         expected=inputs.get("workflow_sha",candidate.source_sha if stage=="built" else None)
+        if run_id is None and stage=="built" and compatible_review:
+            run_id=dispatch_recovered_build(ledger,candidate,gate,revision,inputs)
         require(run_id is not None,"dispatch_uncertain_reconcile_before_retry")
     else:
         if stage=="signed":
@@ -600,6 +693,7 @@ def main():
     p.add_argument("--revision")
     for name in ("backend-run","ci-run","compose-run","revision-ci-run","install-run","acceptance-run"):
         p.add_argument("--"+name,type=int)
+    p.add_argument("--recover-build-request",help="Explicitly prepare one recovery of an orphaned build dispatch; does not dispatch")
     p.add_argument("--retry-install",type=int,help="Explicitly reconcile a failed tracked install before physical intent on a reviewed compatible revision")
     p.add_argument("--retry-acceptance",type=int,help="Explicitly authorize one new read-only attempt after reviewing this failed tracked acceptance run")
     mode=p.add_mutually_exclusive_group()
@@ -615,6 +709,7 @@ def main():
             and args.ledger.parent.stat().st_uid==os.getuid() and args.ledger.parent.stat().st_mode & 0o077==0,
             "insecure_ledger_path")
     os.umask(0o077)
+    require(args.recover_build_request is None or (args.execute and not args.full_acceptance),"recovery_requires_owner_review_execution")
     if not args.execute:
         ledger=CandidateLedger(args.ledger,read_only=True)
         try:
@@ -634,6 +729,12 @@ def main():
         ledger=CandidateLedger(args.ledger)
         try:
             setup(ledger); deadline=time.monotonic()+args.wait_seconds
+            if args.recover_build_request is not None:
+                from gway_remote.android_rc_compatibility import delivery_compatible
+                revision=gate.api("branches/main")["commit"]["sha"]
+                delivery_compatible(gate,args.revision,revision)
+                print(json.dumps(prepare_build_recovery(ledger,c,gate,revision,args.recover_build_request),sort_keys=True),flush=True)
+                return
             while True:
                 revision=gate.api("branches/main")["commit"]["sha"] if not args.full_acceptance else args.revision
                 if not args.full_acceptance:

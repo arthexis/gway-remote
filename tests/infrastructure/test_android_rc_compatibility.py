@@ -55,3 +55,38 @@ class CompatibilityTests(unittest.TestCase):
         self.truncated=True
         with self.assertRaisesRegex(ValueError,"compatibility_tree_incomplete"):
             source_compatible(self.g,self.c,self.b)
+
+
+    def test_recovery_consumes_before_dispatch_and_never_replays_lost_response(self):
+        from unittest.mock import patch
+        from gway_remote.android_release_candidate import CandidateLedger
+        from gway_remote.android_rc_coordinator import dispatch_recovered_build
+        l=CandidateLedger(":memory:")
+        try:
+            l.allocate(self.c,published_version=801,installed_version=800)
+            old={"expected_sha":self.a,"version_code":"806"}
+            inputs={**old,"workflow_sha":self.b}
+            l.claim_dispatch(self.c.candidate_id,"built",inputs)
+            l.db.execute("CREATE TABLE build_dispatch_recovery (candidate_id TEXT PRIMARY KEY, request_id TEXT, old_inputs TEXT, new_inputs TEXT, consumed INTEGER)")
+            l.db.execute("INSERT INTO build_dispatch_recovery VALUES (?,?,?,?,0)",
+                         (self.c.candidate_id,"a"*32,l.encode(old),l.encode(inputs)))
+            self.g.create_run.side_effect=TimeoutError("lost")
+            with patch("gway_remote.android_rc_compatibility.candidate_build_runs",return_value=[]):
+                with self.assertRaises(TimeoutError):
+                    dispatch_recovered_build(l,self.c,self.g,self.b,inputs)
+                self.assertIsNone(dispatch_recovered_build(l,self.c,self.g,self.b,inputs))
+            self.g.create_run.assert_called_once()
+            self.assertEqual(l.db.execute("SELECT consumed FROM build_dispatch_recovery").fetchone(),(1,))
+            self.assertEqual(l.db.execute("SELECT run_id FROM dispatch_intent").fetchone(),(None,))
+        finally:
+            l.close()
+
+    def test_actual_head_must_have_same_policy(self):
+        from gway_remote.android_rc_compatibility import actual_delivery_revision
+        old_api=self.g.api.side_effect
+        self.g.OWNER="arthexis"
+        self.g.api.side_effect=lambda path: ({"head_sha":self.b,"run_attempt":1,"actor":{"login":"arthexis"},"triggering_actor":{"login":"arthexis"}} if path=="actions/runs/42" else old_api(path))
+        self.assertEqual(actual_delivery_revision(self.g,"android-release-candidate.yml",42,self.a),self.b)
+        self.policy="9"*40
+        with self.assertRaisesRegex(ValueError,"android_delivery_policy_changed"):
+            actual_delivery_revision(self.g,"android-release-candidate.yml",42,self.a)

@@ -203,3 +203,14 @@ must be identical. Changed Android or delivery policy, incomplete trees,
 non-ancestor revisions, mismatched run/manifest, and unresolved dispatches
 remain blocking. The physical/legacy lanes are unchanged. No new signing key,
 permissions, post-merge test dispatch or automatic publication is introduced.
+
+A compatible main advance during dispatch is admitted only when the actual
+Actions head descends from the requested delivery revision and has the same
+policy fingerprint. The manifest and ledger retain the actual workflow SHA.
+The signer independently checks that fingerprint before using the existing
+key. Unknown dispatches are not retried automatically. An explicit
+`--recover-build-request REQUEST_ID` first verifies an orphaned executor job,
+complete absence of candidate build runs, and the reviewed delivery revision;
+it archives the old intent and authorizes one recovery. The next coordinator
+invocation consumes that authorization before dispatch; a lost response stays
+blocked and must be reconciled, not replayed. No physical path is involved.
