@@ -30,7 +30,7 @@ def validate_request(req):
 def declarations():
     tools = []
     for name, description in (
-        ("status", "Check whether an operator has opted in an approved Reports tab."),
+        ("status", "Check whether the persistently approved Reports site has an active eligible tab."),
         ("snapshot", "Return bounded semantic controls and aggregate evidence; no raw page text."),
         ("click", "Activate one fresh reviewed read-only Reports control by opaque reference."),
         ("scenario_run", "Perform one reviewed Reports acceptance step; inspect returned evidence before continuing."),
@@ -103,7 +103,7 @@ def validate_result(value):
         raise ValueError("invalid_result")
     if type(value.get("ok")) is not bool or value.get("state") not in (
         "ready", "not_enabled", "denied", "stale", "unavailable", "navigation_started",
-        "action_started", "ambiguous", "loading", "lease_absent",
+        "action_started", "ambiguous", "loading", "lease_absent", "bridge_inactive",
         "bridge_access_denied", "bridge_timeout", "bridge_unreachable", "bridge_protocol_error",
         "tab_recheck_failed", "permission_recheck_failed", "script_injection_failed",
         "adapter_message_failed", "adapter_response_invalid", "adapter_execution_failed",

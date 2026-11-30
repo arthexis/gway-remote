@@ -7,13 +7,10 @@ read, and click/scenario_run as execute. No new OAuth or public endpoint.
 ## Threat boundary
 
 The first release is intentionally not a general browser automation service.
-The operator grants one active tab at the exact root-configured HTTPS origin
-by clicking the extension toolbar button and approving its single exact-origin
+The operator grants persistent access to the exact root-configured HTTPS origin\nby clicking the extension toolbar button and approving its single exact-origin
 optional Firefox permission. Firefox's activeTab grant alone expires on new
 documents; the exact-origin permission lets the reviewed same-site links work.
-The extension removes this optional permission on revocation and at startup;
-if cleanup fails it refuses a new lease. The badge says WAIT while consent and native socket startup are pending, ON only after the host has bound and started listening, and ERR if startup fails. A ready lease lasts at most ten minutes. Click again, switch tabs, close the tab, navigate outside
-the supported Reports routes, disconnect or timeout to revoke. The grant is
+The Firefox permission is the persistent opt-in; no separate ten-minute lease.\nThe bridge attaches only to an eligible active tab and rechecks permission and\nactive tab before each operation. Switching tabs or leaving supported routes\ncloses the bridge without removing the grant; returning reattaches automatically.\nRestart reuses only a previously approved permission. Toolbar toggle or native\nFirefox permission removal revokes access immediately. WAIT/ON/ERR report\nbridge readiness; an uncertain action is never replayed. The grant is
 to the existing authorized GWay clients, not to an individual OAuth principal.
 Do not grant it on a sensitive account/tenant unless that delegation is intended.
 The local bridge accepts only the desktop/executor UID via a protected Unix
@@ -62,9 +59,9 @@ button, approve the exact site permission, and verify ON. Refresh MCP discovery.
 
 ## Acceptance (read-only operations, no charge commands)
 
-1. Before granting: status/snapshot return lease_absent if the runtime socket is missing. Other bounded diagnostics are bridge_access_denied, bridge_timeout, bridge_unreachable and bridge_protocol_error; none include exception details. Missing socket does not prove why startup failed. Wrong origin and login
-   pages denied. Verify no browser-side connection survives tab switch.
-2. Dashboard snapshot: the packaged adapter is injected with the Firefox extension-root path `/reports.js`, in frame 0 only. Dispatch failures revoke the lease and report only a fixed state: tab_recheck_failed, permission_recheck_failed, script_injection_failed, adapter_message_failed, adapter_response_invalid, adapter_execution_failed or response_post_failed (if the native port can still deliver it). The extension console logs only the fixed failed dispatch stage, never exception text or page data. RFID summary row count and session row count,
+1. Before granting: status/snapshot return bridge_inactive if the runtime socket is missing. Other bounded diagnostics are bridge_access_denied, bridge_timeout, bridge_unreachable and bridge_protocol_error; none include exception details. Missing socket does not prove why startup failed. Wrong origin and login
+   pages denied. Verify the old bridge closes on tab switch and the existing permission is reused on return.
+2. Dashboard snapshot: the packaged adapter is injected with the Firefox extension-root path `/reports.js`, in frame 0 only. Dispatch failures close the bridge and report only a fixed state: tab_recheck_failed, permission_recheck_failed, script_injection_failed, adapter_message_failed, adapter_response_invalid, adapter_execution_failed or response_post_failed (if the native port can still deliver it). The extension console logs only the fixed failed dispatch stage, never exception text or page data. RFID summary row count and session row count,
    operator admin panel hidden; choose one returned rfid_history ref.
 3. click with the selected ref; inspect a new snapshot after navigation.
    Assert page=rfid, history_chart=true, session_rows>0; choose rfid_next
@@ -78,7 +75,7 @@ button, approve the exact site permission, and verify ON. Refresh MCP discovery.
    select a reference. Never interpret action_started/navigation_started as
    verified success. Use fresh snapshots and do not replay uncertain actions.
 5. Verify gway:read rejects click/scenario_run; gway:execute permits the
-   reviewed read-only UI actions. Revoke lease. Confirm socket cleanup.
+   reviewed read-only UI actions. Revoke the site permission. Confirm socket cleanup and that restart does not re-enable access.
 6. Admin-only view, tenant isolation, actual mobile/desktop visual checks
    and precise API status remain separate acceptance requirements.
 

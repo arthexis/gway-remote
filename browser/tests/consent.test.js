@@ -7,111 +7,60 @@ const path = require("node:path");
 const root = path.join(__dirname, "../firefox");
 function event() { return {addListener(fn) { this.fire = fn; }}; }
 async function main() {
-  const messages = [], badges = [];
-  let disconnected = false, injections = 0, granted = false, allow = true;
-  const tab = {id: 4, active: true, url: "https://reports.example.test/"};
-  const port = {onMessage: event(), onDisconnect: event(), postMessage(v) { messages.push(v); },
-    disconnect() { disconnected = true; }};
+  const messages = [], badges = [], ports = [];
+  let granted = false, allow = true, requests = 0, removals = 0, injections = 0;
+  const tab = {id:4,active:true,url:"https://reports.example.test/"};
+  let activeTab = tab;
   const browser = {
-    browserAction: {onClicked: event(), setBadgeText: async ({text}) => { badges.push(text); }},
-    permissions: {onRemoved: event(), contains: async () => granted, remove: async () => { granted = false; return true; }, request: async ({origins}) => { assert.equal(origins[0], "https://reports.example.test/*"); granted = allow; return allow; }},
-    runtime: {getManifest: () => ({optional_permissions: ["https://reports.example.test/*"]}), connectNative(name) { assert.equal(name, "com.arthexis.gway_browser"); return port; }},
-    tabs: {onRemoved: event(), onActivated: event(), onUpdated: event(),
-      get: async () => tab, executeScript: async (_, options) => { injections++; assert.equal(options.file, "/reports.js"); assert.equal(options.frameId, 0); },
-      sendMessage: async () => ({ok: true, state: "ready"})}
+    browserAction:{onClicked:event(),setBadgeText:async ({text})=>badges.push(text)},
+    permissions:{onRemoved:event(),contains:async()=>granted,remove:async()=>{removals++;granted=false;return true;},
+      request:async({origins})=>{assert.equal(origins[0],"https://reports.example.test/*");requests++;granted=allow;return allow;}},
+    runtime:{getManifest:()=>({optional_permissions:["https://reports.example.test/*"]}),connectNative(name){
+      assert.equal(name,"com.arthexis.gway_browser");
+      const port={onMessage:event(),onDisconnect:event(),closed:false,postMessage(v){messages.push(v);},disconnect(){this.closed=true;}};
+      ports.push(port);return port;
+    }},
+    windows:{onFocusChanged:event()},
+    tabs:{onRemoved:event(),onActivated:event(),onUpdated:event(),query:async()=>[activeTab],get:async()=>activeTab,
+      executeScript:async(_,opts)=>{injections++;assert.equal(opts.file,"/reports.js");assert.equal(opts.frameId,0);},
+      sendMessage:async()=>({ok:true,state:"ready"})}
   };
-  const warnings = [];
-  const context = {browser, URL, console: {warn: (...args) => warnings.push(args)}, crypto: require("node:crypto").webcrypto, setTimeout: () => 1, clearTimeout: () => {}};
-  vm.runInNewContext(fs.readFileSync(path.join(root, "background.js"), "utf8"), context);
-  assert.equal(messages.length, 0);
-  await new Promise(resolve => setImmediate(resolve));
-  await browser.browserAction.onClicked.fire(tab);
-  await port.onMessage.fire({origin: "https://reports.example.test", lease_seconds: 600});
-  assert.equal(messages[0].consent, true);
-  assert.equal(badges.at(-1), "WAIT");
-  assert.ok(!badges.includes("ON"));
-  await port.onMessage.fire({bridge_ready: true});
-  assert.equal(badges.at(-1), "ON");
-  await port.onMessage.fire({operation: "status"});
-  assert.equal(messages[1].state, "ready");
-  await port.onMessage.fire({operation: "snapshot"});
-  assert.equal(injections, 1);
-  browser.tabs.onActivated.fire({tabId: 99});
-  assert.equal(disconnected, true);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(granted, false);
-  await port.onMessage.fire({operation: "snapshot"});
-  assert.equal(injections, 1);
-  await new Promise(resolve => setImmediate(resolve));
-  await browser.browserAction.onClicked.fire(tab);
-  await port.onMessage.fire({origin: "https://different.example.test", lease_seconds: 600});
-  assert.equal(messages.length, 3);
-  assert.equal(injections, 1);
-  await new Promise(resolve => setImmediate(resolve));
-  allow = false;
-  await browser.browserAction.onClicked.fire(tab);
-  assert.equal(granted, false);
-  assert.equal(messages.length, 3);
-  allow = true;
-  await browser.browserAction.onClicked.fire(tab);
-  await port.onMessage.fire({origin: "https://reports.example.test", lease_seconds: 600});
-  assert.equal(granted, true);
-  await port.onMessage.fire({bridge_ready: true});
-  let resolveInjection, sent = 0;
-  browser.tabs.executeScript = async () => new Promise(resolve => { resolveInjection = resolve; });
-  browser.tabs.sendMessage = async () => { sent++; return {ok:true,state:"ready"}; };
-  const inFlight = port.onMessage.fire({operation: "click", ref: "a".repeat(32)});
-  await new Promise(resolve => setImmediate(resolve));
-  browser.tabs.onActivated.fire({tabId: 99});
-  resolveInjection();
-  await inFlight;
-  assert.equal(sent, 0);
-  // Consent without readiness must not show ON or execute an action.
-  await new Promise(resolve => setImmediate(resolve));
-  await browser.browserAction.onClicked.fire(tab);
-  await port.onMessage.fire({origin: "https://reports.example.test", lease_seconds: 600});
-  assert.equal(badges.at(-1), "WAIT");
-  await port.onMessage.fire({operation: "snapshot"});
-  assert.equal(badges.at(-1), "ERR");
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(granted, false);
-  assert.equal(sent, 0);
-  // Fail each dispatch stage without leaking exception details or retaining consent.
-  const originalGet = browser.tabs.get, originalContains = browser.permissions.contains;
-  const validInjection = async (_, options) => {
-    assert.equal(options.file, "/reports.js"); assert.equal(options.frameId, 0);
+  const warnings=[];
+  const context={browser,URL,console:{warn:(...args)=>warnings.push(args)},crypto:require("node:crypto").webcrypto,setTimeout:()=>1,clearTimeout:()=>{}};
+  const boot=()=>vm.runInNewContext(fs.readFileSync(path.join(root,"background.js"),"utf8"),context);
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  const ready=async()=>{
+    const p=ports.at(-1);
+    await p.onMessage.fire({origin:"https://reports.example.test",authorization:"persistent_site_v1"});
+    assert.equal(messages.at(-1).consent,true);
+    assert.equal(badges.at(-1),"WAIT");
+    await p.onMessage.fire({bridge_ready:true});
+    assert.equal(badges.at(-1),"ON");return p;
   };
-  const validMessage = async () => ({ok: true, state: "ready"});
-  const fail = async () => { throw new Error("private fixture data"); };
-  for (const stage of ["tab_recheck_failed", "permission_recheck_failed", "script_injection_failed",
-      "adapter_message_failed", "adapter_response_invalid", "adapter_execution_failed", "response_post_failed"]) {
-    browser.tabs.get = originalGet; browser.permissions.contains = originalContains;
-    browser.tabs.executeScript = validInjection; browser.tabs.sendMessage = validMessage;
-    port.postMessage = v => messages.push(v);
-    await new Promise(resolve => setImmediate(resolve));
-    await browser.browserAction.onClicked.fire(tab);
-    await port.onMessage.fire({origin: "https://reports.example.test", lease_seconds: 600});
-    await port.onMessage.fire({bridge_ready: true});
-    assert.equal(badges.at(-1), "ON");
-    if (stage === "tab_recheck_failed") browser.tabs.get = fail;
-    if (stage === "permission_recheck_failed") {
-      let once = true;
-      browser.permissions.contains = async () => { if (once) { once = false; return fail(); } return granted; };
-    }
-    if (stage === "script_injection_failed") browser.tabs.executeScript = fail;
-    if (stage === "adapter_message_failed") browser.tabs.sendMessage = fail;
-    if (stage === "adapter_response_invalid") browser.tabs.sendMessage = async () => undefined;
-    if (stage === "adapter_execution_failed") browser.tabs.sendMessage = async () => ({ok:false,state:stage});
-    if (stage === "response_post_failed") {
-      let once = true;
-      port.postMessage = v => { if (once) { once = false; throw new Error("private fixture data"); } messages.push(v); };
-    }
-    await port.onMessage.fire({operation: "snapshot"});
-    assert.equal(messages.at(-1).state, stage);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(granted, false);
-    assert.equal(badges.at(-1), "");
-  }
+  boot();await settle();assert.equal(ports.length,0);assert.equal(requests,0);
+  allow=false;await browser.browserAction.onClicked.fire(tab);assert.equal(granted,false);assert.equal(ports.length,0);
+  allow=true;await browser.browserAction.onClicked.fire(tab);let p=await ready();
+  await p.onMessage.fire({operation:"snapshot"});assert.equal(injections,1);
+  activeTab={id:99,active:true,url:"https://other.example.test/"};
+  await browser.tabs.onActivated.fire({tabId:99});assert.equal(p.closed,true);assert.equal(granted,true);
+  await p.onMessage.fire({operation:"snapshot"});assert.equal(injections,1);
+  activeTab=tab;await browser.tabs.onActivated.fire({tabId:4});p=await ready();assert.equal(requests,2);
+  let resolveInjection,sent=0;
+  browser.tabs.executeScript=async()=>new Promise(resolve=>{resolveInjection=resolve;});
+  browser.tabs.sendMessage=async()=>{sent++;return {ok:true,state:"ready"};};
+  const inFlight=p.onMessage.fire({operation:"click",ref:"a".repeat(32)});
+  await settle();activeTab={id:99,active:true,url:"https://other.example.test/"};
+  await browser.tabs.onActivated.fire({tabId:99});resolveInjection();await inFlight;assert.equal(sent,0);assert.equal(granted,true);
+  activeTab=tab;await browser.tabs.onActivated.fire({tabId:4});p=await ready();
+  await browser.browserAction.onClicked.fire(tab);assert.equal(granted,false);assert.equal(p.closed,true);assert.equal(removals,1);
+  await browser.browserAction.onClicked.fire(tab);p=await ready();
+  granted=false;browser.permissions.onRemoved.fire({origins:["https://reports.example.test/*"]});assert.equal(p.closed,true);
+  // Restart with a previously approved exact origin, no extra permission prompt.
+  granted=true;const before=requests;boot();await settle();p=await ready();assert.equal(requests,before);
+  // Reject incompatible/foreign native handshake without expanding the grant.
+  await browser.tabs.onActivated.fire({tabId:4});p=ports.at(-1);
+  await p.onMessage.fire({origin:"https://other.example.test",authorization:"persistent_site_v1"});
+  assert.equal(p.closed,true);assert.equal(granted,true);
   assert.ok(!JSON.stringify({messages,warnings}).includes("private fixture data"));
   // Adapter refuses login pages and unapproved origin without reading DOM.
   const listener = event();

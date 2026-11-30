@@ -15,7 +15,7 @@ from .browser_contract import (MAX, TIMEOUT, check_peer, encode, receive,
                                socket_path, validate_request, validate_result)
 
 POLICY = Path("/etc/gway-browser/policy.json")
-LEASE_SECONDS = 600
+POLICY_RECHECK_SECONDS = 5
 
 def policy():
     info = POLICY.lstat()
@@ -60,7 +60,7 @@ def serve():
     if os.geteuid() == 0 or socket.gethostname() != "gway-001":
         raise PermissionError("canary_only")
     origin = policy()
-    browser_send({"origin": origin, "lease_seconds": LEASE_SECONDS})
+    browser_send({"origin": origin, "authorization": "persistent_site_v1"})
     if browser_read(time.monotonic() + TIMEOUT) != {"consent": True}:
         raise PermissionError("consent_required")
     path = socket_path()
@@ -69,7 +69,7 @@ def serve():
     info = path.parent.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise PermissionError("unsafe_runtime_directory")
-    # Only one consent lease; never remove another host's live socket.
+    # Only one active bridge; never remove another host's live socket.
     with (path.parent / "bridge.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if path.exists() or path.is_symlink():
@@ -84,17 +84,16 @@ def serve():
             try:
                 # Consent is not readiness: notify Firefox only after bind/listen.
                 browser_send({"bridge_ready": True})
-                end = time.monotonic() + LEASE_SECONDS
                 with selectors.DefaultSelector() as sel:
                     sel.register(server, selectors.EVENT_READ)
                     sel.register(0, selectors.EVENT_READ)
-                    while time.monotonic() < end:
-                        events = sel.select(max(0, end - time.monotonic()))
-                        # EOF or unsolicited browser message revokes the lease.
+                    while policy() == origin:
+                        events = sel.select(POLICY_RECHECK_SECONDS)
+                        # EOF or unsolicited browser message closes the bridge.
                         if any(key.fileobj == 0 for key, _ in events):
                             break
                         if not events:
-                            break
+                            continue
                         conn, _ = server.accept()
                         with conn:
                             conn.settimeout(1)
@@ -103,11 +102,11 @@ def serve():
                                 req = validate_request(receive(conn.recv))
                             except (OSError, ValueError, EOFError):
                                 continue
-                            # Any uncertain action terminates the lease. No automatic retry.
+                            # Any uncertain action terminates the bridge. No automatic retry.
                             if policy() != origin:
                                 break
                             browser_send(req)
-                            result = validate_result(browser_read(min(end, time.monotonic() + TIMEOUT - 1)))
+                            result = validate_result(browser_read(time.monotonic() + TIMEOUT - 1))
                             conn.sendall(encode(result))
             finally:
                 path.unlink(missing_ok=True)

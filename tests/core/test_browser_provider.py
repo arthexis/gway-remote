@@ -80,7 +80,7 @@ class BrowserContractTests(unittest.TestCase):
         self.assertEqual(required_scope(catalog["execute_required"][0]), "execute")
 
     def test_unavailable_without_consent_and_no_extra_arguments(self):
-        for error, state in ((FileNotFoundError, "lease_absent"),
+        for error, state in ((FileNotFoundError, "bridge_inactive"),
                              (PermissionError, "bridge_access_denied"),
                              (TimeoutError, "bridge_timeout"),
                              (ConnectionRefusedError, "bridge_unreachable"),
@@ -131,7 +131,8 @@ class BrowserContractTests(unittest.TestCase):
                     self.assertTrue(sel.select(3), "native message deadline")
                 return os.read(proc.stdout.fileno(), size)
             try:
-                self.assertEqual(contract.receive(read)["origin"], "https://reports.example.test")
+                self.assertEqual(contract.receive(read), {"origin": "https://reports.example.test",
+                                                         "authorization": "persistent_site_v1"})
                 self.assertFalse(path.exists())
                 proc.stdin.write(contract.encode({"consent": True}))
                 proc.stdin.flush()

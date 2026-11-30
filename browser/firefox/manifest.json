@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "GWay Reports Browser",
-  "version": "0.1.0",
-  "description": "Explicitly delegate one Reports tab for bounded read-only acceptance.",
+  "version": "0.2.0",
+  "description": "Persistently approve one Reports origin for bounded read-only acceptance.",
   "browser_specific_settings": {
     "gecko": {
       "id": "gway-browser@arthexis.com",
@@ -19,7 +19,7 @@
     ]
   },
   "browser_action": {
-    "default_title": "GWay: enable/revoke Reports tab"
+    "default_title": "GWay: approve/revoke Reports site"
   },
   "optional_permissions": [
     "https://reports.example.invalid/*"

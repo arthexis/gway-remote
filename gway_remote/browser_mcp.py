@@ -1,4 +1,4 @@
-"""MCP stdio adapter for the operator-authorized local browser lease."""
+"""MCP stdio adapter for the operator-authorized local browser bridge."""
 import json
 import sys
 from .browser_contract import MAX, call, declarations, validate_request
@@ -18,7 +18,7 @@ def dispatch(method, params):
         try:
             result = call(req)
         except FileNotFoundError:
-            result = {"ok": False, "state": "lease_absent"}
+            result = {"ok": False, "state": "bridge_inactive"}
         except PermissionError:
             result = {"ok": False, "state": "bridge_access_denied"}
         except TimeoutError:
