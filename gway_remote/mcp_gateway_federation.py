@@ -63,6 +63,8 @@ def discover_node(transport, node, selection=None):
                        if type(p.get('discovery_ms')) is int and 0 <= p['discovery_ms'] <= 120000]
             if timings:
                 status['provider_timings'] = timings
+            if selection is not None:
+                status['selected'] = True
             if attempt == 2:
                 _LOG.info('mcp_federation node=%s stage=provider_list category=recovered elapsed_ms=%d', node, status['elapsed_ms'])
             return response, status
@@ -194,13 +196,13 @@ class FederatedProviders:
         with self._prior_lock:
             self._select_support = {n: stamp for n, stamp in self._select_support.items()
                                     if n in nodes and now - stamp <= 300}
-            if selection is None:
-                for node, response in replies.items():
-                    providers = response["providers"]
-                    if providers and all(p.get("supports_provider_select") is True for p in providers):
-                        self._select_support[node] = now
-                    else:
-                        self._select_support.pop(node, None)
+            for node, response in replies.items():
+                providers = response["providers"]
+                if (health[node].get("selected") is True or
+                        (providers and all(p.get("supports_provider_select") is True for p in providers))):
+                    self._select_support[node] = now
+                else:
+                    self._select_support.pop(node, None)
             self._prior = {n: entry for n, entry in self._prior.items()
                            if n in nodes and now-entry[0] <= 300}
             for node in replies if selection is None else ():
