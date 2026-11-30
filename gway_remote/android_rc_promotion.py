@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from gway_remote.android_release_candidate import _private_artifact_dir, require
+from gway_remote.android_rc_metrics import PipelineGate, measure
 from gway_remote.android_rc_acceptance import WORKFLOW, SMOKE_CHECKS, identity, smoke_receipt, full_receipt
 
 PUBLISH_WORKFLOW = "android-release-candidate-promote.yml"
@@ -233,8 +234,9 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
     require(confirm == (CONFIRM if review_sign_run is None else OWNER_CONFIRM), "explicit_publication_authorization_required")
     require((review_sign_run is None) != (acceptance_run is None), "publication_evidence_mode_conflict")
     require(type(publish_run) is int and publish_run > 0, "invalid_publication_run")
-    artifact, receipt, apk = preflight(ledger, candidate, revision=revision,
-                                    acceptance_run=acceptance_run, artifact_dir=artifact_dir, gate=gate, review_sign_run=review_sign_run)
+    with measure(gate,"promotion_preflight"):
+        artifact, receipt, apk = preflight(ledger, candidate, revision=revision,
+                                        acceptance_run=acceptance_run, artifact_dir=artifact_dir, gate=gate, review_sign_run=review_sign_run)
     require(expected_digest == artifact.apk_sha256, "approved_digest_mismatch")
     run = gate.api(f"actions/runs/{publish_run}")
     gate.verify_run_identity(run, PUBLISH_WORKFLOW, publish_run, "workflow_dispatch", revision)
@@ -300,7 +302,7 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
     validate_revision(candidate, revision, gate, accepted_revision=receipt.get("compatibility", {}).get("revision"), owner_review_receipt=receipt if review_sign_run is not None else None)
     check_tag()
     if not matches:
-        with tempfile.TemporaryDirectory() as tmp:
+        with measure(gate,"promotion_draft"), tempfile.TemporaryDirectory() as tmp:
             local = Path(tmp)/"gway-remote.apk"
             local.write_bytes(apk.read_bytes())
             require(hashlib.sha256(local.read_bytes()).hexdigest() == artifact.apk_sha256,
@@ -309,16 +311,19 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
                     "--target",candidate.source_sha,"--title","GWay Remote "+tag,"--notes",notes)
     release = exact_release()
     if release.get("draft") is True:
-        verify_download(release, True)
+        with measure(gate,"promotion_verify_draft"):
+            verify_download(release, True)
         validate_revision(candidate, revision, gate, accepted_revision=receipt.get("compatibility", {}).get("revision"), owner_review_receipt=receipt if review_sign_run is not None else None)
         check_tag()
-        gate.gh("release","edit",tag,"-R",gate.REPO,"--draft=false","--latest")
-    release = exact_release()
-    check_tag(required=True)
-    verify_download(release, False)
-    latest = gate.api("releases/latest")
-    verify_release_asset(artifact, latest, draft=False, acceptance_run=acceptance_run, review_sign_run=review_sign_run)
-    require(latest.get("id") == release.get("id"), "latest_release_identity_mismatch")
+        with measure(gate,"promotion_publish"):
+            gate.gh("release","edit",tag,"-R",gate.REPO,"--draft=false","--latest")
+    with measure(gate,"promotion_verify_published"):
+        release = exact_release()
+        check_tag(required=True)
+        verify_download(release, False)
+        latest = gate.api("releases/latest")
+        verify_release_asset(artifact, latest, draft=False, acceptance_run=acceptance_run, review_sign_run=review_sign_run)
+        require(latest.get("id") == release.get("id"), "latest_release_identity_mismatch")
     result = {"tag":tag,"source_sha":candidate.source_sha,"apk_sha256":artifact.apk_sha256,
               "certificate_sha256":artifact.certificate_sha256,**mode_evidence,
               "approval_run":approval["approval_run"],"release_id":release["id"]}
@@ -364,6 +369,8 @@ def main():
         if lock_fd is not None: os.close(lock_fd)
         raise
     try:
+        if a.publish_run is not None and a.review_sign_run is not None:
+            gate=PipelineGate(gate,ledger,candidate)
         kw = dict(revision=a.revision, acceptance_run=a.acceptance_run,
                   artifact_dir=a.artifact_dir, gate=gate, review_sign_run=a.review_sign_run)
         if a.publish_run is not None:

@@ -214,3 +214,42 @@ complete absence of candidate build runs, and the reviewed delivery revision;
 it archives the old intent and authorizes one recovery. The next coordinator
 invocation consumes that authorization before dispatch; a lost response stays
 blocked and must be reconciled, not replayed. No physical path is involved.
+
+
+### Bounded owner continuation and timing
+
+For an already allocated candidate, dispatch the protected main-only
+`android-release-candidate-coordinate.yml` workflow with source SHA, source
+tree and version, using `PREPARE_SIGNED_APK`. Its default `PLAN_ONLY` is
+read-only. It uses the existing gway-001 Actions runner (installation owner),
+the existing authenticated owner CLI session, and the same private ledger
+and exclusive lock. No independent service, new credential, key, permissions,
+candidate allocation, physical test, or publication is introduced. The
+coordinator has a 420-second wait budget and the workflow a ten-minute hard
+limit; it polls only the recorded run every five seconds. Unknown dispatches,
+failed runs and signing approvals remain blockers, never retries. A repeat
+explicit owner invocation reconciles existing evidence. The runner is released
+at owner-review readiness, before the existing separately authorized exact
+digest promotion workflow is dispatched. The runner must not execute PR code
+with the owner CLI session; the continuation workflow admits only owner
+dispatch, first attempt, protected main checkout and fixed candidate inputs.
+
+Immutable exact-SHA Git object reads are cached within the process. Premerge
+CI proofs are reused only inside one reconciliation tick; mutable main,
+environment/pin, release, run state, dispatch listing and protection checks
+remain fresh. Promotion starts a new independent evidence scope. The ledger
+records bounded sanitized timing events with wall-clock start, monotonic
+duration, gate call count/cache hits and outcome, and release-status reports
+the latest candidate timings. These are wrapper call counts, not raw HTTP
+request counts; nested stage times overlap. Timing failure never grants
+authority or authorizes replay. No live throughput measurement is claimed
+until a real next candidate traverses the optimized path.
+
+The continuation workflow fails explicitly when its wait budget expires or
+an operator approval is still needed; a green run is not merely a queued
+APK. A compatible main race may be re-read at most three times, only when
+the delivery fingerprint is unchanged and there is no unresolved build or
+sign dispatch. Environment pin reads are batched from a complete fresh
+listing; writes remain separate, the signing switch remains closed until
+all pins and protected main are reverified, and foreign grants are never
+retired. No publication occurs from the continuation workflow.

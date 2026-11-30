@@ -98,6 +98,11 @@ def _snapshot(path):
                 require(type(run) is int and run > 0, "installation_receipt_invalid")
                 entry.update({"install_run_id": run, "evidence": "ledger_receipt",
                               "live_device_verified": False})
+            if key == "latest":
+                from .android_rc_metrics import read_timings
+                timings=read_timings(ledger,c.candidate_id)
+                if timings:
+                    entry["pipeline_timings"]=timings
             result[key] = entry
         if newest and "published" not in result["latest"]["recorded_stages"]:
             # Use only stage and run ID; never return the stored inputs/spec/payload.
