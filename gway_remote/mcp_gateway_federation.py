@@ -7,6 +7,7 @@ import subprocess
 import logging
 import threading
 import time
+from concurrent.futures import Future
 
 _LOG = logging.getLogger(__name__)
 TRANSPORT_ERRORS = (OSError, subprocess.SubprocessError)
@@ -89,13 +90,48 @@ class FederatedProviders:
         self.legacy_aliases = legacy_aliases
         self._prior = {}
         self._prior_lock = threading.Lock()
+        self._discovery_lock = threading.Lock()
+        self._inflight = {}
+
+    def _discover_shared(self, node):
+        """Coalesce overlapping live probes only; never cache a completed route.
+
+        Every caller still passes public scope admission and the node's fresh
+        declaration check. A denied or malformed catalog is never retried here.
+        """
+        with self._discovery_lock:
+            future = self._inflight.get(node)
+            leader = future is None
+            if leader:
+                future = Future()
+                self._inflight[node] = future
+        if leader:
+            try:
+                result = discover_node(self.transport, node)
+            except BaseException as exc:
+                with self._discovery_lock:
+                    self._inflight.pop(node, None)
+                    future.set_exception(exc)
+                raise
+            else:
+                with self._discovery_lock:
+                    self._inflight.pop(node, None)
+                    future.set_result(result)
+                return result
+        # Two 15-second pinned SSH attempts plus a small scheduling margin.
+        # No stale declarations are admitted on timeout.
+        try:
+            return future.result(timeout=35)
+        except TimeoutError:
+            return None, {"state": "unavailable", "category": "timeout",
+                          "attempts": 0, "elapsed_ms": 35000}
 
     def discover(self, builtins=()):
         replies, health = {}, {}
         nodes = tuple(self.nodes())
         for node in nodes:
             try:
-                response, health[node] = discover_node(self.transport, node)
+                response, health[node] = self._discover_shared(node)
             except (PermissionError, ValueError, TypeError, KeyError) as exc:
                 _LOG.warning('mcp_federation node=%s stage=provider_list category=%s',
                              node, failure_category(exc))

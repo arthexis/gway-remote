@@ -127,6 +127,10 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
                 "crm_opportunity_create", "crm_opportunity_update",
                 "crm_opportunity_stage_move"):
             options["timeout"] = 28
+        # Quotation rendering has a measured ~14s runtime; default 10s
+        # stdio killed a legitimate read. Keep this exception tool-specific.
+        if registration.source_id == "odoo" and tool == "quotation_pdf":
+            options["timeout"] = 30
         # The read-only release dashboard uses a bounded 12s GitHub/ledger
         # observation budget. Keep transport margin without extending device calls.
         if registration.source_id == "android" and tool == "release_status":

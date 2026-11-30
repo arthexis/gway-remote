@@ -356,6 +356,12 @@ class SSHTransport:
                 "-l",self.node.remote_user,
                 self.node.wireguard_address, "gway-exec-protocol-v1"]
         timeout = 15
+        # The node's 30s PDF stdio budget includes initialization; allow
+        # additional declaration discovery and SSH transport margin.
+        if (payload["operation"] in ("provider_call", "provider_read")
+                and payload.get("provider") == "odoo"
+                and payload.get("tool") == "quotation_pdf"):
+            timeout = 45
         if (payload["operation"] == "provider_call" and payload.get("provider") == "android"
                 and payload.get("tool") == "scenario_run"):
             from .android_execution_contract import SSH_SECONDS
