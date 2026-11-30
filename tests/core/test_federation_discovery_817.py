@@ -60,7 +60,7 @@ class Federation817Tests(unittest.TestCase):
         self.transport.invoke.side_effect = None
         self.transport.invoke.return_value = {'node':'gway-004','providers':[]}
         with self.assertRaises(ValueError):
-            self.fed.discover()
+            discover_node(self.transport, 'gway-001')
         self.assertEqual(self.transport.invoke.call_count, 1)
 
 
