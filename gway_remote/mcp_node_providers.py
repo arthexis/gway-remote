@@ -5,7 +5,9 @@ node transport must supply the caller's effective scope; arguments cannot
 upgrade authorization. Provider registrations are operator-provisioned.
 """
 from .mcp_source_policy import classify_source_catalog
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import time
 import os
 import pwd
 from .mcp_source_stdio import SourceProtocolError, call_source_tool, list_source_tools
@@ -62,27 +64,33 @@ def provider_list(registrations, *, node_id):
     """Discover all locally registered providers, isolating individual failures."""
     if type(node_id) is not str or not node_id:
         raise NodeProviderError("invalid_node")
-    providers = []
-    for registration in registrations:
-        if not registration.enabled:
-            continue
+    enabled = tuple(registration for registration in registrations if registration.enabled)
+    def discover(registration):
+        started = time.monotonic()
         try:
             catalog = _catalog(registration)
-            providers.append({
+            entry = {
                 "provider": registration.source_id, "node": node_id,
                 "revision": registration.revision, "status": "available",
-                # Capability is emitted only by a runtime that already supports
-                # provider_read. Old Watchtower parsers ignore extra provider
-                # fields, allowing receiver-first rollout without downtime.
                 "supports_provider_read": True,
                 "tools": catalog["read"] + catalog["execute_required"],
-            })
+            }
         except NodeProviderError as exc:
-            providers.append({
+            entry = {
                 "provider": registration.source_id, "node": node_id,
                 "revision": registration.revision, "status": "unavailable",
                 "tools": [], "error": exc.as_dict(),
-            })
+            }
+        entry["discovery_ms"] = int((time.monotonic() - started) * 1000)
+        return entry
+
+    # Independent stdio sessions, no shared mutable provider environment.
+    # Limit process startup concurrency on small nodes; preserve input order.
+    if len(enabled) <= 1:
+        providers = [discover(registration) for registration in enabled]
+    else:
+        with ThreadPoolExecutor(max_workers=min(3, len(enabled))) as pool:
+            providers = list(pool.map(discover, enabled))
     return {"node": node_id, "providers": providers}
 
 
