@@ -247,10 +247,18 @@ def artifact_step(ledger,candidate,gate,stage,revision,artifact_dir,*,review_evi
             # Full physical mode retains explicit candidate authorization.
             if pin(gate,"ANDROID_RC_SIGNING_ENABLED")!="true" or any(pin(gate,k)!=v for k,v in pins.items()):
                 return outcome("operator_signing_authorization_required",stage=stage,required_pins=pins)
-        require(not list_runs(gate,workflow,expected),"existing_build_or_sign_run_requires_reconciliation")
+        if stage=="built" and compatible_review:
+            from gway_remote.android_rc_compatibility import candidate_build_runs
+            require(not candidate_build_runs(gate,candidate),"existing_build_or_sign_run_requires_reconciliation")
+        else:
+            require(not list_runs(gate,workflow,expected),"existing_build_or_sign_run_requires_reconciliation")
         b=state.get("built",{})
         run_id=dispatch_candidate(ledger,candidate,stage,artifact_id=b.get("artifact_id"),
                                   build_run_id=b.get("run_id"),workflow_sha=expected,gate=gate,compatible_review=compatible_review)
+    requested=expected
+    if compatible_review:
+        from gway_remote.android_rc_compatibility import actual_delivery_revision
+        expected=actual_delivery_revision(gate,workflow,run_id,expected)
     run=verified_run(gate,workflow,run_id,expected)
     if run["status"]!="completed":
         if stage=="signed" and run["status"] in {"waiting","pending"}:
@@ -261,7 +269,7 @@ def artifact_step(ledger,candidate,gate,stage,revision,artifact_dir,*,review_evi
         enabled=pin(gate,"ANDROID_RC_SIGNING_ENABLED")
         require(enabled in {"true","false"},"signing_switch_unknown")
         if enabled=="true":
-            pins=signing_pins(candidate,state["built"],expected)
+            pins=signing_pins(candidate,state["built"],requested)
             require(all(pin(gate,k)==v for k,v in pins.items()),"signing_authorization_changed")
             gate.gh("variable","set","ANDROID_RC_SIGNING_ENABLED","--repo",gate.REPO,
                     "--env",ENV,"--body","false")
@@ -515,11 +523,12 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
                 and tracked(ledger,candidate,"install") is None,
                 "physical_install_already_reserved")
         require(gate.api("branches/main")["commit"]["sha"]==revision,"candidate_superseded")
-        ready={"scope":"owner_review_ready_v3" if compatible_review else "owner_review_ready_v2","candidate_id":candidate.candidate_id,
+        ready={"scope":"owner_review_ready_v2","candidate_id":candidate.candidate_id,
                "artifact_id":a.artifact_id,"apk_sha256":a.apk_sha256,
                "certificate_sha256":a.certificate_sha256,"signing_run_id":a.signing_run_id,
                "hosted_evidence":hosted,"source_sha":original}
         if compatible_review:
+            ready["delivery_policy"]="compatible_delivery_v1"
             ready["signing_workflow_sha"]=state["signed"]["workflow_sha"]
         ledger.record(candidate.candidate_id,"review_ready",ready)
         return outcome("signed_ready_for_owner_review",version_code=candidate.version_code,
@@ -627,6 +636,9 @@ def main():
             setup(ledger); deadline=time.monotonic()+args.wait_seconds
             while True:
                 revision=gate.api("branches/main")["commit"]["sha"] if not args.full_acceptance else args.revision
+                if not args.full_acceptance:
+                    from gway_remote.android_rc_compatibility import delivery_compatible
+                    delivery_compatible(gate,args.revision,revision)
                 result=advance(ledger,c,gate,args.artifact_dir,revision=revision,backend_run=args.backend_run,
                     ci_run=args.ci_run,compose_run=args.compose_run,revision_ci_run=args.revision_ci_run,
                     install_run=args.install_run,acceptance_run=args.acceptance_run,retry_acceptance=args.retry_acceptance,retry_install=args.retry_install,review_only=not args.full_acceptance,compatible_review=not args.full_acceptance)

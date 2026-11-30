@@ -30,20 +30,41 @@ jobs:
       EXPECTED_SHA: ${{ inputs.expected_sha }}
       VERSION_CODE: ${{ inputs.version_code }}
       WORKFLOW_SHA: ${{ inputs.workflow_sha }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Validate exact reviewed source and version syntax
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          ancestor() {
+            [[ "$1" == "$2" ]] || gh api "repos/$GITHUB_REPOSITORY/compare/$1...$2" | jq -e --arg sha "$1" '.status=="ahead" and .merge_base_commit.sha==$sha' >/dev/null
+          }
+          subtree() {
+            gh api "repos/$GITHUB_REPOSITORY/git/trees/$1" | jq -er --arg path "$2" 'select(.truncated==false) | [.tree[]|select(.path==$path and .type=="tree")|.sha] | select(length==1) | .[0] | select(test("^[0-9a-f]{40}$"))'
+          }
+          policy() {
+            local modules
+            subtree "$1" android || return 1
+            subtree "$1" .github || return 1
+            modules=$(subtree "$1" gway_remote) || return 1
+            gh api "repos/$GITHUB_REPOSITORY/git/trees/$modules" | jq -ec 'select(.truncated==false) | [.tree[]|select((.path|startswith("android_")) or .path=="__init__.py")|{path,type,sha}] | sort_by(.path) | select(length>5 and all(.[];.type=="blob" and (.sha|test("^[0-9a-f]{40}$"))))'
+          }
+          same_android() {
+            local a b
+            a=$(subtree "$1" android) && b=$(subtree "$2" android) && [[ -n "$a" && "$a" == "$b" ]]
+          }
+          same_policy() {
+            local a b
+            a=$(policy "$1") && b=$(policy "$2") && [[ -n "$a" && "$a" == "$b" ]]
+          }
           if [[ -n "$WORKFLOW_SHA" ]]; then
-            [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$WORKFLOW_SHA" ]]
-            if [[ "$EXPECTED_SHA" != "$WORKFLOW_SHA" ]]; then
-              gh api "repos/$GITHUB_REPOSITORY/compare/$EXPECTED_SHA...$WORKFLOW_SHA" | jq -e --arg sha "$EXPECTED_SHA" '.status=="ahead" and .merge_base_commit.sha==$sha' >/dev/null
-              tree() { gh api "repos/$GITHUB_REPOSITORY/git/trees/$1" | jq -er 'select(.truncated==false) | [.tree[]|select(.path=="android" and .type=="tree")|.sha] | select(length==1) | .[0]'; }
-              [[ "$(tree "$EXPECTED_SHA")" == "$(tree "$WORKFLOW_SHA")" ]]
-            fi
+            [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
+            ancestor "$WORKFLOW_SHA" "$GITHUB_SHA"
+            same_policy "$WORKFLOW_SHA" "$GITHUB_SHA"
+            ancestor "$EXPECTED_SHA" "$GITHUB_SHA"
+            same_android "$EXPECTED_SHA" "$GITHUB_SHA"
           else
             [[ "$GITHUB_SHA" == "$EXPECTED_SHA" ]]
           fi
@@ -91,7 +112,7 @@ jobs:
               "unsigned_sha256": hashlib.sha256((p/"gway-remote-unsigned.apk").read_bytes()).hexdigest(),
           }
           if os.environ["WORKFLOW_SHA"]:
-              manifest["build_workflow_sha"] = os.environ["WORKFLOW_SHA"]
+              manifest["build_workflow_sha"] = os.environ["GITHUB_SHA"]
           (p/"manifest.json").write_text(json.dumps(manifest, sort_keys=True))
           PY
       - uses: actions/upload-artifact@v4

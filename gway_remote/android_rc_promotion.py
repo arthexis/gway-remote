@@ -33,7 +33,7 @@ def workflow_source(gate, revision):
 def validate_revision(candidate, revision, gate, *, accepted_revision=None, owner_review_receipt=None):
     """Permit the reviewed source or one protected, narrowly scoped hold transition."""
     current_revision = gate.api("branches/main")["commit"]["sha"]
-    if owner_review_receipt and owner_review_receipt.get("scope") == "owner_review_ready_v3":
+    if owner_review_receipt and owner_review_receipt.get("delivery_policy") == "compatible_delivery_v1":
         from gway_remote.android_rc_compatibility import reviewed_delivery, delivery_compatible
         from gway_remote.android_rc_contracts import protected_review_main
         protected_review_main(gate,candidate,revision=current_revision)
@@ -139,10 +139,12 @@ def verify_owner_ready(ledger,candidate,gate,artifact_dir,*,review_sign_run):
     scope=ready.get("scope")
     signing_sha=state["signed"].get("workflow_sha")
     extra={}
-    if scope=="owner_review_ready_v3":
+    compatible=scope=="owner_review_ready_v2" and ready.get("delivery_policy")=="compatible_delivery_v1"
+    if compatible:
         from gway_remote.android_rc_compatibility import reviewed_delivery, delivery_compatible
         reviewed_delivery(gate,candidate,signing_sha)
         delivery_compatible(gate,state["built"].get("workflow_sha",candidate.source_sha),signing_sha)
+        extra["delivery_policy"]="compatible_delivery_v1"
         extra["signing_workflow_sha"]=signing_sha
     else:
         require(signing_sha==candidate.source_sha,"owner_review_requires_exact_main")
@@ -150,8 +152,8 @@ def verify_owner_ready(ledger,candidate,gate,artifact_dir,*,review_sign_run):
     if scope=="owner_review_ready_v1":
         hosted=reconcile(gate,candidate,ci_run=h["ci_run"],compose_run=h["compose_run"],
                          build_run=state["built"]["run_id"])
-    elif scope in ("owner_review_ready_v2","owner_review_ready_v3"):
-        hosted=reconcile_fast_review(gate,candidate,build_run=state["built"]["run_id"], **({"build_workflow_sha":state["built"].get("workflow_sha",candidate.source_sha)} if scope=="owner_review_ready_v3" else {}))
+    elif scope=="owner_review_ready_v2":
+        hosted=reconcile_fast_review(gate,candidate,build_run=state["built"]["run_id"], **({"build_workflow_sha":state["built"].get("workflow_sha",candidate.source_sha)} if compatible else {}))
     else:
         raise ValueError("owner_review_scope_unverified")
     require(ready=={"scope":scope,"candidate_id":candidate.candidate_id,
@@ -170,7 +172,7 @@ def preflight(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate
         require(acceptance_run is None,"owner_review_evidence_mode_conflict")
         from gway_remote.android_rc_coordinator import local_artifact
         receipt=verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=review_sign_run)
-        require(receipt.get("scope")=="owner_review_ready_v3" or revision==candidate.source_sha,"owner_review_requires_exact_main")
+        require(receipt.get("delivery_policy")=="compatible_delivery_v1" or revision==candidate.source_sha,"owner_review_requires_exact_main")
         artifact=local_artifact(ledger,candidate,artifact_dir)
     else:
         artifact = identity(ledger, candidate)

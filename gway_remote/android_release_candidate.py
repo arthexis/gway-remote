@@ -416,7 +416,7 @@ def dispatch_candidate(ledger, candidate, stage, *, artifact_id=None, build_run_
         run_id = gate.create_run(workflow, **inputs)
         ledger.bind_dispatch(candidate.candidate_id, stage, run_id)
     require(run_id is not None, "dispatch_uncertain_reconcile_before_retry")
-    gate.await_dispatch_visibility(workflow, run_id, workflow_sha)
+    gate.await_dispatch_visibility(workflow, run_id, None if compatible_review else workflow_sha)
     return run_id
 
 
@@ -475,6 +475,10 @@ def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, art
     intent = json.loads(row[1])
     workflow_sha = intent.get("workflow_sha", candidate.source_sha if stage == "built" else None)
     require(isinstance(workflow_sha,str) and SHA.fullmatch(workflow_sha), "missing_signing_workflow_revision")
+    compatible = ("workflow_sha" in intent if stage == "built" else "build_workflow_sha" in intent)
+    if compatible:
+        from gway_remote.android_rc_compatibility import actual_delivery_revision
+        workflow_sha = actual_delivery_revision(gate, workflow, run_id, workflow_sha)
     if stage == "signed":
         if "build_workflow_sha" in intent:
             from gway_remote.android_rc_compatibility import source_compatible, delivery_compatible

@@ -73,3 +73,36 @@ def reviewed_delivery(gate, candidate, revision):
         from gway_remote.android_rc_contracts import premerge_review
         tree = gate.api(f"git/commits/{revision}")["tree"]["sha"]
         premerge_review(gate, Candidate(revision, tree, candidate.version_code, candidate.version_name))
+
+
+def actual_delivery_revision(gate, workflow, run_id, requested):
+    """Read the actual immutable Actions head after a compatible dispatch race."""
+    run = gate.api(f"actions/runs/{run_id}")
+    gate.verify_run_identity(run, workflow, run_id, "workflow_dispatch")
+    require(run.get("run_attempt") == 1
+            and (run.get("actor") or {}).get("login") == gate.OWNER
+            and (run.get("triggering_actor") or {}).get("login") == gate.OWNER,
+            "workflow_owner_or_attempt_unverified")
+    actual = run["head_sha"]
+    delivery_compatible(gate, requested, actual)
+    return actual
+
+
+def candidate_build_runs(gate, candidate):
+    """Bounded complete listing since source creation, across all main revisions."""
+    from datetime import datetime
+    from urllib.parse import quote
+    stamp = gate.api(f"git/commits/{candidate.source_sha}")["committer"]["date"]
+    require(isinstance(stamp, str) and datetime.fromisoformat(stamp.replace("Z","+00:00")).tzinfo is not None,
+            "source_date_unverified")
+    created = quote(">=" + stamp, safe="")
+    data = gate.api(f"actions/workflows/android-release-candidate.yml/runs?event=workflow_dispatch&created={created}&per_page=100")
+    rows = data.get("workflow_runs")
+    require(isinstance(rows, list) and data.get("total_count") == len(rows) < 100,
+            "candidate_build_listing_incomplete")
+    suffix = f" version {candidate.version_code}"
+    matches = [r for r in rows if isinstance(r.get("display_title"),str)
+               and r["display_title"].endswith(suffix)]
+    require(all(r["display_title"] == f"Android RC build {candidate.source_sha}{suffix}" for r in matches),
+            "candidate_version_conflict")
+    return matches
