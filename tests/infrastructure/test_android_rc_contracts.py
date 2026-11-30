@@ -92,3 +92,77 @@ class ContractEvidenceTests(unittest.TestCase):
                 reconcile(gate,self.c,ci_run=31,compose_run=32,build_run=33)
         with self.assertRaisesRegex(ValueError,"evidence_run_conflict"):
             reconcile(self.gate(),self.c,ci_run=31,compose_run=31,build_run=33)
+
+
+class FastReviewTests(unittest.TestCase):
+    def setUp(self):
+        from gway_remote import android_release_gate
+        self.c = Candidate("a"*40,"b"*40,803,"0.2.803")
+        self.g = Mock()
+        self.g.REPO = android_release_gate.REPO
+        self.g.verify_run_identity.side_effect = android_release_gate.verify_run_identity
+        self.head = "c"*40
+        source = self.c.source_sha
+        repo = {"full_name": self.g.REPO}
+        self.pr = {"number": 7,"merged": True,"merge_commit_sha": source,
+                   "merged_at": "2026-11-30T08:22:00Z",
+                   "base": {"ref": "main","repo": repo},
+                   "head": {"ref": "fix/fixture","sha": self.head,"repo": repo}}
+        self.run = {"id": 31,"status": "completed","conclusion": "success","run_attempt": 1,
+                    "head_sha": self.head,"head_branch": "fix/fixture","head_repository": repo,
+                    "repository": repo,"path": ".github/workflows/ci.yml","event":"pull_request",
+                    "updated_at": "2026-11-30T08:20:00Z"}
+        self.rules = [{"type": "pull_request"}, {"type": "required_status_checks","parameters": {
+            "strict_required_status_checks_policy": True,
+            "required_status_checks": [{"context":"CI","integration_id":15368}]}}]
+        self.data = {"branches/main": {"protected":True,"commit":{"sha":source}},
+                     "rules/branches/main":self.rules,
+                     f"commits/{source}/pulls?per_page=100":[self.pr],
+                     "pulls/7":self.pr,
+                     f"git/commits/{source}":{"tree":{"sha":self.c.source_tree}},
+                     f"git/commits/{self.head}":{"tree":{"sha":self.c.source_tree}},
+                     f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.head}&per_page=100":
+                         {"total_count":1,"workflow_runs":[self.run]},
+                     "actions/runs/31/jobs?per_page=100":{"total_count":1,"jobs":[{"name":"CI","conclusion":"success"}]}}
+        self.g.api.side_effect = self.data.__getitem__
+
+    def test_exact_merged_tree_reuses_pr_ci_without_dispatch(self):
+        from gway_remote.android_rc_contracts import protected_review_main, premerge_review
+        protected_review_main(self.g,self.c)
+        evidence=premerge_review(self.g,self.c)
+        self.assertEqual(evidence["ci_run"],31)
+        self.assertEqual(evidence["source_tree"],self.c.source_tree)
+        self.g.create_run.assert_not_called()
+
+    def test_reject_wrong_tree_missing_ci_and_postmerge_test(self):
+        from gway_remote.android_rc_contracts import premerge_review
+        self.data[f"git/commits/{self.head}"]["tree"]["sha"]="d"*40
+        with self.assertRaisesRegex(ValueError,"premerge_tree_mismatch"):
+            premerge_review(self.g,self.c)
+        self.data[f"git/commits/{self.head}"]["tree"]["sha"]=self.c.source_tree
+        self.run["updated_at"]="2026-11-30T08:23:00Z"
+        with self.assertRaisesRegex(ValueError,"premerge_ci_missing"):
+            premerge_review(self.g,self.c)
+        self.run["updated_at"]="2026-11-30T08:20:00Z"
+        self.run["conclusion"]="failure"
+        with self.assertRaisesRegex(ValueError,"premerge_ci_missing"):
+            premerge_review(self.g,self.c)
+
+    def test_reject_missing_strict_ci(self):
+        from gway_remote.android_rc_contracts import protected_review_main
+        self.rules[1]["parameters"]["strict_required_status_checks_policy"]=False
+        with self.assertRaisesRegex(ValueError,"strict_ci"):
+            protected_review_main(self.g,self.c)
+
+    def test_workflow_only_dispatches_emulator_on_demand_and_build_only_assembles(self):
+        root=Path(__file__).resolve().parents[2]/".github/workflows"
+        compose=(root/"android-compose-ui.yml").read_text()
+        trigger=compose.split("permissions:",1)[0]
+        self.assertIn("workflow_dispatch:",trigger)
+        self.assertNotIn("pull_request:",trigger)
+        self.assertNotIn("push:",trigger)
+        build=(root/"android-release-candidate.yml").read_text()
+        self.assertIn("gradle :app:assembleRelease --no-daemon",build)
+        self.assertNotIn(":app:testDebugUnitTest",build)
+        pr=(root/"android.yml").read_text()
+        self.assertIn(":app:testDebugUnitTest",pr)

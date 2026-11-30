@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
-          gradle :app:testDebugUnitTest :app:assembleRelease --no-daemon
+          gradle :app:assembleRelease --no-daemon
           APK=app/build/outputs/apk/release/app-release-unsigned.apk
           test -s "$APK"
           DEST="$RUNNER_TEMP/unsigned-release-candidate"

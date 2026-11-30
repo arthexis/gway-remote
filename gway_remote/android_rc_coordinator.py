@@ -15,7 +15,8 @@ from gway_remote.android_release_candidate import (
     Candidate, CandidateLedger, SHA, SignedArtifact, require, _private_artifact_dir,
     dispatch_candidate, reconcile_artifact, compatible_revision, validate_signing_revision,
 )
-from gway_remote.android_rc_contracts import successful_run, reconcile
+from gway_remote.android_rc_contracts import (successful_run, reconcile, protected_review_main,
+                                            premerge_review, reconcile_fast_review)
 from gway_remote.android_rc_acceptance import identity, WORKFLOW as ACCEPT
 from gway_remote.android_rc_promotion import read_full_receipt, verify_release_asset, verify_owner_ready
 
@@ -456,12 +457,19 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
     require(gate.api(f"git/commits/{candidate.source_sha}")["tree"]["sha"]==candidate.source_tree,
             "source_tree_mismatch")
     require(revision==candidate.source_sha or "signed" in state,"unsigned_candidate_superseded")
-    # CI/Compose original source must already exist if main advanced.
     original=candidate.source_sha
-    ci,wait=workflow_step(ledger,candidate,gate,"ci",CI,original,{},adopt=ci_run)
-    if wait: return wait
-    compose,wait=workflow_step(ledger,candidate,gate,"compose",COMPOSE,original,{"profile":"phone"},adopt=compose_run)
-    if wait: return wait
+    if review_only:
+        require(revision==original and all(v is None for v in (ci_run, compose_run, revision_ci_run, backend_run)),
+                "fast_review_disallows_postmerge_test_options")
+        protected_review_main(gate,candidate)
+        premerge_review(gate,candidate)
+        ci=compose=None
+    else:
+        # Explicit full diagnostic acceptance retains its independent evidence.
+        ci,wait=workflow_step(ledger,candidate,gate,"ci",CI,original,{},adopt=ci_run)
+        if wait: return wait
+        compose,wait=workflow_step(ledger,candidate,gate,"compose",COMPOSE,original,{"profile":"phone"},adopt=compose_run)
+        if wait: return wait
     wait=artifact_step(ledger,candidate,gate,"built",revision,artifact_dir)
     if wait: return wait
     state=ledger.read(candidate.candidate_id)
@@ -471,8 +479,8 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
         require("installed" not in state and read_intent(ledger,candidate,"installed") is None
                 and tracked(ledger,candidate,"install") is None,
                 "physical_install_already_reserved")
-        # Verify named hosted evidence BEFORE opening signing authorization.
-        hosted=reconcile(gate,candidate,ci_run=ci,compose_run=compose,build_run=state["built"]["run_id"])
+        # Verify pre-merge CI and exact build BEFORE opening signing authorization.
+        hosted=reconcile_fast_review(gate,candidate,build_run=state["built"]["run_id"])
     wait=artifact_step(ledger,candidate,gate,"signed",revision,artifact_dir,review_evidence=hosted)
     if wait: return wait
     state=ledger.read(candidate.candidate_id)
@@ -494,14 +502,15 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
                 and tracked(ledger,candidate,"install") is None,
                 "physical_install_already_reserved")
         require(gate.api("branches/main")["commit"]["sha"]==revision,"candidate_superseded")
-        ready={"scope":"owner_review_ready_v1","candidate_id":candidate.candidate_id,
+        ready={"scope":"owner_review_ready_v2","candidate_id":candidate.candidate_id,
                "artifact_id":a.artifact_id,"apk_sha256":a.apk_sha256,
                "certificate_sha256":a.certificate_sha256,"signing_run_id":a.signing_run_id,
                "hosted_evidence":hosted,"source_sha":original}
         ledger.record(candidate.candidate_id,"review_ready",ready)
         return outcome("signed_ready_for_owner_review",version_code=candidate.version_code,
                        artifact_id=a.artifact_id,sign_run=a.signing_run_id,apk_sha256=a.apk_sha256,
-                       certificate_sha256=a.certificate_sha256,ci_run=ci,compose_run=compose,
+                       certificate_sha256=a.certificate_sha256,premerge_ci_run=hosted["ci_run"],
+                       emulator_acceptance="not_run",
                        physical_acceptance="not_run")
     inputs={"source_sha":original,"source_tree":candidate.source_tree,"version_code":str(candidate.version_code)}
     if "installed" not in state:
@@ -569,7 +578,9 @@ def main():
         p.add_argument("--"+name,type=int)
     p.add_argument("--retry-install",type=int,help="Explicitly reconcile a failed tracked install before physical intent on a reviewed compatible revision")
     p.add_argument("--retry-acceptance",type=int,help="Explicitly authorize one new read-only attempt after reviewing this failed tracked acceptance run")
-    p.add_argument("--review-only",action="store_true",help="Stop at verified signed APK for owner review; no physical installation or acceptance")
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument("--review-only",action="store_true",help="Default: verified signed APK; no post-merge tests")
+    mode.add_argument("--full-acceptance",action="store_true",help="Explicit diagnostic mode: hosted and physical acceptance")
     p.add_argument("--execute",action="store_true",help="Owner authorization to advance this allocated candidate through acceptance only")
     p.add_argument("--wait-seconds",type=int,default=3600)
     args=p.parse_args()
@@ -602,7 +613,7 @@ def main():
             while True:
                 result=advance(ledger,c,gate,args.artifact_dir,revision=args.revision,backend_run=args.backend_run,
                     ci_run=args.ci_run,compose_run=args.compose_run,revision_ci_run=args.revision_ci_run,
-                    install_run=args.install_run,acceptance_run=args.acceptance_run,retry_acceptance=args.retry_acceptance,retry_install=args.retry_install,review_only=args.review_only)
+                    install_run=args.install_run,acceptance_run=args.acceptance_run,retry_acceptance=args.retry_acceptance,retry_install=args.retry_install,review_only=not args.full_acceptance)
                 print(json.dumps(result,sort_keys=True),flush=True)
                 if result["status"]!="waiting" or time.monotonic()>=deadline: break
                 if not wait_current(gate,result,deadline): break

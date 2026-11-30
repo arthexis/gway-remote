@@ -110,6 +110,67 @@ def successful_run(gate, workflow, run_id, source_sha, job):
             and all(j.get("conclusion") == "success" for j in jobs), "hosted_jobs_unverified")
 
 
+def protected_review_main(gate, candidate):
+    branch = gate.api("branches/main")
+    require(branch.get("protected") is True and branch["commit"]["sha"] == candidate.source_sha,
+            "fast_review_requires_protected_main")
+    rules = gate.api("rules/branches/main")
+    require(any(r.get("type") == "pull_request" for r in rules)
+            and any(r.get("type") == "required_status_checks"
+                    and r.get("parameters", {}).get("strict_required_status_checks_policy") is True
+                    and {"context": "CI", "integration_id": 15368} in r["parameters"].get("required_status_checks", [])
+                    for r in rules), "fast_review_requires_strict_ci")
+
+
+def premerge_review(gate, candidate):
+    """Read merged PR and successful pre-merge CI, without running tests."""
+    from datetime import datetime
+    source = candidate.source_sha
+    rows = gate.api(f"commits/{source}/pulls?per_page=100")
+    require(isinstance(rows, list) and len(rows) < 100, "merged_pr_listing_incomplete")
+    matches = [r for r in rows if r.get("merge_commit_sha") == source
+               and (r.get("base") or {}).get("ref") == "main" and r.get("merged_at")]
+    require(len(matches) == 1, "exact_merged_pr_unverified")
+    number = matches[0]["number"]
+    pr = gate.api(f"pulls/{number}")
+    require(pr.get("merged") is True and pr.get("merge_commit_sha") == source
+            and (pr.get("base") or {}).get("ref") == "main"
+            and (pr["base"].get("repo") or {}).get("full_name") == gate.REPO,
+            "exact_merged_pr_unverified")
+    head = pr["head"]["sha"]
+    require(SHA.fullmatch(head) and (pr["head"].get("repo") or {}).get("full_name") == gate.REPO
+            and gate.api(f"git/commits/{head}")["tree"]["sha"] == candidate.source_tree
+            and gate.api(f"git/commits/{source}")["tree"]["sha"] == candidate.source_tree,
+            "premerge_tree_mismatch")
+    data = gate.api(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=100")
+    runs = data["workflow_runs"]
+    require(data.get("total_count") == len(runs) < 100, "premerge_ci_listing_incomplete")
+    merged_at = datetime.fromisoformat(pr["merged_at"].replace("Z", "+00:00"))
+    eligible = [r for r in runs if r.get("status") == "completed" and r.get("conclusion") == "success"
+                and r.get("run_attempt") == 1 and r.get("head_sha") == head
+                and r.get("head_branch") == pr["head"]["ref"]
+                and (r.get("head_repository") or {}).get("full_name") == gate.REPO
+                and r.get("updated_at")
+                and datetime.fromisoformat(r["updated_at"].replace("Z", "+00:00")) <= merged_at]
+    require(bool(eligible), "premerge_ci_missing")
+    run = max(eligible, key=lambda r: r["id"])
+    run_id = run["id"]
+    gate.verify_run_identity(run, "ci.yml", run_id, "pull_request", head)
+    jobs = gate.api(f"actions/runs/{run_id}/jobs?per_page=100")
+    require(jobs.get("total_count") == len(jobs["jobs"])
+            and len([j for j in jobs["jobs"] if j.get("name") == "CI" and j.get("conclusion") == "success"]) == 1
+            and all(j.get("conclusion") == "success" for j in jobs["jobs"]), "premerge_ci_jobs_unverified")
+    return {"policy": "premerge_ci_v1", "pr": number, "pr_head": head,
+            "ci_run": run_id, "source_sha": source, "source_tree": candidate.source_tree}
+
+
+def reconcile_fast_review(gate, candidate, *, build_run):
+    evidence = premerge_review(gate, candidate)
+    successful_run(gate, "android-release-candidate.yml", build_run, candidate.source_sha, "build")
+    return {**evidence, "build_run": build_run, "emulator": "not_run",
+            "physical": "not_run"}
+
+
 def reconcile(gate, candidate, *, ci_run, compose_run, build_run):
     """Independently fetch exact source CI, build and named hosted fixture evidence."""
     import tempfile

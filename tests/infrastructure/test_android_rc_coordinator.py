@@ -176,22 +176,29 @@ class CoordinatorTests(unittest.TestCase):
         self.g.create_run.assert_not_called()
         self.assertNotIn("published",self.l.read(self.c.candidate_id))
 
-    def test_signed_review_only_never_dispatches_physical(self):
+    def test_signed_review_only_never_dispatches_tests_or_physical(self):
         from gway_remote.android_release_candidate import SignedArtifact
         self.l.record(self.c.candidate_id,"built",{"run_id":10})
         self.l.record(self.c.candidate_id,"signed",{"run_id":13,"artifact_id":12,"apk_sha256":"c"*64})
         a=SignedArtifact(self.c,"c"*64,"d"*64,12,13)
+        evidence={"ci_run":11,"build_run":10,"emulator":"not_run","physical":"not_run"}
         with patch("gway_remote.android_rc_coordinator.local_artifact",return_value=a), \
-             patch("gway_remote.android_rc_coordinator.reconcile",return_value={"ci_run":11,"compose_run":12}) as rec, \
-             patch("gway_remote.android_rc_coordinator.workflow_step",side_effect=[(11,None),(12,None)]) as step:
+             patch("gway_remote.android_rc_coordinator.protected_review_main"), \
+             patch("gway_remote.android_rc_coordinator.premerge_review"), \
+             patch("gway_remote.android_rc_coordinator.reconcile_fast_review",return_value=evidence) as rec, \
+             patch("gway_remote.android_rc_coordinator.workflow_step") as step:
             result=advance(self.l,self.c,self.g,Path(self.tmp.name),revision=self.c.source_sha,review_only=True)
         self.assertEqual(result["status"],"signed_ready_for_owner_review")
         self.assertEqual(result["artifact_id"],12)
+        self.assertEqual(result["premerge_ci_run"],11)
+        self.assertEqual(result["emulator_acceptance"],"not_run")
         self.assertEqual(result["physical_acceptance"],"not_run")
         self.assertFalse(result["publication_admission"])
-        self.assertEqual([call.args[3] for call in step.call_args_list],["ci","compose"])
-        rec.assert_called_once()
-        self.assertEqual(set(self.l.read(self.c.candidate_id)),{"allocated","built","signed","review_ready"})
+        step.assert_not_called()
+        rec.assert_called_once_with(self.g,self.c,build_run=10)
+        state=self.l.read(self.c.candidate_id)
+        self.assertEqual(set(state),{"allocated","built","signed","review_ready"})
+        self.assertEqual(state["review_ready"]["scope"],"owner_review_ready_v2")
         self.g.create_run.assert_not_called()
 
     def test_review_only_rejects_physical_options(self):
@@ -259,12 +266,15 @@ class CoordinatorTests(unittest.TestCase):
 
     def test_review_evidence_failure_precedes_signing(self):
         self.l.record(self.c.candidate_id,"built",{"run_id":10})
-        with patch("gway_remote.android_rc_coordinator.workflow_step",side_effect=[(11,None),(12,None)]), \
-             patch("gway_remote.android_rc_coordinator.reconcile",side_effect=ValueError("contract_receipt_mismatch")), \
+        with patch("gway_remote.android_rc_coordinator.protected_review_main"), \
+             patch("gway_remote.android_rc_coordinator.premerge_review"), \
+             patch("gway_remote.android_rc_coordinator.workflow_step") as step, \
+             patch("gway_remote.android_rc_coordinator.reconcile_fast_review",side_effect=ValueError("premerge_tree_mismatch")), \
              patch("gway_remote.android_rc_coordinator.auto_review_pins") as authorize:
-            with self.assertRaisesRegex(ValueError,"contract_receipt_mismatch"):
+            with self.assertRaisesRegex(ValueError,"premerge_tree_mismatch"):
                 advance(self.l,self.c,self.g,Path(self.tmp.name),revision=self.c.source_sha,review_only=True)
             authorize.assert_not_called()
+            step.assert_not_called()
         self.g.create_run.assert_not_called()
         self.g.gh.assert_not_called()
 

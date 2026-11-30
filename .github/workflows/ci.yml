@@ -1,5 +1,5 @@
 name: CI
-# PR validation, plus explicit exact-source release evidence. Push deploy is separate.
+# PR validation; manual dispatch is for explicit diagnostics. Push deploy is separate.
 on:
   pull_request:
   workflow_dispatch:
