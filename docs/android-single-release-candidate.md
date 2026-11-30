@@ -253,3 +253,14 @@ sign dispatch. Environment pin reads are batched from a complete fresh
 listing; writes remain separate, the signing switch remains closed until
 all pins and protected main are reverified, and foreign grants are never
 retired. No publication occurs from the continuation workflow.
+
+### Phase two: independent parallel reads and exact release identities
+
+Bounded parallel GET batches run at most four requests concurrently; no mutation,
+mutable cross-tick cache or shared worker access to the ledger is introduced.
+A terminal run observation is passed within the same reconciliation call and
+its identity, attempt, conclusion, jobs and artifact still validated. Owner
+promotion hashes/verifies the local certificate once per preflight, with
+independent hash checks before upload and for draft/published downloads.
+The complete release inventory is still required to establish the version
+floor; after identifying the draft, refresh it by exact numeric release ID.

@@ -123,6 +123,10 @@ def read_full_receipt(artifact, run_id, gate, *, build_run):
 
 
 def verify_owner_ready(ledger,candidate,gate,artifact_dir,*,review_sign_run):
+    return _verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=review_sign_run)[0]
+
+
+def _verify_owner_ready(ledger,candidate,gate,artifact_dir,*,review_sign_run):
     """Reconcile original signed evidence and named hosted tests; no hardware claims."""
     from dataclasses import asdict
     from gway_remote.android_rc_contracts import reconcile, successful_run, reconcile_fast_review
@@ -162,7 +166,7 @@ def verify_owner_ready(ledger,candidate,gate,artifact_dir,*,review_sign_run):
                    "certificate_sha256":a.certificate_sha256,"signing_run_id":a.signing_run_id,
                    "hosted_evidence":hosted,"source_sha":candidate.source_sha,**extra},
             "owner_review_evidence_mismatch")
-    return ready
+    return ready,a
 
 
 def preflight(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate, review_sign_run=None):
@@ -171,21 +175,20 @@ def preflight(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate
     require("ANDROID_PUBLICATION_HOLD_718" not in workflow_source(gate, revision), "publication_held")
     if review_sign_run is not None:
         require(acceptance_run is None,"owner_review_evidence_mode_conflict")
-        from gway_remote.android_rc_coordinator import local_artifact
-        receipt=verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=review_sign_run)
+        receipt,artifact=_verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=review_sign_run)
         require(receipt.get("delivery_policy")=="compatible_delivery_v1" or revision==candidate.source_sha,"owner_review_requires_exact_main")
-        artifact=local_artifact(ledger,candidate,artifact_dir)
     else:
         artifact = identity(ledger, candidate)
         receipt = read_full_receipt(artifact, acceptance_run, gate,
                                     build_run=ledger.read(candidate.candidate_id)["built"]["run_id"])
     from gway_remote.android_canary_certificate import certificate_sha256
     apk = _private_artifact_dir(artifact_dir)/f"{candidate.candidate_id}.apk"
-    require(apk.is_file() and not apk.is_symlink() and apk.stat().st_uid == os.getuid()
-            and apk.stat().st_mode & 0o077 == 0 and 10000 < apk.stat().st_size < 104857600,
-            "local_candidate_unverified")
-    require(hashlib.sha256(apk.read_bytes()).hexdigest() == artifact.apk_sha256
-            and certificate_sha256(apk) == artifact.certificate_sha256, "local_candidate_mismatch")
+    if review_sign_run is None:
+        require(apk.is_file() and not apk.is_symlink() and apk.stat().st_uid == os.getuid()
+                and apk.stat().st_mode & 0o077 == 0 and 10000 < apk.stat().st_size < 104857600,
+                "local_candidate_unverified")
+        require(hashlib.sha256(apk.read_bytes()).hexdigest() == artifact.apk_sha256
+                and certificate_sha256(apk) == artifact.certificate_sha256, "local_candidate_mismatch")
     validate_revision(candidate, revision, gate, accepted_revision=receipt.get("compatibility", {}).get("revision"), owner_review_receipt=receipt if review_sign_run is not None else None)
     return artifact, receipt, apk
 
@@ -281,10 +284,18 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
     ledger.record(candidate.candidate_id,"approved",approval)
     notes = f"Android-Version-Code: {candidate.version_code}\nSource-Commit: {candidate.source_sha}\nAPK-SHA256: {artifact.apk_sha256}\n"
     notes += f"Acceptance-Run: {acceptance_run}\n" if review_sign_run is None else f"Owner-Review-Signing-Run: {review_sign_run}\nOwner-Approval-Run: {approval['approval_run']}\nPhysical-Acceptance: not run\n"
+    release_id=matches[0].get("id") if matches else None
     def exact_release():
-        rows = [r for r in gate.pages("releases?per_page=100") if r.get("tag_name") == tag]
-        require(len(rows) == 1, "release_identity_unverified")
-        return rows[0]
+        nonlocal release_id
+        if release_id is None:
+            # Draft tags are not reliably resolvable by tag before publication.
+            rows = [r for r in gate.pages("releases?per_page=100") if r.get("tag_name") == tag]
+            require(len(rows) == 1, "release_identity_unverified")
+            release_id=rows[0].get("id")
+        require(type(release_id) is int and release_id>0,"release_identity_unverified")
+        row=gate.api(f"releases/{release_id}")
+        require(row.get("id")==release_id and row.get("tag_name")==tag,"release_identity_unverified")
+        return row
     def verify_download(release, draft):
         verify_release_asset(artifact, release, draft=draft, acceptance_run=acceptance_run, review_sign_run=review_sign_run)
         with tempfile.TemporaryDirectory() as tmp:

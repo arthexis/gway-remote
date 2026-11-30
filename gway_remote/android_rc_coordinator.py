@@ -441,10 +441,15 @@ def artifact_step(ledger,candidate,gate,stage,revision,artifact_dir,*,review_evi
                     "--env",ENV,"--body","false")
             require(pin(gate,"ANDROID_RC_SIGNING_ENABLED")=="false","signing_switch_restore_unverified")
     require(run.get("conclusion")=="success",f"{stage}_failed_review_before_retry")
-    successful_run(gate,workflow,run_id,expected,JOBS[workflow])
+    if compatible_review and isinstance(gate,PipelineGate):
+        successful_run(gate,workflow,run_id,expected,JOBS[workflow],run=run)
+        observed={"observed_run":run}
+    else:
+        successful_run(gate,workflow,run_id,expected,JOBS[workflow])
+        observed={}
     with measure(gate,"sign_reconcile" if stage=="signed" else "build_reconcile"):
         reconcile_artifact(ledger,candidate,stage,pinned_certificate=pin(gate,"RC_PRODUCTION_CERT_SHA256") if stage=="signed" else None,
-                           artifact_dir=artifact_dir,gate=gate)
+                           artifact_dir=artifact_dir,gate=gate,**observed)
     return None
 
 def local_artifact(ledger,candidate,artifact_dir):
@@ -464,8 +469,8 @@ def local_artifact(ledger,candidate,artifact_dir):
 def historical(ledger,candidate,gate,artifact_dir):
     state=ledger.read(candidate.candidate_id)
     if "review_ready" in state:
-        a=local_artifact(ledger,candidate,artifact_dir)
-        ready=verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=a.signing_run_id)
+        from gway_remote.android_rc_promotion import _verify_owner_ready
+        ready,a=_verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=state["signed"]["run_id"])
         if "published" not in state:
             return outcome("signed_ready_for_owner_review",version_code=candidate.version_code,
                            artifact_id=a.artifact_id,sign_run=a.signing_run_id,apk_sha256=a.apk_sha256,

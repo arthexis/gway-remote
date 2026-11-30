@@ -1,6 +1,7 @@
 """Owner-side bounded Android delivery telemetry; never grants authority."""
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import re
@@ -56,6 +57,31 @@ class PipelineGate:
         if immutable and len(self.objects) < 128:
             self.objects[path] = deepcopy(result)
         return result
+
+    def api_many(self, *paths):
+        """Independent read-only GETs, at most four concurrent requests.
+        Cache and telemetry are updated on the calling thread, not workers.
+        """
+        if not 1 <= len(paths) <= 8 or len(set(paths)) != len(paths):
+            raise ValueError("invalid_parallel_read_batch")
+        results, missing = {}, []
+        for path in paths:
+            if not isinstance(path,str) or not re.fullmatch(r"[A-Za-z0-9_./?=&%+:-]+",path) or path.startswith("/") or ".." in path.split("/"):
+                raise ValueError("invalid_parallel_read_path")
+            if _IMMUTABLE.fullmatch(path) and path in self.objects:
+                self.hits += 1
+                results[path]=deepcopy(self.objects[path])
+            else:
+                missing.append(path)
+        self.calls += len(missing)
+        if missing:
+            with ThreadPoolExecutor(max_workers=min(4,len(missing))) as pool:
+                values=list(pool.map(self._gate.api,missing))
+            for path,value in zip(missing,values):
+                results[path]=value
+                if _IMMUTABLE.fullmatch(path) and len(self.objects)<128:
+                    self.objects[path]=deepcopy(value)
+        return tuple(results[path] for path in paths)
 
     def gh(self, *args, **kwargs):
         self.calls += 1
@@ -125,6 +151,10 @@ class PipelineGate:
             except (sqlite3.Error, OSError):
                 # The immutable evidence and dispatch intent remain authoritative.
                 print('{"pipeline_timing":"unavailable"}',flush=True)
+
+
+def api_many(gate, *paths):
+    return gate.api_many(*paths) if isinstance(gate,PipelineGate) else tuple(gate.api(p) for p in paths)
 
 
 def measure(gate, stage):
