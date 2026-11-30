@@ -264,3 +264,19 @@ promotion hashes/verifies the local certificate once per preflight, with
 independent hash checks before upload and for draft/published downloads.
 The complete release inventory is still required to establish the version
 floor; after identifying the draft, refresh it by exact numeric release ID.
+
+### Optional split owner continuation
+
+`android-release-candidate-coordinate-split.yml` is an experimental alternative
+to the existing single-runner workflow. Its owner-only PLAN_ONLY mode is
+read-only. PREPARE_SIGNED_APK_SPLIT uses at most three local ticks with
+zero remote wait budget; between them, hosted jobs use only the existing
+read-only Actions token to observe exact recorded run IDs for at most five
+minutes each. The existing coordinator independently reconciles all terminal
+results, including failed signing runs, and remains the only source of
+mutation authority. No owner credentials are sent to hosted jobs. If a
+dispatch, wait, or approval is uncertain, stop and explicitly resume the
+same candidate; no automatic redispatch. The existing exclusive local ledger
+lock and GitHub concurrency group are retained; explicit promotion remains
+a separate workflow. Compare queue times, local runner occupancy and total
+elapsed time against the single-job path before making split mode the default.

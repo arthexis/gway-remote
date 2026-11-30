@@ -1,0 +1,59 @@
+import json
+import unittest
+from pathlib import Path
+from unittest.mock import Mock,patch
+from gway_remote.android_rc_split import observe,output_from_tick,WORKFLOWS
+
+
+class SplitTests(unittest.TestCase):
+    def test_local_ticks_yield_and_resume_without_waiting(self):
+        def out(stage,run):
+            return json.dumps({"status":"waiting","stage":stage,"run_id":run})
+        first=output_from_tick(out("built",10))
+        second=output_from_tick(out("signed",20))
+        final=output_from_tick('{"status":"signed_ready_for_owner_review"}',final=True)
+        self.assertEqual((first["run_id"],second["run_id"],final["status"]),("10","20","ready"))
+        self.assertEqual(output_from_tick('{"status":"published_verified"}',plan=True)["status"],"ready")
+        self.assertEqual(output_from_tick('{"status":"execution_not_authorized"}',plan=True)["status"],"planned")
+        for value,kw in [(out("built",10),{"final":True}),(out("built",10),{"plan":True}),
+                         (out("installed",10),{}),(out("signed",0),{}),
+                         ('{"status":"operator_signing_authorization_required"}',{})]:
+            with self.assertRaises(ValueError):
+                output_from_tick(value,**kw)
+
+    def test_hosted_only_observes_known_run_and_returns_failure_for_reconcile(self):
+        import gway_remote.android_release_gate as gate
+        row={"id":20,"path":".github/workflows/"+WORKFLOWS["signed"],"event":"workflow_dispatch",
+             "head_sha":"a"*40,"head_branch":"main","repository":{"full_name":gate.REPO},
+             "head_repository":{"full_name":gate.REPO},"actor":{"login":gate.OWNER},
+             "triggering_actor":{"login":gate.OWNER},"run_attempt":1}
+        read=Mock(side_effect=[dict(row,status="in_progress"),dict(row,status="completed",conclusion="failure")])
+        pause=Mock()
+        self.assertEqual(observe("signed",20,api=read,clock=lambda:0,pause=pause),"failure")
+        self.assertEqual([c.args[0] for c in read.call_args_list],["actions/runs/20"]*2)
+        pause.assert_called_once_with(5)
+        with self.assertRaises(ValueError):
+            observe("signed",20,api=Mock(return_value=dict(row,run_attempt=2,status="completed",conclusion="success")),clock=lambda:0,pause=pause)
+
+    def test_workflow_split_releases_local_runner_and_never_publishes(self):
+        import yaml,subprocess
+        p=Path(__file__).resolve().parents[2]/".github/workflows/android-release-candidate-coordinate-split.yml"
+        source=p.read_text()
+        jobs=yaml.safe_load(source)["jobs"]
+        self.assertEqual(list(jobs),["initial","wait_first","reconcile_first","wait_second","reconcile_final"])
+        for name,job in jobs.items():
+            self.assertIn("github.actor == 'arthexis'",job["if"])
+            self.assertIn("github.ref == 'refs/heads/main'",job["if"])
+            shell=job["steps"][-1]["run"]
+            self.assertEqual(subprocess.run(["bash","-n"],input=shell,text=True).returncode,0)
+            if name.startswith("wait_"):
+                self.assertEqual(job["runs-on"],"ubuntu-latest")
+                self.assertIn("observe --stage",shell)
+                self.assertNotIn("tick",shell)
+            else:
+                self.assertIn("gway-001",job["runs-on"])
+                self.assertIn("env -u GH_TOKEN -u GITHUB_TOKEN",shell)
+                self.assertIn("tick",shell)
+                self.assertNotIn("observe --stage",shell)
+        for marker in ("contents: write","actions: write","PUBLISH_EXACT","secrets.","workflow_run:","pull_request:","schedule:"):
+            self.assertNotIn(marker,source)
