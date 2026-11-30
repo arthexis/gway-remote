@@ -105,6 +105,26 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
     }
 
+    @Test fun pullRefreshKeepsSelectedDateAndTodayLabelTracksNavigation() {
+        val source = Fixture()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        val today = source.days.first().first
+        val format = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale("es", "MX"))
+        rule.onNodeWithText(today.format(format) + " (hoy)").assertExists()
+        rule.onNodeWithContentDescription("Actualizar").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Día anterior").performClick()
+        val previous = today.minusDays(1)
+        rule.waitUntil(5000) { source.days.lastOrNull() == (previous to "auto") }
+        rule.onNodeWithText(previous.format(format)).assertExists()
+        rule.onNodeWithText(previous.format(format) + " (hoy)").assertDoesNotExist()
+        val before = source.days.size
+        rule.onNodeWithTag("liturgia-refresh").performTouchInput { swipeDown() }
+        rule.waitUntil(5000) { source.days.size > before && source.days.last() == (previous to "auto") }
+        rule.onNodeWithText(previous.format(format)).assertExists()
+        rule.onNodeWithContentDescription("Volver a hoy").performClick()
+        rule.onNodeWithText(today.format(format) + " (hoy)").assertExists()
+    }
+
     @Test fun incompleteDailyReferencesHaveNoPartialLinks() {
         val source = Fixture(complete = false)
         val opened = CopyOnWriteArrayList<String>()

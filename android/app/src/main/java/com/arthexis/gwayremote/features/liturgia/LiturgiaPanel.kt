@@ -11,7 +11,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
@@ -19,16 +18,23 @@ import androidx.compose.ui.platform.testTag
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.arthexis.gwayremote.ui.components.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import java.time.Duration
+import java.time.ZonedDateTime
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -77,7 +83,10 @@ private val searchRequestSaver = listSaver<SearchPageRequest?, Any>(
     }
 )
 
+private val liturgiaZone = ZoneId.of("America/Monterrey")
+
 /** A dedicated module view; the shell will register it after transport acceptance. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLocalLibrary? = null,
     externalOpener: ((String) -> Unit)? = null) {
@@ -99,7 +108,15 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
     var edition by rememberSaveable(source) { mutableStateOf(DEFAULT_EDITION) }
     var editions by remember(source) { mutableStateOf(Load<List<Edition>>(loading = true)) }
     var books by remember(source, edition) { mutableStateOf(Load<List<BibleBook>>(loading = true)) }
-    var day by rememberSaveable(source, stateSaver = dateSaver) { mutableStateOf(LocalDate.now(ZoneId.of("America/Monterrey"))) }
+    var today by remember { mutableStateOf(LocalDate.now(liturgiaZone)) }
+    var day by rememberSaveable(source, stateSaver = dateSaver) { mutableStateOf(today) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val now = ZonedDateTime.now(liturgiaZone)
+            today = now.toLocalDate()
+            delay(Duration.between(now, today.plusDays(1).atStartOfDay(liturgiaZone)).toMillis().coerceAtLeast(1))
+        }
+    }
     var form by rememberSaveable(source) { mutableStateOf("auto") }
     var dayData by remember(source, day, form) { mutableStateOf(Load<DayReadings>(loading = true)) }
     var bookId by rememberSaveable(source, edition) { mutableStateOf("") }
@@ -174,224 +191,229 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
         tab = 1
     }
 
-    ModulePage {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Lecturas, Biblia y búsqueda", style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f))
-            IconButton(onClick = { retry++ }) {
-                Icon(Icons.Default.Refresh, contentDescription = "Actualizar")
-            }
-        }
-        ModuleNotice(if (browserError) "No se pudo abrir el navegador." else null, browserError)
-        val available = editions.value.orEmpty()
-        val selected = available.firstOrNull { it.id == edition }
-        if (tab != 0) {
-            ModuleLoading(editions.loading)
-            ModuleNotice(if (editions.error) "No se pudieron consultar las traducciones." else null, editions.error)
-            Choice("Traducción", selected?.name ?: edition, available.map { it.id to it.name }) { edition = it }
-            if (selected != null && !mayDisplayText(edition, selected.textAvailable)) {
-                ModuleNotice("Esta edición solo tiene referencias disponibles para consulta remota.")
-                if (edition == DEFAULT_EDITION) ModuleNotice("Los enlaces abren DHH, edición en línea, en tu navegador.")
-            }
-            if (available.isNotEmpty() && selected == null) {
-                ModuleNotice("La edición seleccionada no está instalada. Elige otra explícitamente.")
-            }
-        }
-        TabRow(selectedTabIndex = tab) {
-            listOf("Hoy", "Biblia", "Buscar").forEachIndexed { i, title ->
-                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
-            }
-        }
-        when (tab) {
-            0 -> {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    OutlinedButton(onClick = { day = day.minusDays(1) },
-                        modifier = Modifier.semantics { contentDescription = "Día anterior" }) { Text("‹") }
-                    TextButton(onClick = { day = LocalDate.now(ZoneId.of("America/Monterrey")) },
-                        modifier = Modifier.semantics { contentDescription = "Volver a hoy" }) {
-                        Text(day.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("es", "MX"))))
-                    }
-                    OutlinedButton(onClick = { day = day.plusDays(1) },
-                        modifier = Modifier.semantics { contentDescription = "Día siguiente" }) { Text("›") }
+    val refreshing = editions.loading || books.loading || dayData.loading || passageData.loading ||
+        searchData.loading || comparison.loading
+    val refresh: () -> Unit = { if (!refreshing) { today = LocalDate.now(liturgiaZone); retry++ } }
+    PullToRefreshBox(isRefreshing = refreshing, onRefresh = refresh,
+        modifier = Modifier.fillMaxSize().testTag("liturgia-refresh").semantics {
+            customActions = listOf(CustomAccessibilityAction("Actualizar") {
+                if (refreshing) false else { refresh(); true }
+            })
+        }) {
+        ModulePage {
+            Text("Lecturas, Biblia y búsqueda", style = MaterialTheme.typography.bodyMedium)
+            ModuleNotice(if (browserError) "No se pudo abrir el navegador." else null, browserError)
+            val available = editions.value.orEmpty()
+            val selected = available.firstOrNull { it.id == edition }
+            if (tab != 0) {
+                ModuleLoading(editions.loading)
+                ModuleNotice(if (editions.error) "No se pudieron consultar las traducciones." else null, editions.error)
+                Choice("Traducción", selected?.name ?: edition, available.map { it.id to it.name }) { edition = it }
+                if (selected != null && !mayDisplayText(edition, selected.textAvailable)) {
+                    ModuleNotice("Esta edición solo tiene referencias disponibles para consulta remota.")
+                    if (edition == DEFAULT_EDITION) ModuleNotice("Los enlaces abren DHH, edición en línea, en tu navegador.")
                 }
-                var formMenu by remember { mutableStateOf(false) }
-                val forms = listOf("auto" to "Automática", "ordinary" to "Ordinaria", "proper" to "Propia")
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Formulario", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                    Box {
-                        TextButton(onClick = { formMenu = true }) { Text(forms.first { it.first == form }.second) }
-                        DropdownMenu(expanded = formMenu, onDismissRequest = { formMenu = false }) {
-                            forms.forEach { (id, label) ->
-                                DropdownMenuItem(text = { Text(label) }, onClick = { form = id; formMenu = false })
-                            }
+                if (available.isNotEmpty() && selected == null) {
+                    ModuleNotice("La edición seleccionada no está instalada. Elige otra explícitamente.")
+                }
+            }
+            TabRow(selectedTabIndex = tab) {
+                listOf("Hoy", "Biblia", "Buscar").forEachIndexed { i, title ->
+                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
+                }
+            }
+            when (tab) {
+                0 -> {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        OutlinedButton(onClick = { day = day.minusDays(1) },
+                            modifier = Modifier.semantics { contentDescription = "Día anterior" }) { Text("‹") }
+                        TextButton(onClick = { today = LocalDate.now(liturgiaZone); day = today },
+                            modifier = Modifier.weight(1f).semantics { contentDescription = "Volver a hoy" }) {
+                            val formatted = day.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("es", "MX")))
+                            Text(if (day == today) "$formatted (hoy)" else formatted, textAlign = TextAlign.Center)
                         }
+                        OutlinedButton(onClick = { day = day.plusDays(1) },
+                            modifier = Modifier.semantics { contentDescription = "Día siguiente" }) { Text("›") }
                     }
-                }
-                ModuleLoading(dayData.loading)
-                ModuleNotice(if (dayData.error) "Lecturas no disponibles." else null, dayData.error)
-                dayData.value?.let { result ->
-                    val all = allDailyDhhUrl(result)
+                    var formMenu by remember { mutableStateOf(false) }
+                    val forms = listOf("auto" to "Automática", "ordinary" to "Ordinaria", "proper" to "Propia")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        liturgicalColor(result.color)?.let { color ->
-                            Box(Modifier.size(12.dp).background(color, CircleShape)
-                                .semantics { contentDescription = "Color litúrgico: " + liturgicalColorName(result.color) })
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(result.celebration ?: "Celebración no identificada",
-                                style = MaterialTheme.typography.titleMedium)
-                            Text(when (result.selectedForm) {
-                                "ordinary" -> "Liturgia ordinaria"
-                                "proper" -> "Liturgia propia"
-                                else -> "Formulario no disponible"
-                            }, style = MaterialTheme.typography.bodySmall)
-                        }
-                        IconButton(onClick = { info = true }) {
-                            Icon(Icons.Default.Info, contentDescription = "Información litúrgica")
-                        }
-                    }
-                    if (info) AlertDialog(onDismissRequest = { info = false },
-                        title = { Text("Información litúrgica") },
-                        text = {
-                            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                ModuleNotice(result.selectionSource)
-                                Text("Pasajes bíblicos; no incluye las oraciones del misal.")
-                                result.readings.forEach { reading ->
-                                    reading.dhhNote?.let { note -> Text(listOfNotNull(reading.citation, note).joinToString(" · ")) }
-                                    if (reading.dhhPassages.isEmpty()) reading.note?.let { Text(it) }
+                        Text("Formulario", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        Box {
+                            TextButton(onClick = { formMenu = true }) { Text(forms.first { it.first == form }.second) }
+                            DropdownMenu(expanded = formMenu, onDismissRequest = { formMenu = false }) {
+                                forms.forEach { (id, label) ->
+                                    DropdownMenuItem(text = { Text(label) }, onClick = { form = id; formMenu = false })
                                 }
-                                result.sources.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                             }
-                        }, confirmButton = { TextButton(onClick = { info = false }) { Text("Cerrar") } })
-                    Column(Modifier.fillMaxWidth().testTag("rc-liturgia-today"),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        result.readings.forEachIndexed { index, reading ->
-                            Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                                Text(if (reading.role == "psalm") "Salmo responsorial" else reading.label,
-                                    style = MaterialTheme.typography.titleSmall)
-                                Text(dailyDisplayReference(reading),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (index != result.readings.lastIndex) HorizontalDivider()
                         }
-                        if (all != null) {
-                            Button(onClick = { openDhh(all) }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Leer en DHH")
+                    }
+                    ModuleLoading(dayData.loading)
+                    ModuleNotice(if (dayData.error) "Lecturas no disponibles." else null, dayData.error)
+                    dayData.value?.let { result ->
+                        val all = allDailyDhhUrl(result)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            liturgicalColor(result.color)?.let { color ->
+                                Box(Modifier.size(12.dp).background(color, CircleShape)
+                                    .semantics { contentDescription = "Color litúrgico: " + liturgicalColorName(result.color) })
                                 Spacer(Modifier.width(8.dp))
-                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
-                        } else {
-                            ModuleNotice(when (result.status) {
-                                "stale" -> "Las referencias están desactualizadas. Actualiza para consultar."
-                                "cache_unavailable", "calendar_only" -> "Las lecturas de este día no están disponibles."
-                                "form_unavailable" -> "El formulario seleccionado no está disponible."
-                                else -> "El enlace completo no está disponible: faltan referencias verificadas."
-                            })
+                            Column(Modifier.weight(1f)) {
+                                Text(result.celebration ?: "Celebración no identificada",
+                                    style = MaterialTheme.typography.titleMedium)
+                                Text(when (result.selectedForm) {
+                                    "ordinary" -> "Liturgia ordinaria"
+                                    "proper" -> "Liturgia propia"
+                                    else -> "Formulario no disponible"
+                                }, style = MaterialTheme.typography.bodySmall)
+                            }
+                            IconButton(onClick = { info = true }) {
+                                Icon(Icons.Default.Info, contentDescription = "Información litúrgica")
+                            }
+                        }
+                        if (info) AlertDialog(onDismissRequest = { info = false },
+                            title = { Text("Información litúrgica") },
+                            text = {
+                                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    ModuleNotice(result.selectionSource)
+                                    Text("Pasajes bíblicos; no incluye las oraciones del misal.")
+                                    result.readings.forEach { reading ->
+                                        reading.dhhNote?.let { note -> Text(listOfNotNull(reading.citation, note).joinToString(" · ")) }
+                                        if (reading.dhhPassages.isEmpty()) reading.note?.let { Text(it) }
+                                    }
+                                    result.sources.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                }
+                            }, confirmButton = { TextButton(onClick = { info = false }) { Text("Cerrar") } })
+                        Column(Modifier.fillMaxWidth().testTag("rc-liturgia-today"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            result.readings.forEachIndexed { index, reading ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                    Text(if (reading.role == "psalm") "Salmo responsorial" else reading.label,
+                                        style = MaterialTheme.typography.titleSmall)
+                                    Text(dailyDisplayReference(reading),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (index != result.readings.lastIndex) HorizontalDivider()
+                            }
+                            if (all != null) {
+                                Button(onClick = { openDhh(all) }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Leer en DHH")
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                            } else {
+                                ModuleNotice(when (result.status) {
+                                    "stale" -> "Las referencias están desactualizadas. Actualiza para consultar."
+                                    "cache_unavailable", "calendar_only" -> "Las lecturas de este día no están disponibles."
+                                    "form_unavailable" -> "El formulario seleccionado no está disponible."
+                                    else -> "El enlace completo no está disponible: faltan referencias verificadas."
+                                })
+                            }
+                        }
+
+                    }
+                }
+                1 -> {
+                    val localCatalog = books.value.orEmpty()
+                    val onlineOnly = if (edition == DEFAULT_EDITION)
+                        dhhOnlineBooks.filter { online -> localCatalog.none { it.id == online.id } }
+                        else emptyList()
+                    val catalog = localCatalog + onlineOnly
+                    val book = catalog.firstOrNull { it.id == bookId }
+                    val externalOnly = onlineOnly.any { it.id == bookId }
+                    ModuleLoading(books.loading)
+                    ModuleNotice(if (books.error) "Catálogo no disponible." else null, books.error)
+                    Choice("Libro", book?.name ?: "Seleccionar", catalog.map {
+                        it.id to (it.name + if (onlineOnly.any { online -> online.id == it.id }) " (solo en línea)" else "")
+                    }) {
+                        bookId = it
+                        chapter = catalog.first { b -> b.id == it }.chapters.firstOrNull() ?: 1
+                        request = null
+                    }
+                    Choice("Capítulo", chapter.toString(), book?.chapters.orEmpty().map { it.toString() to it.toString() }) {
+                        chapter = it.toInt()
+                        request = null
+                    }
+                    OutlinedTextField(verses, { verses = it; request = null }, label = { Text("Versículos (opcional, 1-10)") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    val range = parseRange(verses)
+                    val validPassage = book != null && chapter in book.chapters && (verses.isBlank() || range != null)
+                    Button(enabled = validPassage && !externalOnly,
+                        onClick = { request = VerseRequest(Passage(bookId, chapter, range?.first, range?.last)) }) { Text("Consultar") }
+                    if (edition == DEFAULT_EDITION && validPassage) {
+                        dhhUrl(listOf(Passage(bookId, chapter, range?.first, range?.last).asDhhPassage()))?.let { url ->
+                            TextButton(onClick = { openDhh(url) }) { Text("Leer pasaje en DHH") }
                         }
                     }
-
-                }
-            }
-            1 -> {
-                val localCatalog = books.value.orEmpty()
-                val onlineOnly = if (edition == DEFAULT_EDITION)
-                    dhhOnlineBooks.filter { online -> localCatalog.none { it.id == online.id } }
-                    else emptyList()
-                val catalog = localCatalog + onlineOnly
-                val book = catalog.firstOrNull { it.id == bookId }
-                val externalOnly = onlineOnly.any { it.id == bookId }
-                ModuleLoading(books.loading)
-                ModuleNotice(if (books.error) "Catálogo no disponible." else null, books.error)
-                Choice("Libro", book?.name ?: "Seleccionar", catalog.map {
-                    it.id to (it.name + if (onlineOnly.any { online -> online.id == it.id }) " (solo en línea)" else "")
-                }) {
-                    bookId = it
-                    chapter = catalog.first { b -> b.id == it }.chapters.firstOrNull() ?: 1
-                    request = null
-                }
-                Choice("Capítulo", chapter.toString(), book?.chapters.orEmpty().map { it.toString() to it.toString() }) {
-                    chapter = it.toInt()
-                    request = null
-                }
-                OutlinedTextField(verses, { verses = it; request = null }, label = { Text("Versículos (opcional, 1-10)") },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true)
-                val range = parseRange(verses)
-                val validPassage = book != null && chapter in book.chapters && (verses.isBlank() || range != null)
-                Button(enabled = validPassage && !externalOnly,
-                    onClick = { request = VerseRequest(Passage(bookId, chapter, range?.first, range?.last)) }) { Text("Consultar") }
-                if (edition == DEFAULT_EDITION && validPassage) {
-                    dhhUrl(listOf(Passage(bookId, chapter, range?.first, range?.last).asDhhPassage()))?.let { url ->
-                        TextButton(onClick = { openDhh(url) }) { Text("Leer pasaje en DHH") }
-                    }
-                }
-                if (externalOnly) ModuleNotice("Libro no instalado en DHH local. Disponible en la edición en línea.")
-                ModuleActions {
-                    val chapters = book?.chapters.orEmpty()
-                    val index = chapters.indexOf(chapter)
-                    OutlinedButton(enabled = index > 0, onClick = {
-                        if (externalOnly) { chapter = chapters[index - 1]; verses = ""; request = null }
-                        else openPassage(Passage(bookId, chapters[index - 1]))
-                    }) { Text("Anterior") }
-                    OutlinedButton(enabled = index >= 0 && index < chapters.lastIndex,
-                        onClick = {
-                            if (externalOnly) { chapter = chapters[index + 1]; verses = ""; request = null }
-                            else openPassage(Passage(bookId, chapters[index + 1]))
-                        }) { Text("Siguiente") }
-                }
-                statistics.value?.let { Text("${it.books} libros · ${it.chapters} capítulos instalados") }
-                request?.let { current ->
-                    val saved = SavedPassage(edition, current.passage)
+                    if (externalOnly) ModuleNotice("Libro no instalado en DHH local. Disponible en la edición en línea.")
                     ModuleActions {
-                        OutlinedButton(onClick = { readingMode = !readingMode }) { Text(if (readingMode) "Tamaño normal" else "Lectura ampliada") }
-                        OutlinedButton(onClick = { bookmarks = library.toggle(saved) }) { Text(if (saved in bookmarks) "Quitar marcador" else "Guardar") }
-                        OutlinedButton(onClick = {
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, saved.label)
-                            }
-                            context.startActivity(Intent.createChooser(intent, "Compartir referencia"))
-                        }) { Text("Compartir") }
+                        val chapters = book?.chapters.orEmpty()
+                        val index = chapters.indexOf(chapter)
+                        OutlinedButton(enabled = index > 0, onClick = {
+                            if (externalOnly) { chapter = chapters[index - 1]; verses = ""; request = null }
+                            else openPassage(Passage(bookId, chapters[index - 1]))
+                        }) { Text("Anterior") }
+                        OutlinedButton(enabled = index >= 0 && index < chapters.lastIndex,
+                            onClick = {
+                                if (externalOnly) { chapter = chapters[index + 1]; verses = ""; request = null }
+                                else openPassage(Passage(bookId, chapters[index + 1]))
+                            }) { Text("Siguiente") }
                     }
-                    Choice("Comparar traducción", available.firstOrNull { it.id == compareEdition }?.name ?: "Sin comparación",
-                        listOf("" to "Sin comparación") + available.filter { it.id != edition }.map { it.id to it.name }) { compareEdition = it }
-                }
-                ResultPage(passageData, request?.offset ?: 0, pageSize = 100,
-                    onPage = { offset -> request = request?.copy(offset = offset) }, enlarged = readingMode, onDhh = openDhh)
-                if (compareEdition.isNotBlank() && request != null) {
-                    Text("Comparación", style = MaterialTheme.typography.titleMedium)
-                    ResultPage(comparison, request?.offset ?: 0, pageSize = 100,
+                    statistics.value?.let { Text("${it.books} libros · ${it.chapters} capítulos instalados") }
+                    request?.let { current ->
+                        val saved = SavedPassage(edition, current.passage)
+                        ModuleActions {
+                            OutlinedButton(onClick = { readingMode = !readingMode }) { Text(if (readingMode) "Tamaño normal" else "Lectura ampliada") }
+                            OutlinedButton(onClick = { bookmarks = library.toggle(saved) }) { Text(if (saved in bookmarks) "Quitar marcador" else "Guardar") }
+                            OutlinedButton(onClick = {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, saved.label)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Compartir referencia"))
+                            }) { Text("Compartir") }
+                        }
+                        Choice("Comparar traducción", available.firstOrNull { it.id == compareEdition }?.name ?: "Sin comparación",
+                            listOf("" to "Sin comparación") + available.filter { it.id != edition }.map { it.id to it.name }) { compareEdition = it }
+                    }
+                    ResultPage(passageData, request?.offset ?: 0, pageSize = 100,
                         onPage = { offset -> request = request?.copy(offset = offset) }, enlarged = readingMode, onDhh = openDhh)
+                    if (compareEdition.isNotBlank() && request != null) {
+                        Text("Comparación", style = MaterialTheme.typography.titleMedium)
+                        ResultPage(comparison, request?.offset ?: 0, pageSize = 100,
+                            onPage = { offset -> request = request?.copy(offset = offset) }, enlarged = readingMode, onDhh = openDhh)
+                    }
+                    Text("Marcadores", style = MaterialTheme.typography.titleMedium)
+                    bookmarks.filter { it.edition == edition }.forEach { saved ->
+                        TextButton(onClick = { openPassage(saved.passage) }) { Text(saved.label) }
+                    }
+                    Text("Historial local", style = MaterialTheme.typography.titleMedium)
+                    history.filter { it.edition == edition }.forEach { saved ->
+                        TextButton(onClick = { openPassage(saved.passage) }) { Text(saved.label) }
+                    }
+                    if (history.isNotEmpty()) TextButton(onClick = { history = library.clearHistory() }) { Text("Borrar historial") }
                 }
-                Text("Marcadores", style = MaterialTheme.typography.titleMedium)
-                bookmarks.filter { it.edition == edition }.forEach { saved ->
-                    TextButton(onClick = { openPassage(saved.passage) }) { Text(saved.label) }
+                else -> {
+                    OutlinedTextField(query, { query = it }, label = { Text("Palabra o frase") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Choice("Modo", mode, listOf("phrase" to "Frase", "words" to "Palabras", "wildcard" to "Comodín")) { mode = it }
+                    if (mode == "words") Choice("Operador", operator, listOf("AND" to "Todas", "OR" to "Alguna", "NOT" to "Excluir")) { operator = it }
+                    Choice("Buscar en", scope, listOf("all" to "Toda la Biblia", "OT" to "Antiguo Testamento",
+                        "NT" to "Nuevo Testamento", "DEU" to "Deuterocanónicos", "book" to "Libro")) { scope = it }
+                    if (edition == DEFAULT_EDITION && (scope == "DEU" || scope == "all"))
+                        ModuleNotice("La búsqueda usa los libros instalados; los deuterocanónicos no instalados se consultan en línea desde Biblia.")
+                    if (scope == "book") Choice("Libro", searchBook.ifBlank { "Seleccionar" },
+                        books.value.orEmpty().map { it.id to it.name }) { searchBook = it }
+                    val search = SearchRequest(query.trim(), mode, operator,
+                        testament = scope.takeIf { it in setOf("OT", "NT", "DEU") }, bookId = searchBook.takeIf { scope == "book" && it.isNotBlank() })
+                    Button(enabled = search.valid() && (scope != "book" || searchBook.isNotBlank()),
+                        onClick = { searchRequest = SearchPageRequest(search) }) { Text("Buscar") }
+                    searchRequest?.let { Text("Resultados: " + it.query.query) }
+                    ResultPage(searchData, searchRequest?.offset ?: 0, pageSize = 25,
+                        onPage = { searchRequest = searchRequest?.copy(offset = it) },
+                        onVerse = { openPassage(Passage(it.bookId, it.chapter, it.number, it.number)) }, onDhh = openDhh)
                 }
-                Text("Historial local", style = MaterialTheme.typography.titleMedium)
-                history.filter { it.edition == edition }.forEach { saved ->
-                    TextButton(onClick = { openPassage(saved.passage) }) { Text(saved.label) }
-                }
-                if (history.isNotEmpty()) TextButton(onClick = { history = library.clearHistory() }) { Text("Borrar historial") }
-            }
-            else -> {
-                OutlinedTextField(query, { query = it }, label = { Text("Palabra o frase") },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true)
-                Choice("Modo", mode, listOf("phrase" to "Frase", "words" to "Palabras", "wildcard" to "Comodín")) { mode = it }
-                if (mode == "words") Choice("Operador", operator, listOf("AND" to "Todas", "OR" to "Alguna", "NOT" to "Excluir")) { operator = it }
-                Choice("Buscar en", scope, listOf("all" to "Toda la Biblia", "OT" to "Antiguo Testamento",
-                    "NT" to "Nuevo Testamento", "DEU" to "Deuterocanónicos", "book" to "Libro")) { scope = it }
-                if (edition == DEFAULT_EDITION && (scope == "DEU" || scope == "all"))
-                    ModuleNotice("La búsqueda usa los libros instalados; los deuterocanónicos no instalados se consultan en línea desde Biblia.")
-                if (scope == "book") Choice("Libro", searchBook.ifBlank { "Seleccionar" },
-                    books.value.orEmpty().map { it.id to it.name }) { searchBook = it }
-                val search = SearchRequest(query.trim(), mode, operator,
-                    testament = scope.takeIf { it in setOf("OT", "NT", "DEU") }, bookId = searchBook.takeIf { scope == "book" && it.isNotBlank() })
-                Button(enabled = search.valid() && (scope != "book" || searchBook.isNotBlank()),
-                    onClick = { searchRequest = SearchPageRequest(search) }) { Text("Buscar") }
-                searchRequest?.let { Text("Resultados: " + it.query.query) }
-                ResultPage(searchData, searchRequest?.offset ?: 0, pageSize = 25,
-                    onPage = { searchRequest = searchRequest?.copy(offset = it) },
-                    onVerse = { openPassage(Passage(it.bookId, it.chapter, it.number, it.number)) }, onDhh = openDhh)
             }
         }
     }
