@@ -27,7 +27,7 @@ async function main() {
   };
   const warnings=[];
   const context={browser,URL,console:{warn:(...args)=>warnings.push(args)},crypto:require("node:crypto").webcrypto,setTimeout:()=>1,clearTimeout:()=>{}};
-  const boot=()=>vm.runInNewContext(fs.readFileSync(path.join(root,"background.js"),"utf8"),context);
+  const boot=()=>vm.runInNewContext(fs.readFileSync(path.join(root,"background.js"),"utf8"),{...context});
   const settle=()=>new Promise(resolve=>setImmediate(resolve));
   const ready=async()=>{
     const p=ports.at(-1);
