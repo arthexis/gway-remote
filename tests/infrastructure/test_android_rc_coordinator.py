@@ -22,7 +22,7 @@ class CoordinatorTests(unittest.TestCase):
     def api(self,path):
         if path=="branches/main":return {"commit":{"sha":self.c.source_sha}}
         if path.startswith("actions/workflows/"):return {"total_count":len(self.rows),"workflow_runs":self.rows}
-        if path.endswith("/jobs?per_page=100"):return {"total_count":1,"jobs":[{"name":"CI","conclusion":"success"}]}
+        if path.endswith("/jobs?per_page=100"):return {"total_count":1,"jobs":[{"name":"CI","conclusion":"success","run_attempt":1}]}
         if path.startswith("actions/runs/"):return self.runs[int(path.split("/")[2])]
         if path.startswith("git/commits/"):return {"tree":{"sha":self.c.source_tree}}
         raise AssertionError(path)
