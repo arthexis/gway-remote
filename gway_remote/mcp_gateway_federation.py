@@ -25,7 +25,7 @@ def failure_category(exc):
     return 'invalid_catalog'
 
 
-def discover_node(transport, node):
+def discover_node(transport, node, selection=None):
     """At most two read-only attempts; never retry authorization or invalid data."""
     started = time.monotonic()
     supports = getattr(transport, 'supports_discovery', None)
@@ -33,7 +33,12 @@ def discover_node(transport, node):
         return None, {'state': 'excluded', 'category': 'policy_excluded', 'attempts': 0, 'elapsed_ms': 0}
     for attempt in (1, 2):
         try:
-            response = transport.invoke(node, {'operation': 'provider_list'}, trusted_scope='read')
+            request = {'operation': 'provider_list'} if selection is None else {
+                'operation': 'provider_select', 'providers': list(selection)}
+            response = transport.invoke(node, request, trusted_scope='read')
+            if selection is not None and any(p['provider'] not in selection
+                                             for p in response['providers']):
+                raise FederationError("unexpected_selected_provider")
             # Authenticate and validate the entire reply before counting it.
             _, routes = catalog_from_nodes((), {node: response})
         except PermissionError:
@@ -101,30 +106,34 @@ class FederatedProviders:
 
         self._discovery_lock = threading.Lock()
         self._inflight = {}
+        # Transport capability hint only: never a catalog or permission cache.
+        self._select_support = {}
 
-    def _discover_shared(self, node):
+    def _discover_shared(self, node, selection=None):
         """Coalesce overlapping live probes only; never cache a completed route.
 
         Every caller still passes public scope admission and the node's fresh
         declaration check. A denied or malformed catalog is never retried here.
         """
+        key = (node, selection) if selection is not None else node
         with self._discovery_lock:
-            future = self._inflight.get(node)
+            future = self._inflight.get(key)
             leader = future is None
             if leader:
                 future = Future()
-                self._inflight[node] = future
+                self._inflight[key] = future
         if leader:
             try:
-                result = discover_node(self.transport, node)
+                result = (discover_node(self.transport, node) if selection is None
+                          else discover_node(self.transport, node, selection))
             except BaseException as exc:
                 with self._discovery_lock:
-                    self._inflight.pop(node, None)
+                    self._inflight.pop(key, None)
                     future.set_exception(exc)
                 raise
             else:
                 with self._discovery_lock:
-                    self._inflight.pop(node, None)
+                    self._inflight.pop(key, None)
                     future.set_result(result)
                 return result
         # Two 15-second pinned SSH attempts plus a small scheduling margin.
@@ -136,10 +145,31 @@ class FederatedProviders:
                           "attempts": 0, "elapsed_ms": 35000}
 
     def discover(self, builtins=()):
-        replies, health = {}, {}
+        return self._discover(builtins=builtins)
+
+    def discover_for_call(self, name):
+        """Read fresh selected catalogs on every admitted node; never dispatch a cached route."""
+        from .mcp_provider_selection import source_candidates
         nodes = tuple(self.nodes())
+        selection = source_candidates(name, nodes)
+        return self._discover(nodes=nodes, selection=selection)
+
+    def _discover(self, builtins=(), *, nodes=None, selection=None):
+        replies, health = {}, {}
+        nodes = tuple(self.nodes()) if nodes is None else nodes
+        now = time.monotonic()
+        with self._prior_lock:
+            supported = {n for n, seen in self._select_support.items()
+                         if n in nodes and 0 <= now - seen <= 300}
         def discover_one(node):
             try:
+                if selection is not None and node in supported:
+                    response, status = self._discover_shared(node, selection)
+                    if status.get("state") == "unavailable":
+                        # Receiver rollback/transport failure: read-only full fallback.
+                        # Never retry an invocation or downgrade a permission denial.
+                        return self._discover_shared(node)
+                    return response, status
                 return self._discover_shared(node)
             except (PermissionError, ValueError, TypeError, KeyError) as exc:
                 _LOG.warning('mcp_federation node=%s stage=provider_list category=%s',
@@ -162,9 +192,18 @@ class FederatedProviders:
         # Bounded by enrolled nodes and catalog limits; never used to dispatch.
         now = time.monotonic()
         with self._prior_lock:
+            self._select_support = {n: stamp for n, stamp in self._select_support.items()
+                                    if n in nodes and now - stamp <= 300}
+            if selection is None:
+                for node, response in replies.items():
+                    providers = response["providers"]
+                    if providers and all(p.get("supports_provider_select") is True for p in providers):
+                        self._select_support[node] = now
+                    else:
+                        self._select_support.pop(node, None)
             self._prior = {n: entry for n, entry in self._prior.items()
                            if n in nodes and now-entry[0] <= 300}
-            for node in replies:
+            for node in replies if selection is None else ():
                 names = {name: route[3] for name, route in routes.items()
                          if node in (route[5] if len(route) > 5 else (route[0],))}
                 self._prior[node] = (now, names)
