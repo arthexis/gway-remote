@@ -110,20 +110,27 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
     elif verified_principal is not None:
         raise NodeProviderError("unexpected_provider_principal", provider=provider)
     registration = _registration(registrations, provider)
-    catalog = _catalog(registration)
-    matching = [t for t in catalog["read"] + catalog["execute_required"]
-                if t["name"] == tool]
-    if len(matching) != 1:
-        raise NodeProviderError("tool_not_found", provider=provider)
-    declaration = matching[0]
-    if required_scope(declaration) == "execute" and authorized_scope != "execute":
-        raise NodeProviderError("permission_denied", provider=provider)
+    # First rollout: measured slow providers without owner-bound identity,
+    # invocation receipts or special Android uncertainty semantics.
+    live_catalog = registration.source_id in ("ocpp", "repo", "webos")
+    declaration = None
+    if not live_catalog:
+        catalog = _catalog(registration)
+        matching = [t for t in catalog["read"] + catalog["execute_required"]
+                    if t["name"] == tool]
+        if len(matching) != 1:
+            raise NodeProviderError("tool_not_found", provider=provider)
+        declaration = matching[0]
+        if required_scope(declaration) == "execute" and authorized_scope != "execute":
+            raise NodeProviderError("permission_denied", provider=provider)
     try:
         # Issue arthexis/odoo-gelectriic#62: one reviewed batch performs up to
         # four independent Odoo readbacks. Extend ONLY this declared tool's
         # stdio budget, leaving 5s for the existing 30s gateway deadline.
         # Authorization and declaration revalidation still run unchanged.
         options = {"authorized_scope": authorized_scope}
+        if live_catalog:
+            options["live_catalog"] = True
         if verified_principal is not None:
             options["verified_principal"] = verified_principal
         if registration.source_id in ("android", "agentops") and invocation_id is not None:
