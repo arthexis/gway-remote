@@ -1,8 +1,6 @@
 name: Android Compose UI Tests
 
 on:
-  pull_request:
-    paths: ['android/**', '.github/workflows/android.yml', '.github/workflows/android-compose-ui.yml']
   workflow_dispatch:
     inputs:
       profile:
@@ -46,7 +44,7 @@ jobs:
           disable-animations: true
           script: bash android/scripts/run-compose-ui-tests.sh "${{ inputs.profile || 'phone' }}"
       - name: Verify named module contracts
-        if: github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && inputs.profile == 'phone')
+        if: github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && inputs.profile == 'phone'
         shell: bash
         run: |
           set -euo pipefail

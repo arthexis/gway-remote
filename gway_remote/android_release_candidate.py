@@ -158,7 +158,7 @@ class CandidateLedger:
             state = self.read(candidate_id)
             if stage == "review_ready":
                 require(set(state) == {"allocated", "built", "signed"}
-                        and evidence.get("scope") == "owner_review_ready_v1"
+                        and evidence.get("scope") in ("owner_review_ready_v1", "owner_review_ready_v2")
                         and evidence.get("candidate_id") == candidate_id
                         and evidence.get("artifact_id") == state["signed"].get("artifact_id")
                         and evidence.get("apk_sha256") == state["signed"].get("apk_sha256")

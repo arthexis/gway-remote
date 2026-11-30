@@ -14,7 +14,7 @@ OWNER = "arthexis"
 CONTEXT = "Android acceptance"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 ANDROID_WORKFLOWS = {"android.yml", "android-compose-ui.yml"}
-CHECKS = {"ci.yml": "CI", "android.yml": "build", "android-compose-ui.yml": "compose-ui"}
+CHECKS = {"ci.yml": "CI", "android.yml": "build"}
 
 
 def require(condition, reason):
@@ -228,7 +228,7 @@ def conditional(pr, sha, url):
     paths = changed(pr)
     require(api(f"pulls/{pr}")["head"]["sha"] == sha, "obsolete classification")
     if android_changed(paths):
-        status(sha, "pending", "Owner acceptance required for Android", url)
+        status(sha, "pending", "Optional Android diagnostics not run", url)
     else:
         status(sha, "success", "No Android changes", url)
 

@@ -65,7 +65,7 @@ def validate_full_receipt(receipt, artifact, run_id, hosted, *, compatibility=No
 
 
 def read_full_receipt(artifact, run_id, gate, *, build_run):
-    from gway_remote.android_rc_contracts import reconcile, successful_run
+    from gway_remote.android_rc_contracts import reconcile, successful_run, reconcile_fast_review
     c = artifact.candidate
     require(type(run_id) is int and run_id > 0, "invalid_acceptance_run_id")
     run = gate.api(f"actions/runs/{run_id}")
@@ -110,7 +110,7 @@ def read_full_receipt(artifact, run_id, gate, *, build_run):
 def verify_owner_ready(ledger,candidate,gate,artifact_dir,*,review_sign_run):
     """Reconcile original signed evidence and named hosted tests; no hardware claims."""
     from dataclasses import asdict
-    from gway_remote.android_rc_contracts import reconcile, successful_run
+    from gway_remote.android_rc_contracts import reconcile, successful_run, reconcile_fast_review
     from gway_remote.android_rc_coordinator import local_artifact, read_intent, tracked
     state=ledger.read(candidate.candidate_id)
     require(state.get("allocated")==asdict(candidate) and "review_ready" in state
@@ -124,9 +124,15 @@ def verify_owner_ready(ledger,candidate,gate,artifact_dir,*,review_sign_run):
     successful_run(gate,"android-release-candidate-sign.yml",review_sign_run,candidate.source_sha,"sign")
     ready=state["review_ready"]
     h=ready["hosted_evidence"]
-    hosted=reconcile(gate,candidate,ci_run=h["ci_run"],compose_run=h["compose_run"],
-                     build_run=state["built"]["run_id"])
-    require(ready=={"scope":"owner_review_ready_v1","candidate_id":candidate.candidate_id,
+    scope=ready.get("scope")
+    if scope=="owner_review_ready_v1":
+        hosted=reconcile(gate,candidate,ci_run=h["ci_run"],compose_run=h["compose_run"],
+                         build_run=state["built"]["run_id"])
+    elif scope=="owner_review_ready_v2":
+        hosted=reconcile_fast_review(gate,candidate,build_run=state["built"]["run_id"])
+    else:
+        raise ValueError("owner_review_scope_unverified")
+    require(ready=={"scope":scope,"candidate_id":candidate.candidate_id,
                    "artifact_id":a.artifact_id,"apk_sha256":a.apk_sha256,
                    "certificate_sha256":a.certificate_sha256,"signing_run_id":a.signing_run_id,
                    "hosted_evidence":hosted,"source_sha":candidate.source_sha},

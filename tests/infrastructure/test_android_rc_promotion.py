@@ -233,6 +233,32 @@ class PromotionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"owner_review_evidence_mismatch"):
                 verify_owner_ready(ledger,self.c,gate,Path("/unused"),review_sign_run=20)
 
+    def test_fast_owner_ready_reconciles_premerge_evidence_without_hosted_suite(self):
+        from dataclasses import asdict
+        from gway_remote.android_rc_promotion import verify_owner_ready
+        ledger=Mock()
+        evidence={"policy":"premerge_ci_v1","pr":7,"pr_head":"b"*40,
+                  "ci_run":31,"build_run":33,"source_sha":self.c.source_sha,
+                  "source_tree":self.c.source_tree,"emulator":"not_run","physical":"not_run"}
+        ready={"scope":"owner_review_ready_v2","candidate_id":self.c.candidate_id,
+               "artifact_id":10,"apk_sha256":self.digest,"certificate_sha256":"d"*64,
+               "signing_run_id":20,"hosted_evidence":evidence,"source_sha":self.c.source_sha}
+        ledger.read.return_value={"allocated":asdict(self.c),"built":{"run_id":33},
+                                  "signed":{"workflow_sha":self.c.source_sha},"review_ready":ready}
+        with patch("gway_remote.android_rc_coordinator.local_artifact",return_value=self.a), \
+             patch("gway_remote.android_rc_coordinator.read_intent",return_value=None), \
+             patch("gway_remote.android_rc_coordinator.tracked",return_value=None), \
+             patch("gway_remote.android_rc_contracts.successful_run"), \
+             patch("gway_remote.android_rc_contracts.reconcile") as legacy, \
+             patch("gway_remote.android_rc_contracts.reconcile_fast_review",return_value=evidence) as fast:
+            gate=Mock()
+            self.assertEqual(verify_owner_ready(ledger,self.c,gate,Path("/unused"),review_sign_run=20),ready)
+            fast.assert_called_once_with(gate,self.c,build_run=33)
+            legacy.assert_not_called()
+            fast.return_value=dict(evidence,ci_run=99)
+            with self.assertRaisesRegex(ValueError,"owner_review_evidence_mismatch"):
+                verify_owner_ready(ledger,self.c,gate,Path("/unused"),review_sign_run=20)
+
     def test_owner_review_requires_distinct_confirmation_and_evidence(self):
         gate=Mock()
         for confirm in (CONFIRM,"PLAN_ONLY"):

@@ -45,7 +45,7 @@ def _candidate(row, ledger):
             "ledger_stage_invalid")
     if "review_ready" in stages:
         r=data["review_ready"]; signed=data["signed"]
-        require(r.get("scope")=="owner_review_ready_v1" and r.get("candidate_id")==identifier
+        require(r.get("scope") in ("owner_review_ready_v1", "owner_review_ready_v2") and r.get("candidate_id")==identifier
                 and r.get("apk_sha256")==signed.get("apk_sha256")
                 and r.get("signing_run_id")==signed.get("run_id"),"review_ready_evidence_invalid")
         if "approved" in stages:
