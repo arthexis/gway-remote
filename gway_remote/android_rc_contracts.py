@@ -110,9 +110,9 @@ def successful_run(gate, workflow, run_id, source_sha, job):
             and all(j.get("conclusion") == "success" for j in jobs), "hosted_jobs_unverified")
 
 
-def protected_review_main(gate, candidate):
+def protected_review_main(gate, candidate, *, revision=None):
     branch = gate.api("branches/main")
-    require(branch.get("protected") is True and branch["commit"]["sha"] == candidate.source_sha,
+    require(branch.get("protected") is True and branch["commit"]["sha"] == (revision or candidate.source_sha),
             "fast_review_requires_protected_main")
     rules = gate.api("rules/branches/main")
     require(any(r.get("type") == "pull_request" for r in rules)
@@ -164,9 +164,14 @@ def premerge_review(gate, candidate):
             "ci_run": run_id, "source_sha": source, "source_tree": candidate.source_tree}
 
 
-def reconcile_fast_review(gate, candidate, *, build_run):
+def reconcile_fast_review(gate, candidate, *, build_run, build_workflow_sha=None):
     evidence = premerge_review(gate, candidate)
-    successful_run(gate, "android-release-candidate.yml", build_run, candidate.source_sha, "build")
+    if build_workflow_sha is not None:
+        from gway_remote.android_rc_compatibility import reviewed_delivery
+        reviewed_delivery(gate, candidate, build_workflow_sha)
+        evidence["build_workflow_sha"] = build_workflow_sha
+    successful_run(gate, "android-release-candidate.yml", build_run,
+                   build_workflow_sha or candidate.source_sha, "build")
     return {**evidence, "build_run": build_run, "emulator": "not_run",
             "physical": "not_run"}
 

@@ -7,6 +7,11 @@ on:
         description: Exact reviewed main revision
         required: true
         type: string
+      workflow_sha:
+        description: Exact reviewed delivery revision (empty for legacy exact-source builds)
+        required: false
+        type: string
+        default: ''
       version_code:
         description: Candidate version reserved by the coordinator
         required: true
@@ -24,12 +29,24 @@ jobs:
     env:
       EXPECTED_SHA: ${{ inputs.expected_sha }}
       VERSION_CODE: ${{ inputs.version_code }}
+      WORKFLOW_SHA: ${{ inputs.workflow_sha }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Validate exact reviewed source and version syntax
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$EXPECTED_SHA" ]]
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n "$WORKFLOW_SHA" ]]; then
+            [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$WORKFLOW_SHA" ]]
+            if [[ "$EXPECTED_SHA" != "$WORKFLOW_SHA" ]]; then
+              gh api "repos/$GITHUB_REPOSITORY/compare/$EXPECTED_SHA...$WORKFLOW_SHA" | jq -e --arg sha "$EXPECTED_SHA" '.status=="ahead" and .merge_base_commit.sha==$sha' >/dev/null
+              tree() { gh api "repos/$GITHUB_REPOSITORY/git/trees/$1" | jq -er 'select(.truncated==false) | [.tree[]|select(.path=="android" and .type=="tree")|.sha] | select(length==1) | .[0]'; }
+              [[ "$(tree "$EXPECTED_SHA")" == "$(tree "$WORKFLOW_SHA")" ]]
+            fi
+          else
+            [[ "$GITHUB_SHA" == "$EXPECTED_SHA" ]]
+          fi
           [[ "$VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]]
           (( VERSION_CODE <= 2100000000 ))
           echo "GWAY_ANDROID_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
@@ -73,6 +90,8 @@ jobs:
               "build_run_id": int(os.environ["GITHUB_RUN_ID"]),
               "unsigned_sha256": hashlib.sha256((p/"gway-remote-unsigned.apk").read_bytes()).hexdigest(),
           }
+          if os.environ["WORKFLOW_SHA"]:
+              manifest["build_workflow_sha"] = os.environ["WORKFLOW_SHA"]
           (p/"manifest.json").write_text(json.dumps(manifest, sort_keys=True))
           PY
       - uses: actions/upload-artifact@v4

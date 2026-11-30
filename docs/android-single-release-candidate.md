@@ -188,3 +188,18 @@ legacy combined diagnostic/acceptance lane now requires `--full-acceptance`;
 only that explicit request may dispatch the legacy hosted/physical checks.
 Do not use that lane to generate routine review APKs. No rule or credentials
 change, no fabricated acceptance, no automatic publication.
+
+
+### Compatible owner-review delivery revisions
+
+The immutable candidate source, tree, version and artifact digest never change.
+Review-only execution may use a later protected-main revision after proving
+source ancestry and an identical Android subtree. Both source and distinct
+execution revisions require exact merged-PR/premerge-CI evidence. The build
+checks out the immutable source and records its actual delivery workflow SHA;
+subsequent signing and promotion preserve that evidence. Between delivery
+stages the Android tree, complete .github tree and Android delivery modules
+must be identical. Changed Android or delivery policy, incomplete trees,
+non-ancestor revisions, mismatched run/manifest, and unresolved dispatches
+remain blocking. The physical/legacy lanes are unchanged. No new signing key,
+permissions, post-merge test dispatch or automatic publication is introduced.

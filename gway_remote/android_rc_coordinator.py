@@ -180,11 +180,11 @@ def automatic_review_signing_enabled(gate):
     return values==["true"]
 
 
-def auto_review_pins(gate, candidate, built, revision):
+def auto_review_pins(gate, candidate, built, revision, *, compatible_review=False):
     """Authorize one verified candidate under standing owner policy."""
     branch = gate.api("branches/main")
     require(branch.get("protected") is True and branch["commit"]["sha"] == revision
-            and revision == candidate.source_sha, "automatic_signing_requires_protected_main")
+            and (compatible_review or revision == candidate.source_sha), "automatic_signing_requires_protected_main")
     env = gate.api(f"environments/{ENV}")
     require(env.get("deployment_branch_policy") ==
             {"protected_branches": False, "custom_branch_policies": True},
@@ -219,33 +219,38 @@ def auto_review_pins(gate, candidate, built, revision):
     write("ANDROID_RC_SIGNING_ENABLED","true")
 
 
-def artifact_step(ledger,candidate,gate,stage,revision,artifact_dir,*,review_evidence=None):
+def artifact_step(ledger,candidate,gate,stage,revision,artifact_dir,*,review_evidence=None,compatible_review=False):
     state=ledger.read(candidate.candidate_id)
     if stage in state:
         return None
     intent=read_intent(ledger,candidate,stage)
     workflow=BUILD if stage=="built" else SIGN
-    expected=candidate.source_sha if stage=="built" else revision
+    expected=candidate.source_sha if stage=="built" and not compatible_review else revision
     if intent:
         run_id,inputs=intent
-        expected=candidate.source_sha if stage=="built" else inputs.get("workflow_sha")
+        expected=inputs.get("workflow_sha",candidate.source_sha if stage=="built" else None)
         require(run_id is not None,"dispatch_uncertain_reconcile_before_retry")
     else:
         if stage=="signed":
-            validate_signing_revision(candidate,revision,gate)
+            if compatible_review:
+                from gway_remote.android_rc_compatibility import source_compatible, delivery_compatible
+                source_compatible(gate,candidate,revision)
+                delivery_compatible(gate,state["built"].get("workflow_sha",candidate.source_sha),revision)
+            else:
+                validate_signing_revision(candidate,revision,gate)
             pins=signing_pins(candidate,state["built"],revision)
             if review_evidence is not None and automatic_review_signing_enabled(gate):
                 require(review_evidence.get("build_run")==state["built"]["run_id"],
                         "automatic_signing_evidence_mismatch")
                 require(not list_runs(gate,workflow,expected),"existing_build_or_sign_run_requires_reconciliation")
-                auto_review_pins(gate,candidate,state["built"],revision)
+                auto_review_pins(gate,candidate,state["built"],revision,compatible_review=compatible_review)
             # Full physical mode retains explicit candidate authorization.
             if pin(gate,"ANDROID_RC_SIGNING_ENABLED")!="true" or any(pin(gate,k)!=v for k,v in pins.items()):
                 return outcome("operator_signing_authorization_required",stage=stage,required_pins=pins)
         require(not list_runs(gate,workflow,expected),"existing_build_or_sign_run_requires_reconciliation")
         b=state.get("built",{})
         run_id=dispatch_candidate(ledger,candidate,stage,artifact_id=b.get("artifact_id"),
-                                  build_run_id=b.get("run_id"),workflow_sha=expected,gate=gate)
+                                  build_run_id=b.get("run_id"),workflow_sha=expected,gate=gate,compatible_review=compatible_review)
     run=verified_run(gate,workflow,run_id,expected)
     if run["status"]!="completed":
         if stage=="signed" and run["status"] in {"waiting","pending"}:
@@ -445,7 +450,7 @@ def recover_install(ledger,candidate,gate,*,revision,inputs,retry_run,title):
 
 def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_run=None,
             compose_run=None,revision_ci_run=None,install_run=None,acceptance_run=None,
-            retry_acceptance=None,retry_install=None,review_only=False):
+            retry_acceptance=None,retry_install=None,review_only=False,compatible_review=False):
     require(not review_only or all(v is None for v in (install_run, acceptance_run, retry_acceptance, retry_install)),
             "review_mode_disallows_physical_operations")
     state=ledger.read(candidate.candidate_id)
@@ -456,12 +461,20 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
     require(gate.api("branches/main")["commit"]["sha"]==revision,"candidate_superseded")
     require(gate.api(f"git/commits/{candidate.source_sha}")["tree"]["sha"]==candidate.source_tree,
             "source_tree_mismatch")
-    require(revision==candidate.source_sha or "signed" in state,"unsigned_candidate_superseded")
+    require((review_only and compatible_review) or revision==candidate.source_sha or "signed" in state,"unsigned_candidate_superseded")
     original=candidate.source_sha
     if review_only:
-        require(revision==original and all(v is None for v in (ci_run, compose_run, revision_ci_run, backend_run)),
+        require((compatible_review or revision==original) and all(v is None for v in (ci_run, compose_run, revision_ci_run, backend_run)),
                 "fast_review_disallows_postmerge_test_options")
-        protected_review_main(gate,candidate)
+        if compatible_review:
+            from gway_remote.android_rc_compatibility import reviewed_delivery, delivery_compatible
+            protected_review_main(gate,candidate,revision=revision)
+            reviewed_delivery(gate,candidate,revision)
+            for stage in ("built","signed"):
+                if stage in state:
+                    delivery_compatible(gate,state[stage].get("workflow_sha",original),revision)
+        else:
+            protected_review_main(gate,candidate)
         premerge_review(gate,candidate)
         ci=compose=None
     else:
@@ -470,25 +483,25 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
         if wait: return wait
         compose,wait=workflow_step(ledger,candidate,gate,"compose",COMPOSE,original,{"profile":"phone"},adopt=compose_run)
         if wait: return wait
-    wait=artifact_step(ledger,candidate,gate,"built",revision,artifact_dir)
+    wait=artifact_step(ledger,candidate,gate,"built",revision,artifact_dir,compatible_review=compatible_review and review_only)
     if wait: return wait
     state=ledger.read(candidate.candidate_id)
     hosted=None
     if review_only:
-        require(revision==original,"owner_review_requires_exact_main")
+        require(compatible_review or revision==original,"owner_review_requires_exact_main")
         require("installed" not in state and read_intent(ledger,candidate,"installed") is None
                 and tracked(ledger,candidate,"install") is None,
                 "physical_install_already_reserved")
         # Verify pre-merge CI and exact build BEFORE opening signing authorization.
-        hosted=reconcile_fast_review(gate,candidate,build_run=state["built"]["run_id"])
-    wait=artifact_step(ledger,candidate,gate,"signed",revision,artifact_dir,review_evidence=hosted)
+        hosted=reconcile_fast_review(gate,candidate,build_run=state["built"]["run_id"], **({"build_workflow_sha":state["built"].get("workflow_sha",original)} if compatible_review else {}))
+    wait=artifact_step(ledger,candidate,gate,"signed",revision,artifact_dir,review_evidence=hosted,compatible_review=compatible_review and review_only)
     if wait: return wait
     state=ledger.read(candidate.candidate_id)
     a=local_artifact(ledger,candidate,artifact_dir)
     if hosted is None:
         hosted=reconcile(gate,candidate,ci_run=ci,compose_run=compose,build_run=state["built"]["run_id"])
     extra={}
-    if revision!=original:
+    if revision!=original and not (review_only and compatible_review):
         require(type(backend_run) is int and backend_run>0,"compatible_backend_evidence_required")
         rci,wait=workflow_step(ledger,candidate,gate,"revision-ci:"+revision,CI,revision,{},adopt=revision_ci_run)
         if wait: return wait
@@ -497,15 +510,17 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
     else:
         require(backend_run is None and revision_ci_run is None,"unexpected_compatibility_evidence")
     if review_only:
-        require(revision==original,"owner_review_requires_exact_main")
+        require(compatible_review or revision==original,"owner_review_requires_exact_main")
         require("installed" not in state and read_intent(ledger,candidate,"installed") is None
                 and tracked(ledger,candidate,"install") is None,
                 "physical_install_already_reserved")
         require(gate.api("branches/main")["commit"]["sha"]==revision,"candidate_superseded")
-        ready={"scope":"owner_review_ready_v2","candidate_id":candidate.candidate_id,
+        ready={"scope":"owner_review_ready_v3" if compatible_review else "owner_review_ready_v2","candidate_id":candidate.candidate_id,
                "artifact_id":a.artifact_id,"apk_sha256":a.apk_sha256,
                "certificate_sha256":a.certificate_sha256,"signing_run_id":a.signing_run_id,
                "hosted_evidence":hosted,"source_sha":original}
+        if compatible_review:
+            ready["signing_workflow_sha"]=state["signed"]["workflow_sha"]
         ledger.record(candidate.candidate_id,"review_ready",ready)
         return outcome("signed_ready_for_owner_review",version_code=candidate.version_code,
                        artifact_id=a.artifact_id,sign_run=a.signing_run_id,apk_sha256=a.apk_sha256,
@@ -611,9 +626,10 @@ def main():
         try:
             setup(ledger); deadline=time.monotonic()+args.wait_seconds
             while True:
-                result=advance(ledger,c,gate,args.artifact_dir,revision=args.revision,backend_run=args.backend_run,
+                revision=gate.api("branches/main")["commit"]["sha"] if not args.full_acceptance else args.revision
+                result=advance(ledger,c,gate,args.artifact_dir,revision=revision,backend_run=args.backend_run,
                     ci_run=args.ci_run,compose_run=args.compose_run,revision_ci_run=args.revision_ci_run,
-                    install_run=args.install_run,acceptance_run=args.acceptance_run,retry_acceptance=args.retry_acceptance,retry_install=args.retry_install,review_only=not args.full_acceptance)
+                    install_run=args.install_run,acceptance_run=args.acceptance_run,retry_acceptance=args.retry_acceptance,retry_install=args.retry_install,review_only=not args.full_acceptance,compatible_review=not args.full_acceptance)
                 print(json.dumps(result,sort_keys=True),flush=True)
                 if result["status"]!="waiting" or time.monotonic()>=deadline: break
                 if not wait_current(gate,result,deadline): break
