@@ -35,6 +35,9 @@ class SelectiveDiscoveryTests(unittest.TestCase):
         self.assertEqual(source_candidates("gway_004_repo__read", ["gway-001", "gway-004"]),
                          ("gway_004_repo", "repo"))
 
+    def test_ambiguous_separator_falls_back_to_full(self):
+        self.assertIsNone(source_candidates("repo__foo__bar", ["gway-001"]))
+
     def test_live_scope_change_and_removal(self):
         state = {"write": False, "removed": False}
         transport = Mock()
