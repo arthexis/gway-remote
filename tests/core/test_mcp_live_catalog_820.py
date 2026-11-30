@@ -21,7 +21,7 @@ class LiveCatalogTests(unittest.TestCase):
                    "gway_remote.mcp_source_stdio._Session") as factory:
             factory.return_value.__enter__.return_value = self.session
             try:
-                return provider_call([self.reg], provider="repo", tool=tool,
+                return provider_call([self.reg], provider=self.reg.source_id, tool=tool,
                                      arguments={}, authorized_scope=scope)
             finally:
                 old.assert_not_called()
@@ -50,5 +50,41 @@ class LiveCatalogTests(unittest.TestCase):
     def test_duplicate_catalog_denied(self):
         self.session.request.side_effect = [{"tools": [READ, READ]}]
         with self.assertRaisesRegex(NodeProviderError, "invalid source tool declaration"):
+            self.call("customer_search")
+        self.session.request.assert_called_once_with(2, "tools/list", {})
+
+
+class OdooLiveCatalogTests(LiveCatalogTests):
+    def setUp(self):
+        super().setUp()
+        self.reg = REG
+
+    def test_write_scope_denied_before_call(self):
+        with patch("gway_remote.mcp_node_providers._node_registration",
+                   side_effect=lambda r: r), patch(
+                   "gway_remote.mcp_node_providers.list_source_tools", return_value=[READ, WRITE]):
+            with self.assertRaisesRegex(NodeProviderError, "permission_denied"):
+                provider_call([REG], provider="odoo", tool="customer_update",
+                              arguments={}, authorized_scope="read")
+
+    def test_execute_scope_allows_declared_write(self):
+        with patch("gway_remote.mcp_node_providers._node_registration",
+                   side_effect=lambda r: r), patch(
+                   "gway_remote.mcp_node_providers.list_source_tools", return_value=[READ, WRITE]), patch(
+                   "gway_remote.mcp_node_providers.call_source_tool",
+                   return_value={"content": []}) as invoke:
+            provider_call([REG], provider="odoo", tool="customer_update",
+                          arguments={}, authorized_scope="execute")
+        self.assertNotIn("live_catalog", invoke.call_args.kwargs)
+
+    def test_unknown_tool_not_invoked(self):
+        with self.assertRaisesRegex(NodeProviderError, "tool_not_found"):
+            self.call("purchase_order_get")
+        self.session.request.assert_called_once_with(2, "tools/list", {})
+
+    def test_read_tool_reclassified_as_write_is_denied(self):
+        self.session.request.side_effect = [{"tools": [
+            {**READ, "annotations": {"readOnlyHint": False}}]}]
+        with self.assertRaisesRegex(NodeProviderError, "permission_denied"):
             self.call("customer_search")
         self.session.request.assert_called_once_with(2, "tools/list", {})
