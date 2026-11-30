@@ -33,14 +33,20 @@ class ProviderTransport:
     def invoke(self, node, request, *, trusted_scope):
         if trusted_scope not in ("read", "execute"):
             raise PermissionError("invalid provider scope")
-        if type(request) is not dict or request.get("operation") not in ("provider_list", "provider_call", "provider_read"):
+        if type(request) is not dict or request.get("operation") not in ("provider_list", "provider_select", "provider_call", "provider_read"):
             raise ValueError("invalid provider operation")
         operation = request["operation"]
         if set(request) != ({"operation"} if operation == "provider_list"
+                               else {"operation", "providers"} if operation == "provider_select"
                                else {"operation", "provider", "tool", "arguments"}):
             raise ValueError("invalid provider request")
         if operation in ("provider_call", "provider_read") and type(request["arguments"]) is not dict:
             raise ValueError("invalid provider arguments")
+        if operation == "provider_select":
+            from .mcp_provider_selection import validate_selection
+            validate_selection(request["providers"])
+            if trusted_scope != "read":
+                raise PermissionError("selection requires read-only admission")
         if operation == "provider_read" and trusted_scope != "read":
             raise PermissionError("read operation requires read-only admission")
         if operation == "provider_call" and trusted_scope != "execute":
@@ -53,6 +59,8 @@ class ProviderTransport:
             event("transport", rid, node=node, tool=request["tool"], scope=trusted_scope)
         if operation in ("provider_call", "provider_read"):
             payload.update({key: request[key] for key in ("provider", "tool", "arguments")})
+        if operation == "provider_select":
+            payload["providers"] = request["providers"]
         transport = pinned_transport(self.execution_transport, node)
         started = time.monotonic()
         scenario = (operation == "provider_call" and request.get("provider") == "android"

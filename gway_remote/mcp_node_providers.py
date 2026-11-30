@@ -60,11 +60,15 @@ def _catalog(registration):
                                 stage="discovery", retryable=True) from exc
 
 
-def provider_list(registrations, *, node_id):
+def provider_list(registrations, *, node_id, selection=None):
     """Discover all locally registered providers, isolating individual failures."""
     if type(node_id) is not str or not node_id:
         raise NodeProviderError("invalid_node")
-    enabled = tuple(registration for registration in registrations if registration.enabled)
+    if selection is not None:
+        from .mcp_provider_selection import validate_selection
+        selection = validate_selection(selection)
+    enabled = tuple(registration for registration in registrations if registration.enabled
+                    and (selection is None or registration.source_id in selection))
     def discover(registration):
         started = time.monotonic()
         try:
@@ -81,6 +85,7 @@ def provider_list(registrations, *, node_id):
                 "revision": registration.revision, "status": "unavailable",
                 "tools": [], "error": exc.as_dict(),
             }
+        entry["supports_provider_select"] = True
         entry["discovery_ms"] = int((time.monotonic() - started) * 1000)
         return entry
 
@@ -178,13 +183,19 @@ def dispatch_node_provider_request(registrations, request, *, node_id, trusted_s
     The transport MUST derive trusted_scope from its authenticated peer and
     MUST NOT accept it from request payload. Never shell out from Watchtower.
     """
-    if type(request) is not dict or set(request) - {"operation", "provider", "tool", "arguments"}:
+    if type(request) is not dict or set(request) - {"operation", "provider", "tool", "arguments", "providers"}:
         raise NodeProviderError("invalid_request")
     operation = request.get("operation")
     if operation == "provider_list":
         if set(request) != {"operation"}:
             raise NodeProviderError("invalid_request")
         return provider_list(registrations, node_id=node_id)
+    if operation == "provider_select":
+        if set(request) != {"operation", "providers"} or trusted_scope != "read":
+            raise NodeProviderError("invalid_request")
+        from .mcp_provider_selection import validate_selection
+        selection = validate_selection(request["providers"])
+        return provider_list(registrations, node_id=node_id, selection=list(selection))
     if operation == "provider_call":
         if set(request) != {"operation", "provider", "tool", "arguments"}:
             raise NodeProviderError("invalid_request")

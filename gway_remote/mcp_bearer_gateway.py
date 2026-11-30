@@ -905,7 +905,9 @@ class Handler(BaseHTTPRequestHandler):
                 arguments = payload["params"].get("arguments", {})
                 if type(arguments) is not dict:
                     return self.reject(400)
-                _, routes = self.server.federation.discover()
+                resolver = getattr(type(self.server.federation), "discover_for_call", None)
+                _, routes = (self.server.federation.discover_for_call(name) if callable(resolver)
+                             else self.server.federation.discover())
                 if name in routes and routes[name][3] == "execute" and not has_exec:
                     return self.reject(401, scope="gway:execute")
                 unavailable = getattr(routes, "temporarily_unavailable", None)

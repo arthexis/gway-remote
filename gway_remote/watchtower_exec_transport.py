@@ -296,7 +296,7 @@ class SSHTransport:
 
     def invoke(self, payload):
         from .agentops_coordination import OPS as COORDINATION_OPS
-        if type(payload) is not dict or payload.get("operation") not in {"periodic_health_submit","periodic_health_result","submit","result","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_provision_install"} | set(COORDINATION_OPS):
+        if type(payload) is not dict or payload.get("operation") not in {"periodic_health_submit","periodic_health_result","submit","result","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_provision_install"} | set(COORDINATION_OPS):
             raise ValueError("invalid node operation")
         fields = {"periodic_health_submit":{"operation","node","request_id"},
                   "periodic_health_result":{"operation","node","request_id"},"probe_provision_status":{"operation","node","request_id"},
@@ -311,6 +311,7 @@ class SSHTransport:
                   "cancel":{"operation","node","request_id"},
                    "limits":{"operation","node","request_id"},
                   "provider_list":{"operation","node","request_id"},
+                  "provider_select":{"operation","node","request_id","providers"},
                   "provider_call":{"operation","node","request_id","provider","tool","arguments"},
                   "provider_read":{"operation","node","request_id","provider","tool","arguments"},
                   "file_read":{"operation","node","request_id","filename","offset"},
