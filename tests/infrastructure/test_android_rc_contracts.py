@@ -55,7 +55,7 @@ class ContractEvidenceTests(unittest.TestCase):
             if path.endswith("/jobs?per_page=100"):
                 n = int(path.split("/")[2])
                 job = {31:"CI",32:"compose-ui",33:"build"}[n]
-                return {"total_count":1,"jobs":[{"name":job,"conclusion":"skipped" if skipped_job else "success"}]}
+                return {"total_count":1,"jobs":[{"name":job,"conclusion":"skipped" if skipped_job else "success","run_attempt":1}]}
             if path.startswith("actions/runs/") and "/artifacts" not in path:
                 return {"run_attempt":1,"status":"completed","conclusion":"success",
                         "actor":{"login":"other" if bad_actor else "arthexis"},
