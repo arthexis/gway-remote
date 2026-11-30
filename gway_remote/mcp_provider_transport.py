@@ -8,11 +8,16 @@ import subprocess
 import time
 
 from .watchtower_exec_transport import pinned_transport
+from .node_exec_contract import RELAY_ONLY_NODE, RELAY_ONLY_OPERATIONS
 
 
 class ProviderTransport:
     def __init__(self, execution_transport):
         self.execution_transport = execution_transport
+
+    def supports_discovery(self, node):
+        # Project the actual transport policy, not a new permission grant.
+        return node != RELAY_ONLY_NODE or 'provider_list' in RELAY_ONLY_OPERATIONS
 
     def invoke_principal(self, node, request, *, trusted_scope, verified_principal):
         from .mcp_owner_bound_wire import make_payload
