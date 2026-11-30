@@ -456,7 +456,7 @@ def plan_promotion(artifact, *, existing_release, **acceptance):
     return "verify_noop"
 
 
-def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, artifact_dir=None, gate=None):
+def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, artifact_dir=None, gate=None, observed_run=None):
     """Accept only the exact successful, owner-dispatched workflow and its artifact."""
     import tempfile
     from pathlib import Path
@@ -478,7 +478,7 @@ def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, art
     compatible = ("workflow_sha" in intent if stage == "built" else "build_workflow_sha" in intent)
     if compatible:
         from gway_remote.android_rc_compatibility import actual_delivery_revision
-        workflow_sha = actual_delivery_revision(gate, workflow, run_id, workflow_sha)
+        workflow_sha = actual_delivery_revision(gate, workflow, run_id, workflow_sha, **({"run":observed_run} if observed_run is not None else {}))
     if stage == "signed":
         if "build_workflow_sha" in intent:
             from gway_remote.android_rc_compatibility import source_compatible, delivery_compatible
@@ -489,7 +489,12 @@ def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, art
     elif "workflow_sha" in intent:
         from gway_remote.android_rc_compatibility import source_compatible
         source_compatible(gate, candidate, workflow_sha)
-    run = gate.wait_run(workflow, run_id, "workflow_dispatch", workflow_sha)
+    if observed_run is None:
+        run = gate.wait_run(workflow, run_id, "workflow_dispatch", workflow_sha)
+    else:
+        run=observed_run
+        gate.verify_run_identity(run,workflow,run_id,"workflow_dispatch",workflow_sha)
+        require(run.get("run_attempt")==1 and run.get("status")=="completed" and run.get("conclusion")=="success","hosted_run_unverified")
     require((run.get("actor") or {}).get("login") == gate.OWNER
             and (run.get("triggering_actor") or {}).get("login") == gate.OWNER,
             "unexpected_run_actor")

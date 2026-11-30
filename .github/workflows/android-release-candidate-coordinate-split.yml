@@ -1,0 +1,159 @@
+name: Android release candidate (split owner continuation)
+run-name: Coordinate split Android RC ${{ inputs.version_code }} ${{ inputs.mode }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      source_tree:
+        required: true
+        type: string
+      version_code:
+        required: true
+        type: string
+      mode:
+        required: true
+        type: choice
+        options: [PLAN_ONLY, PREPARE_SIGNED_APK_SPLIT]
+        default: PLAN_ONLY
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: android-release-candidate-coordinate
+  cancel-in-progress: false
+jobs:
+  initial:
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1' }}
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 4
+    outputs:
+      status: ${{ steps.tick.outputs.status }}
+      stage: ${{ steps.tick.outputs.stage }}
+      run_id: ${{ steps.tick.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reconcile one local tick without remote polling
+        id: tick
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_TREE: ${{ inputs.source_tree }}
+          VERSION: ${{ inputs.version_code }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(hostname -s)" == gway-001 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          STATE="$HOME/.local/state/gway-android-rc"
+          [[ -d "$STATE" && ! -L "$STATE" && "$(stat -c '%a:%U' "$STATE")" == "700:$(id -un)" ]]
+          [[ "$(env -u GH_TOKEN -u GITHUB_TOKEN gh api user --jq .login)" == arthexis ]]
+          env -u GH_TOKEN -u GITHUB_TOKEN python3 -B -m gway_remote.android_rc_split tick \
+            --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
+            --revision "$GITHUB_SHA" --mode "$MODE" --output "$GITHUB_OUTPUT"
+  wait_first:
+    needs: initial
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1' && needs.initial.outputs.status == 'waiting' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Observe only the known remote run (no owner credentials)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE: ${{ needs.initial.outputs.stage }}
+          RUN_ID: ${{ needs.initial.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          python3 -B -m gway_remote.android_rc_split observe --stage "$STAGE" --run-id "$RUN_ID"
+  reconcile_first:
+    needs: [initial, wait_first]
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1' && needs.initial.outputs.status == 'waiting' && needs.wait_first.result == 'success' }}
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 4
+    outputs:
+      status: ${{ steps.tick.outputs.status }}
+      stage: ${{ steps.tick.outputs.stage }}
+      run_id: ${{ steps.tick.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reconcile one local tick without remote polling
+        id: tick
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_TREE: ${{ inputs.source_tree }}
+          VERSION: ${{ inputs.version_code }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(hostname -s)" == gway-001 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          STATE="$HOME/.local/state/gway-android-rc"
+          [[ -d "$STATE" && ! -L "$STATE" && "$(stat -c '%a:%U' "$STATE")" == "700:$(id -un)" ]]
+          [[ "$(env -u GH_TOKEN -u GITHUB_TOKEN gh api user --jq .login)" == arthexis ]]
+          env -u GH_TOKEN -u GITHUB_TOKEN python3 -B -m gway_remote.android_rc_split tick \
+            --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
+            --revision "$GITHUB_SHA" --mode "$MODE" --output "$GITHUB_OUTPUT"
+  wait_second:
+    needs: reconcile_first
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1' && needs.reconcile_first.outputs.status == 'waiting' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Observe only the known remote run (no owner credentials)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE: ${{ needs.reconcile_first.outputs.stage }}
+          RUN_ID: ${{ needs.reconcile_first.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          python3 -B -m gway_remote.android_rc_split observe --stage "$STAGE" --run-id "$RUN_ID"
+  reconcile_final:
+    needs: [reconcile_first, wait_second]
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1' && needs.reconcile_first.outputs.status == 'waiting' && needs.wait_second.result == 'success' }}
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 4
+    outputs:
+      status: ${{ steps.tick.outputs.status }}
+      stage: ${{ steps.tick.outputs.stage }}
+      run_id: ${{ steps.tick.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reconcile one local tick without remote polling
+        id: tick
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_TREE: ${{ inputs.source_tree }}
+          VERSION: ${{ inputs.version_code }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(hostname -s)" == gway-001 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          STATE="$HOME/.local/state/gway-android-rc"
+          [[ -d "$STATE" && ! -L "$STATE" && "$(stat -c '%a:%U' "$STATE")" == "700:$(id -un)" ]]
+          [[ "$(env -u GH_TOKEN -u GITHUB_TOKEN gh api user --jq .login)" == arthexis ]]
+          env -u GH_TOKEN -u GITHUB_TOKEN python3 -B -m gway_remote.android_rc_split tick \
+            --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
+            --revision "$GITHUB_SHA" --mode "$MODE" --output "$GITHUB_OUTPUT" --final

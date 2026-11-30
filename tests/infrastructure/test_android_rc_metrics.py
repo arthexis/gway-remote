@@ -123,3 +123,26 @@ class PipelineMetricsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"signing_policy_listing_incomplete"):
             signing_snapshot(self.g,{"A"})
         self.raw.gh.assert_not_called()
+
+
+    def test_parallel_reads_bounded_and_mutable_fresh(self):
+        import threading,time
+        active=peak=0
+        lock=threading.Lock()
+        def get(path):
+            nonlocal active,peak
+            with lock:
+                active+=1; peak=max(peak,active)
+            time.sleep(.02)
+            with lock:
+                active-=1
+            return {"path":path}
+        self.raw.api.side_effect=get
+        paths=tuple(f"actions/runs/{i}" for i in range(1,9))
+        self.assertEqual(self.g.api_many(*paths),tuple({"path":p} for p in paths))
+        self.assertGreater(peak,1)
+        self.assertLessEqual(peak,4)
+        self.g.api_many(*paths)
+        self.assertEqual(self.raw.api.call_count,16)
+        with self.assertRaises(ValueError):
+            self.g.api_many(*paths,"actions/runs/9")

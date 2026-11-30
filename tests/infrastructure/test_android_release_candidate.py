@@ -604,7 +604,7 @@ class CompatibleRevisionTests(unittest.TestCase):
                  f"compare/{c.source_sha}...{rev}":compare(c.source_sha,["gway_remote/mcp_bearer_gateway.py","gway_remote/android_rc_acceptance.py"]),
                  f"compare/{c.source_sha}...{backend}":compare(c.source_sha,["gway_remote/mcp_bearer_gateway.py"]),
                  f"compare/{backend}...{rev}":compare(backend,["gway_remote/android_rc_acceptance.py"]),
-                 "actions/runs/31":run(rev),"actions/runs/31/jobs?per_page=100":{"total_count":1,"jobs":[job("CI")]},
+                 "actions/runs/31":run(rev),"actions/runs/31/attempts/1/jobs?per_page=100":{"total_count":1,"jobs":[dict(job("CI"),run_attempt=1)]},
                  "actions/runs/32":run(backend),"actions/runs/32/jobs?per_page=100":{"total_count":2,"jobs":rows}}
         gate.api.side_effect=fixture.__getitem__
         evidence=compatible_revision(c,rev,gate,revision_ci_run=31,backend_run=32)
