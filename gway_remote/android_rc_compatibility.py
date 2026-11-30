@@ -75,9 +75,10 @@ def reviewed_delivery(gate, candidate, revision):
         premerge_review(gate, Candidate(revision, tree, candidate.version_code, candidate.version_name))
 
 
-def actual_delivery_revision(gate, workflow, run_id, requested):
+def actual_delivery_revision(gate, workflow, run_id, requested, *, run=None):
     """Read the actual immutable Actions head after a compatible dispatch race."""
-    run = gate.api(f"actions/runs/{run_id}")
+    if run is None:
+        run = gate.api(f"actions/runs/{run_id}")
     gate.verify_run_identity(run, workflow, run_id, "workflow_dispatch")
     require(run.get("run_attempt") == 1
             and (run.get("actor") or {}).get("login") == gate.OWNER

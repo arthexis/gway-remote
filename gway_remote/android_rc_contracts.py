@@ -123,6 +123,13 @@ def protected_review_main(gate, candidate, *, revision=None):
 
 
 def premerge_review(gate, candidate):
+    from gway_remote.android_rc_metrics import PipelineGate
+    if isinstance(gate, PipelineGate):
+        return gate.premerge(candidate, _premerge_review)
+    return _premerge_review(gate, candidate)
+
+
+def _premerge_review(gate, candidate):
     """Read merged PR and successful pre-merge CI, without running tests."""
     from datetime import datetime
     source = candidate.source_sha
