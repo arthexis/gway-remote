@@ -88,3 +88,10 @@ class OdooLiveCatalogTests(LiveCatalogTests):
         with self.assertRaisesRegex(NodeProviderError, "permission_denied"):
             self.call("customer_search")
         self.session.request.assert_called_once_with(2, "tools/list", {"gway_requested_tool": "customer_search"})
+
+    def test_duplicate_catalog_denied(self):
+        self.session.request.side_effect = [{"tools": [READ, READ]}]
+        with self.assertRaisesRegex(NodeProviderError, "invalid source tool declaration"):
+            self.call("customer_search")
+        self.session.request.assert_called_once_with(2, "tools/list",
+                                                     {"gway_requested_tool": "customer_search"})
