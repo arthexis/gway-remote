@@ -30,9 +30,23 @@ def workflow_source(gate, revision):
     return base64.b64decode(row["content"]).decode("utf-8")
 
 
-def validate_revision(candidate, revision, gate, *, accepted_revision=None):
+def validate_revision(candidate, revision, gate, *, accepted_revision=None, owner_review_receipt=None):
     """Permit the reviewed source or one protected, narrowly scoped hold transition."""
-    require(gate.api("branches/main")["commit"]["sha"] == revision, "publication_revision_moved")
+    current_revision = gate.api("branches/main")["commit"]["sha"]
+    if owner_review_receipt and owner_review_receipt.get("delivery_policy") == "compatible_delivery_v1":
+        from gway_remote.android_rc_compatibility import reviewed_delivery, delivery_compatible
+        from gway_remote.android_rc_contracts import protected_review_main
+        protected_review_main(gate,candidate,revision=current_revision)
+        reviewed_delivery(gate,candidate,revision)
+        delivery_compatible(gate,owner_review_receipt["signing_workflow_sha"],revision)
+        delivery_compatible(gate,revision,current_revision)
+        for sha in {revision,current_revision}:
+            policy = workflow_source(gate,sha)
+            require("ANDROID_PUBLICATION_HOLD_718" not in policy, "publication_held")
+            require("LEGACY_ANDROID_PUBLISHER_RETIRED" in policy and "\n  publish:" not in policy,
+                    "legacy_publication_not_retired")
+        return
+    require(current_revision == revision, "publication_revision_moved")
     require(gate.api(f"git/commits/{candidate.source_sha}")["tree"]["sha"] == candidate.source_tree,
             "source_tree_mismatch")
     current = workflow_source(gate, revision)
@@ -120,22 +134,32 @@ def verify_owner_ready(ledger,candidate,gate,artifact_dir,*,review_sign_run):
     a=local_artifact(ledger,candidate,artifact_dir)
     require(type(review_sign_run) is int and review_sign_run==a.signing_run_id,
             "review_sign_run_mismatch")
-    require(state["signed"].get("workflow_sha")==candidate.source_sha,"owner_review_requires_exact_main")
-    successful_run(gate,"android-release-candidate-sign.yml",review_sign_run,candidate.source_sha,"sign")
     ready=state["review_ready"]
     h=ready["hosted_evidence"]
     scope=ready.get("scope")
+    signing_sha=state["signed"].get("workflow_sha")
+    extra={}
+    compatible=scope=="owner_review_ready_v2" and ready.get("delivery_policy")=="compatible_delivery_v1"
+    if compatible:
+        from gway_remote.android_rc_compatibility import reviewed_delivery, delivery_compatible
+        reviewed_delivery(gate,candidate,signing_sha)
+        delivery_compatible(gate,state["built"].get("workflow_sha",candidate.source_sha),signing_sha)
+        extra["delivery_policy"]="compatible_delivery_v1"
+        extra["signing_workflow_sha"]=signing_sha
+    else:
+        require(signing_sha==candidate.source_sha,"owner_review_requires_exact_main")
+    successful_run(gate,"android-release-candidate-sign.yml",review_sign_run,signing_sha,"sign")
     if scope=="owner_review_ready_v1":
         hosted=reconcile(gate,candidate,ci_run=h["ci_run"],compose_run=h["compose_run"],
                          build_run=state["built"]["run_id"])
     elif scope=="owner_review_ready_v2":
-        hosted=reconcile_fast_review(gate,candidate,build_run=state["built"]["run_id"])
+        hosted=reconcile_fast_review(gate,candidate,build_run=state["built"]["run_id"], **({"build_workflow_sha":state["built"].get("workflow_sha",candidate.source_sha)} if compatible else {}))
     else:
         raise ValueError("owner_review_scope_unverified")
     require(ready=={"scope":scope,"candidate_id":candidate.candidate_id,
                    "artifact_id":a.artifact_id,"apk_sha256":a.apk_sha256,
                    "certificate_sha256":a.certificate_sha256,"signing_run_id":a.signing_run_id,
-                   "hosted_evidence":hosted,"source_sha":candidate.source_sha},
+                   "hosted_evidence":hosted,"source_sha":candidate.source_sha,**extra},
             "owner_review_evidence_mismatch")
     return ready
 
@@ -145,9 +169,10 @@ def preflight(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate
     # Keep hold check before fetching receipts; validate exact transition after receipt read.
     require("ANDROID_PUBLICATION_HOLD_718" not in workflow_source(gate, revision), "publication_held")
     if review_sign_run is not None:
-        require(acceptance_run is None and revision==candidate.source_sha,"owner_review_requires_exact_main")
+        require(acceptance_run is None,"owner_review_evidence_mode_conflict")
         from gway_remote.android_rc_coordinator import local_artifact
         receipt=verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=review_sign_run)
+        require(receipt.get("delivery_policy")=="compatible_delivery_v1" or revision==candidate.source_sha,"owner_review_requires_exact_main")
         artifact=local_artifact(ledger,candidate,artifact_dir)
     else:
         artifact = identity(ledger, candidate)
@@ -160,7 +185,7 @@ def preflight(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate
             "local_candidate_unverified")
     require(hashlib.sha256(apk.read_bytes()).hexdigest() == artifact.apk_sha256
             and certificate_sha256(apk) == artifact.certificate_sha256, "local_candidate_mismatch")
-    validate_revision(candidate, revision, gate, accepted_revision=receipt.get("compatibility", {}).get("revision"))
+    validate_revision(candidate, revision, gate, accepted_revision=receipt.get("compatibility", {}).get("revision"), owner_review_receipt=receipt if review_sign_run is not None else None)
     return artifact, receipt, apk
 
 
@@ -272,7 +297,7 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
         require(len(exact) <= 1 and (exact or not required), "release_tag_missing")
         if exact:
             require(gate.api(f"commits/{tag}")["sha"] == candidate.source_sha,"release_tag_conflict")
-    validate_revision(candidate, revision, gate, accepted_revision=receipt.get("compatibility", {}).get("revision"))
+    validate_revision(candidate, revision, gate, accepted_revision=receipt.get("compatibility", {}).get("revision"), owner_review_receipt=receipt if review_sign_run is not None else None)
     check_tag()
     if not matches:
         with tempfile.TemporaryDirectory() as tmp:
@@ -285,7 +310,7 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
     release = exact_release()
     if release.get("draft") is True:
         verify_download(release, True)
-        validate_revision(candidate, revision, gate, accepted_revision=receipt.get("compatibility", {}).get("revision"))
+        validate_revision(candidate, revision, gate, accepted_revision=receipt.get("compatibility", {}).get("revision"), owner_review_receipt=receipt if review_sign_run is not None else None)
         check_tag()
         gate.gh("release","edit",tag,"-R",gate.REPO,"--draft=false","--latest")
     release = exact_release()

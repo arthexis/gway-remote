@@ -369,7 +369,7 @@ def validate_signing_revision(candidate, workflow_sha, gate):
 
 
 def dispatch_candidate(ledger, candidate, stage, *, artifact_id=None, build_run_id=None,
-                       workflow_sha=None, gate=None):
+                       workflow_sha=None, gate=None, compatible_review=False):
     """Owner-side coordinator adapter. Resume only the exact recorded run.
 
     This is not a publication or device operation. Signing remains subject to
@@ -382,19 +382,33 @@ def dispatch_candidate(ledger, candidate, stage, *, artifact_id=None, build_run_
     workflow_sha = candidate.source_sha if workflow_sha is None else workflow_sha
     require(gate.api("branches/main")["commit"]["sha"] == workflow_sha, "candidate_superseded")
     if stage == "built":
-        require(workflow_sha == candidate.source_sha, "build_revision_mismatch")
+        if compatible_review:
+            from gway_remote.android_rc_compatibility import source_compatible
+            source_compatible(gate, candidate, workflow_sha)
+        else:
+            require(workflow_sha == candidate.source_sha, "build_revision_mismatch")
         workflow = "android-release-candidate.yml"
         inputs = {"expected_sha": candidate.source_sha, "version_code": str(candidate.version_code)}
+        if compatible_review:
+            inputs["workflow_sha"] = workflow_sha
     elif stage == "signed":
         require(all(type(v) is int and v > 0 for v in (artifact_id, build_run_id)),
                 "invalid_build_artifact")
         built = state.get("built", {})
         require(built.get("artifact_id") == artifact_id and built.get("run_id") == build_run_id,
                 "build_evidence_mismatch")
-        validate_signing_revision(candidate, workflow_sha, gate)
+        if compatible_review:
+            from gway_remote.android_rc_compatibility import source_compatible, delivery_compatible
+            source_compatible(gate, candidate, workflow_sha)
+            build_workflow_sha = built.get("workflow_sha", candidate.source_sha)
+            delivery_compatible(gate, build_workflow_sha, workflow_sha)
+        else:
+            validate_signing_revision(candidate, workflow_sha, gate)
         workflow = "android-release-candidate-sign.yml"
         inputs = {"expected_sha": candidate.source_sha, "build_run_id": str(build_run_id),
                   "artifact_id": str(artifact_id), "workflow_sha": workflow_sha}
+        if compatible_review:
+            inputs["build_workflow_sha"] = build_workflow_sha
     else:
         raise ValueError("unsupported_dispatch_stage")
     new, run_id = ledger.claim_dispatch(candidate.candidate_id, stage, inputs)
@@ -402,7 +416,7 @@ def dispatch_candidate(ledger, candidate, stage, *, artifact_id=None, build_run_
         run_id = gate.create_run(workflow, **inputs)
         ledger.bind_dispatch(candidate.candidate_id, stage, run_id)
     require(run_id is not None, "dispatch_uncertain_reconcile_before_retry")
-    gate.await_dispatch_visibility(workflow, run_id, workflow_sha)
+    gate.await_dispatch_visibility(workflow, run_id, None if compatible_review else workflow_sha)
     return run_id
 
 
@@ -459,10 +473,22 @@ def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, art
     workflow = ("android-release-candidate.yml" if stage == "built"
                 else "android-release-candidate-sign.yml")
     intent = json.loads(row[1])
-    workflow_sha = candidate.source_sha if stage == "built" else intent.get("workflow_sha")
+    workflow_sha = intent.get("workflow_sha", candidate.source_sha if stage == "built" else None)
     require(isinstance(workflow_sha,str) and SHA.fullmatch(workflow_sha), "missing_signing_workflow_revision")
+    compatible = ("workflow_sha" in intent if stage == "built" else "build_workflow_sha" in intent)
+    if compatible:
+        from gway_remote.android_rc_compatibility import actual_delivery_revision
+        workflow_sha = actual_delivery_revision(gate, workflow, run_id, workflow_sha)
     if stage == "signed":
-        validate_signing_revision(candidate, workflow_sha, gate)
+        if "build_workflow_sha" in intent:
+            from gway_remote.android_rc_compatibility import source_compatible, delivery_compatible
+            source_compatible(gate, candidate, workflow_sha)
+            delivery_compatible(gate, intent["build_workflow_sha"], workflow_sha)
+        else:
+            validate_signing_revision(candidate, workflow_sha, gate)
+    elif "workflow_sha" in intent:
+        from gway_remote.android_rc_compatibility import source_compatible
+        source_compatible(gate, candidate, workflow_sha)
     run = gate.wait_run(workflow, run_id, "workflow_dispatch", workflow_sha)
     require((run.get("actor") or {}).get("login") == gate.OWNER
             and (run.get("triggering_actor") or {}).get("login") == gate.OWNER,
@@ -494,6 +520,9 @@ def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, art
             require(manifest.get("build_run_id") == run_id
                     and manifest.get("unsigned_sha256") == digest, "unsigned_evidence_mismatch")
             evidence = {"run_id":run_id, "artifact_id":artifact_id, "unsigned_sha256":digest}
+            if "workflow_sha" in intent:
+                require(manifest.get("build_workflow_sha") == workflow_sha, "build_workflow_mismatch")
+                evidence["workflow_sha"] = workflow_sha
         else:
             from gway_remote.android_canary_certificate import certificate_sha256
             built = state.get("built", {})
@@ -505,6 +534,10 @@ def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, art
             require(isinstance(pinned_certificate,str) and HEX.fullmatch(pinned_certificate)
                     and manifest.get("certificate_sha256") == pinned_certificate
                     and certificate_sha256(file) == pinned_certificate, "certificate_mismatch")
+            if "build_workflow_sha" in intent:
+                require(intent["build_workflow_sha"] == built.get("workflow_sha", candidate.source_sha)
+                        and manifest.get("build_workflow_sha") == intent["build_workflow_sha"],
+                        "build_workflow_mismatch")
             persist_private_apk(file, artifact_dir, candidate.candidate_id, digest)
             evidence = {"run_id":run_id, "artifact_id":artifact_id, "apk_sha256":digest,
                         "certificate_sha256":pinned_certificate, "workflow_sha":workflow_sha}
