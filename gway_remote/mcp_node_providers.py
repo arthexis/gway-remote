@@ -117,7 +117,14 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
     registration = _registration(registrations, provider)
     # First rollout: measured slow providers without owner-bound identity,
     # invocation receipts or special Android uncertainty semantics.
-    live_catalog = registration.source_id in ("ocpp", "repo", "webos")
+    live_catalog = (registration.source_id in ("ocpp", "repo", "webos")
+                    or (registration.source_id == "odoo" and tool in (
+                        "crm_stage_list", "crm_team_list", "crm_opportunity_get",
+                        "crm_opportunity_search", "crm_receipt_status", "currency_list",
+                        "customer_get", "customer_search", "product_get", "product_search",
+                        "quotation_get", "quotation_search", "quotation_pdf",
+                        "purchase_order_get", "purchase_order_search", "tax_list",
+                        "uom_list", "pricelist_list")))
     declaration = None
     if not live_catalog:
         catalog = _catalog(registration)

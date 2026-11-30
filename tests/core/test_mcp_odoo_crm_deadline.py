@@ -70,7 +70,7 @@ class TestOdooCRMDeadline(unittest.TestCase):
                                    arguments=args, authorized_scope="read")
             self.assertEqual(result, response)
             self.assertEqual(invoke.call_args.args[2], args)
-            self.assertEqual(invoke.call_args.kwargs, {"authorized_scope": "read"})
+            self.assertEqual(invoke.call_args.kwargs, {"authorized_scope": "read", "live_catalog": True})
         def transport(target, request, **kwargs):
             self.assertEqual(target, node)
             self.assertEqual(request, {"operation": "provider_read", "provider": "odoo",
