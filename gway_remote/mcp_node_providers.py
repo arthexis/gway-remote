@@ -5,7 +5,9 @@ node transport must supply the caller's effective scope; arguments cannot
 upgrade authorization. Provider registrations are operator-provisioned.
 """
 from .mcp_source_policy import classify_source_catalog
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import time
 import os
 import pwd
 from .mcp_source_stdio import SourceProtocolError, call_source_tool, list_source_tools
@@ -62,27 +64,33 @@ def provider_list(registrations, *, node_id):
     """Discover all locally registered providers, isolating individual failures."""
     if type(node_id) is not str or not node_id:
         raise NodeProviderError("invalid_node")
-    providers = []
-    for registration in registrations:
-        if not registration.enabled:
-            continue
+    enabled = tuple(registration for registration in registrations if registration.enabled)
+    def discover(registration):
+        started = time.monotonic()
         try:
             catalog = _catalog(registration)
-            providers.append({
+            entry = {
                 "provider": registration.source_id, "node": node_id,
                 "revision": registration.revision, "status": "available",
-                # Capability is emitted only by a runtime that already supports
-                # provider_read. Old Watchtower parsers ignore extra provider
-                # fields, allowing receiver-first rollout without downtime.
                 "supports_provider_read": True,
                 "tools": catalog["read"] + catalog["execute_required"],
-            })
+            }
         except NodeProviderError as exc:
-            providers.append({
+            entry = {
                 "provider": registration.source_id, "node": node_id,
                 "revision": registration.revision, "status": "unavailable",
                 "tools": [], "error": exc.as_dict(),
-            })
+            }
+        entry["discovery_ms"] = int((time.monotonic() - started) * 1000)
+        return entry
+
+    # Independent stdio sessions, no shared mutable provider environment.
+    # Limit process startup concurrency on small nodes; preserve input order.
+    if len(enabled) <= 1:
+        providers = [discover(registration) for registration in enabled]
+    else:
+        with ThreadPoolExecutor(max_workers=min(3, len(enabled))) as pool:
+            providers = list(pool.map(discover, enabled))
     return {"node": node_id, "providers": providers}
 
 
@@ -102,20 +110,27 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
     elif verified_principal is not None:
         raise NodeProviderError("unexpected_provider_principal", provider=provider)
     registration = _registration(registrations, provider)
-    catalog = _catalog(registration)
-    matching = [t for t in catalog["read"] + catalog["execute_required"]
-                if t["name"] == tool]
-    if len(matching) != 1:
-        raise NodeProviderError("tool_not_found", provider=provider)
-    declaration = matching[0]
-    if required_scope(declaration) == "execute" and authorized_scope != "execute":
-        raise NodeProviderError("permission_denied", provider=provider)
+    # First rollout: measured slow providers without owner-bound identity,
+    # invocation receipts or special Android uncertainty semantics.
+    live_catalog = registration.source_id in ("ocpp", "repo", "webos")
+    declaration = None
+    if not live_catalog:
+        catalog = _catalog(registration)
+        matching = [t for t in catalog["read"] + catalog["execute_required"]
+                    if t["name"] == tool]
+        if len(matching) != 1:
+            raise NodeProviderError("tool_not_found", provider=provider)
+        declaration = matching[0]
+        if required_scope(declaration) == "execute" and authorized_scope != "execute":
+            raise NodeProviderError("permission_denied", provider=provider)
     try:
         # Issue arthexis/odoo-gelectriic#62: one reviewed batch performs up to
         # four independent Odoo readbacks. Extend ONLY this declared tool's
         # stdio budget, leaving 5s for the existing 30s gateway deadline.
         # Authorization and declaration revalidation still run unchanged.
         options = {"authorized_scope": authorized_scope}
+        if live_catalog:
+            options["live_catalog"] = True
         if verified_principal is not None:
             options["verified_principal"] = verified_principal
         if registration.source_id in ("android", "agentops") and invocation_id is not None:

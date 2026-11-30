@@ -3,11 +3,11 @@
 The caller supplies a transport that is already bound to attested node IDs.
 """
 from .mcp_federated_catalog import catalog_from_nodes, route_provider_call, FederationError
+from concurrent.futures import Future, ThreadPoolExecutor
 import subprocess
 import logging
 import threading
 import time
-from concurrent.futures import Future
 
 _LOG = logging.getLogger(__name__)
 TRANSPORT_ERRORS = (OSError, subprocess.SubprocessError)
@@ -28,6 +28,9 @@ def failure_category(exc):
 def discover_node(transport, node):
     """At most two read-only attempts; never retry authorization or invalid data."""
     started = time.monotonic()
+    supports = getattr(transport, 'supports_discovery', None)
+    if callable(supports) and supports(node) is False:
+        return None, {'state': 'excluded', 'category': 'policy_excluded', 'attempts': 0, 'elapsed_ms': 0}
     for attempt in (1, 2):
         try:
             response = transport.invoke(node, {'operation': 'provider_list'}, trusted_scope='read')
@@ -50,6 +53,11 @@ def discover_node(transport, node):
                       'elapsed_ms': int((time.monotonic()-started)*1000),
                       'provider_count': sum(p['status'] == 'available' for p in response['providers']),
                       'declared_provider_count': len(response['providers']), 'tool_count': len(routes)}
+            timings = [{ 'provider': p['provider'], 'state': p['status'], 'elapsed_ms': p['discovery_ms']}
+                       for p in response['providers']
+                       if type(p.get('discovery_ms')) is int and 0 <= p['discovery_ms'] <= 120000]
+            if timings:
+                status['provider_timings'] = timings
             if attempt == 2:
                 _LOG.info('mcp_federation node=%s stage=provider_list category=recovered elapsed_ms=%d', node, status['elapsed_ms'])
             return response, status
@@ -90,6 +98,7 @@ class FederatedProviders:
         self.legacy_aliases = legacy_aliases
         self._prior = {}
         self._prior_lock = threading.Lock()
+
         self._discovery_lock = threading.Lock()
         self._inflight = {}
 
@@ -129,13 +138,20 @@ class FederatedProviders:
     def discover(self, builtins=()):
         replies, health = {}, {}
         nodes = tuple(self.nodes())
-        for node in nodes:
+        def discover_one(node):
             try:
-                response, health[node] = self._discover_shared(node)
+                return self._discover_shared(node)
             except (PermissionError, ValueError, TypeError, KeyError) as exc:
                 _LOG.warning('mcp_federation node=%s stage=provider_list category=%s',
                              node, failure_category(exc))
                 raise
+        if len(nodes) <= 1:
+            results = [discover_one(node) for node in nodes]
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(nodes))) as pool:
+                results = list(pool.map(discover_one, nodes))
+        for node, (response, status) in zip(nodes, results):
+            health[node] = status
             if response is not None:
                 replies[node] = response
         tools, routes = catalog_from_nodes(builtins, replies)

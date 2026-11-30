@@ -218,7 +218,7 @@ def federated_source_status(federation, *, artifact_api=None):
               "registered_count": len(sources), "discovery": "node_federation"}
     if hasattr(routes, "health"):
         result["node_discovery"] = routes.health
-        result["partial"] = any(h["state"] != "available" for h in routes.health.values())
+        result["partial"] = any(h["state"] not in ("available", "excluded") for h in routes.health.values())
     return result
 
 
