@@ -33,6 +33,13 @@ class PushImpactTests(unittest.TestCase):
                 self.assertEqual(classify_paths([*ANDROID_DELIVERY_PATHS, path]), "deploy")
                 self.assertEqual(classify_paths([*ANDROID_DELIVERY_PATHS, *POLICY_PATHS, path]), "deploy")
 
+    def test_android_continuation_delivery_paths_and_runtime_status(self):
+        delivery={".github/workflows/android-release-candidate-coordinate.yml",
+                  "gway_remote/android_rc_metrics.py","gway_remote/android_rc_contracts.py",
+                  "gway_remote/android_rc_compatibility.py","tests/infrastructure/test_android_rc_metrics.py"}
+        self.assertEqual(classify_paths(sorted(delivery | POLICY_PATHS)),"skip")
+        self.assertEqual(classify_paths(sorted(delivery | POLICY_PATHS | {"gway_remote/android_release_status.py"})),"deploy")
+
     def test_exact_liturgia_client_only_and_mixed_pushes(self):
         expected = {
             "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcLiturgiaContractTest.kt",

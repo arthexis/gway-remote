@@ -52,7 +52,7 @@ jobs:
           [[ "$(env -u GH_TOKEN -u GITHUB_TOKEN gh api user --jq .login)" == arthexis ]]
           case "$MODE" in
             PLAN_ONLY) EXECUTE=() ;;
-            PREPARE_SIGNED_APK) EXECUTE=(--execute --review-only --wait-seconds 420) ;;
+            PREPARE_SIGNED_APK) EXECUTE=(--execute --review-only --wait-seconds 420 --require-review-ready) ;;
             *) exit 2 ;;
           esac
           env -u GH_TOKEN -u GITHUB_TOKEN python3 -B -m gway_remote.android_rc_coordinator \

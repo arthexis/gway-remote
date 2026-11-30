@@ -83,3 +83,43 @@ class PipelineMetricsTests(unittest.TestCase):
         import subprocess
         script=dedent(w.split("        run: |\n",1)[1])
         self.assertEqual(subprocess.run(["bash","-n"],input=script,text=True).returncode,0)
+
+
+    def test_batched_signing_checks_all_pins_without_single_pin_reads(self):
+        from gway_remote.android_rc_coordinator import auto_review_pins,signing_pins,ENV
+        built={"run_id":10,"artifact_id":12,"unsigned_sha256":"f"*64}
+        values={"ANDROID_RC_AUTOMATIC_REVIEW_SIGNING":"true","ANDROID_RC_SIGNING_ENABLED":"false"}
+        pins=signing_pins(self.c,built,self.c.source_sha)
+        self.raw.REPO="arthexis/gway-remote"
+        def api(path):
+            if path=="branches/main":
+                return {"protected":True,"commit":{"sha":self.c.source_sha}}
+            if path==f"environments/{ENV}":
+                return {"deployment_branch_policy":{"protected_branches":False,"custom_branch_policies":True}}
+            if path.endswith("/deployment-branch-policies"):
+                return {"total_count":1,"branch_policies":[{"name":"main","type":"branch"}]}
+            if path.endswith("/variables?per_page=100"):
+                return {"total_count":len(values),"variables":[{"name":k,"value":v} for k,v in values.items()]}
+            if "runs?status=" in path:
+                return {"total_count":0,"workflow_runs":[]}
+            raise AssertionError(path)
+        self.raw.api.side_effect=api
+        self.raw.gh.side_effect=lambda *a:values.update({a[2]:a[-1]})
+        auto_review_pins(self.g,self.c,built,self.c.source_sha,compatible_review=True)
+        self.assertEqual(values,{**pins,"ANDROID_RC_AUTOMATIC_REVIEW_SIGNING":"true","ANDROID_RC_SIGNING_ENABLED":"true"})
+        self.assertEqual(self.raw.gh.call_count,7)
+        self.assertEqual(sum("/variables?" in a.args[0] for a in self.raw.api.call_args_list),3)
+        self.assertFalse(any("/variables/" in a.args[0] for a in self.raw.api.call_args_list))
+        auto_review_pins(self.g,self.c,built,self.c.source_sha,compatible_review=True)
+        self.assertEqual(self.raw.gh.call_count,7)
+        values["RC_APPROVED_VERSION_CODE"]="999"
+        with self.assertRaisesRegex(ValueError,"signing_authorization_changed"):
+            auto_review_pins(self.g,self.c,built,self.c.source_sha,compatible_review=True)
+        self.assertEqual(self.raw.gh.call_count,7)
+
+    def test_incomplete_pin_listing_is_rejected(self):
+        from gway_remote.android_rc_coordinator import signing_snapshot
+        self.raw.api.return_value={"total_count":2,"variables":[{"name":"A","value":"1"}]}
+        with self.assertRaisesRegex(ValueError,"signing_policy_listing_incomplete"):
+            signing_snapshot(self.g,{"A"})
+        self.raw.gh.assert_not_called()

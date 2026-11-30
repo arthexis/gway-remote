@@ -244,3 +244,12 @@ the latest candidate timings. These are wrapper call counts, not raw HTTP
 request counts; nested stage times overlap. Timing failure never grants
 authority or authorizes replay. No live throughput measurement is claimed
 until a real next candidate traverses the optimized path.
+
+The continuation workflow fails explicitly when its wait budget expires or
+an operator approval is still needed; a green run is not merely a queued
+APK. A compatible main race may be re-read at most three times, only when
+the delivery fingerprint is unchanged and there is no unresolved build or
+sign dispatch. Environment pin reads are batched from a complete fresh
+listing; writes remain separate, the signing switch remains closed until
+all pins and protected main are reverified, and foreign grants are never
+retired. No publication occurs from the continuation workflow.
