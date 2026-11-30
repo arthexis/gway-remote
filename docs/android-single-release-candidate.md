@@ -280,3 +280,21 @@ same candidate; no automatic redispatch. The existing exclusive local ledger
 lock and GitHub concurrency group are retained; explicit promotion remains
 a separate workflow. Compare queue times, local runner occupancy and total
 elapsed time against the single-job path before making split mode the default.
+
+### Phase-two comparative benchmark (2026-11-30)
+
+Measured on gway-001 using the existing private 806 ledger in read-only mode,
+the existing signed/published APK, and a separate in-memory telemetry ledger.
+Both runs independently verified the original hosted evidence, certificate,
+published tag and downloaded bytes. Baseline #833 merge 2733ea3: 23.109 s,
+22 adapter calls, 8 cache hits. Phase-two implementation 053f172: 21.212 s,
+22 adapter calls, 8 cache hits (8.2% shorter; one observation per revision,
+network variation not controlled). This is historical verification, not
+a fresh release or promotion benchmark. The same adapter counts do not mean
+identical raw HTTP request count. Regression tests verify that reads execute
+with at most four concurrent workers, jobs are tied to exact attempt one,
+the owner-promotion release inventory is scanned only for version floor
+and initial draft discovery, and local ticks yield instead of polling.
+The split workflow is opt-in; its three local ticks may add queue/setup
+overhead. A full production elapsed-time comparison requires a future
+real candidate. No release was generated for benchmarking.
