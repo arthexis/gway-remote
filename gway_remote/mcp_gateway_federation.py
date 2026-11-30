@@ -56,10 +56,11 @@ def discover_node(transport, node):
 
 class DiscoveryRoutes(dict):
     """Live routes only; past names are used solely for 503 classification."""
-    def __init__(self, routes, health, prior):
+    def __init__(self, routes, health, prior, *, canonical=False):
         super().__init__(routes)
         self.health = health
         self.prior = prior
+        self.canonical = canonical
 
     def temporarily_unavailable(self, name, arguments, *, has_exec=False):
         node = arguments.get('node', 'gway-001')
@@ -71,6 +72,9 @@ class DiscoveryRoutes(dict):
             if len(matches) == 1:
                 node = matches[0]
         scope = self.prior.get(node, {}).get(name)
+        if (scope == 'execute' and self.canonical and 'node' not in arguments
+                and not name.startswith(node.replace('-', '_') + '_')):
+            return False
         return (self.health.get(node, {}).get('state') == 'unavailable'
                 and (scope == 'read' or (scope == 'execute' and has_exec)))
 
@@ -113,7 +117,7 @@ class FederatedProviders:
                          if node in (route[5] if len(route) > 5 else (route[0],))}
                 self._prior[node] = (now, names)
             prior = {n: entry[1] for n, entry in self._prior.items()}
-        return tools, DiscoveryRoutes(routes, health, prior)
+        return tools, DiscoveryRoutes(routes, health, prior, canonical=self.canonical)
 
     def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
         """Dispatch a route already authenticated and classified by the gateway.

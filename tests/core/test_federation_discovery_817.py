@@ -67,7 +67,7 @@ class Federation817Tests(unittest.TestCase):
     def test_expired_or_unknown_route_is_not_authorized(self):
         self.fed.discover()
         self.failed = True
-        self.fed._prior['gway-001'] = (0, {'agentops__status':'read'})
+        self.fed._prior['gway-001'] = (-301, {'agentops__status':'read'})
         _, routes = self.fed.discover()
         self.assertFalse(routes.temporarily_unavailable('agentops__status', {'node':'gway-001'}))
         self.assertFalse(routes.temporarily_unavailable('unknown__status', {'node':'gway-001'}))
