@@ -4,6 +4,76 @@ The caller supplies a transport that is already bound to attested node IDs.
 """
 from .mcp_federated_catalog import catalog_from_nodes, route_provider_call, FederationError
 import subprocess
+import logging
+import threading
+import time
+
+_LOG = logging.getLogger(__name__)
+TRANSPORT_ERRORS = (OSError, subprocess.SubprocessError)
+
+
+def failure_category(exc):
+    if isinstance(exc, PermissionError):
+        return 'permission_denied'
+    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+        return 'timeout'
+    if isinstance(exc, subprocess.CalledProcessError):
+        return 'ssh_exit'
+    if isinstance(exc, OSError):
+        return 'transport_error'
+    return 'invalid_catalog'
+
+
+def discover_node(transport, node):
+    """At most two read-only attempts; never retry authorization or invalid data."""
+    started = time.monotonic()
+    for attempt in (1, 2):
+        try:
+            response = transport.invoke(node, {'operation': 'provider_list'}, trusted_scope='read')
+            # Authenticate and validate the entire reply before counting it.
+            _, routes = catalog_from_nodes((), {node: response})
+        except PermissionError:
+            raise
+        except TRANSPORT_ERRORS as exc:
+            category = failure_category(exc)
+            _LOG.warning('mcp_federation node=%s stage=provider_list attempt=%d category=%s elapsed_ms=%d',
+                         node, attempt, category, int((time.monotonic()-started)*1000))
+            if attempt == 2:
+                return None, {'state': 'unavailable', 'category': category, 'attempts': attempt,
+                              'elapsed_ms': int((time.monotonic()-started)*1000)}
+        else:
+            status = {'state': 'available', 'category': 'ok', 'attempts': attempt,
+                      'elapsed_ms': int((time.monotonic()-started)*1000),
+                      'provider_count': sum(p['status'] == 'available' for p in response['providers']),
+                      'declared_provider_count': len(response['providers']), 'tool_count': len(routes)}
+            if attempt == 2:
+                _LOG.info('mcp_federation node=%s stage=provider_list category=recovered elapsed_ms=%d', node, status['elapsed_ms'])
+            return response, status
+
+
+class DiscoveryRoutes(dict):
+    """Live routes only; past names are used solely for 503 classification."""
+    def __init__(self, routes, health, prior):
+        super().__init__(routes)
+        self.health = health
+        self.prior = prior
+
+    def temporarily_unavailable(self, name, arguments):
+        node = arguments.get('node', 'gway-001')
+        if type(node) is not str:
+            return False
+        if name.startswith(node.replace('-', '_') + '_'):
+            target = node
+        elif 'node' not in arguments and name not in self and name not in self.prior.get(node, ()):
+            # An omitted node on a legacy alias is pinned by its public name.
+            matches = [n for n, names in self.prior.items() if name in names and name.startswith(n.replace('-', '_') + '_')]
+            target = matches[0] if len(matches) == 1 else node
+        else:
+            target = node
+        return (self.health.get(target, {}).get('state') == 'unavailable'
+                and (name in self.prior.get(target, ()) or
+                     (name in self and len(self[name]) > 5 and target not in self[name][5]
+                      and len(self[name]) == 6)))
 
 
 class FederatedProviders:
@@ -14,25 +84,37 @@ class FederatedProviders:
         self.nodes = nodes
         self.canonical = canonical
         self.legacy_aliases = legacy_aliases
+        self._prior = {}
+        self._prior_lock = threading.Lock()
 
     def discover(self, builtins=()):
-        replies = {}
-        for node in self.nodes():
-            # A transport outage must not hide healthy nodes or gateway tools.
-            # Invalid authenticated catalogs are not silently accepted.
+        replies, health = {}, {}
+        nodes = tuple(self.nodes())
+        for node in nodes:
             try:
-                response = self.transport.invoke(
-                    node, {"operation": "provider_list"}, trusted_scope="read")
-            except (OSError, TimeoutError, ConnectionError, subprocess.SubprocessError):
-                continue
-            if type(response) is not dict:
-                raise FederationError("invalid_node_reply")
-            replies[node] = response
+                response, health[node] = discover_node(self.transport, node)
+            except (PermissionError, ValueError, TypeError, KeyError) as exc:
+                _LOG.warning('mcp_federation node=%s stage=provider_list category=%s',
+                             node, failure_category(exc))
+                raise
+            if response is not None:
+                replies[node] = response
         tools, routes = catalog_from_nodes(builtins, replies)
-        if not self.canonical:
-            return tools, routes
-        from .mcp_node_routing import canonical_catalog
-        return canonical_catalog(builtins, tools, routes, legacy_aliases=self.legacy_aliases)
+        if self.canonical:
+            from .mcp_node_routing import canonical_catalog
+            tools, routes = canonical_catalog(builtins, tools, routes, legacy_aliases=self.legacy_aliases)
+        # Only validated current declarations can update historical names.
+        # Bounded by enrolled nodes and catalog limits; never used to dispatch.
+        now = time.monotonic()
+        with self._prior_lock:
+            self._prior = {n: entry for n, entry in self._prior.items()
+                           if n in nodes and now-entry[0] <= 300}
+            for node in replies:
+                names = frozenset(name for name, route in routes.items()
+                                  if node in (route[5] if len(route) > 5 else (route[0],)))
+                self._prior[node] = (now, names)
+            prior = {n: entry[1] for n, entry in self._prior.items()}
+        return tools, DiscoveryRoutes(routes, health, prior)
 
     def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
         """Dispatch a route already authenticated and classified by the gateway.

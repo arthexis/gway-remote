@@ -214,9 +214,12 @@ def federated_source_status(federation, *, artifact_api=None):
                 item["tools"].append(name)
             else:
                 item["withheld_execute_count"] += 1
-    return {"sources": list(sources.values()),
-            "registered_count": len(sources),
-            "discovery": "node_federation"}
+    result = {"sources": list(sources.values()),
+              "registered_count": len(sources), "discovery": "node_federation"}
+    if hasattr(routes, "health"):
+        result["node_discovery"] = routes.health
+        result["partial"] = any(h["state"] != "available" for h in routes.health.values())
+    return result
 
 
 def _project_catalog(catalog, routes):
@@ -335,7 +338,7 @@ class Handler(BaseHTTPRequestHandler):
         # Do not reflect exception text, RPC arguments, bearer tokens or host
         # paths. A server-generated incident ID correlates the HTTP failure
         # with a private systemd journal entry.
-        diagnostic = status == 502
+        diagnostic = status in (502, 503)
         if diagnostic:
             code = failure_code if failure_code in FAILURE_CODES else "gateway_internal_error"
             incident_id = secrets.token_hex(12)
@@ -903,6 +906,11 @@ class Handler(BaseHTTPRequestHandler):
                 if type(arguments) is not dict:
                     return self.reject(400)
                 _, routes = self.server.federation.discover()
+                if name in routes and routes[name][3] == "execute" and not has_exec:
+                    return self.reject(401, scope="gway:execute")
+                unavailable = getattr(routes, "temporarily_unavailable", None)
+                if callable(unavailable) and unavailable(name, arguments):
+                    return self.reject(503, failure_code="federation_unavailable")
                 if name not in routes:
                     return self.reject(403, reason="federated_route_missing")
                 if routes[name][1] == INTERNAL_SOURCE or (getattr(self.server, "artifact_api", None)
@@ -941,7 +949,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             except PermissionError:
                 return self.reject(403, reason="federated_permission_denied")
-            except (RuntimeError, OSError):
+            except (OSError, subprocess.TimeoutExpired):
+                # No retry of a tool call: execution outcome may be uncertain.
+                return self.reject(503, failure_code="federation_unavailable")
+            except (RuntimeError, subprocess.CalledProcessError):
+                # Remote rejection is not necessarily a transport outage.
                 return self.reject(403, reason="federated_transport_failure")
             except (ValueError, TypeError, KeyError):
                 return self.reject(403, reason="federated_invalid_request")

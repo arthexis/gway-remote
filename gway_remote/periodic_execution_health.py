@@ -128,6 +128,44 @@ def run(execution):
         return dict(pool.map(check,sorted(transports)))
 
 
+def monitor_federation(execution):
+    """Read-only discovery on the same pinned inventory; independent of worker claims."""
+    from .mcp_gateway_federation import discover_node, failure_category
+    from .mcp_provider_transport import ProviderTransport
+    transports = execution.relay.transport.transports
+    if type(transports) is not dict or not 1 <= len(transports) <= 32:
+        raise ValueError('invalid pinned execution targets')
+    slot = current_slot()
+    adapter = ProviderTransport(execution.relay.transport)
+    def probe(node):
+        try:
+            pin = pinned_transport(execution.relay.transport, node).node.host_key_sha256
+            _, status = discover_node(adapter, node)
+        except ERRORS as exc:
+            return node, {'state': 'unavailable', 'category': failure_category(exc)}
+        with execution.ledger.connection() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS periodic_federation_receipts (node TEXT NOT NULL, slot INTEGER NOT NULL, host_key_sha256 TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(node,slot))')
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('DELETE FROM periodic_federation_receipts WHERE slot < ?', (slot-RETENTION,))
+            prev = db.execute('SELECT status FROM periodic_federation_receipts WHERE node=? AND host_key_sha256=? AND slot<? ORDER BY slot DESC LIMIT 1', (node,pin,slot)).fetchone()
+            previous = json.loads(prev['status']) if prev else {}
+            if status['state'] == 'available':
+                expected = max(previous.get('expected_provider_count',0), previous.get('provider_count',0), status['declared_provider_count'])
+                status['expected_provider_count'] = expected
+                if status['provider_count'] < expected:
+                    status['state'] = 'degraded'
+                    status['category'] = 'provider_count_decreased'
+                elif previous.get('state') in ('unavailable','degraded'):
+                    status['recovered'] = True
+            else:
+                status['expected_provider_count'] = previous.get('expected_provider_count',0)
+            db.execute('INSERT OR REPLACE INTO periodic_federation_receipts VALUES (?,?,?,?,?)',
+                       (node,slot,pin,json.dumps(status,sort_keys=True),utcnow()))
+        return node, status
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(pool.map(probe, sorted(transports)))
+
+
 def main():
     import os
     import sys
@@ -136,7 +174,10 @@ def main():
         raise SystemExit('no arguments accepted')
     os.umask(0o077)
     try:
-        result = run(load_service())
+        execution = load_service()
+        result = run(execution)
+        if execution.enabled and execution.relay.enabled:
+            print(json.dumps({'federation': monitor_federation(execution)}, sort_keys=True))
     except ERRORS:
         raise SystemExit('periodic execution health unavailable') from None
     print(json.dumps(result,sort_keys=True))
