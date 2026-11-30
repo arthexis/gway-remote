@@ -1,6 +1,6 @@
 /* Persistent, revocable exact-origin Firefox permission; no profile access. */
 "use strict";
-let bridge = null, epoch = 0, queue = Promise.resolve(), pending = false;
+let bridge = null, epoch = 0, queue = Promise.resolve(), pending = false, siteApproved = null;
 const patterns = browser.runtime.getManifest().optional_permissions || [];
 const pattern = patterns.length === 1 && /^https:\/\/[a-z0-9][a-z0-9.-]+[a-z0-9]\/\*$/.test(patterns[0]) ? patterns[0] : null;
 const origin = pattern ? new URL(pattern.slice(0, -1)).origin : null;
@@ -23,7 +23,8 @@ function detach() {
   badge("");
 }
 async function granted() {
-  return !!pattern && await browser.permissions.contains({origins: [pattern]});
+  siteApproved = !!pattern && await browser.permissions.contains({origins: [pattern]});
+  return siteApproved;
 }
 async function active() {
   const tabs = await browser.tabs.query({active: true, lastFocusedWindow: true});
@@ -104,18 +105,18 @@ function reconcile() {
 }
 function changed() { detach(); return reconcile(); }
 browser.browserAction.onClicked.addListener(async tab => {
-  if (pending || !pattern) return;
+  if (pending || !pattern || siteApproved === null) return;
   pending = true;
   detach();
   try {
-    if (await granted()) {
+    if (siteApproved) {
       await browser.permissions.remove({origins:[pattern]});
       if (await granted()) badge("ERR");
       return;
     }
     if (!tab.active || !permitted(tab.url)) return;
     // Only a direct Firefox user gesture can create the persistent grant.
-    await browser.permissions.request({origins:[pattern]});
+    siteApproved = await browser.permissions.request({origins:[pattern]});
   } catch (_) { badge("ERR"); }
   finally { pending = false; }
   return reconcile();
@@ -130,7 +131,7 @@ browser.tabs.onUpdated.addListener((id, change) => {
   }
 });
 browser.permissions.onRemoved.addListener(removed => {
-  if (removed.origins && removed.origins.includes(pattern)) detach();
+  if (removed.origins && removed.origins.includes(pattern)) { siteApproved = false; detach(); }
 });
 // Reuse a prior native Firefox grant after restart; never request one remotely.
 reconcile();
