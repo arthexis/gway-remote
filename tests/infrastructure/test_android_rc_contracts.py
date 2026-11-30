@@ -123,7 +123,7 @@ class FastReviewTests(unittest.TestCase):
                      f"git/commits/{self.head}":{"tree":{"sha":self.c.source_tree}},
                      f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.head}&per_page=100":
                          {"total_count":1,"workflow_runs":[self.run]},
-                     "actions/runs/31/jobs?per_page=100":{"total_count":1,"jobs":[{"name":"CI","conclusion":"success"}]}}
+                     "actions/runs/31/attempts/1/jobs?per_page=100":{"total_count":1,"jobs":[{"name":"CI","conclusion":"success","run_attempt":1}]}}
         self.g.api.side_effect = self.data.__getitem__
 
     def test_exact_merged_tree_reuses_pr_ci_without_dispatch(self):

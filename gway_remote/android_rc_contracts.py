@@ -98,9 +98,9 @@ def successful_run(gate, workflow, run_id, source_sha, job, *, run=None):
     require(type(run_id) is int and run_id > 0, "invalid_evidence_run_id")
     from gway_remote.android_rc_metrics import api_many
     if run is None:
-        run, result = api_many(gate,f"actions/runs/{run_id}",f"actions/runs/{run_id}/jobs?per_page=100")
+        run, result = api_many(gate,f"actions/runs/{run_id}",f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")
     else:
-        result=gate.api(f"actions/runs/{run_id}/jobs?per_page=100")
+        result=gate.api(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")
     gate.verify_run_identity(run, workflow, run_id, "workflow_dispatch", source_sha)
     require(run.get("run_attempt") == 1 and run.get("status") == "completed"
             and run.get("conclusion") == "success"
@@ -110,7 +110,7 @@ def successful_run(gate, workflow, run_id, source_sha, job, *, run=None):
     jobs = result["jobs"]
     require(result.get("total_count") == len(jobs)
             and len([j for j in jobs if j.get("name") == job and j.get("conclusion") == "success"]) == 1
-            and all(j.get("conclusion") == "success" for j in jobs), "hosted_jobs_unverified")
+            and all(j.get("run_attempt")==1 and j.get("conclusion") == "success" for j in jobs), "hosted_jobs_unverified")
 
 
 def protected_review_main(gate, candidate, *, revision=None):
@@ -170,10 +170,10 @@ def _premerge_review(gate, candidate):
     run = max(eligible, key=lambda r: r["id"])
     run_id = run["id"]
     gate.verify_run_identity(run, "ci.yml", run_id, "pull_request", head)
-    jobs = gate.api(f"actions/runs/{run_id}/jobs?per_page=100")
+    jobs = gate.api(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")
     require(jobs.get("total_count") == len(jobs["jobs"])
             and len([j for j in jobs["jobs"] if j.get("name") == "CI" and j.get("conclusion") == "success"]) == 1
-            and all(j.get("conclusion") == "success" for j in jobs["jobs"]), "premerge_ci_jobs_unverified")
+            and all(j.get("run_attempt")==1 and j.get("conclusion") == "success" for j in jobs["jobs"]), "premerge_ci_jobs_unverified")
     return {"policy": "premerge_ci_v1", "pr": number, "pr_head": head,
             "ci_run": run_id, "source_sha": source, "source_tree": candidate.source_tree}
 
