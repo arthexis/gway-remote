@@ -36,22 +36,24 @@ class SplitTests(unittest.TestCase):
             observe("signed",20,api=Mock(return_value=dict(row,run_attempt=2,status="completed",conclusion="success")),clock=lambda:0,pause=pause)
 
     def test_workflow_split_releases_local_runner_and_never_publishes(self):
-        import yaml,subprocess
+        import re, subprocess, textwrap
         p=Path(__file__).resolve().parents[2]/".github/workflows/android-release-candidate-coordinate-split.yml"
         source=p.read_text()
-        jobs=yaml.safe_load(source)["jobs"]
+        # Inspect the fixed workflow's job boundaries using only the standard library.
+        sections=re.split(r"(?m)^  ([a-z_]+):\n",source.split("\njobs:\n",1)[1])
+        jobs=dict(zip(sections[1::2],sections[2::2]))
         self.assertEqual(list(jobs),["initial","wait_first","reconcile_first","wait_second","reconcile_final"])
         for name,job in jobs.items():
-            self.assertIn("github.actor == 'arthexis'",job["if"])
-            self.assertIn("github.ref == 'refs/heads/main'",job["if"])
-            shell=job["steps"][-1]["run"]
+            self.assertIn("github.actor == 'arthexis'",job)
+            self.assertIn("github.ref == 'refs/heads/main'",job)
+            shell=textwrap.dedent(job.split("        run: |\n",1)[1])
             self.assertEqual(subprocess.run(["bash","-n"],input=shell,text=True).returncode,0)
             if name.startswith("wait_"):
-                self.assertEqual(job["runs-on"],"ubuntu-latest")
+                self.assertIn("runs-on: ubuntu-latest",job)
                 self.assertIn("observe --stage",shell)
                 self.assertNotIn("tick",shell)
             else:
-                self.assertIn("gway-001",job["runs-on"])
+                self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]",job)
                 self.assertIn("env -u GH_TOKEN -u GITHUB_TOKEN",shell)
                 self.assertIn("tick",shell)
                 self.assertNotIn("observe --stage",shell)
