@@ -138,11 +138,11 @@ def monitor_federation(execution):
     slot = current_slot()
     adapter = ProviderTransport(execution.relay.transport)
     def probe(node):
+        pin = pinned_transport(execution.relay.transport, node).node.host_key_sha256
         try:
-            pin = pinned_transport(execution.relay.transport, node).node.host_key_sha256
             _, status = discover_node(adapter, node)
         except ERRORS as exc:
-            return node, {'state': 'unavailable', 'category': failure_category(exc)}
+            status = {'state': 'invalid', 'category': failure_category(exc), 'attempts': 1}
         with execution.ledger.connection() as db:
             db.execute('CREATE TABLE IF NOT EXISTS periodic_federation_receipts (node TEXT NOT NULL, slot INTEGER NOT NULL, host_key_sha256 TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(node,slot))')
             db.execute('BEGIN IMMEDIATE')
@@ -155,7 +155,7 @@ def monitor_federation(execution):
                 if status['provider_count'] < expected:
                     status['state'] = 'degraded'
                     status['category'] = 'provider_count_decreased'
-                elif previous.get('state') in ('unavailable','degraded'):
+                elif previous.get('state') in ('unavailable','degraded','denied','invalid'):
                     status['recovered'] = True
             else:
                 status['expected_provider_count'] = previous.get('expected_provider_count',0)

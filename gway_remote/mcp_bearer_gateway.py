@@ -909,7 +909,7 @@ class Handler(BaseHTTPRequestHandler):
                 if name in routes and routes[name][3] == "execute" and not has_exec:
                     return self.reject(401, scope="gway:execute")
                 unavailable = getattr(routes, "temporarily_unavailable", None)
-                if callable(unavailable) and unavailable(name, arguments):
+                if callable(unavailable) and unavailable(name, arguments, has_exec=has_exec):
                     return self.reject(503, failure_code="federation_unavailable")
                 if name not in routes:
                     return self.reject(403, reason="federated_route_missing")

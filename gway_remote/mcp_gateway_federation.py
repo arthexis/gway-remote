@@ -33,7 +33,10 @@ def discover_node(transport, node):
             # Authenticate and validate the entire reply before counting it.
             _, routes = catalog_from_nodes((), {node: response})
         except PermissionError:
-            raise
+            _LOG.warning('mcp_federation node=%s stage=provider_list category=permission_denied elapsed_ms=%d',
+                         node, int((time.monotonic()-started)*1000))
+            return None, {'state': 'denied', 'category': 'permission_denied', 'attempts': attempt,
+                          'elapsed_ms': int((time.monotonic()-started)*1000)}
         except TRANSPORT_ERRORS as exc:
             category = failure_category(exc)
             _LOG.warning('mcp_federation node=%s stage=provider_list attempt=%d category=%s elapsed_ms=%d',
@@ -58,22 +61,18 @@ class DiscoveryRoutes(dict):
         self.health = health
         self.prior = prior
 
-    def temporarily_unavailable(self, name, arguments):
+    def temporarily_unavailable(self, name, arguments, *, has_exec=False):
         node = arguments.get('node', 'gway-001')
         if type(node) is not str:
             return False
-        if name.startswith(node.replace('-', '_') + '_'):
-            target = node
-        elif 'node' not in arguments and name not in self and name not in self.prior.get(node, ()):
-            # An omitted node on a legacy alias is pinned by its public name.
-            matches = [n for n, names in self.prior.items() if name in names and name.startswith(n.replace('-', '_') + '_')]
-            target = matches[0] if len(matches) == 1 else node
-        else:
-            target = node
-        return (self.health.get(target, {}).get('state') == 'unavailable'
-                and (name in self.prior.get(target, ()) or
-                     (name in self and len(self[name]) > 5 and target not in self[name][5]
-                      and len(self[name]) == 6)))
+        if 'node' not in arguments and name not in self.prior.get(node, {}):
+            matches = [n for n, names in self.prior.items()
+                       if name in names and name.startswith(n.replace('-', '_') + '_')]
+            if len(matches) == 1:
+                node = matches[0]
+        scope = self.prior.get(node, {}).get(name)
+        return (self.health.get(node, {}).get('state') == 'unavailable'
+                and (scope == 'read' or (scope == 'execute' and has_exec)))
 
 
 class FederatedProviders:
@@ -110,8 +109,8 @@ class FederatedProviders:
             self._prior = {n: entry for n, entry in self._prior.items()
                            if n in nodes and now-entry[0] <= 300}
             for node in replies:
-                names = frozenset(name for name, route in routes.items()
-                                  if node in (route[5] if len(route) > 5 else (route[0],)))
+                names = {name: route[3] for name, route in routes.items()
+                         if node in (route[5] if len(route) > 5 else (route[0],))}
                 self._prior[node] = (now, names)
             prior = {n: entry[1] for n, entry in self._prior.items()}
         return tools, DiscoveryRoutes(routes, health, prior)
