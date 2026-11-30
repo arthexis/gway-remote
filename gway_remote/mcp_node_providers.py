@@ -48,10 +48,11 @@ def _registration(registrations, provider):
     return matching[0]
 
 
-def _catalog(registration):
+def _catalog(registration, requested_tool=None):
     registration = _node_registration(registration)
     try:
-        return classify_source_catalog(registration, list_source_tools(registration))
+        options = {"requested_tool": requested_tool} if requested_tool is not None else {}
+        return classify_source_catalog(registration, list_source_tools(registration, **options))
     except SourceProtocolError as exc:
         raise NodeProviderError(exc.code, provider=registration.source_id,
                                 stage=exc.stage, retryable=exc.retryable) from exc
@@ -60,10 +61,13 @@ def _catalog(registration):
                                 stage="discovery", retryable=True) from exc
 
 
-def provider_list(registrations, *, node_id, selection=None):
+def provider_list(registrations, *, node_id, selection=None, requested_tool=None):
     """Discover all locally registered providers, isolating individual failures."""
     if type(node_id) is not str or not node_id:
         raise NodeProviderError("invalid_node")
+    if requested_tool is not None:
+        from .mcp_provider_selection import validate_tool_hint
+        validate_tool_hint(selection, requested_tool)
     if selection is not None:
         from .mcp_provider_selection import validate_selection
         selection = validate_selection(selection)
@@ -72,7 +76,8 @@ def provider_list(registrations, *, node_id, selection=None):
     def discover(registration):
         started = time.monotonic()
         try:
-            catalog = _catalog(registration)
+            catalog = (_catalog(registration, requested_tool) if requested_tool is not None
+                       else _catalog(registration))
             entry = {
                 "provider": registration.source_id, "node": node_id,
                 "revision": registration.revision, "status": "available",
@@ -86,6 +91,8 @@ def provider_list(registrations, *, node_id, selection=None):
                 "tools": [], "error": exc.as_dict(),
             }
         entry["supports_provider_select"] = True
+        if registration.source_id == "odoo":
+            entry["supports_provider_select_tool"] = True
         entry["discovery_ms"] = int((time.monotonic() - started) * 1000)
         return entry
 
@@ -127,7 +134,8 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
                         "uom_list", "pricelist_list")))
     declaration = None
     if not live_catalog:
-        catalog = _catalog(registration)
+        catalog = (_catalog(registration, tool) if registration.source_id == "odoo"
+                   else _catalog(registration))
         matching = [t for t in catalog["read"] + catalog["execute_required"]
                     if t["name"] == tool]
         if len(matching) != 1:
@@ -197,6 +205,13 @@ def dispatch_node_provider_request(registrations, request, *, node_id, trusted_s
         if set(request) != {"operation"}:
             raise NodeProviderError("invalid_request")
         return provider_list(registrations, node_id=node_id)
+    if operation == "provider_select_tool":
+        if set(request) != {"operation", "providers", "tool"} or trusted_scope != "read":
+            raise NodeProviderError("invalid_request")
+        from .mcp_provider_selection import validate_tool_hint
+        hint = validate_tool_hint(request["providers"], request["tool"])
+        return provider_list(registrations, node_id=node_id,
+                             selection=request["providers"], requested_tool=hint)
     if operation == "provider_select":
         if set(request) != {"operation", "providers"} or trusted_scope != "read":
             raise NodeProviderError("invalid_request")

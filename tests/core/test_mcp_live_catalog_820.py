@@ -80,11 +80,11 @@ class OdooLiveCatalogTests(LiveCatalogTests):
     def test_unknown_tool_not_invoked(self):
         with self.assertRaisesRegex(NodeProviderError, "tool_not_found"):
             self.call("purchase_order_get")
-        self.session.request.assert_called_once_with(2, "tools/list", {})
+        self.session.request.assert_called_once_with(2, "tools/list", {"gway_requested_tool": "purchase_order_get"})
 
     def test_read_tool_reclassified_as_write_is_denied(self):
         self.session.request.side_effect = [{"tools": [
             {**READ, "annotations": {"readOnlyHint": False}}]}]
         with self.assertRaisesRegex(NodeProviderError, "permission_denied"):
             self.call("customer_search")
-        self.session.request.assert_called_once_with(2, "tools/list", {})
+        self.session.request.assert_called_once_with(2, "tools/list", {"gway_requested_tool": "customer_search"})
