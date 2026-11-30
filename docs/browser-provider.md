@@ -7,10 +7,17 @@ read, and click/scenario_run as execute. No new OAuth or public endpoint.
 ## Threat boundary
 
 The first release is intentionally not a general browser automation service.
-The operator grants persistent access to the exact root-configured HTTPS origin\nby clicking the extension toolbar button and approving its single exact-origin
+The operator grants persistent access to the exact root-configured HTTPS origin
+by clicking the extension toolbar button and approving its single exact-origin
 optional Firefox permission. Firefox's activeTab grant alone expires on new
 documents; the exact-origin permission lets the reviewed same-site links work.
-The Firefox permission is the persistent opt-in; no separate ten-minute lease.\nThe bridge attaches only to an eligible active tab and rechecks permission and\nactive tab before each operation. Switching tabs or leaving supported routes\ncloses the bridge without removing the grant; returning reattaches automatically.\nRestart reuses only a previously approved permission. Toolbar toggle or native\nFirefox permission removal revokes access immediately. WAIT/ON/ERR report\nbridge readiness; an uncertain action is never replayed. The grant is
+The Firefox permission is the persistent opt-in; no separate ten-minute lease.
+The bridge attaches only to an eligible active tab and rechecks permission and
+active tab before each operation. Switching tabs or leaving supported routes
+closes the bridge without removing the grant; returning reattaches automatically.
+Restart reuses only a previously approved permission. Toolbar toggle or native
+Firefox permission removal revokes access immediately. WAIT/ON/ERR report
+bridge readiness; an uncertain action is never replayed. The grant is
 to the existing authorized GWay clients, not to an individual OAuth principal.
 Do not grant it on a sensitive account/tenant unless that delegation is intended.
 The local bridge accepts only the desktop/executor UID via a protected Unix
