@@ -16,7 +16,14 @@ def validate_selection(values):
 def source_candidates(name, nodes):
     if type(name) is not str or not _NAME.fullmatch(name):
         raise ValueError("invalid_provider_selection")
-    source = name.split("__", 1)[0]
+    # More than one possible separator can be ambiguous because registered
+    # source and tool IDs may themselves contain underscores. Keep the full
+    # catalog path in that case.
+    splits = [i for i in range(len(name)-1) if name[i:i+2] == "__"
+              and _SOURCE.fullmatch(name[:i]) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name[i+2:])]
+    if len(splits) != 1:
+        return None
+    source = name[:splits[0]]
     candidates = {source}
     for node in nodes:
         prefix = node.replace("-", "_") + "_"
