@@ -31,6 +31,9 @@ def discover_node(transport, node, selection=None, requested_tool=None):
     supports = getattr(transport, 'supports_discovery', None)
     if callable(supports) and supports(node) is False:
         return None, {'state': 'excluded', 'category': 'policy_excluded', 'attempts': 0, 'elapsed_ms': 0}
+    # A receiver rollback may reject the new verb. Spend at most the existing
+    # two-attempt budget, including a compatibility fallback, never two more.
+    fallback = False
     for attempt in (1, 2):
         try:
             request = {'operation': 'provider_list'} if selection is None else {
@@ -54,6 +57,9 @@ def discover_node(transport, node, selection=None, requested_tool=None):
             category = failure_category(exc)
             _LOG.warning('mcp_federation node=%s stage=provider_list attempt=%d category=%s elapsed_ms=%d',
                          node, attempt, category, int((time.monotonic()-started)*1000))
+            if attempt == 1 and selection is not None and category == 'ssh_exit':
+                selection, requested_tool = None, None
+                fallback = True
             if attempt == 2:
                 return None, {'state': 'unavailable', 'category': category, 'attempts': attempt,
                               'elapsed_ms': int((time.monotonic()-started)*1000)}
@@ -69,6 +75,8 @@ def discover_node(transport, node, selection=None, requested_tool=None):
                 status['provider_timings'] = timings
             if selection is not None:
                 status['selected'] = True
+            if fallback:
+                status['selection_fallback'] = True
             if attempt == 2:
                 _LOG.info('mcp_federation node=%s stage=provider_list category=recovered elapsed_ms=%d', node, status['elapsed_ms'])
             return response, status
@@ -181,10 +189,7 @@ class FederatedProviders:
                         response, status = self._discover_shared(node, selection, requested_tool)
                     else:
                         response, status = self._discover_shared(node, selection)
-                    if status.get("state") == "unavailable":
-                        # Receiver rollback/transport failure: read-only full fallback.
-                        # Never retry an invocation or downgrade a permission denial.
-                        return self._discover_shared(node)
+                    # discover_node owns the total two-attempt budget.
                     return response, status
                 return self._discover_shared(node)
             except (PermissionError, ValueError, TypeError, KeyError) as exc:
