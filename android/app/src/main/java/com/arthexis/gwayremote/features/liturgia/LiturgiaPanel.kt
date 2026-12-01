@@ -205,7 +205,7 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
             ModuleNotice(if (browserError) "No se pudo abrir el navegador." else null, browserError)
             val available = editions.value.orEmpty()
             val selected = available.firstOrNull { it.id == edition }
-            if (tab != 0) {
+            if (tab == 1 || tab == 2) {
                 ModuleLoading(editions.loading)
                 ModuleNotice(if (editions.error) "No se pudieron consultar las traducciones." else null, editions.error)
                 Choice("Traducción", selected?.name ?: edition, available.map { it.id to it.name }) { edition = it }
@@ -218,7 +218,7 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                 }
             }
             TabRow(selectedTabIndex = tab) {
-                listOf("Hoy", "Biblia", "Buscar").forEachIndexed { i, title ->
+                listOf("Hoy", "Biblia", "Buscar", "Calendario").forEachIndexed { i, title ->
                     Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
                 }
             }
@@ -229,12 +229,13 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                             modifier = Modifier.semantics { contentDescription = "Día anterior" }) { Text("‹") }
                         TextButton(onClick = { today = LocalDate.now(liturgiaZone); day = today },
                             modifier = Modifier.weight(1f).semantics { contentDescription = "Volver a hoy" }) {
-                            val formatted = day.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("es", "MX")))
+                            val formatted = day.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale("es", "MX")))
                             Text(if (day == today) "$formatted (hoy)" else formatted, textAlign = TextAlign.Center)
                         }
                         OutlinedButton(onClick = { day = day.plusDays(1) },
                             modifier = Modifier.semantics { contentDescription = "Día siguiente" }) { Text("›") }
                     }
+                    FixedDateHeader(day)
                     var formMenu by remember { mutableStateOf(false) }
                     val forms = listOf("auto" to "Automática", "ordinary" to "Ordinaria", "proper" to "Propia")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -394,6 +395,7 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                     }
                     if (history.isNotEmpty()) TextButton(onClick = { history = library.clearHistory() }) { Text("Borrar historial") }
                 }
+                3 -> FixedCalendarView(day, today, dayData.value?.takeIf { it.date == day }?.color, onSelect = { day = it; tab = 0 }, onToday = { today = LocalDate.now(liturgiaZone); day = today; tab = 0 })
                 else -> {
                     OutlinedTextField(query, { query = it }, label = { Text("Palabra o frase") },
                         modifier = Modifier.fillMaxWidth(), singleLine = true)
