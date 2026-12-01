@@ -2,6 +2,10 @@ package com.arthexis.gwayremote
 
 import android.os.Build
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -73,6 +77,38 @@ class AndroidRcLiturgiaContractTest {
 
     private fun click(label: String) {
         rule.onNodeWithText(label).performScrollTo().performClick()
+    }
+
+    @Test fun calendarNavigationAndTrackerKeepReadingSelection() {
+        val source = Fixture()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        rule.onNodeWithContentDescription("Año Largo", substring = true).performScrollTo().performClick()
+        rule.onNodeWithText("Año Largo: convención de seis fases").assertExists()
+        rule.onNodeWithText("Cerrar").performClick()
+        click("Calendario")
+        rule.onNodeWithText("Calendario fijo internacional (IFC)").assertExists()
+        val count = source.days.size
+        rule.onNodeWithContentDescription("Mes siguiente").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(count, source.days.size)
+        rule.onAllNodes(hasContentDescription("1 ", substring = true) and hasText("1"))[0].performScrollTo().performClick()
+        rule.onNodeWithText("Fixture celebration").assertExists()
+        rule.onNodeWithContentDescription("Volver a hoy").performScrollTo().performClick()
+    }
+
+    @Test fun leapAndYearDaysAreSelectable() {
+        var selected: LocalDate? = null
+        rule.setContent { MaterialTheme {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                FixedCalendarView(LocalDate.of(2024, 6, 16), LocalDate.of(2024, 1, 1), null, { selected = it }, {})
+            }
+        } }
+        rule.onNodeWithText("Día bisiesto (fuera de semana)").performScrollTo().performClick()
+        assertEquals(LocalDate.of(2024, 6, 17), selected)
+        rule.onNodeWithText("Junio 2024").performScrollTo().performClick()
+        rule.onNodeWithText("Diciembre").performClick()
+        rule.onNodeWithText("Día del año (fuera de semana)").performScrollTo().performClick()
+        assertEquals(LocalDate.of(2024, 12, 31), selected)
     }
 
     @Test fun dayFormAndRightsBoundary() {
