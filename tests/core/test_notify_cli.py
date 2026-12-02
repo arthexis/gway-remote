@@ -1,5 +1,7 @@
 """The notification CLI uses the existing validated feed contract."""
 import unittest
+import subprocess
+import sys
 from unittest.mock import Mock
 
 from gway_remote.notify_cli import main
@@ -9,6 +11,14 @@ from argparse import Namespace
 
 
 class NotifyCliTests(unittest.TestCase):
+    def test_entrypoint_help_is_available_without_credentials(self):
+        result = subprocess.run([sys.executable, '-m', 'gway_remote', 'notify', '--help'],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('gway-remote notify', result.stdout)
+        self.assertIn('--message', result.stdout)
+        self.assertIn('--severity', result.stdout)
+
     def test_routes_explicit_event_without_network(self):
         enqueue = Mock(return_value=0)
         self.assertEqual(main(["Build done", "--message", "CI green", "--severity", "success",
