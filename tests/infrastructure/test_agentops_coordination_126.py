@@ -1,5 +1,6 @@
 """Native cross-node coordination: no GitHub, no HTTP, no shell authority."""
 import json
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -41,7 +42,7 @@ class CoordinationTests(unittest.TestCase):
         claim=rows[winner]
         self.assertEqual(self.ledger.resolve(NODES[winner],{**claim,"state":"pending"}),claim)
         different=intent("f"*64,token="3"*32)
-        self.assertEqual(self.ledger.resolve(NODES[loser],different)["state"],"busy")
+        self.assertEqual(self.ledger.resolve(NODES[loser],different)["state"],"reserved")
         with self.assertRaises(ValueError):
             self.ledger.resolve(NODES[loser],{**claim,"state":"terminal"})
         with self.assertRaises(ValueError):
@@ -52,6 +53,19 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(self.ledger.resolve(NODES[winner],{**claim,"state":"pending"})["state"],"replayed")
         self.assertEqual(self.ledger.resolve(NODES[0],intent(HIST))["state"],"replayed")
         self.assertEqual(self.ledger.counts(),{"historical":1,"released":1,"reserved":1})
+
+    def test_legacy_repo_index_migrates_without_retiring_claims(self):
+        first=self.ledger.resolve(NODES[0],intent())
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE UNIQUE INDEX active_repo ON reservations(repo) WHERE state='reserved'")
+        second=intent("f"*64,token="3"*32)
+        with self.assertRaises(ValueError):
+            c.Ledger(self.path,epoch="9"*32,members=NODES).resolve(NODES[1],second)
+        with sqlite3.connect(self.path) as db:
+            self.assertIsNotNone(db.execute("SELECT name FROM sqlite_master WHERE name='active_repo'").fetchone())
+        self.assertEqual(self.ledger.resolve(NODES[1],second)["state"],"reserved")
+        self.assertEqual(self.ledger.resolve(NODES[0],{**first,"state":"pending"}),first)
+        self.assertEqual(self.ledger.counts(),{"historical":1,"reserved":2})
 
     def test_missing_or_wrong_epoch_never_creates_or_resets(self):
         with self.assertRaises((OSError,ValueError)):
