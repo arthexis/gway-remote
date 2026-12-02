@@ -109,18 +109,20 @@ class ModuleNavigationComposeTest {
             "2026-11-24T10:00:00Z", "2026-11-24T10:00:00Z")
         var state by mutableStateOf(FeedState(items = listOf(item(2), item(1))))
         var fail = true
+        var attempts = 0
         rule.setContent {
             MaterialTheme { ModulePage {
                 FeedContent(state, null, false, false, null, {}, {},
-                    { if (!fail) state = state.mark(it) }, {}, {})
+                    { attempts++; if (!fail) state = state.mark(it) }, {}, {})
             } }
         }
         rule.onAllNodesWithText("Sin leer").assertCountEquals(0)
         rule.onNodeWithTag("feed-item-2").assertExists()
         rule.onNodeWithTag("feed-item-2").performScrollTo().performTouchInput { swipeLeft() }
+        rule.waitUntil(5_000) { attempts >= 1 }
         rule.onNodeWithTag("feed-item-2").assertExists()
         rule.runOnIdle { fail = false }
-        rule.onAllNodesWithText("Marcar leído")[0].performScrollTo().performClick()
+        rule.onNodeWithTag("feed-item-2").performScrollTo().performTouchInput { swipeLeft() }
         rule.waitUntil(5_000) { state.visible(null).none { it.seq == 2L } }
         rule.onNodeWithTag("feed-item-2").assertDoesNotExist()
         rule.onNodeWithText("Summary 2").assertDoesNotExist()
