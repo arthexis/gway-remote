@@ -129,14 +129,13 @@ class FeedNotificationWorker(context: Context, params: WorkerParameters) :
                     before = page.next
                 }
             }
-            // If the bounded scan cannot establish coverage, do not advance
-            // the cursor. The durable feed remains available to the operator.
+            // Limit a catch-up to the newest 400 receipts. Older receipts remain
+            // available in the durable feed; do not repeatedly alert on overflow.
             for (item in candidates.asReversed()) {
                 if (secrets.token != token || mobileFeedOrigin(secrets.endpoint.ifBlank { FEED_ORIGIN }) != origin ||
                     !FeedNotifications.enabled(context)) return@withLock Result.success()
                 FeedNotifications.show(context, binding, item)
             }
-            if (!covered) return@withLock Result.retry()
             if (secrets.token != token || mobileFeedOrigin(secrets.endpoint.ifBlank { FEED_ORIGIN }) != origin)
                 return@withLock Result.success()
             if (!prefs.edit().putString("binding", binding).putLong("seq", high).commit())
