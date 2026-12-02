@@ -1,6 +1,6 @@
 """Owner-run, resumable orchestration of the existing single-candidate pipeline.
 
-No allocation, environment approval, publication, PR merge,
+No allocation, environment approval, direct publication, PR merge,
 device actions or credential issuance. Existing protected workflows own those actions.
 """
 import argparse
@@ -24,10 +24,11 @@ from gway_remote.android_rc_metrics import PipelineGate, measure
 BUILD = "android-release-candidate.yml"
 SIGN = "android-release-candidate-sign.yml"
 INSTALL = "android-release-candidate-install.yml"
+PROMOTE = "android-release-candidate-promote.yml"
 CI = "ci.yml"
 COMPOSE = "android-compose-ui.yml"
 JOBS = {BUILD:"build", SIGN:"sign", INSTALL:"physical", ACCEPT:"physical",
-        CI:"CI", COMPOSE:"compose-ui"}
+        CI:"CI", COMPOSE:"compose-ui", PROMOTE:"promote"}
 ENV = "android-release-signing"
 ACTIVE = {"queued", "in_progress", "waiting", "pending", "requested"}
 
@@ -766,6 +767,39 @@ def wait_current(gate,result,deadline,*,clock=time.monotonic,pause=time.sleep,in
     return False
 
 
+def automatic_publication(ledger,candidate,gate,artifact_dir,revision,result):
+    """Owner-authorized continuation; promotion independently verifies exact bytes."""
+    require(result["status"] in {"signed_ready_for_owner_review","published_verified"},
+            "publication_requires_verified_signed_candidate")
+    if result["status"]=="published_verified":
+        return result
+    state=ledger.read(candidate.candidate_id)
+    ready=state.get("review_ready",{})
+    signed=state.get("signed",{})
+    digest=result.get("apk_sha256")
+    sign_run=result.get("sign_run")
+    require(isinstance(digest,str) and len(digest)==64 and
+            digest==ready.get("apk_sha256")==signed.get("apk_sha256") and
+            type(sign_run) is int and sign_run>0 and
+            sign_run==ready.get("signing_run_id")==signed.get("run_id") and
+            ready.get("candidate_id")==candidate.candidate_id,
+            "publication_candidate_evidence_mismatch")
+    from gway_remote.android_rc_promotion import OWNER_CONFIRM
+    inputs={"source_sha":candidate.source_sha,"source_tree":candidate.source_tree,
+            "version_code":str(candidate.version_code),"apk_sha256":digest,
+            "acceptance_run":"0","review_sign_run":str(sign_run),"confirmation":OWNER_CONFIRM}
+    title=f"Promote RC {candidate.version_code} {digest} owner-review {sign_run}"
+    prior=tracked(ledger,candidate,"promotion")
+    if prior:
+        revision=prior[0]["revision"]
+    run_id,waiting=workflow_step(ledger,candidate,gate,"promotion",PROMOTE,revision,inputs,title=title)
+    if waiting:
+        return outcome("publication_dispatched",run_id=run_id,version_code=candidate.version_code,
+                       apk_sha256=digest,sign_run=sign_run,physical_acceptance="not_run")
+    require("published" in ledger.read(candidate.candidate_id),"publication_receipt_missing")
+    return historical(ledger,candidate,gate,artifact_dir)
+
+
 def main():
     import fcntl
     import socket
@@ -785,6 +819,7 @@ def main():
     p.add_argument("--execute",action="store_true",help="Owner authorization to advance this allocated candidate through acceptance only")
     p.add_argument("--wait-seconds",type=int,default=3600)
     p.add_argument("--require-review-ready",action="store_true",help="Return nonzero when the requested owner continuation is incomplete")
+    p.add_argument("--auto-publish",action="store_true",help="Owner-authorized exact-artifact publication after signed verification")
     args=p.parse_args()
     c=Candidate(args.sha,args.tree,args.version,f"0.2.{args.version}")
     require(0<=args.wait_seconds<=5400,"invalid_wait_budget")
@@ -796,6 +831,8 @@ def main():
     require(args.recover_build_request is None or (args.execute and not args.full_acceptance),"recovery_requires_owner_review_execution")
     require(not args.require_review_ready or (args.execute and not args.full_acceptance and args.recover_build_request is None),
             "terminal_review_requirement_needs_owner_execution")
+    require(not args.auto_publish or (args.execute and not args.full_acceptance and args.recover_build_request is None),
+            "automatic_publication_requires_owner_execution")
     if not args.execute:
         ledger=CandidateLedger(args.ledger,read_only=True)
         try:
@@ -851,13 +888,15 @@ def main():
                     compatible_retries+=1
                     print(json.dumps(outcome("compatible_main_advanced",revision=current),sort_keys=True),flush=True)
                     continue
+                if args.auto_publish and result["status"] in {"signed_ready_for_owner_review","published_verified"}:
+                    result=automatic_publication(ledger,c,gate,args.artifact_dir,revision,result)
                 print(json.dumps(result,sort_keys=True),flush=True)
                 if result["status"]!="waiting" or time.monotonic()>=deadline: break
                 with measure(gate,"wait"):
                     completed=wait_current(gate,result,deadline,interval=15 if args.full_acceptance else 5)
                 if not completed: break
             if args.require_review_ready:
-                require(result["status"] in {"signed_ready_for_owner_review","published_verified"},
+                require(result["status"] in ({"publication_dispatched","published_verified"} if args.auto_publish else {"signed_ready_for_owner_review","published_verified"}),
                         "owner_review_continuation_incomplete")
         finally: ledger.close()
     finally: os.close(fd)

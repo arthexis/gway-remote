@@ -1,7 +1,7 @@
 """Split owner-review continuation. Local ticks do not poll remote workflows.
 
 Hosted jobs may only observe a known run; owner mutations remain in the
-existing protected coordinator. No retry or publication authority here.
+existing protected coordinator. No retry or direct publication here.
 """
 import argparse
 import json
@@ -16,7 +16,7 @@ from gway_remote.android_release_candidate import require
 from gway_remote import android_release_gate as gate
 
 WORKFLOWS={"built":"android-release-candidate.yml","signed":"android-release-candidate-sign.yml"}
-READY={"signed_ready_for_owner_review","published_verified"}
+READY={"signed_ready_for_owner_review","published_verified","publication_dispatched"}
 ACTIVE={"queued","in_progress","requested","waiting","pending"}
 
 
@@ -80,7 +80,7 @@ def main():
     if a.action=="observe":
         print(json.dumps({"conclusion":observe(a.stage,a.run_id)}),flush=True)
         return
-    require(a.mode in {"PLAN_ONLY","PREPARE_SIGNED_APK_SPLIT"},"invalid_split_mode")
+    require(a.mode in {"PLAN_ONLY","PREPARE_SIGNED_APK_SPLIT","PREPARE_REVIEW_ONLY_APK_SPLIT"},"invalid_split_mode")
     require(all(re.fullmatch(r"[0-9a-f]{40}",v) for v in (a.sha,a.tree,a.revision))
             and re.fullmatch(r"[1-9][0-9]{0,9}",a.version),"invalid_split_candidate")
     state=Path.home()/".local/state/gway-android-rc"
@@ -90,6 +90,8 @@ def main():
     plan=a.mode=="PLAN_ONLY"
     if not plan:
         cmd+=["--execute","--review-only","--wait-seconds","0"]
+    if a.mode=="PREPARE_SIGNED_APK_SPLIT":
+        cmd+=["--auto-publish"]
     env=dict(os.environ)
     for key in ("GH_TOKEN","GITHUB_TOKEN"):
         env.pop(key,None)

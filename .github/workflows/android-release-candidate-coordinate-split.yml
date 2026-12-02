@@ -15,7 +15,7 @@ on:
       mode:
         required: true
         type: choice
-        options: [PLAN_ONLY, PREPARE_SIGNED_APK_SPLIT]
+        options: [PLAN_ONLY, PREPARE_SIGNED_APK_SPLIT, PREPARE_REVIEW_ONLY_APK_SPLIT]
         default: PLAN_ONLY
 permissions:
   contents: read
