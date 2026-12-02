@@ -298,3 +298,22 @@ and initial draft discovery, and local ticks yield instead of polling.
 The split workflow is opt-in; its three local ticks may add queue/setup
 overhead. A full production elapsed-time comparison requires a future
 real candidate. No release was generated for benchmarking.
+
+
+### Explicit prepare-and-publish mode (#846)
+
+Both owner-only continuation workflows now offer `PREPARE_AND_PUBLISH_APK`.
+Select it at the initial dispatch to authorize publication of that exact
+allocated source/tree/version upon successful protected build and signing.
+The older preparation-only modes and PLAN_ONLY default remain unchanged.
+After review readiness, a separate local job validates the owner-dispatched
+parent, current reviewed main, immutable signing evidence and publication
+hold, reserves the exact promotion intent in the same ledger before calling
+the existing promotion workflow, then releases the local runner. A hosted
+read-only job observes the exact promotion run and verifies the latest tag
+and asset metadata; the promotion workflow itself independently checks the
+signed bytes, certificate, draft download and final public download.
+No rebuild, re-sign, hardware test, new secret or unattended publication.
+Failed or uncertain dispatches remain blocked, never silently redispatched.
+A subsequent explicitly authorized invocation reconciles the existing exact
+run, or verifies an already published candidate without another mutation.
