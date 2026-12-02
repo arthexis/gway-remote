@@ -295,3 +295,15 @@ output bounds and durable request IDs remain unchanged.
 ## Pending PR integration (draft only)
 
 The `integration/pending-prs` branch is a staging branch based on `main`, not a deployable release. Its integration PR tracks #534, #535, #536, #537, #538, #539, #506, #459, #427 and #405 individually. Changes are admitted one at a time only after their source HEAD, exact patches, overlap, tests and security implications are checked. In particular, #506 enables scheduled production convergence and must not be activated by an integration merge without separate approval. Preserve source PRs as Draft where applicable; never assume CI from their earlier HEADs applies to the integrated tree. No deploy, automatic merge or production activation is authorized by this document.
+
+### Android notifications
+
+On a provisioned Activity Feed producer:
+
+```sh
+gway-remote notify "Build completed" --message "Protected CI is green" --severity success
+```
+
+The command durably queues a `notification.requested` CloudEvent in the existing feed outbox. Its category is `notification`; the normal feed flusher delivers it to Watchtower. A pending receipt is not proof of phone delivery. For deterministic retries use the same `--id` and `--time` with an identical message. Existing publisher grants are intentionally unchanged: an operator must explicitly review and add the exact `notification.requested` type to the intended producer's existing grant on Watchtower before sending. Do not widen node, repository, or source grants. An unauthorized event is dead-lettered by the existing publisher policy.
+
+The production Android app shows the receipt in Home Activity Feed and posts a private native notification through the dedicated GWay notifications channel. Enable Android notification permission/channel in system settings. Existing WorkManager performs a check when the app opens and periodically (15-minute minimum; Android may delay work due to battery, network or force-stop). This is **not real-time push**. No new cloud service, Firebase credentials or network listener is installed. Native alerts are limited to new receipts received in the last 24 hours and the newest 400 feed receipts per check; older entries remain in the retained feed. The USB canary remains isolated. Notification content is private on the lock screen. A tap opens the app; it does not execute commands. See #842.
