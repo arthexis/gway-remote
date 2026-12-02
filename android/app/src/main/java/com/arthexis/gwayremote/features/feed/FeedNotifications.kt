@@ -22,6 +22,9 @@ import androidx.work.WorkManager
 import com.arthexis.gwayremote.MainActivity
 import com.arthexis.gwayremote.SecretStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
@@ -39,6 +42,11 @@ internal fun FeedItem.isNotification(now: Long): Boolean =
         Instant.parse(received).toEpochMilli() in (now - NOTIFICATION_MAX_AGE_MS)..now
 
 internal object FeedNotifications {
+    // Process-local invalidation only: no token, notification content or external broadcast.
+    private val updates = MutableStateFlow(0L)
+    val changes = updates.asStateFlow()
+    internal fun received() { updates.update { it + 1 } }
+
     fun createChannel(context: Context) {
         if (context.packageName != PRODUCTION_PACKAGE) return
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -140,6 +148,7 @@ class FeedNotificationWorker(context: Context, params: WorkerParameters) :
                 return@withLock Result.success()
             if (!prefs.edit().putString("binding", binding).putLong("seq", high).commit())
                 return@withLock Result.retry()
+            if (candidates.isNotEmpty()) FeedNotifications.received()
             Result.success()
         } catch (e: CancellationException) {
             throw e
