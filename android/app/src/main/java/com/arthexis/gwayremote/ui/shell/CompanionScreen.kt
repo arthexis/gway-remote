@@ -13,6 +13,7 @@ import com.arthexis.gwayremote.features.liturgia.AuthenticatedLiturgiaSource
 import com.arthexis.gwayremote.features.mcp.McpAccessPanel
 import com.arthexis.gwayremote.features.updates.rememberAppUpdateController
 import com.arthexis.gwayremote.features.feed.ActivityFeedPanel
+import com.arthexis.gwayremote.features.feed.FeedRefreshHost
 import com.arthexis.gwayremote.features.feed.FeedCache
 
 import android.content.Context
@@ -131,7 +132,8 @@ fun CompanionScreen(
             Box(Modifier.fillMaxSize().padding(padding)) {
                 key(selectedModuleId) {
                 when (selectedModuleId) {
-                    ModuleRegistry.HOME -> ModulePage {
+                    ModuleRegistry.HOME -> FeedRefreshHost { refreshRequest, onBusyChanged ->
+                        ModulePage {
                         ModuleHomePage(
                             installedVersion = installedVersion,
                             configuredEndpoint = configuredHost,
@@ -143,7 +145,9 @@ fun CompanionScreen(
                         )
                         key(feedConnection) {
                             ActivityFeedPanel(feedConnection.first, feedConnection.second,
-                                onNavigate = ::navigate)
+                                onNavigate = ::navigate, refreshRequest = refreshRequest,
+                                onBusyChanged = onBusyChanged)
+                        }
                         }
                     }
                     ModuleRegistry.SETTINGS -> ModulePage {
