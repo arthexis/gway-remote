@@ -13,12 +13,13 @@ internal const val CACHE_AGE_MS = 24 * 60 * 60 * 1000L
 internal data class FeedItem(
     val seq: Long, val title: String, val summary: String, val category: String,
     val severity: String, val time: String, val received: String,
-    val node: String = "", val repository: String = "", val url: String? = null
+    val node: String = "", val repository: String = "", val url: String? = null,
+    val eventType: String = ""
 ) {
     fun json() = JSONObject().put("seq", seq).put("title", title).put("summary", summary)
         .put("category", category).put("severity", severity).put("time", time)
         .put("received", received).put("node", node).put("repository", repository)
-        .put("url", url ?: JSONObject.NULL)
+        .put("url", url ?: JSONObject.NULL).put("event_type", eventType)
 
     val moduleId: String? get() = when (category) {
         "deployment", "deployments" -> "deployments"
@@ -62,7 +63,7 @@ internal fun parseFeedPage(value: JSONObject): FeedPage {
         FeedItem(seq, data.getString("title").take(160), data.getString("summary").take(1024),
             data.getString("category").take(256), data.getString("severity").take(32),
             occurred, received, data.optString("node").take(256),
-            data.optString("repository").take(256), safeFeedLink(data.optString("url")))
+            data.optString("repository").take(256), safeFeedLink(data.optString("url")), event.optString("type").take(256))
     }
     require(items.zipWithNext().all { (a,b) -> a.seq > b.seq })
     val next = if (value.isNull("next_cursor")) null else value.getLong("next_cursor")
@@ -108,7 +109,7 @@ internal data class FeedState(
                 FeedItem(v.getLong("seq"), v.getString("title"), v.getString("summary"),
                     v.getString("category"), v.getString("severity"), v.getString("time"),
                     v.getString("received"), v.optString("node"), v.optString("repository"),
-                    safeFeedLink(v.optString("url")))
+                    safeFeedLink(v.optString("url")), v.optString("event_type"))
             }
             require(items.all { it.seq > 0 } && items.zipWithNext().all { (a,b) -> a.seq > b.seq })
             return FeedState(items, (0 until r.length()).map { r.getLong(it) }.toSet(),
