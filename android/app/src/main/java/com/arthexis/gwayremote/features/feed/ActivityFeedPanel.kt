@@ -16,12 +16,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 
 import kotlinx.coroutines.withContext
 
@@ -31,7 +33,7 @@ import kotlinx.coroutines.withContext
 internal fun FeedRefreshHost(content: @Composable (Long, (Boolean) -> Unit) -> Unit) {
     var request by remember { mutableLongStateOf(0L) }
     var refreshing by remember { mutableStateOf(false) }
-    val refresh = { if (!refreshing) request++ }
+    val refresh: () -> Unit = { if (!refreshing) request++ }
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = refresh,
@@ -152,7 +154,11 @@ internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, off
                          allowExternalActions: Boolean = true) {
     HorizontalDivider()
     Text("Activity Feed", style = MaterialTheme.typography.titleLarge)
-    Text("Actividad reciente · desliza hacia abajo para actualizar", style = MaterialTheme.typography.bodySmall)
+    Text("Actividad reciente · desliza hacia abajo para actualizar",
+        style = MaterialTheme.typography.bodySmall,
+        modifier = if (!busy && !offline && notice == null)
+            Modifier.testTag("rc-feed-ready").semantics { testTagsAsResourceId = true }
+        else Modifier)
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (offline) Text("Historial offline", color = MaterialTheme.colorScheme.onSurfaceVariant)
     ModuleNotice(notice)
