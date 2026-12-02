@@ -1,6 +1,12 @@
 package com.arthexis.gwayremote
 
 import com.arthexis.gwayremote.ui.shell.CompanionScreen
+import com.arthexis.gwayremote.features.feed.FeedNotifications
+import com.arthexis.gwayremote.features.feed.PRODUCTION_PACKAGE
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import android.Manifest
+import android.content.pm.PackageManager
 
 import android.content.Context
 import android.os.Bundle
@@ -38,6 +44,16 @@ class MainActivity : ComponentActivity() {
         UpdateNotifications.createChannel(this)
         UpdateNotifications.schedule(this)
         val store = SecretStore(this)
+        FeedNotifications.schedule(this)
+        if (packageName == PRODUCTION_PACKAGE && Build.VERSION.SDK_INT >= 33 &&
+            store.token.isNotBlank() && ContextCompat.checkSelfPermission(this,
+                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            val prefs = getSharedPreferences("feed_notification_permission", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("asked", false)) {
+                prefs.edit().putBoolean("asked", true).apply()
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 702)
+            }
+        }
         setContent {
             val appearancePrefs = remember { getSharedPreferences("appearance", Context.MODE_PRIVATE) }
             var appearance by remember { mutableStateOf(AppearanceMode.fromStored(appearancePrefs.getString("mode", null))) }
@@ -57,6 +73,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        FeedNotifications.schedule(this)
     }
 }
 
