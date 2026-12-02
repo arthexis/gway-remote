@@ -7,8 +7,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -17,10 +15,42 @@ import com.arthexis.gwayremote.ui.components.ModuleNotice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+
 import kotlinx.coroutines.withContext
 
+/** Wrap the existing Home scroll container; do not introduce a nested scroller. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (String) -> Unit) {
+internal fun FeedRefreshHost(content: @Composable (Long, (Boolean) -> Unit) -> Unit) {
+    var request by remember { mutableLongStateOf(0L) }
+    var refreshing by remember { mutableStateOf(false) }
+    val refresh: () -> Unit = { if (!refreshing) request++ }
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = refresh,
+        modifier = Modifier.fillMaxSize().testTag("rc-feed-pull-refresh").semantics {
+            customActions = listOf(CustomAccessibilityAction("Actualizar actividad") {
+                refresh()
+                true
+            })
+        }
+    ) {
+        content(request) { refreshing = it }
+    }
+}
+
+@Composable
+internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (String) -> Unit,
+                               refreshRequest: Long = 0L, onBusyChanged: (Boolean) -> Unit = {}) {
     val context = LocalContext.current
     val cache = remember(context, endpoint) { FeedCache(context.applicationContext, endpoint) }
     val repository = remember(context, endpoint) { FeedRepository(context.applicationContext, endpoint) }
@@ -33,9 +63,14 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
     var offline by remember(endpoint, token) { mutableStateOf(false) }
     var notice by remember(endpoint, token) { mutableStateOf<String?>(null) }
 
-    suspend fun refresh(fresh: Boolean) {
-        if (!configured || busy) return
-        if (!fresh && (!state.more || state.next == null)) return
+    val refreshLock = remember(endpoint, token) { Mutex() }
+    val currentRequest by rememberUpdatedState(refreshRequest)
+    val busyCallback by rememberUpdatedState(onBusyChanged)
+    LaunchedEffect(busy) { busyCallback(busy) }
+
+    suspend fun refresh(fresh: Boolean) = refreshLock.withLock {
+        if (!configured) return@withLock
+        if (!fresh && (!state.more || state.next == null)) return@withLock
         busy = true
         try {
             val page = repository.page(token, if (fresh) null else state.next)
@@ -66,10 +101,19 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
 
     LaunchedEffect(endpoint, token) {
         if (configured) {
+            // Snapshot before the initial load so an arrival during that load is not lost.
+            var seen = currentRequest to FeedNotifications.changes.value
             val saved = withContext(Dispatchers.IO) { cache.read(token) }
             if (saved != null) { state = saved; offline = true }
             busy = false
             refresh(true)
+            combine(snapshotFlow { currentRequest }, FeedNotifications.changes) { request, change -> request to change }
+                .collect { signal ->
+                    if (signal != seen) {
+                        seen = signal
+                        refresh(true)
+                    }
+                }
         }
     }
     if (isCanary) Text("Activity Feed · CANARY (USB)", style = MaterialTheme.typography.labelMedium)
@@ -79,7 +123,6 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
     } else {
         FeedContent(state, category, busy, offline, notice,
             onCategory = { category = it },
-            onRefresh = { scope.launch { refresh(true) } },
             onMore = { scope.launch { refresh(false) } },
             onRead = { seq ->
                 val snapshot = state.mark(seq)
@@ -105,17 +148,17 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
 @OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, offline: Boolean,
-                         notice: String?, onCategory: (String?) -> Unit, onRefresh: () -> Unit,
+                         notice: String?, onCategory: (String?) -> Unit,
                          onMore: () -> Unit, onRead: (Long) -> Unit,
                          onNavigate: (String) -> Unit, onLink: (String) -> Unit,
                          allowExternalActions: Boolean = true) {
     HorizontalDivider()
     Text("Activity Feed", style = MaterialTheme.typography.titleLarge)
-    Text("Actividad reciente · sin alertas", style = MaterialTheme.typography.bodySmall)
-    ModuleActions {
-        OutlinedButton(onClick = onRefresh, enabled = !busy,
-            modifier = Modifier.testTag("rc-feed-refresh").semantics { testTagsAsResourceId = true }) { Text("Actualizar actividad") }
-    }
+    Text("Actividad reciente · desliza hacia abajo para actualizar",
+        style = MaterialTheme.typography.bodySmall,
+        modifier = if (!busy && !offline && notice == null)
+            Modifier.testTag("rc-feed-ready").semantics { testTagsAsResourceId = true }
+        else Modifier)
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (offline) Text("Historial offline", color = MaterialTheme.colorScheme.onSurfaceVariant)
     ModuleNotice(notice)
