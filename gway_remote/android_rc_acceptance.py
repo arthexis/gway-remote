@@ -113,7 +113,8 @@ class PhysicalSmoke:
             self.scroll_home(down=False)
         else:
             self.wait(ready)
-        self.wait(lambda t: self.has(t, "Actualizaciones"))
+        self.wait(lambda t: self.has(t, "Actualizaciones") or
+                      any(r.get("description") == "Actualizaciones" for r in t["elements"]))
 
     def scroll_home(self, *, down):
         tree = self.observe()
@@ -135,7 +136,9 @@ class PhysicalSmoke:
         checks["home"] = "pass"
         self.home_feed()
         checks["feed_view"] = "pass"
-        self.tap("text", "Actualizaciones")
+        tree = self.observe()
+        field = "description" if any(r.get("description") == "Actualizaciones" for r in tree["elements"]) else "text"
+        self.tap(field, "Actualizaciones")
         updates = self.wait(lambda t: self.has(t, "Actualizaciones de la aplicación"))
         require(not self.has(updates, "Comprobar actualizaciones"), "legacy_update_control")
         checks["updates"] = "pass"
