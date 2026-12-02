@@ -107,6 +107,7 @@ jobs:
         run: |
           python -m pip install 'ansible-core>=2.16,<2.19'
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbook.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/abb-notification-cli.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/stage-release.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/periodic-health-receiver.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-periodic-execution-health.yml
