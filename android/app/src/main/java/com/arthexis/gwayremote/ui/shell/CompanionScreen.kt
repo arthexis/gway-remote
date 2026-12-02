@@ -94,11 +94,6 @@ fun CompanionScreen(
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
         }.getOrDefault("unknown")
     }
-    val configuredHost = remember(settings.endpoint, settings.token) {
-        if (settings.token.isBlank()) "pendiente de token"
-        else runCatching { java.net.URI(settings.endpoint.trim()).host }.getOrNull()
-            ?: "pendiente de configuración"
-    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -136,7 +131,6 @@ fun CompanionScreen(
                         ModulePage {
                         ModuleHomePage(
                             installedVersion = installedVersion,
-                            configuredEndpoint = configuredHost,
                             availableUpdate = updates.available,
                             updateStatus = updates.status,
                             updating = updates.running,
