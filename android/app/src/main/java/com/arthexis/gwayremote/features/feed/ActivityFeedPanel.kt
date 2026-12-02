@@ -3,6 +3,9 @@ package com.arthexis.gwayremote.features.feed
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -10,7 +13,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.arthexis.gwayremote.ui.components.ModuleActions
+import com.arthexis.gwayremote.ui.components.CardLinkButton
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -145,7 +148,7 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, offline: Boolean,
                          notice: String?, onCategory: (String?) -> Unit,
@@ -174,19 +177,62 @@ internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, off
     if (visible.isEmpty() && !busy) Text("No hay actividad para mostrar")
     for (item in visible) {
         key(item.seq) {
-            OutlinedCard(Modifier.fillMaxWidth().testTag("feed-item-${item.seq}")) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(item.title, style = MaterialTheme.typography.titleSmall)
-                    Text(item.summary, style = MaterialTheme.typography.bodyMedium)
-                    Text(listOf(item.category, item.severity, item.node, item.repository)
-                        .filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                    Text(runCatching { java.time.Instant.parse(item.time).atZone(java.time.ZoneId.systemDefault())
-                        .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) }
-                        .getOrDefault(item.time), style = MaterialTheme.typography.bodySmall)
-                    ModuleActions {
-                        TextButton(enabled = !busy, onClick = { onRead(item.seq) }) { Text("Marcar leído") }
-                        if (allowExternalActions) item.moduleId?.let { id -> TextButton(enabled = !busy, onClick = { onRead(item.seq); onNavigate(id) }) { Text("Abrir módulo") } }
-                        if (allowExternalActions) item.url?.let { link -> TextButton(enabled = !busy, onClick = { onRead(item.seq); onLink(link) }) { Text("Abrir enlace") } }
+            val dismissAction by rememberUpdatedState(onRead)
+            val canDismiss by rememberUpdatedState(!busy)
+            val dismiss = rememberSwipeToDismissBoxState(
+                confirmValueChange = { value ->
+                    if (canDismiss && value == SwipeToDismissBoxValue.EndToStart) dismissAction(item.seq)
+                    // Only the durable read-state update removes the card. A failed write
+                    // returns it to its resting position instead of hiding the receipt.
+                    false
+                }
+            )
+            SwipeToDismissBox(
+                state = dismiss,
+                enableDismissFromStartToEnd = false,
+                enableDismissFromEndToStart = !busy,
+                modifier = Modifier.fillMaxWidth().testTag("feed-item-${item.seq}").semantics {
+                    customActions = if (busy) emptyList() else listOf(
+                        CustomAccessibilityAction("Marcar leído") { dismissAction(item.seq); true }
+                    )
+                },
+                backgroundContent = {
+                    if (dismiss.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                        Surface(Modifier.fillMaxSize(), shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.secondaryContainer) {
+                            Box(Modifier.fillMaxSize().padding(end = 16.dp), contentAlignment = Alignment.CenterEnd) {
+                                Icon(Icons.Filled.Check, contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                        }
+                    }
+                }
+            ) {
+                OutlinedCard(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(item.title, style = MaterialTheme.typography.titleSmall)
+                            Text(item.summary, style = MaterialTheme.typography.bodyMedium)
+                            Text(listOf(item.category, item.severity, item.node, item.repository)
+                                .filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                            Text(runCatching { java.time.Instant.parse(item.time).atZone(java.time.ZoneId.systemDefault())
+                                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) }
+                                .getOrDefault(item.time), style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (allowExternalActions) {
+                            // Keep independent internal/external destinations, without a bottom action row.
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                item.moduleId?.let { id ->
+                                    CardLinkButton("Abrir módulo", enabled = !busy,
+                                        onClick = { onRead(item.seq); onNavigate(id) })
+                                }
+                                safeFeedLink(item.url)?.let { link ->
+                                    CardLinkButton("Abrir enlace", enabled = !busy, external = true,
+                                        onClick = { onRead(item.seq); onLink(link) })
+                                }
+                            }
+                        }
                     }
                 }
             }
