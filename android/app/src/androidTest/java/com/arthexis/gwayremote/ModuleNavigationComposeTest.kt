@@ -41,7 +41,6 @@ class ModuleNavigationComposeTest {
             MaterialTheme {
                 ModuleHomePage(
                     installedVersion = "1.2.3",
-                    configuredEndpoint = "remote.arthexis.com",
                     availableUpdate = null,
                     updateStatus = "App is up to date",
                     updating = false,
@@ -50,8 +49,11 @@ class ModuleNavigationComposeTest {
             }
         }
         rule.onNodeWithText("Versión instalada: 1.2.3").assertExists()
-        rule.onNodeWithText("Actualizaciones").assertExists()
+        rule.onNodeWithContentDescription("Actualizaciones").assertExists()
         rule.onNodeWithText("App is up to date").assertExists()
+        rule.onNodeWithText("Aplicación").assertDoesNotExist()
+        rule.onNodeWithText("API:", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Actualizaciones").assertDoesNotExist()
         rule.onNodeWithText("Sin actualización pendiente detectada").assertDoesNotExist()
         rule.onNodeWithText("Comprobar").assertDoesNotExist()
         rule.onNodeWithText("Configuración").assertDoesNotExist()
@@ -67,15 +69,15 @@ class ModuleNavigationComposeTest {
         rule.setContent {
             MaterialTheme {
                 if (open) ModuleUpdatePage(null, status, false, false, { checks++ }, {}, {})
-                else ModuleHomePage("1.2.3", "example.test", null, status, false, { open = true })
+                else ModuleHomePage("1.2.3", null, status, false, { open = true })
             }
         }
-        rule.onNodeWithText("Actualizaciones").performClick()
+        rule.onNodeWithContentDescription("Actualizaciones").performClick()
         rule.onNodeWithText("Comprobar actualizaciones").assertDoesNotExist()
         rule.runOnIdle { assertEquals(1, checks); status = "Checked" }
         rule.onNodeWithText("Checked").assertExists()
         rule.runOnIdle { assertEquals(1, checks); open = false }
-        rule.onNodeWithText("Actualizaciones").performClick()
+        rule.onNodeWithContentDescription("Actualizaciones").performClick()
         rule.runOnIdle { assertEquals(2, checks) }
     }
 
@@ -115,10 +117,11 @@ class ModuleNavigationComposeTest {
         }
         rule.onAllNodesWithText("Sin leer").assertCountEquals(0)
         rule.onNodeWithTag("feed-item-2").assertExists()
-        rule.onAllNodesWithText("Marcar leído")[0].performScrollTo().performClick()
+        rule.onNodeWithTag("feed-item-2").performScrollTo().performTouchInput { swipeLeft() }
         rule.onNodeWithTag("feed-item-2").assertExists()
         rule.runOnIdle { fail = false }
         rule.onAllNodesWithText("Marcar leído")[0].performScrollTo().performClick()
+        rule.waitUntil(5_000) { state.visible(null).none { it.seq == 2L } }
         rule.onNodeWithTag("feed-item-2").assertDoesNotExist()
         rule.onNodeWithText("Summary 2").assertDoesNotExist()
         rule.onNodeWithTag("feed-item-1").assertExists()
