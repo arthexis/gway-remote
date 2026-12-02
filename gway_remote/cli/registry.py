@@ -29,7 +29,8 @@ REGISTRATION = (
 
 
 def build_parser(tasks, targets):
-    parser = argparse.ArgumentParser(description="Run an approved gway-001 workload")
+    parser = argparse.ArgumentParser(description="Run an approved gway-001 workload",
+                                     epilog="Additional command: notify TITLE [--message TEXT] (see notify --help).")
     subparsers = parser.add_subparsers(dest="command", required=True)
     for module, names in REGISTRATION:
         if module is local:
