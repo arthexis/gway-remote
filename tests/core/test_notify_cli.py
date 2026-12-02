@@ -32,3 +32,35 @@ class NotifyCliTests(unittest.TestCase):
         self.assertEqual(validate_event(event), event)
         self.assertEqual(event["data"]["category"], "notification")
         self.assertEqual(event["type"], "notification.requested")
+
+
+class NotifyGrantTests(unittest.TestCase):
+    def test_abb_only_receives_explicit_notification_grant(self):
+        from gway_remote.activity_feed_provision import grant
+        from gway_remote.activity_feed_provision_node import config_for
+        with self.assertRaises(ValueError):
+            grant("ocpp-abb-1", [])
+        with self.assertRaises(ValueError):
+            grant("ocpp-abb-1", ["arthexis/ocpp-csms"], notifications=True)
+        policy = grant("ocpp-abb-1", [], notifications=True)
+        self.assertEqual(policy["types"], ["feed.provisioned", "notification.requested"])
+        self.assertEqual(policy["repositories"], [None])
+        self.assertEqual(policy["nodes"], ["ocpp-abb-1"])
+        self.assertEqual(config_for("ocpp-abb-1", "a"*24, "/tmp/token")["source"], policy["source"])
+
+    def test_existing_grant_extension_preserves_other_authority(self):
+        from gway_remote.activity_feed_provision import grant, enable_notifications
+        principal = "a"*24
+        policy = grant("gway-001", ["arthexis/gway-remote"])
+        other = grant("gway-005", ["arthexis/gway-remote"])
+        old = {principal: policy, "b"*24: other}
+        save = Mock()
+        self.assertTrue(enable_notifications("gway-001", read=lambda: old, save=save)["changed"])
+        updated = save.call_args.args[0]
+        self.assertEqual(updated["b"*24], other)
+        self.assertEqual(updated[principal], {**policy, "types": policy["types"]+["notification.requested"]})
+        save.reset_mock()
+        self.assertFalse(enable_notifications("gway-001", read=lambda: updated, save=save)["changed"])
+        save.assert_not_called()
+        with self.assertRaises(PermissionError):
+            enable_notifications("gway-005", read=lambda: old, save=save)
