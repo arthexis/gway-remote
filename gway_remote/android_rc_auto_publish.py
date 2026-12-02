@@ -86,9 +86,16 @@ def dispatch(ledger, candidate, adapter, artifact_dir, *, revision, parent_run):
             bind(ledger, candidate, STAGE, spec, run_id)
             adapter.await_dispatch_visibility(PUBLISH_WORKFLOW, run_id, revision)
     run = verified_run(adapter, PUBLISH_WORKFLOW, run_id, revision)
-    require(run.get("display_title") == title, "auto_publish_run_title_mismatch")
-    require(run["status"] != "completed" or run.get("conclusion") == "success",
-            "auto_publish_failed_review_before_retry")
+    # GitHub can expose a newly created run before its input-derived display
+    # title has settled. The exact run ID is already durably bound to the
+    # authorized inputs, and verified_run checks workflow/revision/owner.
+    # Do not hold the local runner waiting for the title: the hosted observer
+    # checks the exact final title after completion, and the promotion job
+    # independently requires the exact title before mutating a release.
+    if run["status"] == "completed":
+        require(run.get("display_title") == title, "auto_publish_run_title_mismatch")
+        require(run.get("conclusion") == "success",
+                "auto_publish_failed_review_before_retry")
     return {"status": "publishing", "run_id": str(run_id), "digest": digest,
             "sign_run": str(sign_run)}
 
