@@ -15,7 +15,8 @@ import time
 from gway_remote.android_release_candidate import require
 from gway_remote import android_release_gate as gate
 
-WORKFLOWS={"built":"android-release-candidate.yml","signed":"android-release-candidate-sign.yml"}
+WORKFLOWS={"built":"android-release-candidate.yml","signed":"android-release-candidate-sign.yml",
+           "published":"android-release-candidate-promote.yml"}
 READY={"signed_ready_for_owner_review","published_verified"}
 ACTIVE={"queued","in_progress","requested","waiting","pending"}
 
@@ -34,7 +35,7 @@ def output_from_tick(stdout, *, plan=False, final=False):
     status=row["status"]
     if status in READY or (plan and status=="execution_not_authorized"):
         return {"status":"ready" if status in READY else "planned","stage":"","run_id":""}
-    require(not plan and not final and status=="waiting" and row.get("stage") in WORKFLOWS
+    require(not plan and not final and status=="waiting" and row.get("stage") in {"built", "signed"}
             and type(row.get("run_id")) is int and row["run_id"]>0,"split_tick_incomplete")
     return {"status":"waiting","stage":row["stage"],"run_id":str(row["run_id"])}
 
@@ -80,7 +81,7 @@ def main():
     if a.action=="observe":
         print(json.dumps({"conclusion":observe(a.stage,a.run_id)}),flush=True)
         return
-    require(a.mode in {"PLAN_ONLY","PREPARE_SIGNED_APK_SPLIT"},"invalid_split_mode")
+    require(a.mode in {"PLAN_ONLY","PREPARE_SIGNED_APK_SPLIT","PREPARE_AND_PUBLISH_APK"},"invalid_split_mode")
     require(all(re.fullmatch(r"[0-9a-f]{40}",v) for v in (a.sha,a.tree,a.revision))
             and re.fullmatch(r"[1-9][0-9]{0,9}",a.version),"invalid_split_candidate")
     state=Path.home()/".local/state/gway-android-rc"
