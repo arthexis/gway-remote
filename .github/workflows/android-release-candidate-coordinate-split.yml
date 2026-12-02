@@ -15,7 +15,7 @@ on:
       mode:
         required: true
         type: choice
-        options: [PLAN_ONLY, PREPARE_SIGNED_APK_SPLIT]
+        options: [PLAN_ONLY, PREPARE_SIGNED_APK_SPLIT, PREPARE_AND_PUBLISH_APK]
         default: PLAN_ONLY
 permissions:
   contents: read
@@ -157,3 +157,58 @@ jobs:
           env -u GH_TOKEN -u GITHUB_TOKEN python3 -B -m gway_remote.android_rc_split tick \
             --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
             --revision "$GITHUB_SHA" --mode "$MODE" --output "$GITHUB_OUTPUT" --final
+
+  publish:
+    needs: [initial, wait_first, reconcile_first, wait_second, reconcile_final]
+    if: ${{ always() && !cancelled() && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1' && inputs.mode == 'PREPARE_AND_PUBLISH_APK' && (needs.initial.result == 'success' && (needs.wait_first.result == 'success' || needs.wait_first.result == 'skipped') && (needs.reconcile_first.result == 'success' || needs.reconcile_first.result == 'skipped') && (needs.wait_second.result == 'success' || needs.wait_second.result == 'skipped') && (needs.reconcile_final.result == 'success' || needs.reconcile_final.result == 'skipped')) && (needs.initial.outputs.status == 'ready' || needs.reconcile_first.outputs.status == 'ready' || needs.reconcile_final.outputs.status == 'ready') }}
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 4
+    outputs:
+      status: ${{ steps.dispatch.outputs.status }}
+      run_id: ${{ steps.dispatch.outputs.run_id }}
+      digest: ${{ steps.dispatch.outputs.digest }}
+      sign_run: ${{ steps.dispatch.outputs.sign_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reserve and dispatch exact owner-authorized promotion
+        id: dispatch
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_TREE: ${{ inputs.source_tree }}
+          VERSION: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(hostname -s)" == gway-001 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          env -u GH_TOKEN -u GITHUB_TOKEN python3 -B -m gway_remote.android_rc_auto_publish dispatch \
+            --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
+            --revision "$GITHUB_SHA" --parent-run "$GITHUB_RUN_ID" --output "$GITHUB_OUTPUT"
+  verify_publication:
+    needs: publish
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1' && inputs.mode == 'PREPARE_AND_PUBLISH_APK' && needs.publish.result == 'success' && needs.publish.outputs.status == 'publishing' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Observe exact promotion and verify public release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_TREE: ${{ inputs.source_tree }}
+          VERSION: ${{ inputs.version_code }}
+          RUN_ID: ${{ needs.publish.outputs.run_id }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          SIGN_RUN: ${{ needs.publish.outputs.sign_run }}
+        run: |
+          set -euo pipefail
+          python3 -B -m gway_remote.android_rc_auto_publish verify \
+            --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
+            --revision "$GITHUB_SHA" --run-id "$RUN_ID" --digest "$DIGEST" --sign-run "$SIGN_RUN"

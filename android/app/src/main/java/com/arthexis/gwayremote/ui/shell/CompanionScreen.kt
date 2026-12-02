@@ -13,6 +13,7 @@ import com.arthexis.gwayremote.features.liturgia.AuthenticatedLiturgiaSource
 import com.arthexis.gwayremote.features.mcp.McpAccessPanel
 import com.arthexis.gwayremote.features.updates.rememberAppUpdateController
 import com.arthexis.gwayremote.features.feed.ActivityFeedPanel
+import com.arthexis.gwayremote.features.feed.FeedRefreshHost
 import com.arthexis.gwayremote.features.feed.FeedCache
 
 import android.content.Context
@@ -93,11 +94,6 @@ fun CompanionScreen(
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
         }.getOrDefault("unknown")
     }
-    val configuredHost = remember(settings.endpoint, settings.token) {
-        if (settings.token.isBlank()) "pendiente de token"
-        else runCatching { java.net.URI(settings.endpoint.trim()).host }.getOrNull()
-            ?: "pendiente de configuración"
-    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -131,10 +127,10 @@ fun CompanionScreen(
             Box(Modifier.fillMaxSize().padding(padding)) {
                 key(selectedModuleId) {
                 when (selectedModuleId) {
-                    ModuleRegistry.HOME -> ModulePage {
+                    ModuleRegistry.HOME -> FeedRefreshHost { refreshRequest, onBusyChanged ->
+                        ModulePage {
                         ModuleHomePage(
                             installedVersion = installedVersion,
-                            configuredEndpoint = configuredHost,
                             availableUpdate = updates.available,
                             updateStatus = updates.status,
                             updating = updates.running,
@@ -143,7 +139,9 @@ fun CompanionScreen(
                         )
                         key(feedConnection) {
                             ActivityFeedPanel(feedConnection.first, feedConnection.second,
-                                onNavigate = ::navigate)
+                                onNavigate = ::navigate, refreshRequest = refreshRequest,
+                                onBusyChanged = onBusyChanged)
+                        }
                         }
                     }
                     ModuleRegistry.SETTINGS -> ModulePage {

@@ -35,20 +35,31 @@ class SplitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             observe("signed",20,api=Mock(return_value=dict(row,run_attempt=2,status="completed",conclusion="success")),clock=lambda:0,pause=pause)
 
-    def test_workflow_split_releases_local_runner_and_never_publishes(self):
+    def test_workflow_split_releases_local_runner_and_gates_publication(self):
         import re, subprocess, textwrap
         p=Path(__file__).resolve().parents[2]/".github/workflows/android-release-candidate-coordinate-split.yml"
         source=p.read_text()
         # Inspect the fixed workflow's job boundaries using only the standard library.
         sections=re.split(r"(?m)^  ([a-z_]+):\n",source.split("\njobs:\n",1)[1])
         jobs=dict(zip(sections[1::2],sections[2::2]))
-        self.assertEqual(list(jobs),["initial","wait_first","reconcile_first","wait_second","reconcile_final"])
+        self.assertEqual(list(jobs),["initial","wait_first","reconcile_first","wait_second","reconcile_final","publish","verify_publication"])
         for name,job in jobs.items():
             self.assertIn("github.actor == 'arthexis'",job)
             self.assertIn("github.ref == 'refs/heads/main'",job)
             shell=textwrap.dedent(job.split("        run: |\n",1)[1])
             self.assertEqual(subprocess.run(["bash","-n"],input=shell,text=True).returncode,0)
-            if name.startswith("wait_"):
+            if name == "publish":
+                self.assertIn("PREPARE_AND_PUBLISH_APK", job)
+                self.assertIn("needs.reconcile_final.outputs.status == 'ready'", job)
+                self.assertIn("needs.reconcile_final.result == 'success'", job)
+                self.assertIn("!cancelled()", job)
+                self.assertIn("gway-001", job)
+                self.assertIn("android_rc_auto_publish dispatch", shell)
+            elif name == "verify_publication":
+                self.assertIn("runs-on: ubuntu-latest", job)
+                self.assertIn("android_rc_auto_publish verify", shell)
+                self.assertNotIn(" dispatch ", shell)
+            elif name.startswith("wait_"):
                 self.assertIn("runs-on: ubuntu-latest",job)
                 self.assertIn("observe --stage",shell)
                 self.assertNotIn("tick",shell)

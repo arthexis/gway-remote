@@ -38,6 +38,35 @@ class AbbRelayTests(unittest.TestCase):
                     serve_one(json.dumps(payload).encode(), jobs=jobs, hostname=NODE)
                 self.assertFalse(jobs.mock_calls)
 
+    def test_only_feed_provisioning_is_added(self):
+        self.assertEqual(RELAY_ONLY_OPERATIONS, frozenset({
+            'submit', 'result', 'cancel', 'limits', 'periodic_health_submit',
+            'periodic_health_result', 'feed_provision_status', 'feed_provision_install',
+        }))
+
+    def test_feed_status_binds_exact_abb_node(self):
+        raw = json.dumps(dict(operation='feed_provision_status', node=NODE,
+                              request_id=RID)).encode()
+        with patch('gway_remote.node_exec_protocol.require_account'), \
+             patch('gway_remote.activity_feed_provision_node.status',
+                   return_value={'configured': False}) as status:
+            response = serve_one(raw, hostname=NODE)
+            self.assertEqual(response, {'node': NODE, 'request_id': RID,
+                                        'result': {'configured': False}})
+            status.assert_called_once_with(NODE)
+            with self.assertRaises(PermissionError):
+                serve_one(raw, hostname='gway-001')
+
+    def test_feed_install_uses_existing_private_handler(self):
+        payload = dict(operation='feed_provision_install', node=NODE,
+                       request_id=RID, principal='b'*24, credential='test-fixture')
+        with patch('gway_remote.node_exec_protocol.require_account'), \
+             patch('gway_remote.activity_feed_provision_node.install',
+                   return_value={'configured': True}) as install:
+            response = serve_one(json.dumps(payload).encode(), hostname=NODE)
+            self.assertEqual(response['result'], {'configured': True})
+            install.assert_called_once_with(NODE, 'b'*24, 'test-fixture')
+
     def test_transport_denies_deploy_before_ssh(self):
         pinned = Mock(node=NODE)
         run = Mock()

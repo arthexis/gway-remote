@@ -24,7 +24,7 @@ def private_dir(path):
 
 
 def config_for(node, principal, token_path):
-    if not re.fullmatch(r"gway-[0-9]{3,}", node) or not ID.fullmatch(principal):
+    if not re.fullmatch(r"(?:gway-[0-9]{3,}|ocpp-abb-1)", node) or not ID.fullmatch(principal):
         raise ValueError("invalid producer identity")
     return {"endpoint":ENDPOINT, "source":"/nodes/"+node, "node":node,
             "principal":principal, "token_file":str(token_path)}

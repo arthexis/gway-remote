@@ -6,6 +6,7 @@ import com.arthexis.gwayremote.ui.components.ModuleSectionTitle
 import com.arthexis.gwayremote.ui.components.ModuleLoading
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import com.arthexis.gwayremote.ui.components.ModuleActions
+import com.arthexis.gwayremote.ui.components.CardLinkButton
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +18,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
@@ -57,29 +62,30 @@ internal fun ModuleDrawerContent(
 @Composable
 internal fun ModuleHomePage(
     installedVersion: String,
-    configuredEndpoint: String,
     availableUpdate: AvailableUpdate?,
     updateStatus: String,
     updating: Boolean,
     onOpenUpdate: () -> Unit,
     updatesEnabled: Boolean = true
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        ModuleHeader("Aplicación")
-        ElevatedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("GWay Remote", style = MaterialTheme.typography.titleLarge)
-                Text("Versión instalada: " + installedVersion)
-                Text("API: " + configuredEndpoint)
-                if (!updatesEnabled) Text(AppUpdateChannel.CANARY_NOTICE)
-                else availableUpdate?.let { Text("Actualización disponible: " + it.version) }
+                val body = MaterialTheme.typography.bodyMedium
+                Text("Versión instalada: " + installedVersion, style = body)
+                if (!updatesEnabled) Text(AppUpdateChannel.CANARY_NOTICE, style = body)
+                else availableUpdate?.let { Text("Actualización disponible: " + it.version, style = body) }
                 ModuleLoading(updating)
-                ModuleNotice(if (updatesEnabled) updateStatus else "",
-                    isError = updateStatus.startsWith("Update check failed"))
-                ModuleActions {
-                    Button(onClick = onOpenUpdate) { Text("Actualizaciones") }
+                if (updatesEnabled && updateStatus.isNotBlank()) {
+                    Text(updateStatus, style = body,
+                        color = if (updateStatus.startsWith("Update check failed")) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
             }
+            CardLinkButton("Actualizaciones", onClick = onOpenUpdate)
         }
     }
 }

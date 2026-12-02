@@ -99,7 +99,6 @@ class Ledger:
                     identity TEXT PRIMARY KEY, repo TEXT, node TEXT, token TEXT,
                     state TEXT NOT NULL CHECK(state IN ('historical','reserved','released')),
                     created_at TEXT NOT NULL, released_at TEXT)""")
-                db.execute("CREATE UNIQUE INDEX active_repo ON reservations(repo) WHERE state='reserved'")
                 db.execute("INSERT INTO meta VALUES (?,?)",(self.epoch,json.dumps(self.members)))
                 db.executemany("INSERT INTO reservations(identity,state,created_at) VALUES (?,'historical',?)",
                                [(identity,now()) for identity in history])
@@ -129,6 +128,9 @@ class Ledger:
         entry(row)
         repo,identity,token = row["repo"],row["identity"],row["token"]
         with self.transaction() as db:
+            # Migrate legacy ledgers in the same validated transaction. The
+            # identity primary key and exact owner/token remain authoritative.
+            db.execute("DROP INDEX IF EXISTS active_repo")
             old=db.execute("SELECT * FROM reservations WHERE identity=?",(identity,)).fetchone()
             same=bool(old and (old["repo"],old["node"],old["token"])==(repo,node,token))
             if row["state"]=="terminal":
@@ -140,8 +142,6 @@ class Ledger:
                 state="released"
             elif old:
                 state="reserved" if same and old["state"]=="reserved" else "replayed"
-            elif db.execute("SELECT 1 FROM reservations WHERE repo=? AND state='reserved'",(repo,)).fetchone():
-                state="busy"
             else:
                 require(db.execute("SELECT count(*) FROM reservations").fetchone()[0]<MAX_HISTORY)
                 db.execute("INSERT INTO reservations VALUES (?,?,?,?,'reserved',?,NULL)",

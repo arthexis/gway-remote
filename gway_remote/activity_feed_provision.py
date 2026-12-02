@@ -24,13 +24,18 @@ TYPES = ["agentops.accepted","agentops.finished","agentops.codex_failed",
 ID = re.compile(r"[a-f0-9]{24}\Z")
 
 
-def grant(node, repositories):
+def grant(node, repositories, *, notifications=False):
+    if node == "ocpp-abb-1":
+        if not notifications or repositories:
+            raise ValueError("ABB requires explicit notification-only provisioning")
+        return {"enabled":True,"source":"/nodes/"+node,"nodes":[node],
+                "repositories":[None],"types":["feed.provisioned","notification.requested"]}
     if not isinstance(node,str) or not re.fullmatch(r"gway-[0-9]{3,}",node) or not 1 <= len(repositories) <= 32:
         raise ValueError("explicit enrolled node and repositories required")
     if any(not re.fullmatch(r"arthexis/[A-Za-z0-9_.-]{1,100}", x) for x in repositories):
         raise ValueError("invalid repository allowlist")
     return {"enabled":True,"source":"/nodes/"+node,"nodes":[node],
-            "repositories":[None,*sorted(set(repositories))],"types":TYPES}
+            "repositories":[None,*sorted(set(repositories))],"types":[*TYPES, *(["notification.requested"] if notifications else [])]}
 
 
 def _child(account, action, payload, *, handler=None):
@@ -171,8 +176,8 @@ def save_grants(grants):
         Path(name).unlink(missing_ok=True)
 
 
-def provision(node, repositories, days, *, child=_child, read=load_feed_grants, save=save_grants):
-    policy = grant(node,repositories)
+def provision(node, repositories, days, *, notifications=False, child=_child, read=load_feed_grants, save=save_grants):
+    policy = grant(node,repositories,notifications=notifications)
     old = child(GATEWAY,"status",{"node":node})
     grants = read()
     # An existing source may only rotate under the exact same policy.
@@ -213,27 +218,57 @@ def provision(node, repositories, days, *, child=_child, read=load_feed_grants, 
             "delivery":"verified","rotation":bool(old.get("configured"))}
 
 
+def enable_notifications(node, *, read=load_feed_grants, save=save_grants):
+    """Extend exactly one existing enabled grant; never issue or rotate credentials."""
+    if node not in ("gway-001", "ocpp-abb-1"):
+        raise PermissionError("explicit notification target required")
+    grants = validate_grants(read())
+    matching = [(p,g) for p,g in grants.items() if g["source"] == "/nodes/"+node]
+    if len(matching) != 1:
+        raise PermissionError("unique existing producer grant required")
+    principal, policy = matching[0]
+    if not policy["enabled"] or policy["nodes"] != [node]:
+        raise PermissionError("existing producer grant not enabled or node-bound")
+    if "notification.requested" in policy["types"]:
+        return {"node":node,"notifications":True,"changed":False}
+    updated = {**policy,"types":[*policy["types"],"notification.requested"]}
+    save({**grants,principal:updated})
+    return {"node":node,"notifications":True,"changed":True}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("node",nargs="?")
     p.add_argument("--repository",action="append",default=[])
     p.add_argument("--days",type=int,default=30)
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--notifications",action="store_true",help="Explicitly allow notifications when provisioning a new producer (or rotating an identical policy)")
+    modes.add_argument("--enable-notifications",action="store_true",help="Extend the existing exact node grant without credential rotation")
     args = p.parse_args(argv)
     try:
         if os.geteuid()!=0 or not sys.stdin.isatty() or not sys.stdout.isatty():
             raise PermissionError("interactive Watchtower root console required")
         if not 1<=args.days<=30:
             raise ValueError("invalid credential lifetime")
-        policy = grant(args.node,args.repository)
-        print("Provision feed-only AgentOps publisher for",args.node,
-              "repositories:",", ".join(x for x in policy["repositories"] if x))
+        if args.enable_notifications:
+            if args.repository or args.node not in ("gway-001", "ocpp-abb-1"):
+                raise PermissionError("exact existing notification target required")
+            print("Extend existing producer grant for",args.node,"with notification.requested only")
+        else:
+            policy = grant(args.node,args.repository,notifications=args.notifications)
+            print("Provision feed-only publisher for",args.node,
+                  "repositories:",", ".join(x for x in policy["repositories"] if x))
+            if args.notifications:
+                print("Explicit notification.requested event grant requested")
         if input("Type the node name to confirm: ").strip()!=args.node:
             raise PermissionError("operator confirmation required")
         # No automatic privilege elevation, arbitrary target, or log output.
         lock = os.open(GRANT_PATH.parent/"activity-feed-provision.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            print(json.dumps(provision(args.node,args.repository,args.days),sort_keys=True))
+            result = (enable_notifications(args.node) if args.enable_notifications else
+                      provision(args.node,args.repository,args.days,notifications=args.notifications))
+            print(json.dumps(result,sort_keys=True))
         finally:
             os.close(lock)
         return 0
