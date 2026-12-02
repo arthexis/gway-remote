@@ -119,7 +119,7 @@ class AutoPublishTests(unittest.TestCase):
 
     def test_identity_still_required_before_hosted_handoff(self):
         self.child.update(status="queued", display_title="unsettled", head_sha="f"*40)
-        with self.assertRaisesRegex(ValueError, "unexpected workflow identity"):
+        with self.assertRaisesRegex(RuntimeError, "unexpected workflow identity"):
             self.step()
         self.g.create_run.assert_called_once()
         self.assertEqual(tracked(self.l, self.c, STAGE)[1], 30)
