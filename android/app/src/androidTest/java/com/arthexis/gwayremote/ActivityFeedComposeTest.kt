@@ -13,6 +13,21 @@ import org.junit.Test
 class ActivityFeedComposeTest {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun pullRefreshUsesExistingScrollContainer() {
+        var requests = 0L
+        rule.setContent {
+            MaterialTheme {
+                FeedRefreshHost { request, _ ->
+                    SideEffect { requests = request }
+                    ModulePage { androidx.compose.material3.Text("Feed") }
+                }
+            }
+        }
+        rule.onNodeWithTag("rc-feed-pull-refresh").performTouchInput { swipeDown() }
+        rule.waitUntil(5_000) { requests == 1L }
+        rule.onNodeWithText("Actualizar actividad").assertDoesNotExist()
+    }
+
     @Test fun filtersOfflineReadAndNavigation() {
         var state by mutableStateOf(FeedState(items = listOf(
             FeedItem(2, "Deploy completed", "Example", "deployment", "success", "2026-11-24T10:00:00Z", "2026-11-24T10:00:00Z"),
@@ -24,24 +39,29 @@ class ActivityFeedComposeTest {
         rule.setContent {
             MaterialTheme {
                 ModulePage {
-                    FeedContent(state, category, false, true, null, { category = it }, {},
+                    FeedContent(state, category, false, true, null, { category = it },
                         { more++ }, { state = state.mark(it) }, { opened = it }, {})
                 }
             }
         }
         rule.onNodeWithText("Historial offline").assertExists()
-        rule.onNodeWithTag("rc-feed-refresh").assertIsEnabled()
-        rule.awaitExportedControl("rc-feed-refresh") { it.isEnabled }
+        rule.onNodeWithText("Actualizar actividad").assertDoesNotExist()
         rule.onNodeWithText("deployment", substring = false).performClick()
         rule.onNodeWithText("Deploy completed").assertExists()
         rule.onNodeWithText("Node connected").assertDoesNotExist()
-        rule.onNodeWithText("Marcar leído").performScrollTo().performClick()
+        rule.onNodeWithText("Marcar leído").assertDoesNotExist()
+        rule.onNodeWithTag("feed-item-2").performScrollTo().performTouchInput { swipeLeft() }
+        rule.waitUntil(5_000) { state.visible(category).none { it.seq == 2L } }
         rule.onNodeWithText("Sin leer").assertDoesNotExist()
         rule.onNodeWithTag("feed-item-2").assertDoesNotExist()
         rule.onNodeWithText("Deploy completed").assertDoesNotExist()
         rule.onNodeWithText("Todos").performClick()
         rule.onNodeWithText("Node connected").assertExists()
+        rule.onNodeWithContentDescription("Abrir módulo").assertExists()
+        rule.onNodeWithText("Abrir módulo").assertDoesNotExist()
         rule.onNodeWithText("Cargar anteriores").performScrollTo().performClick()
         rule.runOnIdle { assertEquals("", opened); assertEquals(1, more) }
+        rule.onNodeWithContentDescription("Abrir módulo").performScrollTo().performClick()
+        rule.runOnIdle { assertEquals("system", opened) }
     }
 }

@@ -188,3 +188,132 @@ legacy combined diagnostic/acceptance lane now requires `--full-acceptance`;
 only that explicit request may dispatch the legacy hosted/physical checks.
 Do not use that lane to generate routine review APKs. No rule or credentials
 change, no fabricated acceptance, no automatic publication.
+
+
+### Compatible owner-review delivery revisions
+
+The immutable candidate source, tree, version and artifact digest never change.
+Review-only execution may use a later protected-main revision after proving
+source ancestry and an identical Android subtree. Both source and distinct
+execution revisions require exact merged-PR/premerge-CI evidence. The build
+checks out the immutable source and records its actual delivery workflow SHA;
+subsequent signing and promotion preserve that evidence. Between delivery
+stages the Android tree, complete .github tree and Android delivery modules
+must be identical. Changed Android or delivery policy, incomplete trees,
+non-ancestor revisions, mismatched run/manifest, and unresolved dispatches
+remain blocking. The physical/legacy lanes are unchanged. No new signing key,
+permissions, post-merge test dispatch or automatic publication is introduced.
+
+A compatible main advance during dispatch is admitted only when the actual
+Actions head descends from the requested delivery revision and has the same
+policy fingerprint. The manifest and ledger retain the actual workflow SHA.
+The signer independently checks that fingerprint before using the existing
+key. Unknown dispatches are not retried automatically. An explicit
+`--recover-build-request REQUEST_ID` first verifies an orphaned executor job,
+complete absence of candidate build runs, and the reviewed delivery revision;
+it archives the old intent and authorizes one recovery. The next coordinator
+invocation consumes that authorization before dispatch; a lost response stays
+blocked and must be reconciled, not replayed. No physical path is involved.
+
+
+### Bounded owner continuation and timing
+
+For an already allocated candidate, dispatch the protected main-only
+`android-release-candidate-coordinate.yml` workflow with source SHA, source
+tree and version, using `PREPARE_SIGNED_APK`. Its default `PLAN_ONLY` is
+read-only. It uses the existing gway-001 Actions runner (installation owner),
+the existing authenticated owner CLI session, and the same private ledger
+and exclusive lock. No independent service, new credential, key, permissions,
+candidate allocation, physical test, or publication is introduced. The
+coordinator has a 420-second wait budget and the workflow a ten-minute hard
+limit; it polls only the recorded run every five seconds. Unknown dispatches,
+failed runs and signing approvals remain blockers, never retries. A repeat
+explicit owner invocation reconciles existing evidence. The runner is released
+at owner-review readiness, before the existing separately authorized exact
+digest promotion workflow is dispatched. The runner must not execute PR code
+with the owner CLI session; the continuation workflow admits only owner
+dispatch, first attempt, protected main checkout and fixed candidate inputs.
+
+Immutable exact-SHA Git object reads are cached within the process. Premerge
+CI proofs are reused only inside one reconciliation tick; mutable main,
+environment/pin, release, run state, dispatch listing and protection checks
+remain fresh. Promotion starts a new independent evidence scope. The ledger
+records bounded sanitized timing events with wall-clock start, monotonic
+duration, gate call count/cache hits and outcome, and release-status reports
+the latest candidate timings. These are wrapper call counts, not raw HTTP
+request counts; nested stage times overlap. Timing failure never grants
+authority or authorizes replay. No live throughput measurement is claimed
+until a real next candidate traverses the optimized path.
+
+The continuation workflow fails explicitly when its wait budget expires or
+an operator approval is still needed; a green run is not merely a queued
+APK. A compatible main race may be re-read at most three times, only when
+the delivery fingerprint is unchanged and there is no unresolved build or
+sign dispatch. Environment pin reads are batched from a complete fresh
+listing; writes remain separate, the signing switch remains closed until
+all pins and protected main are reverified, and foreign grants are never
+retired. No publication occurs from the continuation workflow.
+
+### Phase two: independent parallel reads and exact release identities
+
+Bounded parallel GET batches run at most four requests concurrently; no mutation,
+mutable cross-tick cache or shared worker access to the ledger is introduced.
+A terminal run observation is passed within the same reconciliation call and
+its identity, attempt, conclusion, jobs and artifact still validated. Owner
+promotion hashes/verifies the local certificate once per preflight, with
+independent hash checks before upload and for draft/published downloads.
+The complete release inventory is still required to establish the version
+floor; after identifying the draft, refresh it by exact numeric release ID.
+
+### Optional split owner continuation
+
+`android-release-candidate-coordinate-split.yml` is an experimental alternative
+to the existing single-runner workflow. Its owner-only PLAN_ONLY mode is
+read-only. PREPARE_SIGNED_APK_SPLIT uses at most three local ticks with
+zero remote wait budget; between them, hosted jobs use only the existing
+read-only Actions token to observe exact recorded run IDs for at most five
+minutes each. The existing coordinator independently reconciles all terminal
+results, including failed signing runs, and remains the only source of
+mutation authority. No owner credentials are sent to hosted jobs. If a
+dispatch, wait, or approval is uncertain, stop and explicitly resume the
+same candidate; no automatic redispatch. The existing exclusive local ledger
+lock and GitHub concurrency group are retained; explicit promotion remains
+a separate workflow. Compare queue times, local runner occupancy and total
+elapsed time against the single-job path before making split mode the default.
+
+### Phase-two comparative benchmark (2026-11-30)
+
+Measured on gway-001 using the existing private 806 ledger in read-only mode,
+the existing signed/published APK, and a separate in-memory telemetry ledger.
+Both runs independently verified the original hosted evidence, certificate,
+published tag and downloaded bytes. Baseline #833 merge 2733ea3: 23.109 s,
+22 adapter calls, 8 cache hits. Phase-two implementation 053f172: 21.212 s,
+22 adapter calls, 8 cache hits (8.2% shorter; one observation per revision,
+network variation not controlled). This is historical verification, not
+a fresh release or promotion benchmark. The same adapter counts do not mean
+identical raw HTTP request count. Regression tests verify that reads execute
+with at most four concurrent workers, jobs are tied to exact attempt one,
+the owner-promotion release inventory is scanned only for version floor
+and initial draft discovery, and local ticks yield instead of polling.
+The split workflow is opt-in; its three local ticks may add queue/setup
+overhead. A full production elapsed-time comparison requires a future
+real candidate. No release was generated for benchmarking.
+
+
+### Explicit prepare-and-publish mode (#846)
+
+Both owner-only continuation workflows now offer `PREPARE_AND_PUBLISH_APK`.
+Select it at the initial dispatch to authorize publication of that exact
+allocated source/tree/version upon successful protected build and signing.
+The older preparation-only modes and PLAN_ONLY default remain unchanged.
+After review readiness, a separate local job validates the owner-dispatched
+parent, current reviewed main, immutable signing evidence and publication
+hold, reserves the exact promotion intent in the same ledger before calling
+the existing promotion workflow, then releases the local runner. A hosted
+read-only job observes the exact promotion run and verifies the latest tag
+and asset metadata; the promotion workflow itself independently checks the
+signed bytes, certificate, draft download and final public download.
+No rebuild, re-sign, hardware test, new secret or unattended publication.
+Failed or uncertain dispatches remain blocked, never silently redispatched.
+A subsequent explicitly authorized invocation reconciles the existing exact
+run, or verifies an already published candidate without another mutation.

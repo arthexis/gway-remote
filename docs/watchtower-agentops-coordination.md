@@ -15,8 +15,8 @@ coordination-exchange subcommand. Payloads contain an epoch and bounded
 repo/identity hashes, reservation token and state. The transport derives
 node identity; a request cannot select a path, executable or shell.
 
-The dedicated SQLite ledger uses BEGIN IMMEDIATE and a unique partial index
-for reserved repository keys, retains identities forever within a bounded
+The dedicated SQLite ledger uses BEGIN IMMEDIATE and a primary key on each
+frozen invocation identity, retains identities forever within a bounded
 100000-row capacity (fail closed at capacity), and commits grants before
 responding. Exact owner, token, repo and identity must match for release.
 No lease expiry, automatic release after downtime, or reset. A lost
@@ -38,9 +38,9 @@ the fence. Historical hashes must be seeded before real admission.
    false. Its separate owner-private coordination-canary mailbox cannot be
    used by a real worker. Test with an isolated Watchtower Ledger path
    under the existing gateway-owned private state directory (never the
-   operational DB), same epoch and pinned transport. Compare two conflicting
-   new synthetic intents, exactly one reservation, no duplicate, foreign
-   release denial, exact terminal release and replay denial. No Codex launch.
+   operational DB), same epoch and pinned transport. Compare two distinct new synthetic intents in the same repository (both
+   granted), and two claims on the identical invocation (exactly one grant),
+   foreign release denial, exact terminal release and replay denial. No Codex launch.
 4. Reconcile all existing dispatch journals at cutover (the reviewed private
    92-hash snapshot is a baseline, not a fresh quiescence proof). Root-owned
    /etc/gway-mcp/agentops-coordination.json has schema 1, epoch and members;
@@ -62,3 +62,12 @@ legacy or the authority is uninitialized. Existing configured nodes refuse
 admission if the mailbox config is removed; existing granted work remains
 fenced by the persistent central ledger. Never restore an older coordinator
 snapshot or reuse epochs after data loss without reconciling every node.
+
+## Identity-only migration
+The first validated resolve transaction removes the legacy active_repo index
+without deleting any grant, token, identity or historical row. No epoch reset.
+Separate identities no longer contend globally merely for sharing a repo.
+Keep local workspace locks until invocation-specific workspaces are accepted.
+Review both coordinated changes before deployment; do not initialize or restore
+an old snapshot. If rollback is necessary, quiesce and reconcile all claims;
+never recreate a unique repository index while multiple claims coexist.

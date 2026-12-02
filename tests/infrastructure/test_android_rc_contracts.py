@@ -55,7 +55,7 @@ class ContractEvidenceTests(unittest.TestCase):
             if path.endswith("/jobs?per_page=100"):
                 n = int(path.split("/")[2])
                 job = {31:"CI",32:"compose-ui",33:"build"}[n]
-                return {"total_count":1,"jobs":[{"name":job,"conclusion":"skipped" if skipped_job else "success"}]}
+                return {"total_count":1,"jobs":[{"name":job,"conclusion":"skipped" if skipped_job else "success","run_attempt":1}]}
             if path.startswith("actions/runs/") and "/artifacts" not in path:
                 return {"run_attempt":1,"status":"completed","conclusion":"success",
                         "actor":{"login":"other" if bad_actor else "arthexis"},
@@ -123,7 +123,7 @@ class FastReviewTests(unittest.TestCase):
                      f"git/commits/{self.head}":{"tree":{"sha":self.c.source_tree}},
                      f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.head}&per_page=100":
                          {"total_count":1,"workflow_runs":[self.run]},
-                     "actions/runs/31/jobs?per_page=100":{"total_count":1,"jobs":[{"name":"CI","conclusion":"success"}]}}
+                     "actions/runs/31/attempts/1/jobs?per_page=100":{"total_count":1,"jobs":[{"name":"CI","conclusion":"success","run_attempt":1}]}}
         self.g.api.side_effect = self.data.__getitem__
 
     def test_exact_merged_tree_reuses_pr_ci_without_dispatch(self):

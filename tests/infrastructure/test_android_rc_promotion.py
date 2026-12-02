@@ -114,7 +114,7 @@ class PromotionTests(unittest.TestCase):
                 return [{"ref":"refs/tags/"+self.tag}] if rows and not rows[0]["draft"] else []
             if path.startswith("commits/"):
                 return {"sha":self.c.source_sha}
-            if path == "releases/latest":
+            if path in ("releases/latest","releases/40"):
                 return rows[0]
             raise AssertionError(path)
         gate.api.side_effect = api
@@ -151,6 +151,8 @@ class PromotionTests(unittest.TestCase):
                 self.assertEqual(first,second)
                 self.assertEqual(writes,["draft","verify","publish","verify","verify"])
                 self.assertEqual(state["approved"]["approval_run"],41)
+                self.assertEqual(gate.pages.call_count,3)
+                self.assertEqual(sum(c.args[0]=="releases/40" for c in gate.api.call_args_list),4)
                 rows.clear()
                 with self.assertRaisesRegex(ValueError,"publication_intent_uncertain"):
                     publish_exact(ledger,self.c,publish_run=43,**kw)
@@ -170,7 +172,7 @@ class PromotionTests(unittest.TestCase):
             if path.startswith("git/matching-refs/"):
                 return [{"ref":"refs/tags/"+self.tag}] if rows and not rows[0]["draft"] else []
             if path.startswith("commits/"): return {"sha":self.c.source_sha}
-            if path=="releases/latest": return rows[0]
+            if path in ("releases/latest","releases/40"): return rows[0]
             raise AssertionError(path)
         gate.api.side_effect=api
         gate.pages.side_effect=lambda _:list(rows)

@@ -94,27 +94,30 @@ def from_junit(root, source_sha, source_tree, run_id):
     return receipt(source_sha, source_tree, run_id)
 
 
-def successful_run(gate, workflow, run_id, source_sha, job):
+def successful_run(gate, workflow, run_id, source_sha, job, *, run=None):
     require(type(run_id) is int and run_id > 0, "invalid_evidence_run_id")
-    run = gate.api(f"actions/runs/{run_id}")
+    from gway_remote.android_rc_metrics import api_many
+    if run is None:
+        run, result = api_many(gate,f"actions/runs/{run_id}",f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    else:
+        result=gate.api(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")
     gate.verify_run_identity(run, workflow, run_id, "workflow_dispatch", source_sha)
     require(run.get("run_attempt") == 1 and run.get("status") == "completed"
             and run.get("conclusion") == "success"
             and (run.get("actor") or {}).get("login") == gate.OWNER
             and (run.get("triggering_actor") or {}).get("login") == gate.OWNER,
             "hosted_run_unverified")
-    result = gate.api(f"actions/runs/{run_id}/jobs?per_page=100")
     jobs = result["jobs"]
     require(result.get("total_count") == len(jobs)
             and len([j for j in jobs if j.get("name") == job and j.get("conclusion") == "success"]) == 1
-            and all(j.get("conclusion") == "success" for j in jobs), "hosted_jobs_unverified")
+            and all(j.get("run_attempt")==1 and j.get("conclusion") == "success" for j in jobs), "hosted_jobs_unverified")
 
 
-def protected_review_main(gate, candidate):
-    branch = gate.api("branches/main")
-    require(branch.get("protected") is True and branch["commit"]["sha"] == candidate.source_sha,
+def protected_review_main(gate, candidate, *, revision=None):
+    from gway_remote.android_rc_metrics import api_many
+    branch,rules=api_many(gate,"branches/main","rules/branches/main")
+    require(branch.get("protected") is True and branch["commit"]["sha"] == (revision or candidate.source_sha),
             "fast_review_requires_protected_main")
-    rules = gate.api("rules/branches/main")
     require(any(r.get("type") == "pull_request" for r in rules)
             and any(r.get("type") == "required_status_checks"
                     and r.get("parameters", {}).get("strict_required_status_checks_policy") is True
@@ -123,6 +126,13 @@ def protected_review_main(gate, candidate):
 
 
 def premerge_review(gate, candidate):
+    from gway_remote.android_rc_metrics import PipelineGate
+    if isinstance(gate, PipelineGate):
+        return gate.premerge(candidate, _premerge_review)
+    return _premerge_review(gate, candidate)
+
+
+def _premerge_review(gate, candidate):
     """Read merged PR and successful pre-merge CI, without running tests."""
     from datetime import datetime
     source = candidate.source_sha
@@ -138,11 +148,15 @@ def premerge_review(gate, candidate):
             and (pr["base"].get("repo") or {}).get("full_name") == gate.REPO,
             "exact_merged_pr_unverified")
     head = pr["head"]["sha"]
-    require(SHA.fullmatch(head) and (pr["head"].get("repo") or {}).get("full_name") == gate.REPO
-            and gate.api(f"git/commits/{head}")["tree"]["sha"] == candidate.source_tree
-            and gate.api(f"git/commits/{source}")["tree"]["sha"] == candidate.source_tree,
-            "premerge_tree_mismatch")
-    data = gate.api(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=100")
+    require(SHA.fullmatch(head) and (pr["head"].get("repo") or {}).get("full_name") == gate.REPO,"premerge_tree_mismatch")
+    from gway_remote.android_rc_metrics import api_many
+    path=f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=100"
+    if head==source:
+        obj,data=api_many(gate,f"git/commits/{head}",path)
+        original=obj
+    else:
+        obj,original,data=api_many(gate,f"git/commits/{head}",f"git/commits/{source}",path)
+    require(obj["tree"]["sha"]==original["tree"]["sha"]==candidate.source_tree,"premerge_tree_mismatch")
     runs = data["workflow_runs"]
     require(data.get("total_count") == len(runs) < 100, "premerge_ci_listing_incomplete")
     merged_at = datetime.fromisoformat(pr["merged_at"].replace("Z", "+00:00"))
@@ -156,17 +170,22 @@ def premerge_review(gate, candidate):
     run = max(eligible, key=lambda r: r["id"])
     run_id = run["id"]
     gate.verify_run_identity(run, "ci.yml", run_id, "pull_request", head)
-    jobs = gate.api(f"actions/runs/{run_id}/jobs?per_page=100")
+    jobs = gate.api(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")
     require(jobs.get("total_count") == len(jobs["jobs"])
             and len([j for j in jobs["jobs"] if j.get("name") == "CI" and j.get("conclusion") == "success"]) == 1
-            and all(j.get("conclusion") == "success" for j in jobs["jobs"]), "premerge_ci_jobs_unverified")
+            and all(j.get("run_attempt")==1 and j.get("conclusion") == "success" for j in jobs["jobs"]), "premerge_ci_jobs_unverified")
     return {"policy": "premerge_ci_v1", "pr": number, "pr_head": head,
             "ci_run": run_id, "source_sha": source, "source_tree": candidate.source_tree}
 
 
-def reconcile_fast_review(gate, candidate, *, build_run):
+def reconcile_fast_review(gate, candidate, *, build_run, build_workflow_sha=None):
     evidence = premerge_review(gate, candidate)
-    successful_run(gate, "android-release-candidate.yml", build_run, candidate.source_sha, "build")
+    if build_workflow_sha is not None:
+        from gway_remote.android_rc_compatibility import reviewed_delivery
+        reviewed_delivery(gate, candidate, build_workflow_sha)
+        evidence["build_workflow_sha"] = build_workflow_sha
+    successful_run(gate, "android-release-candidate.yml", build_run,
+                   build_workflow_sha or candidate.source_sha, "build")
     return {**evidence, "build_run": build_run, "emulator": "not_run",
             "physical": "not_run"}
 
