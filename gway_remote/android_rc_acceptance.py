@@ -103,7 +103,8 @@ class PhysicalSmoke:
             if any(row.get("text") in unavailable for row in rows):
                 return False  # transient offline cache is not a successful live observation
             return (self.has(tree, "Activity Feed")
-                    and tagged_control_ready(rows, "rc-feed-refresh"))
+                    and (tagged_control_ready(rows, "rc-feed-ready")
+                         or tagged_control_ready(rows, "rc-feed-refresh")))
         # This probe only views the Home feed; never mark a real item read.
         tree = self.observe()
         if not self.has(tree, "Activity Feed"):
