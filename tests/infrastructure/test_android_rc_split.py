@@ -13,6 +13,7 @@ class SplitTests(unittest.TestCase):
         second=output_from_tick(out("signed",20))
         final=output_from_tick('{"status":"signed_ready_for_owner_review"}',final=True)
         self.assertEqual((first["run_id"],second["run_id"],final["status"]),("10","20","ready"))
+        self.assertEqual(output_from_tick('{"status":"publication_dispatched","run_id":21}',final=True)["status"],"ready")
         self.assertEqual(output_from_tick('{"status":"published_verified"}',plan=True)["status"],"ready")
         self.assertEqual(output_from_tick('{"status":"execution_not_authorized"}',plan=True)["status"],"planned")
         for value,kw in [(out("built",10),{"final":True}),(out("built",10),{"plan":True}),
@@ -35,7 +36,7 @@ class SplitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             observe("signed",20,api=Mock(return_value=dict(row,run_attempt=2,status="completed",conclusion="success")),clock=lambda:0,pause=pause)
 
-    def test_workflow_split_releases_local_runner_and_never_publishes(self):
+    def test_workflow_split_releases_local_runner_and_never_publishes_directly(self):
         import re, subprocess, textwrap
         p=Path(__file__).resolve().parents[2]/".github/workflows/android-release-candidate-coordinate-split.yml"
         source=p.read_text()

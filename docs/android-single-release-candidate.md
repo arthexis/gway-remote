@@ -298,3 +298,25 @@ and initial draft discovery, and local ticks yield instead of polling.
 The split workflow is opt-in; its three local ticks may add queue/setup
 overhead. A full production elapsed-time comparison requires a future
 real candidate. No release was generated for benchmarking.
+
+### Automatic publication — owner policy, 2026-12-01
+
+The owner has authorized automatic publication following verified signing.
+This supersedes the separate per-candidate owner-review approval requirement
+above for normal release continuation. The existing owner-only
+PREPARE_SIGNED_APK and PREPARE_SIGNED_APK_SPLIT modes now dispatch the
+existing exact-artifact promotion workflow once the durable signed-ready
+receipt is verified. The legacy owner-review receipt/confirmation names
+identify the signed-only evidence lane, not a claim of manual visual review.
+Physical acceptance remains optional and is recorded as not run.
+
+The coordinator binds the exact digest, version, source tree and signing
+run to a durable promotion intent and returns without waiting on the shared
+self-hosted runner. The promotion workflow independently checks the
+protected revision, provenance, signer, bytes, publication hold, monotonic
+version and draft/published download before recording publication. Missing
+dispatch IDs, failures, changed source or conflicting evidence stop rather
+than retry. No new credential or service. PLAN_ONLY stays read-only;
+PREPARE_REVIEW_ONLY_APK and PREPARE_REVIEW_ONLY_APK_SPLIT intentionally
+stop at signed-ready. The direct CLI also retains review-only behavior
+unless --auto-publish is supplied with owner-authorized execution.

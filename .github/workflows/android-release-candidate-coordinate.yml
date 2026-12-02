@@ -15,7 +15,7 @@ on:
       mode:
         required: true
         type: choice
-        options: [PLAN_ONLY, PREPARE_SIGNED_APK]
+        options: [PLAN_ONLY, PREPARE_SIGNED_APK, PREPARE_REVIEW_ONLY_APK]
         default: PLAN_ONLY
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Advance existing allocated candidate to owner review
+      - name: Advance existing allocated candidate through verified signing
         shell: bash
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
@@ -52,7 +52,8 @@ jobs:
           [[ "$(env -u GH_TOKEN -u GITHUB_TOKEN gh api user --jq .login)" == arthexis ]]
           case "$MODE" in
             PLAN_ONLY) EXECUTE=() ;;
-            PREPARE_SIGNED_APK) EXECUTE=(--execute --review-only --wait-seconds 420 --require-review-ready) ;;
+            PREPARE_SIGNED_APK) EXECUTE=(--execute --review-only --wait-seconds 420 --require-review-ready --auto-publish) ;;
+            PREPARE_REVIEW_ONLY_APK) EXECUTE=(--execute --review-only --wait-seconds 420 --require-review-ready) ;;
             *) exit 2 ;;
           esac
           env -u GH_TOKEN -u GITHUB_TOKEN python3 -B -m gway_remote.android_rc_coordinator \

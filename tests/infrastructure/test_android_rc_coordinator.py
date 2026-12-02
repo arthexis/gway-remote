@@ -5,7 +5,7 @@ from unittest.mock import Mock,patch
 from gway_remote.android_release_candidate import Candidate,CandidateLedger
 from gway_remote.android_rc_coordinator import (
     setup as setup_ledger,reserve,bind,tracked,workflow_step,advance,historical,artifact_step,pick_run,
-    CI,COMPOSE,INSTALL,ACCEPT,wait_current,acceptance_attempt,recover_install,
+    CI,COMPOSE,INSTALL,ACCEPT,wait_current,acceptance_attempt,recover_install,automatic_publication,PROMOTE,
 )
 
 class CoordinatorTests(unittest.TestCase):
@@ -61,6 +61,40 @@ class CoordinatorTests(unittest.TestCase):
         kwargs=dict(revision=revision,inputs={**inputs,"workflow_sha":revision,
                        "revision_ci_run":"30","backend_run":"31"},retry_run=14,title=title)
         return old,kwargs,run,jobs,artifacts
+
+    def automatic_fixture(self):
+        digest="c"*64
+        self.l.record(self.c.candidate_id,"built",{"run_id":10})
+        self.l.record(self.c.candidate_id,"signed",{"run_id":13,"apk_sha256":digest})
+        self.l.record(self.c.candidate_id,"review_ready",{"scope":"owner_review_ready_v2",
+                      "candidate_id":self.c.candidate_id,"signing_run_id":13,"apk_sha256":digest})
+        result={"status":"signed_ready_for_owner_review","sign_run":13,"apk_sha256":digest}
+        title=f"Promote RC 800 {digest} owner-review 13"
+        self.runs[15]=dict(self.run_data(15,status="queued"),display_title=title)
+        self.g.create_run.return_value=15
+        return result
+
+    def test_auto_publication_dispatches_exact_artifact_once_without_waiting(self):
+        result=self.automatic_fixture()
+        for _ in range(2):
+            value=automatic_publication(self.l,self.c,self.g,self.tmp.name,self.c.source_sha,result)
+            self.assertEqual((value["status"],value["run_id"]),("publication_dispatched",15))
+        self.g.create_run.assert_called_once_with(PROMOTE,source_sha=self.c.source_sha,
+            source_tree=self.c.source_tree,version_code="800",apk_sha256="c"*64,
+            acceptance_run="0",review_sign_run="13",confirmation="PUBLISH_EXACT_OWNER_REVIEWED_APK")
+        self.assertNotIn("published",self.l.read(self.c.candidate_id))
+
+    def test_auto_publication_fails_closed_on_wrong_evidence_and_lost_dispatch(self):
+        result=self.automatic_fixture()
+        with self.assertRaisesRegex(ValueError,"evidence_mismatch"):
+            automatic_publication(self.l,self.c,self.g,self.tmp.name,self.c.source_sha,dict(result,sign_run=14))
+        self.g.create_run.assert_not_called()
+        self.g.create_run.side_effect=RuntimeError("lost response")
+        with self.assertRaises(RuntimeError):
+            automatic_publication(self.l,self.c,self.g,self.tmp.name,self.c.source_sha,result)
+        with self.assertRaisesRegex(ValueError,"dispatch_uncertain"):
+            automatic_publication(self.l,self.c,self.g,self.tmp.name,self.c.source_sha,result)
+        self.assertEqual(self.g.create_run.call_count,1)
 
     def test_preinstall_recovery_archives_and_resumes_once(self):
         old,kw,*_=self.install_recovery_fixture()
