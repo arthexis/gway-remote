@@ -307,3 +307,18 @@ gway-remote notify "Build completed" --message "Protected CI is green" --severit
 The command durably queues a `notification.requested` CloudEvent in the existing feed outbox. Its category is `notification`; the normal feed flusher delivers it to Watchtower. A pending receipt is not proof of phone delivery. For deterministic retries use the same `--id` and `--time` with an identical message. Existing publisher grants are intentionally unchanged: an operator must explicitly review and add the exact `notification.requested` type to the intended producer's existing grant on Watchtower before sending. Do not widen node, repository, or source grants. An unauthorized event is dead-lettered by the existing publisher policy.
 
 The production Android app shows the receipt in Home Activity Feed and posts a private native notification through the dedicated GWay notifications channel. Enable Android notification permission/channel in system settings. Existing WorkManager performs a check when the app opens and periodically (15-minute minimum; Android may delay work due to battery, network or force-stop). This is **not real-time push**. No new cloud service, Firebase credentials or network listener is installed. Native alerts are limited to new receipts received in the last 24 hours and the newest 400 feed receipts per check; older entries remain in the retained feed. The USB canary remains isolated. Notification content is private on the lock screen. A tap opens the app; it does not execute commands. See #842.
+
+
+For the two explicitly reviewed notification producers, use the existing interactive Watchtower root console. Extend the existing 001 grant without rotating credentials:
+
+```sh
+gway-remote feed-provision gway-001 --enable-notifications
+```
+
+After installing the managed CLI and verifying the pinned installation-user route on ABB, provision a new notification-only publisher:
+
+```sh
+gway-remote feed-provision ocpp-abb-1 --notifications
+```
+
+Neither operation grants execute access. If a producer already exists, use the existing-grant extension rather than attempting to replace its policy. Both commands require the existing operator confirmation and console access.
