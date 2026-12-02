@@ -31,8 +31,10 @@ class AutoPublishTests(unittest.TestCase):
                           return_value={"apk_sha256": self.digest}).start()
         self.addCleanup(patch.stopall)
         self.l.record(self.c.candidate_id, "built", {"run_id": 19})
-        self.l.record(self.c.candidate_id, "signed", {"run_id": 20, "apk_sha256": self.digest})
-        self.l.record(self.c.candidate_id, "review_ready", {"run_id": 20})
+        self.l.record(self.c.candidate_id, "signed", {"run_id": 20, "artifact_id": 21, "apk_sha256": self.digest})
+        self.l.record(self.c.candidate_id, "review_ready", {
+            "scope": "owner_review_ready_v2", "candidate_id": self.c.candidate_id,
+            "artifact_id": 21, "apk_sha256": self.digest, "signing_run_id": 20})
 
     def tearDown(self):
         self.l.close()
