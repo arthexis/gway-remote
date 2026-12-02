@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -73,4 +76,16 @@ internal fun ModuleActions(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         content = { content() }
     )
+}
+
+
+/** Shared trailing navigation affordance with a full accessible touch target. */
+@Composable
+internal fun CardLinkButton(label: String, onClick: () -> Unit, enabled: Boolean = true,
+                            external: Boolean = false, modifier: Modifier = Modifier) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = modifier) {
+        Icon(if (external) Icons.Filled.OpenInNew else Icons.AutoMirrored.Filled.ArrowForward,
+            contentDescription = label, tint = if (enabled) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
+    }
 }
