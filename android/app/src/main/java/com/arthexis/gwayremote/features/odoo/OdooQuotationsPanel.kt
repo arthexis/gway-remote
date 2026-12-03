@@ -6,7 +6,11 @@ import com.arthexis.gwayremote.ui.components.ModuleLoading
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import com.arthexis.gwayremote.ui.components.ModuleActions
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.net.Uri
+import java.net.URI
+import com.arthexis.gwayremote.ui.components.CardLinkButton
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -32,8 +36,18 @@ internal fun quotationFooter(amount: String, date: String, state: String): Strin
 
 private data class QuotationSummary(
     val id: Int, val name: String, val customer: String, val date: String,
-    val state: String, val amount: String, val suggestedPdfFilename: String?
+    val state: String, val amount: String, val suggestedPdfFilename: String?,
+    val brand: String?, val recordUrl: String?
 )
+
+internal fun validOdooRecordLink(raw: String?, id: Int): String? {
+    if (id <= 0 || raw.isNullOrBlank() || raw.length > 512 ||
+        raw.any { it.isWhitespace() || it == '\\' }) return null
+    val url = runCatching { URI(raw) }.getOrNull() ?: return null
+    return raw.takeIf { url.scheme == "https" && !url.host.isNullOrBlank() &&
+        url.rawUserInfo == null && url.port in setOf(-1, 443) && url.path == "/web" &&
+        url.rawQuery == null && url.rawFragment == "id=$id&model=sale.order&view_type=form" }
+}
 
 internal fun localQuotationFilename(name: String, suggested: String?): String {
     val folio = Regex("^([A-Za-z]+[0-9]+)(?:\\s|$)").find(name)?.groupValues?.get(1)
@@ -53,7 +67,7 @@ fun OdooQuotationsPanel(
         withContext(Dispatchers.IO) {
             ApiClient(host.trim(), accessToken).request("/api/v1/execute",
                 "odoo-quotations", JSONObject().put("query", query)
-                    .put("limit", 10).put("page", page), timeoutMs = 40000)
+                    .put("limit", 10).put("page", page).put("details", true), timeoutMs = 40000)
         }
     }
 ) {
@@ -121,7 +135,9 @@ fun OdooQuotationsPanel(
                 QuotationSummary(
                     id, name, row.optString("customer"), row.optString("date"),
                     row.optString("state"), "${row.opt("total")} ${row.optString("currency", "MXN")}",
-                    row.opt("suggested_pdf_filename") as? String
+                    row.opt("suggested_pdf_filename") as? String,
+                    (row.opt("vehicle_brand") as? String)?.takeIf { it.isNotBlank() && it.length <= 64 },
+                    validOdooRecordLink(row.opt("odoo_record_url") as? String, id)
                 )
             }
             records = loadedRecords
@@ -196,7 +212,7 @@ fun OdooQuotationsPanel(
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        row.customer, style = MaterialTheme.typography.bodyMedium,
+                        listOfNotNull(row.customer, row.brand).joinToString(" · "), style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
@@ -206,6 +222,13 @@ fun OdooQuotationsPanel(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
+                }
+                row.recordUrl?.let { url ->
+                    CardLinkButton("Abrir en Odoo", external = true, onClick = {
+                        try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        catch (_: ActivityNotFoundException) { status = "No se encontró un navegador" }
+                        catch (_: SecurityException) { status = "No se pudo abrir Odoo" }
+                    })
                 }
                 IconButton(
                     onClick = {

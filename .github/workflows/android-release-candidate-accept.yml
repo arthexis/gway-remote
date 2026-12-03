@@ -5,7 +5,7 @@ on:
       scope:
         required: true
         type: choice
-        options: [smoke, full]
+        options: [smoke, full, published]
         default: smoke
       ci_run:
         required: false
@@ -72,6 +72,10 @@ jobs:
             smoke)
               [[ -z "$CI_RUN" && -z "$COMPOSE_RUN" ]]
               args=(execute)
+              ;;
+            published)
+              [[ -z "$CI_RUN" && -z "$COMPOSE_RUN" ]]
+              args=(execute-published)
               ;;
             full)
               [[ "$CI_RUN" =~ ^[1-9][0-9]{0,19}$ && "$COMPOSE_RUN" =~ ^[1-9][0-9]{0,19}$ ]]

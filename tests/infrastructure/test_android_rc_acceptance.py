@@ -4,7 +4,7 @@ from unittest.mock import Mock
 from pathlib import Path
 from gway_remote.android_release_candidate import Candidate, SignedArtifact
 from gway_remote.android_rc_acceptance import (SMOKE_CHECKS, FULL_CHECKS, SCREEN_ROUTES, PhysicalSmoke,
-    smoke_receipt, validate_smoke_receipt, verify_installed, validate_run,
+    smoke_receipt, validate_smoke_receipt, verify_installed, validate_run, published_identity,
     verify_deployment_guard, tagged_control_ready)
 
 
@@ -33,6 +33,29 @@ class AcceptanceTests(unittest.TestCase):
                           ("apk_sha256","e"*64),("certificate_sha256","e"*64)):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 verify_installed(self.a,dict(data,**{key:value}))
+
+    def test_published_identity_requires_exact_public_asset_and_ledger(self):
+        tag = "android-v0.2.800"
+        ledger = Mock()
+        ledger.read.return_value = {
+            "signed": {"apk_sha256": "c"*64, "certificate_sha256": "d"*64, "artifact_id": 10, "run_id": 20},
+            "published": {"tag": tag, "source_sha": self.c.source_sha, "apk_sha256": "c"*64,
+                          "certificate_sha256": "d"*64, "review_sign_run": 20, "release_id": 22},
+        }
+        release = {"id":22, "tag_name":tag, "target_commitish": self.c.source_sha,
+                   "draft":False, "prerelease":False,
+                   "body":"Android-Version-Code: 800\nSource-Commit: " + self.c.source_sha +
+                          "\nAPK-SHA256: " + "c"*64 + "\nOwner-Review-Signing-Run: 20",
+                   "assets":[{"name":"gway-remote.apk", "state":"uploaded", "digest":"sha256:" + "c"*64}]}
+        gate = Mock()
+        gate.api.side_effect = lambda path: release if path.startswith("releases/") else {"sha": self.c.source_sha}
+        self.assertEqual(published_identity(ledger, self.c, gate), self.a)
+        release["draft"] = True
+        with self.assertRaisesRegex(ValueError, "existing_release_conflict"):
+            published_identity(ledger, self.c, gate)
+        ledger.read.return_value["published"]["review_sign_run"] = 21
+        with self.assertRaisesRegex(ValueError, "published_candidate_unverified"):
+            published_identity(ledger, self.c, gate)
 
     def test_stale_candidate_before_run_lookup(self):
         gate = Mock()

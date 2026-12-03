@@ -224,11 +224,12 @@ class PhysicalSmoke:
         checks["home"] = "pass"
         return checks
 
-    def run(self, candidate):
+    def run(self, candidate, *, require_current=False):
         checks = {}
         require(fresh_health(self.device, self.serial, pause=self.pause), "health_unverified")
         if self.on_screen(self.observe(), "settings"):
             return self.run_current(candidate)
+        require(not require_current, "published_screen_catalog_unverified")
         checks["health"] = "pass"
         home = self.navigate("Inicio", "Inicio")
         require(self.has(home, "Versión instalada: " + candidate.version_name), "home_version_unverified")
@@ -277,6 +278,29 @@ def identity(ledger, candidate):
     return artifact
 
 
+def published_identity(ledger, candidate, gate):
+    """Post-publication smoke is not an upgrade-chain or promotion receipt."""
+    from gway_remote.android_rc_promotion import verify_release_asset
+    state = ledger.read(candidate.candidate_id)
+    signed = state.get("signed", {})
+    published = state.get("published", {})
+    artifact = SignedArtifact(candidate, signed["apk_sha256"], signed["certificate_sha256"],
+                              signed["artifact_id"], signed["run_id"])
+    tag = f"android-v{candidate.version_name}"
+    require(published.get("tag") == tag and published.get("source_sha") == candidate.source_sha
+            and published.get("apk_sha256") == artifact.apk_sha256
+            and published.get("certificate_sha256") == artifact.certificate_sha256
+            and published.get("review_sign_run") == artifact.signing_run_id,
+            "published_candidate_unverified")
+    release = gate.api("releases/tags/" + tag)
+    require(release.get("id") == published.get("release_id")
+            and gate.api("commits/" + tag).get("sha") == candidate.source_sha,
+            "published_release_identity_mismatch")
+    verify_release_asset(artifact, release, draft=False, acceptance_run=None,
+                         review_sign_run=artifact.signing_run_id)
+    return artifact
+
+
 def validate_run(candidate, run_id, gate, *, completed, revision=None):
     require(type(run_id) is int and run_id > 0, "invalid_run_id")
     revision = revision or candidate.source_sha
@@ -319,7 +343,7 @@ def smoke_receipt(artifact, run_id, checks):
             "screen_restored":True, "publication_admission":False}
 
 
-def execute_smoke(ledger, candidate, run_id, gate, *, revision=None):
+def execute_smoke(ledger, candidate, run_id, gate, *, revision=None, published=False):
     import socket
     from gway_remote.android_canary_certificate import installed_evidence
     from gway_remote.android_canary_install import CANARY
@@ -328,7 +352,7 @@ def execute_smoke(ledger, candidate, run_id, gate, *, revision=None):
     from gway_remote.android_rc_health import restore_sleep
     require(socket.gethostname().split(".")[0] == "gway-001", "wrong_device")
     validate_run(candidate, run_id, gate, completed=False, revision=revision)
-    artifact = identity(ledger, candidate)
+    artifact = published_identity(ledger, candidate, gate) if published else identity(ledger, candidate)
     with _device_session():
         device = Device()
         serial = device.serial()
@@ -341,7 +365,7 @@ def execute_smoke(ledger, candidate, run_id, gate, *, revision=None):
         try:
             with budget(seconds=570):
                 device.wake_if_needed(serial=serial)
-                checks = PhysicalSmoke(device, serial).run(candidate)
+                checks = PhysicalSmoke(device, serial).run(candidate, require_current=published)
         finally:
             if initial["screen_on"] is False:
                 require(restore_sleep(device, serial), "sleep_restore_unverified")
@@ -350,7 +374,12 @@ def execute_smoke(ledger, candidate, run_id, gate, *, revision=None):
         require(installed_evidence(PACKAGE) == before and installed_evidence(CANARY) == canary,
                 "installed_identity_changed")
         validate_run(candidate, run_id, gate, completed=False, revision=revision)
-        return validate_smoke_receipt(smoke_receipt(artifact, run_id, checks), artifact, run_id)
+        receipt = validate_smoke_receipt(smoke_receipt(artifact, run_id, checks), artifact, run_id)
+        if published:
+            return {**receipt, "scope": "published_navigation_v1", "status": "passed",
+                    "release_tag": f"android-v{candidate.version_name}",
+                    "screens": ["home", "app-update", "benchmark", *SCREEN_ROUTES, "node-notification-form"]}
+        return receipt
 
 
 
@@ -444,7 +473,7 @@ def main():
     p.add_argument("--revision")
     p.add_argument("--revision-ci-run", type=int)
     p.add_argument("--backend-run", type=int)
-    p.add_argument("mode", choices=("execute", "reconcile", "execute-full"))
+    p.add_argument("mode", choices=("execute", "reconcile", "execute-full", "execute-published"))
     a = p.parse_args()
     require(a.ledger.is_absolute() and a.ledger.is_file() and not a.ledger.is_symlink()
             and a.ledger.stat().st_uid == os.getuid() and a.ledger.stat().st_mode & 0o077 == 0,
@@ -458,8 +487,10 @@ def main():
         else:
             require(all(v is None for v in (a.ci_run, a.compose_run, a.revision, a.revision_ci_run, a.backend_run)),
                     "unexpected_hosted_evidence")
-            fn = execute_smoke if a.mode == "execute" else reconcile_smoke
-            result = fn(ledger, candidate, a.run_id, gate)
+            if a.mode in ("execute", "execute-published"):
+                result = execute_smoke(ledger, candidate, a.run_id, gate, published=a.mode == "execute-published")
+            else:
+                result = reconcile_smoke(ledger, candidate, a.run_id, gate)
         print(json.dumps(result, sort_keys=True))
     finally:
         ledger.close()
