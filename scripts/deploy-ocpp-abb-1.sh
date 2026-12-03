@@ -4,12 +4,13 @@
 set -euo pipefail
 
 if [[ $# != 2 ]]; then
-  echo "usage: deploy-ocpp-abb-1.sh {ocpp-csms|ocpp-reports} {preview|deploy}" >&2
+  echo "usage: deploy-ocpp-abb-1.sh {ocpp-csms|ocpp-reports} {preview|deploy|csms-read-plan|csms-read-apply}" >&2
   exit 2
 fi
 repo="$1"; mode="$2"
 case "$repo" in ocpp-csms|ocpp-reports) ;; *) echo "Unapproved repository" >&2; exit 2 ;; esac
-case "$mode" in preview|deploy) ;; *) echo "Invalid mode" >&2; exit 2 ;; esac
+case "$mode" in preview|deploy|csms-read-plan|csms-read-apply) ;; *) echo "Invalid mode" >&2; exit 2 ;; esac
+case "$mode:$repo" in csms-read-*:ocpp-reports) echo "Read registration requires ocpp-csms" >&2; exit 2 ;; esac
 [[ "$(hostname -s)" == "gway-001" ]] || { echo "Requires gway-001 runner" >&2; exit 2; }
 
 # SSH reads use the pre-existing operator SSH config, with host-key checks enabled.
@@ -21,7 +22,33 @@ repo="$1"; mode="$2"
 [[ "$(hostname -s)" == "ocpp-abb-1" ]] || { echo "Wrong deployment host" >&2; exit 2; }
 [[ "$(id -un)" == "ubuntu" ]] || { echo "Wrong deployment identity" >&2; exit 2; }
 case "$repo" in ocpp-csms|ocpp-reports) ;; *) exit 2 ;; esac
-case "$mode" in preview|deploy) ;; *) exit 2 ;; esac
+case "$mode" in preview|deploy|csms-read-plan|csms-read-apply) ;; *) exit 2 ;; esac
+# Fixed one-time, protected registration. Never run the product installer,
+# update a long-lived checkout, or send OCPP wire traffic in these modes.
+if [[ "$mode" == csms-read-* ]]; then
+  [[ "$repo" == ocpp-csms ]] || exit 2
+  reviewed=d085c572d8d64e4927493fb999fef21b941cc7cf
+  active=49c01da7e0f05bd3e017e7e1f6d726861a0e2905
+  digest=5a8ce09a59457a783af9bf8a12bedf46efa8f86aa93fe74374809280fa18df81
+  umask 077
+  scratch="$(mktemp -d /tmp/ocpp-csms-mcp-reviewed.XXXXXXXX)"
+  trap 'rm -rf -- "$scratch"' EXIT
+  git -C "$scratch" init --quiet
+  GIT_TERMINAL_PROMPT=0 timeout 25 git -C "$scratch" fetch --quiet --depth=1 \
+    https://github.com/arthexis/ocpp-csms.git "$reviewed"
+  [[ "$(git -C "$scratch" rev-parse FETCH_HEAD)" == "$reviewed" ]] || exit 4
+  mkdir -p "$scratch/ansible/playbooks"
+  git -C "$scratch" show FETCH_HEAD:deploy.sh > "$scratch/deploy.sh"
+  git -C "$scratch" show FETCH_HEAD:ansible/playbooks/mcp-read-registration.yml \
+    > "$scratch/ansible/playbooks/mcp-read-registration.yml"
+  option=()
+  [[ "$mode" != csms-read-apply ]] || option+=(--apply)
+  printf 'target=ocpp-abb-1 registration=%s active_revision=%s\n' "$mode" "$active"
+  sh "$scratch/deploy.sh" --mcp-read-only ocpp-abb-1 "$active" "$digest" "${option[@]}"
+  systemctl is-active --quiet ocpp-csms.service
+  printf 'csms_read_registration_completed mode=%s revision=%s\n' "$mode" "$active"
+  exit 0
+fi
 checkout="/home/ubuntu/Repos/$repo"
 [[ -d "$checkout/.git" && ! -L "$checkout" ]] || { echo "Missing trusted checkout" >&2; exit 2; }
 cd "$checkout"
