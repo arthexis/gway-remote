@@ -156,6 +156,29 @@ class PhysicalSmoke:
                         bottom if down else top, x, top if down else bottom, 450)
         self.pause(0.4)
 
+    def check_current_deployments(self):
+        tag = "rc-deploy-node-gway-001"
+        def ready(tree):
+            return (len(tagged_rows(tree["elements"], "rc-deploy-submit")) == 1
+                    and (len(tagged_rows(tree["elements"], tag)) == 1
+                         or self.has(tree, "Sin destinos para este repositorio")))
+        state = self.wait(ready)
+        choices = tagged_rows(state["elements"], tag)
+        if choices:
+            choice = choices[0]
+            require(choice.get("checkable") is True, "deployment_destination_unverified")
+            if choice.get("checked") is True:
+                self.tap("resource_id", tag)
+                self.wait(lambda t: len(tagged_rows(t["elements"], tag)) == 1 and
+                          tagged_rows(t["elements"], tag)[0].get("checked") is False and
+                          not tagged_control_ready(t["elements"], "rc-deploy-submit"))
+                self.tap("resource_id", tag)
+                self.wait(lambda t: len(tagged_rows(t["elements"], tag)) == 1 and
+                          tagged_rows(t["elements"], tag)[0].get("checked") is True)
+                return
+        require(tagged_rows(state["elements"], "rc-deploy-submit")[0].get("enabled") is False,
+                "deployment_guard_unverified")
+
     def run_current(self, candidate):
         """V2 layout: visit every drawer route and the two moved subpages.
         The unchanged receipt shape retains legacy promotion compatibility;
@@ -180,8 +203,7 @@ class PhysicalSmoke:
                 self.tap("text", "Cancelar")
                 self.wait(lambda t: self.on_screen(t, "system"))
             elif route == "deployments":
-                controls = self.wait(lambda t: bool(tagged_rows(t["elements"], "rc-deploy-submit")))
-                verify_deployment_guard(controls)
+                self.check_current_deployments()
                 checks["deployment_controls_visible"] = "pass"
             elif route == "odoo-opportunities":
                 self.wait(lambda t: self.on_screen(t, "odoo-opportunities"))

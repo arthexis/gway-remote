@@ -24,7 +24,7 @@ def snapshot(arguments, *, observer=observe, client_factory=GitHub,
     admission = observer({"request_id": key})
     run_id = admission.get("run_id")
     base = {"schema": 1, "request_id": key, "target": admission["target"],
-            "run_id": run_id, "workflow_url": admission.get("workflow_url"),
+            "node": admission.get("node", "gway-001"), "run_id": run_id, "workflow_url": admission.get("workflow_url"),
             "state": admission["state"], "conclusion": None,
             "repositories": [], "events": [], "resumable": True}
     if type(run_id) is not int or run_id < 1:

@@ -11,6 +11,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.Alignment
+import kotlinx.coroutines.CancellationException
+import com.arthexis.gwayremote.ui.components.ModulePage
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -23,79 +27,173 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import org.json.JSONObject
 import java.util.UUID
 
-/** Manual deployment control; polling never dispatches. */
-@OptIn(ExperimentalMaterial3Api::class)
+internal data class MobileDeploymentDestination(
+    val node: String, val installed: String?, val automatic: Boolean, val eligible: Boolean
+)
+
+internal fun readMobileDeploymentDestinations(response: JSONObject): List<MobileDeploymentDestination> {
+    val rows = response.getJSONArray("nodes")
+    return (0 until rows.length()).mapNotNull { index ->
+        val row = rows.optJSONObject(index) ?: return@mapNotNull null
+        val id = row.optString("node")
+        // This workflow currently admits only the local appliance. An unknown
+        // identifier is never selectable even if a payload labels it eligible.
+        if (id != "gway-001") return@mapNotNull null
+        MobileDeploymentDestination(id,
+            (row.opt("installed_sha") as? String)?.takeIf { it.matches(Regex("[a-f0-9]{40}")) },
+            row.optBoolean("automatic"), row.optBoolean("eligible"))
+    }.distinctBy { it.node }
+}
+
+/** Selection never dispatches. The admitted appliance checks exact scope again. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun DeploymentsPanel(endpoint: String, token: String) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("deployment-follow", 0) }
-    val targets = listOf("all", "ocpp-csms", "ocpp-reports",
-        "gway-agent-ops", "gway-ap-kiosk", "gway-rfid", "gway-lcd-sound", "gway-bastion")
-    var selected by remember { mutableStateOf("all") }
-    var expanded by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf(false) }
-    // A saved confirmation must not become a latent dispatch authorization
-    // after endpoint or credentials are changed elsewhere in the app.
-    LaunchedEffect(endpoint, token) { confirm = false }
     val model: DeploymentsViewModel = viewModel()
-    val restoredId = prefs.getString("request_id", "") ?: ""
-    LaunchedEffect(endpoint, token, restoredId) {
-        model.connect(endpoint, token, restoredId)
+    val repository = remember { DeploymentsRepository() }
+    val restoredId = prefs.getString("request_id", "").orEmpty()
+    var selected by remember(endpoint, token) { mutableStateOf<String?>(null) }
+    var expanded by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(endpoint, token, restoredId) { model.connect(endpoint, token, restoredId) }
+    val repositories = remember(model.overview) {
+        val rows = model.overview?.optJSONArray("targets")
+        (0 until (rows?.length() ?: 0)).mapNotNull { index ->
+            val row = rows?.optJSONObject(index) ?: return@mapNotNull null
+            val target = row.optString("name")
+            val fullName = row.optString("repository")
+            if (!target.matches(Regex("[a-z0-9-]{1,64}")) || fullName.isBlank()) null else target to fullName
+        }.toMap()
     }
-    val requestId = model.requestId
-    val overview = model.overview
-    val follow = model.follow
-    val error = model.error
-    val busy = model.busy
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        ModuleHeader("Despliegues", "GWAY-001 · Seguimiento y despacho explícito")
-        val controller = overview?.optJSONObject("controller")
-        ModuleSectionTitle("GWAY Remote server (automatic)")
-        Text("Updated: " + (controller?.optString("last_successful_update")?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown"))
-        Text("Revision: " + (controller?.optString("installed_sha")?.takeIf { it.isNotBlank() && it != "null" }?.take(12) ?: "Unknown"))
-        ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
-            OutlinedTextField(value = selected, onValueChange = {}, readOnly = true,
-                label = { Text("Repository") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
-                modifier = Modifier.fillMaxWidth().menuAnchor())
-            ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                targets.forEach { target ->
-                    DropdownMenuItem(text = { Text(if (target == "all") "All repositories" else target) },
-                        onClick = { selected = target; confirm = false; expanded = false })
+    val target = selected?.takeIf { it in repositories } ?: repositories.keys.firstOrNull()
+    var view by remember(endpoint, token, target) { mutableStateOf<JSONObject?>(null) }
+    var loading by remember(endpoint, token, target) { mutableStateOf(target != null) }
+    var error by remember(endpoint, token, target) { mutableStateOf<String?>(null) }
+    var checked by remember(endpoint, token, target) { mutableStateOf<Set<String>>(emptySet()) }
+    var initialized by remember(endpoint, token, target) { mutableStateOf(false) }
+    LaunchedEffect(endpoint, token, target, refresh) {
+        if (target == null || endpoint.isBlank() || token.isBlank()) return@LaunchedEffect
+        loading = true
+        error = null
+        try {
+            val next = repository.destinations(endpoint, token, target)
+            require(next.optString("target") == target)
+            val destinations = readMobileDeploymentDestinations(next)
+            checked = if (initialized) checked.intersect(destinations.filter { it.eligible }.map { it.node }.toSet())
+                else destinations.filter { it.automatic && it.eligible }.map { it.node }.toSet()
+            initialized = true
+            view = next
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            view = null
+            error = "No se pudieron verificar los destinos de este repositorio."
+        } finally { loading = false }
+    }
+    val destinations = view?.let(::readMobileDeploymentDestinations).orEmpty()
+    val choices = checked.intersect(destinations.filter { it.eligible }.map { it.node }.toSet())
+    val follow = model.follow?.takeIf { it.optString("target") == target }
+    val requestActive = model.requestId.isNotBlank() && model.follow?.optString("state") != "completed"
+    val allowed = !loading && !model.busy && !requestActive && model.requestId.isBlank() && target != null &&
+        choices.size == 1 && endpoint.isNotBlank() && token.isNotBlank()
+
+    PullToRefreshBox(isRefreshing = loading, onRefresh = {
+        if (!loading && !model.busy) {
+            model.refresh()
+            refresh++
+        }
+    }) {
+        ModulePage {
+            ModuleHeader("Despliegues")
+            if (endpoint.isBlank() || token.isBlank()) {
+                ModuleNotice("Configura la API antes de desplegar.")
+            }
+            Box {
+                OutlinedButton(onClick = { expanded = true }, enabled = repositories.isNotEmpty() && !model.busy) {
+                    Text("Repositorio: " + (target?.let { repositories[it] } ?: "Sin datos"))
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    repositories.forEach { (slug, full) ->
+                        DropdownMenuItem(text = { Text(full) }, onClick = { selected = slug; expanded = false })
+                    }
+                }
+            }
+            view?.let { overview ->
+                val available = (overview.opt("available_sha") as? String)?.take(12) ?: "Sin datos"
+                Text("Revisión disponible: " + available)
+                (overview.opt("updated_at") as? String)?.let { Text("Actualizada: " + it) }
+            }
+            ModuleLoading(loading)
+            ModuleNotice(error ?: model.error, isError = true)
+            if (!loading && view != null && destinations.isEmpty()) Text("Sin destinos para este repositorio")
+            if (destinations.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Nodo", Modifier.weight(1f))
+                    Text("Versión instalada", Modifier.weight(1.25f))
+                    Text("Seleccionar", style = MaterialTheme.typography.labelSmall)
+                }
+                for (destination in destinations) {
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(destination.node)
+                            if (destination.automatic) Text("Automático", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Column(Modifier.weight(1.25f)) {
+                            val followRows = follow?.optJSONArray("repositories")
+                            val row = (0 until (followRows?.length() ?: 0)).firstNotNullOfOrNull { index ->
+                                followRows?.optJSONObject(index)?.takeIf { it.optString("name") == target }
+                            }
+                            val revision = (row?.opt("installed_sha") as? String) ?: destination.installed
+                            Text(revision?.take(12) ?: "Sin datos")
+                            if (follow?.optString("node") == destination.node) {
+                                val state = when (row?.optString("state") ?: follow.optString("state")) {
+                                    "queued", "waiting", "pending" -> "En cola"
+                                    "running", "in_progress" -> "En curso"
+                                    "completed" -> when (row?.optString("conclusion") ?: follow.optString("conclusion")) {
+                                        "success" -> "Completado"
+                                        "failure", "cancelled", "timed_out" -> "Falló"
+                                        else -> "Sin resultado de instalación"
+                                    }
+                                    else -> "Solicitud sin confirmar"
+                                }
+                                Text(state, style = MaterialTheme.typography.labelSmall)
+                                if (state == "Falló") {
+                                    row?.optJSONArray("diagnostic_tail")?.let { evidence ->
+                                        for (index in 0 until minOf(4, evidence.length())) {
+                                            Text(evidence.optString(index), style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Checkbox(destination.node in choices, onCheckedChange = { include ->
+                            checked = if (include) checked + destination.node else checked - destination.node
+                        }, enabled = destination.eligible && !loading && !model.busy,
+                            modifier = Modifier.testTag("rc-deploy-node-" + destination.node)
+                                .semantics { testTagsAsResourceId = true })
+                    }
+                }
+                TextButton(enabled = !loading && !model.busy, onClick = {
+                    checked = destinations.filter { it.automatic && it.eligible }.map { it.node }.toSet()
+                }) { Text("Usar destinos predeterminados") }
+            }
+            Button(onClick = {
+                if (allowed) {
+                    val id = UUID.randomUUID().toString().replace("-", "")
+                    model.dispatch(requireNotNull(target), choices.single(), id) { submitted ->
+                        prefs.edit().putString("request_id", submitted).apply()
+                    }
+                }
+            }, enabled = allowed, modifier = Modifier.fillMaxWidth().testTag("rc-deploy-submit")
+                .semantics { testTagsAsResourceId = true }) { Text("Desplegar (${choices.size})") }
+            if (model.follow?.optString("state") == "completed") {
+                TextButton(onClick = { model.clear { prefs.edit().remove("request_id").apply() } }) {
+                    Text("Cerrar seguimiento")
                 }
             }
         }
-        DeploymentConfirmation(selected, confirm) { confirm = it }
-        if (endpoint.isBlank() || token.isBlank()) {
-            ModuleNotice("Configura el endpoint HTTPS y el token antes de desplegar.", isError = true)
-        }
-        DeploymentSubmitButton(
-            selected = selected, confirmed = confirm,
-            endpoint = endpoint, token = token, busy = busy, requestId = requestId
-        ) {
-            // UI and ViewModel independently enforce the same dispatch prerequisites.
-            val id = UUID.randomUUID().toString().replace("-", "")
-            model.dispatch(selected, id) { submitted ->
-                prefs.edit().putString("request_id", submitted).apply()
-            }
-            confirm = false
-        }
-        OutlinedButton(onClick = { model.refresh() }) { Text("Refresh") }
-        if (requestId.isNotBlank()) {
-            Text("Following request " + requestId.take(12), style = MaterialTheme.typography.labelMedium)
-            Text("State: " + (follow?.optString("state") ?: "Unconfirmed"))
-            val rows = follow?.optJSONArray("repositories")
-            if (rows != null) for (index in 0 until rows.length()) {
-                val row = rows.optJSONObject(index) ?: continue
-                Text(row.optString("name") + " · " + row.optString("state") +
-                    " · " + row.optString("conclusion", "—"))
-                val events = row.optJSONArray("diagnostic_tail")
-                if (events != null) for (j in 0 until events.length())
-                    Text("  " + events.optString(j), style = MaterialTheme.typography.bodySmall)
-            }
-            if (follow?.optString("state") == "completed")
-                OutlinedButton(onClick = { model.clear { prefs.edit().remove("request_id").apply() } }) { Text("Start new deployment") }
-        }
-        ModuleNotice(error, isError = true)
     }
 }
 

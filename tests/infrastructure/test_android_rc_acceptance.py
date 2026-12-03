@@ -88,7 +88,7 @@ class AcceptanceTests(unittest.TestCase):
         probe.tap = Mock()
         probe.wait = Mock(return_value={"elements": [
             {"resource_id":"rc-deploy-submit", "enabled":False},
-            {"resource_id":"rc-deploy-confirm", "checkable":True, "checked":False},
+            {"resource_id":"rc-deploy-node-gway-001", "checkable":True, "checked":False},
         ]})
         self.assertEqual(probe.run_current(self.c), dict.fromkeys(SMOKE_CHECKS, "pass"))
         self.assertEqual(probe.navigate_current.call_args_list,

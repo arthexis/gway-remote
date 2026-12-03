@@ -96,8 +96,12 @@ def commands():
              {"name": "deployments-dispatch", "read_only": False, "arguments": {
                  "target": {"type": "choice", "choices": ["all"] + [name for name, _ in mobile_deployments.TARGETS], "required": True},
                  "request_id": {"type": "string", "required": True},
-                 "confirm": {"type": "boolean", "required": True}}},
+                 "confirm": {"type": "boolean", "required": True},
+                 "node": {"type": "choice", "choices": ["gway-001"], "required": False}}},
              {"name": "deployments-overview", "read_only": True, "arguments": {}},
+             {"name": "deployments-targets", "read_only": True, "arguments": {
+                 "target": {"type": "choice", "choices": [name for name, _ in mobile_deployments.TARGETS],
+                            "required": True}}},
              {"name": "deployments-progress", "read_only": True, "arguments": {}},
              {"name": "deployments-validate", "read_only": True, "arguments": {
                  "target": {"type": "choice", "choices": ["all"] + [name for name, _ in mobile_deployments.TARGETS],
@@ -263,6 +267,8 @@ def execute(name, arguments):
         return mobile_deploy_dispatch.dispatch(arguments)
     if name == "deployments-overview":
         return mobile_deployments.overview(arguments)
+    if name == "deployments-targets":
+        return mobile_deployments.destination_view(arguments)
     if name == "deployments-progress":
         return mobile_deployments.progress(arguments)
     if name == "deployments-validate":

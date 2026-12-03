@@ -206,9 +206,7 @@ fun CompanionScreen(
                     "odoo-opportunities" -> OdooOpportunitiesPanel(settings.endpoint, settings.token)
                     "liturgia" -> LiturgiaPanel(remember(settings.endpoint, settings.token) { AuthenticatedLiturgiaSource(settings.endpoint, settings.token) })
                     "odoo-quotations" -> OdooQuotationsPanel(settings.endpoint, settings.token)
-                    "deployments" -> ModulePage {
-                        DeploymentsPanel(settings.endpoint, settings.token)
-                    }
+                    "deployments" -> DeploymentsPanel(settings.endpoint, settings.token)
                     "system", "csms", "agent-ops" ->
                         OperationModulePage(selectedModuleId, settings.endpoint, settings.token)
                     else -> ModulePage {
