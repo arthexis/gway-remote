@@ -43,8 +43,6 @@ class ModuleOperationViewModel(
         val error: String? = null
     )
 
-    var apiHealth by mutableStateOf(SystemCheck())
-        private set
     var systemStatus by mutableStateOf(SystemCheck())
         private set
     var lcdNotification by mutableStateOf(NotificationRun())
@@ -57,7 +55,6 @@ class ModuleOperationViewModel(
 
     private var session = 0L
     private var revision = 0L
-    private var apiRevision = 0L
     private var statusRevision = 0L
     private var lcdRevision = 0L
     private var soundRevision = 0L
@@ -76,13 +73,11 @@ class ModuleOperationViewModel(
     fun close() {
         session++
         revision++
-        apiRevision++
         statusRevision++
         lcdRevision++
         soundRevision++
         current = null
         csmsView = null
-        apiHealth = SystemCheck()
         systemStatus = SystemCheck()
         lcdNotification = NotificationRun()
         soundNotification = NotificationRun()
@@ -106,32 +101,30 @@ class ModuleOperationViewModel(
             current = old.copy(loading = false, error = error)
     }
 
-    /** API health and node status are separately revisioned read operations. */
-    fun refreshSystem(check: String? = null) {
-        if (!active("system") || (check != null && check !in setOf("api-health", "status"))) return
+    /** Only node status is loaded here. API connectivity belongs to Settings. */
+    fun refreshSystem() {
+        if (!active("system")) return
         val openedSession = session
         val (endpoint, token) = credentials()
-        for (id in listOf("api-health", "status").filter { check == null || it == check }) {
-            val request = OperationRequests.automatic(id) ?: continue
-            val requestRevision = if (id == "api-health") ++apiRevision else ++statusRevision
-            if (id == "api-health") apiHealth = apiHealth.copy(loading = true, error = null)
-            else systemStatus = systemStatus.copy(loading = true, error = null)
-            requestScope.launch {
-                try {
-                    val response = runner.execute(endpoint, token, request)
-                    if (openedSession == session && active("system") &&
-                        requestRevision == (if (id == "api-health") apiRevision else statusRevision)) {
-                        val result = SystemCheck(output = response.toString(2))
-                        if (id == "api-health") apiHealth = result else systemStatus = result
+        val request = OperationRequests.automatic("status") ?: return
+        val requestRevision = ++statusRevision
+        systemStatus = systemStatus.copy(loading = true, error = null)
+        requestScope.launch {
+            try {
+                val response = runner.execute(endpoint, token, request)
+                if (openedSession == session && active("system") && requestRevision == statusRevision) {
+                    systemStatus = SystemCheck(output = response.toString(2))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (openedSession == session && active("system") && requestRevision == statusRevision) {
+                    val error = when ((e as? ApiException)?.status) {
+                        401, 403 -> "Sin permiso para consultar el nodo"
+                        502, 503, 504 -> "No se pudo contactar el servicio del nodo"
+                        else -> "No se pudo verificar el estado del nodo"
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (openedSession == session && active("system") &&
-                        requestRevision == (if (id == "api-health") apiRevision else statusRevision)) {
-                        val result = SystemCheck(error = e.message ?: "Connection failed")
-                        if (id == "api-health") apiHealth = result else systemStatus = result
-                    }
+                    systemStatus = SystemCheck(error = error)
                 }
             }
         }

@@ -36,7 +36,7 @@ data class OperationSpec(
  */
 object OperationRegistry {
     val operations: List<OperationSpec> = listOf(
-        OperationSpec("system", "System", "monitor",
+        OperationSpec("system", "Nodos", "monitor",
             setOf("api", "health", "status", "connection", "node"), ExecutionPolicy.AUTO_READ),
         OperationSpec("api-health", "API health", "heart-pulse", setOf("test", "connection", "health"),
             ExecutionPolicy.AUTO_READ, visibility = OperationVisibility.INTERNAL),

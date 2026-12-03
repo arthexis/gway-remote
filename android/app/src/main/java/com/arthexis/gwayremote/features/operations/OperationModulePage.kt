@@ -42,11 +42,11 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
     var agentAssignmentsExpanded by remember { mutableStateOf(false) }
     var soundMotifs by remember { mutableStateOf(CompanionSoundMotifsState()) }
 
-    LaunchedEffect(id) {
+    LaunchedEffect(id, endpoint, token) {
         // Opening performs only the existing AUTO_READ operation; never writes.
         operations.open(id)
     }
-    DisposableEffect(id) {
+    DisposableEffect(id, endpoint, token) {
         onDispose { operations.close() }
     }
     LaunchedEffect(id, endpoint, token) {
@@ -76,7 +76,7 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
         }
     }
     val refreshing = panel?.loading == true ||
-        (id == "system" && (operations.apiHealth.loading || operations.systemStatus.loading))
+        (id == "system" && operations.systemStatus.loading)
     val content: @Composable () -> Unit = {
         ModulePage {
             ModuleHeader(ModuleRegistry.get(id)?.label ?: id)
@@ -87,9 +87,7 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
             ModuleLoading(panel.loading)
             ModuleNotice(panel.error, isError = true)
             when (id) {
-                "system" -> ModuleSystemContent(
-                    operations.apiHealth, operations.systemStatus, operations::refreshSystem
-                )
+                "system" -> ModuleNodeContent(operations.systemStatus)
                 "csms" -> CsmsUnifiedPanel(
                     panel, operations::refresh, operations::inspectCsms,
                     operations.csmsView, operations::selectCsmsView
@@ -142,23 +140,31 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
     }
 }
 
-/** Native System result view; no dependency on the legacy panel manager. */
+/** Status-quick describes only the node serving the mobile endpoint.
+ * Never infer other nodes or access from the returned host name. */
 @Composable
-internal fun ModuleSystemContent(
-    api: ModuleOperationViewModel.SystemCheck,
-    status: ModuleOperationViewModel.SystemCheck,
-    refresh: (String?) -> Unit
-) {
-    var selected by remember { mutableStateOf("status") }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { selected = "status" }) { Text("Status") }
-        OutlinedButton(onClick = { selected = "api-health" }) { Text("API Health") }
+internal fun ModuleNodeContent(status: ModuleOperationViewModel.SystemCheck) {
+    val result = remember(status.output) {
+        status.output?.let { runCatching { JSONObject(it).optJSONObject("result") }.getOrNull() }
     }
-    val check = if (selected == "status") status else api
-    ModuleSectionTitle(if (selected == "status") "System status" else "API health")
-    ModuleLoading(check.loading)
-    ModuleNotice(check.error, isError = true)
-    check.output?.let { GenericResultRenderer(it) }
+    val node = result?.optString("node")?.trim()?.takeIf { it.isNotBlank() && it.length <= 128 }
+    if (node != null) {
+        FilterChip(selected = true, onClick = {}, label = { Text(node) })
+        ModuleNotice("Nodo atendido por la API configurada")
+    }
+    ModuleLoading(status.loading)
+    ModuleNotice(status.error, isError = true)
+    if (!status.loading && status.error == null && node == null) ModuleNotice("Sin datos del nodo")
+    if (result != null && node != null) {
+        ModuleSectionTitle("Estado del nodo")
+        val access = when (result.optString("mobile_access")) {
+            "read" -> "Solo lectura"
+            "execute" -> "Lectura y acciones de la API móvil"
+            else -> "Sin datos"
+        }
+        Text("Permisos en la API móvil: " + access, style = MaterialTheme.typography.bodySmall)
+        GenericResultRenderer(result.toString(2))
+    }
 }
 
 /** Sound/LCD request state lives in the active Notifications module only. */

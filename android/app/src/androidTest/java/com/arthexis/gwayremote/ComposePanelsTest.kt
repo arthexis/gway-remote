@@ -1,7 +1,7 @@
 package com.arthexis.gwayremote
 
 import com.arthexis.gwayremote.features.operations.ModuleOperationViewModel
-import com.arthexis.gwayremote.features.operations.ModuleSystemContent
+import com.arthexis.gwayremote.features.operations.ModuleNodeContent
 import com.arthexis.gwayremote.features.operations.ModuleNotificationsContent
 
 import androidx.compose.material3.MaterialTheme
@@ -63,15 +63,14 @@ class ComposePanelsTest {
     @Test fun systemChecksDoNotRequireLegacyPanelChrome() {
         rule.setContent {
             MaterialTheme {
-                ModuleSystemContent(
-                    api = ModuleOperationViewModel.SystemCheck(output = """{"result":{"healthy":true}}"""),
-                    status = ModuleOperationViewModel.SystemCheck(),
-                    refresh = {}
+                ModuleNodeContent(
+                    ModuleOperationViewModel.SystemCheck(output = """{"result":{"node":"gway-001","mobile_access":"read"}}""")
                 )
             }
         }
-        rule.onNodeWithText("API Health").performClick()
-        rule.onNodeWithText("API health").assertExists()
+        rule.onNodeWithText("gway-001").assertExists()
+        rule.onNodeWithText("Permisos en la API móvil: Solo lectura").assertExists()
+        rule.onNodeWithText("API Health").assertDoesNotExist()
         rule.onNodeWithText("Close panel").assertDoesNotExist()
     }
 }

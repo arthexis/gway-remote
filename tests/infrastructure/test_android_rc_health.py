@@ -35,6 +35,19 @@ class FreshHealthTests(unittest.TestCase):
         self.assertEqual(args[0], ("LAB","shell","am","start","-W","-n",PACKAGE+"/.MainActivity"))
         self.assertEqual([a[-2:] for a in args[1:]], [(20,30),(20,30),(20,30),(40,50),(60,70)])
 
+    def test_new_app_checks_tagged_settings_receipt_without_save(self):
+        d = self.device()
+        close = row(desc=CLOSE_MENU, bounds="[1020,0][1080,2076]")
+        home = tree(row("Inicio"), row(desc=MENU))
+        drawer = tree(close, row("Inicio"), row("Nodos", bounds="[30,40][50,60]"),
+                      row("Configuración", bounds="[50,60][70,80]"))
+        health = tree(row("Configuración"), row(desc=MENU),
+                      dict(row("✓ API disponible"), resource_id="rc-api-health"))
+        d.ui_tree.side_effect = [home, home, drawer, drawer, home, home, drawer, drawer, health]
+        self.assertTrue(fresh_health(d, "LAB", pause=lambda _:None))
+        args = [c.args for c in d.adb.call_args_list]
+        self.assertEqual([a[-2:] for a in args[1:]], [(20,30),(20,30),(20,30),(60,70)])
+
     def test_scrolled_open_drawer_recovers_before_health(self):
         d = self.device()
         close = row(desc=CLOSE_MENU, bounds="[1020,0][1080,2076]")

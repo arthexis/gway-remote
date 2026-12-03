@@ -25,6 +25,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -131,6 +134,7 @@ internal fun ModuleUpdatePage(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun ModuleSettingsPage(
     settings: CompanionSettingsState,
@@ -186,7 +190,12 @@ internal fun ModuleSettingsPage(
         Button(onClick = onSave) { Text("Guardar configuración") }
         ModuleNotice(feedback, isError = feedback != "Configuración guardada")
         if (currentIsSaved) {
-            apiHealth?.let { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+            apiHealth?.let {
+                Text(it, modifier = Modifier.testTag("rc-api-health").semantics {
+                    testTagsAsResourceId = true
+                    liveRegion = LiveRegionMode.Polite
+                })
+            }
         }
         OutlinedButton(onClick = onOpenBenchmark, enabled = saved != null) { Text("Medir rendimiento") }
     }

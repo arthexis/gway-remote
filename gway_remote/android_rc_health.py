@@ -12,7 +12,8 @@ MENU = "Abrir menú de módulos"
 CLOSE_MENU = "Cerrar el menú de navegación"
 DRAWER_ROWS = ("Benchmark", "Notifications", "Assigned Issues", "Oportunidades",
                "Cotizaciones", "Deployments", "MCP Access", "GitHub Health",
-               "Liturgia", "App update", "Configuración", "Asignaciones", "Despliegues")
+               "Liturgia", "App update", "Configuración", "Asignaciones", "Despliegues",
+               "Inicio", "System", "Nodos", "OCPP CSMS", "Notificaciones")
 
 
 def _snapshot(device, serial, rotation, dimensions):
@@ -47,7 +48,7 @@ def _point(row, dimensions):
 
 
 def fresh_health(device, serial, *, pause=time.sleep):
-    """Enter Home then System so the health request belongs to a fresh session."""
+    """Enter Home then the reviewed health destination, forcing a fresh request."""
     device.wake_if_needed(serial=serial)
     state = device.screen_state(serial)
     rotation = state.get("rotation")
@@ -77,9 +78,9 @@ def fresh_health(device, serial, *, pause=time.sleep):
         for attempt in range(3):
             close = _unique(tree, "description", CLOSE_MENU)
             counts = [sum(r.get("text") == value and r.get("enabled") is True
-                          for r in tree["elements"]) for value in ("Inicio", "System")]
-            require(all(n <= 1 for n in counts), "health_target_ambiguous")
-            if counts == [1, 1]:
+                          for r in tree["elements"]) for value in ("Inicio", "System", "Nodos")]
+            require(all(n <= 1 for n in counts) and counts[1] + counts[2] <= 1, "health_target_ambiguous")
+            if counts[0] == 1 and counts[1] + counts[2] == 1:
                 return tree
             require(attempt < 2, "health_drawer_top_unconfirmed")
             rows = [r for r in tree["elements"] if r.get("text") in DRAWER_ROWS
@@ -111,24 +112,61 @@ def fresh_health(device, serial, *, pause=time.sleep):
     require(b"Status: ok" in result and b"Error:" not in result, "stable_launch_unconfirmed")
     tree = observe()
     drawer = drawer_top(tree)
-    _unique(drawer, "text", "System")
+    use_settings = any(r.get("text") == "Nodos" and r.get("enabled") is True for r in drawer["elements"])
     tap(drawer, "text", "Inicio")
     home = observe()
     _unique(home, "text", "Inicio")
     drawer = drawer_top(home)
     _unique(drawer, "text", "Inicio")
-    tap(drawer, "text", "System")
-    system = observe()
-    _unique(system, "text", "Status")
-    tap(system, "text", "API Health")
+    if use_settings:
+        for attempt in range(3):
+            if any(r.get("text") == "Configuración" and r.get("enabled") is True
+                   for r in drawer["elements"]):
+                tap(drawer, "text", "Configuración")
+                break
+            require(attempt < 2, "health_settings_not_visible")
+            edge = _point(_unique(drawer, "description", CLOSE_MENU), dimensions)
+            rows = [r for r in drawer["elements"] if r.get("text") in DRAWER_ROWS and r.get("enabled") is True]
+            require(len(rows) >= 3 and len({r["text"] for r in rows}) == len(rows),
+                    "health_drawer_unrecognized")
+            points = sorted((_point(r, dimensions) for r in rows), key=lambda p: p["y"])
+            first, last = points[0], points[-1]
+            require(0 < first["x"] < edge["x"] and last["y"] - first["y"] >= dimensions[1] // 4,
+                    "health_drawer_scroll_bounds")
+            require(observe() == drawer and device.serial() == serial, "health_drawer_moved")
+            device.adb(serial, "shell", "input", "swipe", first["x"], last["y"],
+                       first["x"], first["y"], 450)
+            pause(0.35)
+            new_drawer = observe()
+            require(new_drawer != drawer, "health_drawer_scroll_unconfirmed")
+            drawer = new_drawer
+    else:
+        tap(drawer, "text", "System")
+        system = observe()
+        _unique(system, "text", "Status")
+        tap(system, "text", "API Health")
+    settings_scrolled = False
     for _ in range(5):
         tree = observe()
         if health_is_authenticated(tree):
             return True
         texts = {r.get("text") for r in tree["elements"]}
         if texts & {"Token is required", "Unauthorized: check your token",
-                    "Access denied", "Connection failed"}:
+                    "Access denied", "Connection failed", "La API rechazó la credencial",
+                    "No se pudo conectar con la API", "Respuesta de API inesperada"}:
             return False
+        if (use_settings and not settings_scrolled
+                and not any(r.get("resource_id") == "rc-api-health" for r in tree["elements"])):
+            # The connectivity marker is below the saved connection fields.
+            # Scroll only from the confirmed Settings surface, not in a drawer.
+            _unique(tree, "text", "Configuración")
+            _unique(tree, "description", MENU)
+            require(not any(r.get("description") == CLOSE_MENU for r in tree["elements"]),
+                    "health_settings_drawer_visible")
+            require(observe() == tree and device.serial() == serial, "health_target_moved")
+            x, height = dimensions[0] // 10, dimensions[1]
+            device.adb(serial, "shell", "input", "swipe", x, height * 3 // 4, x, height * 2 // 5, 450)
+            settings_scrolled = True
         pause(1)
     return False
 

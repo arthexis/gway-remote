@@ -49,11 +49,11 @@ class ModuleArchitectureTests(unittest.TestCase):
 
     def test_operation_modules_do_not_render_legacy_panel_chrome(self):
         source = (ANDROID / "features/operations/OperationModulePage.kt").read_text()
-        self.assertIn("ModuleSystemContent(", source)
+        self.assertIn("ModuleNodeContent(", source)
         self.assertIn("CsmsUnifiedPanel(", source)
         self.assertIn("ModuleNotificationsContent(", source)
         self.assertIn("AgentOpsPanel(", source)
-        self.assertIn("DisposableEffect(id)", source)
+        self.assertIn("DisposableEffect(id, endpoint, token)", source)
         for legacy in ("OperationPalette(", "OperationPanelHost(", "PanelChrome(", "StandardPanel(", "LocalPanelHost("):
             self.assertNotIn(legacy, source)
         self.assertIn("operations::executeNotification", source)

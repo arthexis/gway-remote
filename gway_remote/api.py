@@ -119,6 +119,8 @@ def handler_for(token, device_credentials=None):
             try:
                 started_ns = perf_counter_ns()
                 result = mobile.execute(request["command"], request["arguments"])
+                if request["command"] == "status-quick" and isinstance(result, dict):
+                    result = {**result, "mobile_access": permission}
                 execution_ns = perf_counter_ns() - started_ns
             except AgentOpsError as exc:
                 self.respond(409 if exc.code in ("agent_busy", "agent_duplicate") else 502,

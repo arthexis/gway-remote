@@ -28,7 +28,7 @@ class ModuleNavigationComposeTest {
             }
         }
         rule.onNodeWithText("Inicio").assertExists()
-        rule.onNodeWithText("System").performClick()
+        rule.onNodeWithText("Nodos").performClick()
         rule.runOnIdle { assertEquals("system", selected) }
         rule.onNodeWithText("Configuración").performScrollTo().performClick()
         rule.runOnIdle { assertEquals(ModuleRegistry.SETTINGS, selected) }
