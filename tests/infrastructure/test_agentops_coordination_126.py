@@ -114,3 +114,51 @@ class CoordinationTests(unittest.TestCase):
             c.exchange(transport,NODES[0],EPOCH,"agentops_coordination_snapshot")
         with self.assertRaises(ValueError):
             c.exchange(transport,NODES[0],EPOCH,"agentops_coordination_apply",[{"command":"x"}])
+
+
+class ExternalClaims(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path=Path(self.tmp.name)/"state.sqlite3"
+        self.ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES,external_enabled=True)
+        self.ledger.initialize([])
+
+    def test_exclusive_external_against_issues_in_both_directions(self):
+        external={**intent("1"*64), "kind":"external_repository"}
+        issue=intent("2"*64)
+        self.assertEqual(self.ledger.resolve(NODES[0],issue)["state"],"reserved")
+        self.assertEqual(self.ledger.resolve(NODES[1],external)["state"],"busy")
+        self.ledger.resolve(NODES[0],{**issue,"state":"terminal"})
+        self.assertEqual(self.ledger.resolve(NODES[1],external)["state"],"reserved")
+        self.assertEqual(self.ledger.resolve(NODES[0],intent("3"*64))["state"],"busy")
+        self.assertEqual(self.ledger.resolve(NODES[0],{**external,"identity":"4"*64})["state"],"busy")
+        with self.assertRaises(ValueError):
+            self.ledger.resolve(NODES[0],{**external,"state":"terminal"})
+        with self.assertRaises(ValueError):
+            self.ledger.resolve(NODES[1],{**intent("1"*64),"state":"terminal"})
+        self.assertEqual(self.ledger.resolve(NODES[1],{**external,"state":"terminal"})["state"],"released")
+        self.assertEqual(self.ledger.resolve(NODES[1],external)["state"],"replayed")
+        self.assertEqual(self.ledger.resolve(NODES[0],intent("3"*64))["state"],"reserved")
+
+    def test_two_external_claims_concurrent_and_lost_ack(self):
+        gate=Barrier(2)
+        def attempt(i):
+            gate.wait(timeout=5)
+            row={**intent(str(i+1)*64, token=str(i+1)*32),"kind":"external_repository"}
+            return self.ledger.resolve(NODES[i],row)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(attempt,range(2)))
+        self.assertEqual(sorted(r["state"] for r in results),["busy","reserved"])
+        winner=next(i for i,r in enumerate(results) if r["state"]=="reserved")
+        self.assertEqual(self.ledger.resolve(NODES[winner],{**results[winner],"state":"pending"}),results[winner])
+        self.assertEqual(self.ledger.counts()["reserved"],1)
+
+    def test_disabled_creation_but_existing_release_and_fence(self):
+        external={**intent(),"kind":"external_repository"}
+        disabled=c.Ledger(self.path,epoch=EPOCH,members=NODES)
+        with self.assertRaises(ValueError):
+            disabled.resolve(NODES[0],external)
+        self.ledger.resolve(NODES[0],external)
+        self.assertEqual(disabled.resolve(NODES[1],intent("2"*64))["state"],"busy")
+        self.assertEqual(disabled.resolve(NODES[0],{**external,"state":"terminal"})["state"],"released")
