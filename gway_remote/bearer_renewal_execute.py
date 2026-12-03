@@ -242,6 +242,14 @@ def cli(argv=None):
             return 0
         if present.returncode != 0 or present.stdout.strip() != 'present':
             raise RuntimeError('Bastion status unavailable')
+        try:
+            reachable = subprocess.run(SSH + ['true'], stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=20).returncode == 0
+        except subprocess.SubprocessError:
+            reachable = False
+        if not reachable:
+            print('Watchtower unavailable; renewal deferred')
+            return 0
         STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = STATE_DIR.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
