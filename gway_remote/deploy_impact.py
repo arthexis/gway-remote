@@ -2,7 +2,8 @@
 
 Only exact, reviewed, non-runtime evidence and Android delivery tooling are safe.
 Everything else requires the existing gway-001 and Watchtower deployment path.
-Unverifiable history raises and blocks both jobs rather than silently skipping.
+The exact reviewed observer CLI addition is node-only. Unverifiable history
+raises and blocks both jobs rather than silently skipping.
 """
 from __future__ import annotations
 
@@ -88,6 +89,28 @@ POLICY_PATHS = frozenset({
 })
 
 
+# #859 is an operator CLI change local to gway-001. This is a single
+# reviewed transition, not an exemption for future edits to security.py,
+# deployment policy, or the workflow. Mixed pushes retain normal deployment.
+_OBSERVER_CLI_PATH = "gway_remote/cli/security.py"
+_OBSERVER_CLI_TRANSITION = (
+    b"a2750c30410e00fdfb16eb4358941b7307a60196",
+    b"d03d3d691352a1ff4a4108fbb369a1e7ac611946",
+)
+_OBSERVER_CLI_PUSH_PATHS = POLICY_PATHS | {
+    ".github/workflows/deploy-backend.yml",
+    _OBSERVER_CLI_PATH,
+    "docs/operations/mcp-health.md",
+    "tests/core/cli_deploy_a2_golden.json",
+    "tests/core/cli_local_a4_golden.json",
+    "tests/core/cli_operations_a1_golden.json",
+    "tests/core/cli_registry_a5_golden.json",
+    "tests/core/cli_security_a3_golden.json",
+    "tests/core/test_cli_security_a3.py",
+    "tests/deployment/test_watchtower_auto_deploy.py",
+}
+
+
 def classify_paths(paths):
     """Skip only explicitly reviewed non-runtime paths, never a directory prefix."""
     if not isinstance(paths, (tuple, list)) or not paths:
@@ -123,6 +146,13 @@ def classify_push(before, after, *, runner=subprocess.run):
         paths = tuple(path.decode("utf-8") for path in data[:-1].split(b"\x00"))
     except UnicodeDecodeError as exc:
         raise ValueError("non-UTF8 diff path") from exc
+    if len(paths) == len(_OBSERVER_CLI_PUSH_PATHS) and set(paths) == _OBSERVER_CLI_PUSH_PATHS:
+        entries = tuple(git("ls-tree", revision, "--", _OBSERVER_CLI_PATH).stdout
+                        for revision in (before, after))
+        expected = tuple(b"100644 blob " + sha + b"\t" + _OBSERVER_CLI_PATH.encode() + b"\n"
+                         for sha in _OBSERVER_CLI_TRANSITION)
+        if entries == expected:
+            return "node-only"
     # The only safe change to the legacy APK workflow is removal of the
     # exact publication hold comment; other edits still require deployment.
     workflow = ".github/workflows/android.yml"
@@ -144,7 +174,8 @@ def main():
     # admission. Never convert errors into a silent skip.
     decision = classify_push(os.environ["PUSH_BEFORE"], os.environ["PUSH_SHA"])
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as f:
-        f.write("deploy=" + ("true" if decision == "deploy" else "false") + "\n")
+        f.write("deploy=" + ("true" if decision in ("deploy", "node-only") else "false") + "\n")
+        f.write("watchtower_deploy=" + ("true" if decision == "deploy" else "false") + "\n")
     print("Deployment impact:", decision)
 
 

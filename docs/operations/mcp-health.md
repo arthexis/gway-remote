@@ -120,13 +120,16 @@ production rollout acceptance. The recovery policy remains disabled.
 An external observer can opt into a dedicated expiring `gway:read` bearer
 without OAuth pairing. From the trusted interactive Watchtower operator
 console, issue it with `sudo gway-remote bearer issue --scope gway:read --days 30`.
-Deliver it over an approved private channel directly into the observer's
-root-only `gway-mcp-external-health --install-read-bearer` stdin, which expects
-JSON with `bearer` and its Unix `expires_at` (not later than actual expiry).
-Never use argv, chat, shell history, CI logs or an execution credential. The
-installer verifies the public gateway denies execute scope and then checks an authenticated
-`node_list` before atomically installing a root-owned mode 0600 credential.
-Install the verified script before provisioning if switching from OAuth.
+On the observer node, run `sudo gway-remote bearer install-observer` in a trusted
+interactive terminal and paste the bearer at the hidden prompt. Do not put it
+on the command line, in chat, in shell history, or in CI logs. For a newly issued
+30-day bearer, the command records 29 days by default. For a different lifetime,
+set `--days` no higher than its remaining whole days. The managed monitor must
+already be installed. The command sends the credential only through a private
+stdin pipe to the installer, which verifies that the public gateway denies
+execute scope and accepts an authenticated `node_list` before atomically
+installing a root-owned mode 0600 credential. The next scheduled check picks
+it up without restarting the timer.
 
 The protected service-bearer file opts in. An invalid, unreadable or expired
 file fails closed without attempting OAuth. Keep the old OAuth state unchanged;

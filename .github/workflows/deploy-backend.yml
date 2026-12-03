@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       deploy: ${{ steps.impact.outputs.deploy }}
+      watchtower_deploy: ${{ steps.impact.outputs.watchtower_deploy }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -115,7 +116,7 @@ jobs:
     # pinned operator SSH route is the only remote hop; no new runner or secret.
     # Attempt Watchtower even if the gway-001 deployment failed.
     needs: [admission, deploy]
-    if: ${{ always() && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.result == 'success' && needs.admission.outputs.deploy == 'true' }}
+    if: ${{ always() && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.result == 'success' && needs.admission.outputs.watchtower_deploy == 'true' }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 20
     steps:
