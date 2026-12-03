@@ -54,6 +54,7 @@ def submit(args, client):
 def main(argv=None, *, config_path=CONFIG, client_factory=RequestClient):
     parser = argparse.ArgumentParser(prog="gway-remote request",
                                      description="Private operator questions and replies")
+    parser.add_argument("--config", default=str(config_path), help="Private role-specific request configuration")
     subs = parser.add_subparsers(dest="command", required=True)
     create = subs.add_parser("create")
     create.add_argument("title")
@@ -72,7 +73,7 @@ def main(argv=None, *, config_path=CONFIG, client_factory=RequestClient):
     pending.add_argument("--limit", type=int, default=20)
     args = parser.parse_args(argv)
     try:
-        client = client_factory(load_config(config_path))
+        client = client_factory(load_config(args.config))
         if args.command == "create":
             result = submit(args, client)
         elif args.command == "get":
