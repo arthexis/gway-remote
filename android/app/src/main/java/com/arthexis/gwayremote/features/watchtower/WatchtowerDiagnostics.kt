@@ -52,6 +52,7 @@ private fun DiagnosticEvidence(fleet: WatchtowerFleet, target: DiagnosticTarget)
         catch (_: Exception) { failed = true }
     }
     Text("Origen: " + target.source, style=MaterialTheme.typography.bodySmall)
+    DiagnosticSubmissionSection(fleet,target,reload)
     TextButton(onClick={ reload++ }) { Text("Actualizar diagnósticos") }
     ModuleLoading(history == null && !failed)
     if (failed) ModuleNotice("No se pudo verificar el historial de diagnósticos.", isError=true)

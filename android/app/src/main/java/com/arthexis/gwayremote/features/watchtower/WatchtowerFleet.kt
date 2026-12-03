@@ -152,6 +152,26 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
             target.arguments().put("sha256", digest)), target, digest)
     }
 
+    suspend fun diagnosticCanSubmit(target: DiagnosticTarget): Boolean {
+        if ("gway:execute" !in session.status.value.scopes) return false
+        return target.node in diagnosticWriteNodes(read("mcp_catalog_inspect", JSONObject()))
+    }
+
+    suspend fun diagnosticPreview(target: DiagnosticTarget, id: String): DiagnosticPreview {
+        require(diagnosticCanSubmit(target))
+        val token = session.access("gway:execute")
+        val result = call("ocpp_controller__diagnostic_preview",
+            diagnosticSubmissionArgs(target,id), "gway:execute", expectedToken=token)
+        return DiagnosticPreview(target,id,parseDiagnosticPreview(result,target,id),token)
+    }
+
+    suspend fun diagnosticSubmit(preview: DiagnosticPreview): String {
+        require(preview.ready && diagnosticCanSubmit(preview.target))
+        return parseDiagnosticSubmission(call("ocpp_controller__diagnostic_submit",
+            diagnosticSubmissionArgs(preview.target,preview.id), "gway:execute",
+            expectedToken=preview.sessionToken),preview.target,preview.id)
+    }
+
     suspend fun deploymentTargets(repository: String): WatchtowerDeploymentCatalogue {
         require(repository.matches(Regex("[a-z0-9-]{1,64}")))
         val nodes = nodes().filter { it.id != "gway-001" }
@@ -209,8 +229,9 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
 
     private suspend fun read(tool: String, args: JSONObject): JSONObject = call(tool, args, "gway:read")
 
-    private suspend fun call(tool: String, args: JSONObject, scope: String): JSONObject {
+    private suspend fun call(tool: String, args: JSONObject, scope: String, expectedToken: String? = null): JSONObject {
         val token = session.access(scope)
+        require(expectedToken == null || expectedToken == token)
         return withContext(Dispatchers.IO) {
             val doc = JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call")
                 .put("params", JSONObject().put("name", tool).put("arguments", args))

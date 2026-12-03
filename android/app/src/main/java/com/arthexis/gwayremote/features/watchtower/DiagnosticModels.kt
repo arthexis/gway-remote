@@ -149,3 +149,42 @@ internal fun parseDiagnosticAnalysis(json: JSONObject, target: DiagnosticTarget,
         groups.filter { it.severity == "warning" }.sumOf { it.count } == warnings)
     return DiagnosticAnalysis(false,data.bool("partial"),scanned,eligible,bytes,errors,warnings,groups)
 }
+
+
+internal const val DIAGNOSTIC_LIMIT = 20
+
+internal fun diagnosticWriteNodes(catalog: JSONObject): Set<String> =
+    diagnosticReadNodes(catalog).intersect(
+        advertisedWatchtowerNodes(catalog,"ocpp_controller__diagnostic_preview","ocpp_controller","gway:execute"))
+        .intersect(advertisedWatchtowerNodes(catalog,"ocpp_controller__diagnostic_submit","ocpp_controller","gway:execute"))
+
+/** Never serialized or logged: the preview is bound to the in-memory OAuth session. */
+internal class DiagnosticPreview(
+    val target: DiagnosticTarget, val id: String, val ready: Boolean, internal val sessionToken: String
+)
+
+internal fun diagnosticSubmissionArgs(target: DiagnosticTarget, id: String): JSONObject {
+    require(diagnosticRequestId.matches(id))
+    return target.arguments().put("request_id",id).put("limit",DIAGNOSTIC_LIMIT)
+}
+
+private fun JSONObject.submissionBound(target: DiagnosticTarget,id: String,schema: String) {
+    bound(target,schema)
+    require(diagnosticRequestId.matches(id) && string("request_id")==id &&
+        string("service")=="csms" && string("operation")=="diagnostic_submit" &&
+        number("limit",30,1)==DIAGNOSTIC_LIMIT.toLong())
+}
+
+internal fun parseDiagnosticPreview(json: JSONObject,target: DiagnosticTarget,id: String): Boolean {
+    json.exact("schema","node","source_id","charger_id","request_id","limit","service","operation","destination","ready")
+    json.submissionBound(target,id,"ocpp-controller/diagnostic-preview/v1")
+    require(json.string("destination")=="collector")
+    return json.bool("ready")
+}
+
+internal fun parseDiagnosticSubmission(json: JSONObject,target: DiagnosticTarget,id: String): String {
+    json.exact("schema","node","source_id","charger_id","request_id","limit","service","operation","state","created_at","updated_at")
+    json.submissionBound(target,id,"ocpp-controller/diagnostic-submission/v1")
+    json.timestamp("created_at"); json.timestamp("updated_at")
+    return json.string("state").also { require(it in setOf("accepted","rejected","uncertain")) }
+}

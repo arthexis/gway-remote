@@ -115,3 +115,22 @@ the verified principal path. No manifest is installed; no new route is
 advertised or granted merely by this classification. The provider launcher,
 existing Reports session resolver and operator/CP bindings still need
 reviewed host configuration and lab acceptance before activation.
+
+
+### P4.4c — Request preview and explicit confirmation
+
+If both canonical diagnostic_preview and diagnostic_submit are advertised
+with gway:execute for the selected node, the app checks readiness using a
+fresh UUID and shows the exact node, origin, charger and Collector
+destination in a confirmation dialog. Cancel sends no GetDiagnostics.
+The preview is held only in memory and bound to the current access token;
+a changed or refreshed token fails closed rather than switching identity.
+Before submit, the app synchronously commits the non-secret request ID
+to a private per-target ledger, then makes one typed call. A lost response,
+process interruption or cancellation does not generate another ID or
+automatically retry. No credentials, raw receipts or log contents are stored.
+A reserved target is intentionally blocked until P4.4d exact recovery.
+Accepted means direct acknowledgement, not Collector receipt.
+Provider #2 advertises write tools only with an explicit host submitter;
+read-only hosts expose neither. No production grant, installation,
+long-running worker or new credential is added.

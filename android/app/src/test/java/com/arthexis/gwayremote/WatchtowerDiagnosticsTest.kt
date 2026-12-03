@@ -63,3 +63,42 @@ class WatchtowerDiagnosticsTest {
         assertTrue(runCatching { parseDiagnosticAnalysis(json,target,digest) }.isFailure)
     }
 }
+
+
+class DiagnosticSubmissionContractTest {
+    private val target=DiagnosticTarget("gway-001","site-a","CP1")
+    private val id="c".repeat(32)
+    private fun preview()=JSONObject("""{"schema":"ocpp-controller/diagnostic-preview/v1","node":"gway-001",
+        "source_id":"site-a","charger_id":"CP1","request_id":"$id","limit":20,"service":"csms",
+        "operation":"diagnostic_submit","destination":"collector","ready":true}""")
+
+    @Test fun writeDiscoveryRequiresExactExecuteDeclarationsAndReadRoutes() {
+        fun row(tool:String,scope:String) = """{"name":"ocpp_controller__$tool","source":"ocpp_controller","required_scope":"$scope","nodes":["gway-001"]}"""
+        val reads=listOf("diagnostic_targets","diagnostic_history","diagnostic_analysis").map { row(it,"gway:read") }
+        val writes=listOf("diagnostic_preview","diagnostic_submit").map { row(it,"gway:execute") }
+        fun catalog(rows:List<String>)=JSONObject("{\"tools\":[" + rows.joinToString(",") + "]}")
+        assertEquals(setOf("gway-001"),diagnosticWriteNodes(catalog(reads+writes)))
+        assertTrue(diagnosticWriteNodes(catalog(reads+writes.dropLast(1))).isEmpty())
+        assertTrue(diagnosticWriteNodes(catalog(reads+writes.first()+row("diagnostic_submit","gway:read"))).isEmpty())
+    }
+
+    @Test fun previewAndReceiptAreBoundToExactRequest() {
+        assertTrue(parseDiagnosticPreview(preview(),target,id))
+        assertFalse(parseDiagnosticPreview(preview().put("ready",false),target,id))
+        for (bad in listOf(preview().put("node","gway-005"),preview().put("limit",21),
+            preview().put("request_id","d".repeat(32)),preview().put("destination","local"),
+            preview().put("token","private"))) {
+            assertTrue(runCatching { parseDiagnosticPreview(bad,target,id) }.isFailure)
+        }
+        val receipt=preview().apply {
+            remove("ready");remove("destination")
+            put("schema","ocpp-controller/diagnostic-submission/v1")
+            put("state","accepted")
+            put("created_at","2026-12-03T12:00:00+00:00")
+            put("updated_at","2026-12-03T12:00:01+00:00")
+        }
+        assertEquals("accepted",parseDiagnosticSubmission(receipt,target,id))
+        assertTrue(runCatching { parseDiagnosticSubmission(receipt.put("state","received"),target,id) }.isFailure)
+        assertEquals(id,diagnosticSubmissionArgs(target,id).getString("request_id"))
+    }
+}
