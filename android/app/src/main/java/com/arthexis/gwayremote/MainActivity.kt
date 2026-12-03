@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
         FeedNotifications.schedule(this)
         OperatorRequestNotifications.schedule(this)
         if (packageName == PRODUCTION_PACKAGE && Build.VERSION.SDK_INT >= 33 &&
-            (store.token.isNotBlank() || store.requestToken.isNotBlank()) && ContextCompat.checkSelfPermission(this,
+            store.token.isNotBlank() && ContextCompat.checkSelfPermission(this,
                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             val prefs = getSharedPreferences("feed_notification_permission", Context.MODE_PRIVATE)
             if (!prefs.getBoolean("asked", false)) {

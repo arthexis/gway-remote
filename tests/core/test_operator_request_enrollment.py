@@ -13,7 +13,7 @@ from unittest.mock import patch
 from gway_remote.cli.security import dispatch, register
 from gway_remote.mcp_bearer import BearerRegistry
 from gway_remote.operator_request_enrollment import _bind, _root_scope, bind_requests
-from gway_remote.operator_requests_http import PUBLISH, RESPOND
+from gway_remote.operator_requests_http import PUBLISH, RESPOND, MOBILE_OPERATOR
 from gway_remote.lcd_sound_grant_store import load_operator_grants
 
 
@@ -79,6 +79,32 @@ class RequestConsoleTests(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     _bind(producer, responder, registry.path, grant)
             self.assertEqual(grant.stat().st_mode & 0o777, 0o640)
+
+    def test_existing_feed_binding_does_not_issue_credentials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            registry = BearerRegistry(root / "auth.sqlite")
+            producer = registry.issue(scope="gway:feed-publish", operator_approved=True).split("_")[1]
+            grant = root / "grants.json"
+            grant.write_text('{"schema":1,"grants":{}}')
+            grant.chmod(0o640)
+            feed = {producer: {"enabled": True, "source": "/nodes/gway-001", "nodes": ["gway-001"]}}
+            with patch("gway_remote.operator_request_enrollment.load_feed_grants", return_value=feed), \
+                 patch("gway_remote.operator_request_enrollment.load_operator_grants",
+                       side_effect=lambda path, **kw: load_operator_grants(path, expected_owner=os.getuid(), **kw)), \
+                 patch("gway_remote.operator_request_enrollment.grp.getgrnam",
+                       return_value=SimpleNamespace(gr_gid=os.getgid())), \
+                 patch("gway_remote.operator_request_enrollment.os.fchown"):
+                self.assertTrue(_bind(producer, MOBILE_OPERATOR, registry.path, grant, local_reply=True))
+                rows = json.loads(grant.read_text())["grants"]
+                self.assertEqual(rows[producer], {"enabled": True, "role": "producer",
+                    "responder": MOBILE_OPERATOR, "local_reply": True})
+                self.assertFalse(_bind(producer, MOBILE_OPERATOR, registry.path, grant, local_reply=True))
+                with self.assertRaises(PermissionError):
+                    _bind(producer, MOBILE_OPERATOR, registry.path, grant)
+                feed[producer]["enabled"] = False
+                with self.assertRaises(PermissionError):
+                    _bind(producer, MOBILE_OPERATOR, registry.path, grant, local_reply=True)
 
     def test_nonroot_binding_rejected_before_access(self):
         with patch("os.geteuid", return_value=1000), self.assertRaises(PermissionError):

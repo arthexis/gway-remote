@@ -211,8 +211,10 @@ class OperatorRequestStore:
             row = self._row(db, identity, actor, role)
             return self._record(row, self._clock_stamp(db))
 
-    def list_pending(self, *, responder, after=0, limit=20):
+    def list_pending(self, *, responder, after=0, limit=20, producer=None):
         responder = _principal(responder)
+        if producer is not None:
+            producer = _principal(producer)
         if type(after) is not int or not 0 <= after <= 2**63 - 1:
             raise ValueError("invalid cursor")
         if type(limit) is not int or not 1 <= limit <= 20:
@@ -220,15 +222,17 @@ class OperatorRequestStore:
         with closing(self._connect()) as db, ActivityFeedStore._write(db):
             now = self._clock_stamp(db)
             rows = db.execute("""SELECT * FROM requests WHERE responder=? AND seq>?
-                              AND state='pending' AND expires_at>? ORDER BY seq LIMIT ?""",
-                              (responder, after, now, limit + 1)).fetchall()
+                              AND state='pending' AND expires_at>? AND (? IS NULL OR producer=?) ORDER BY seq LIMIT ?""",
+                              (responder, after, now, producer, producer, limit + 1)).fetchall()
             items = [self._record(row, now) for row in rows[:limit]]
             return {"items": items, "next_cursor": items[-1]["seq"] if items else after,
                     "has_more": len(rows) > limit}
 
-    def answer(self, identity, value, *, responder):
+    def answer(self, identity, value, *, responder, producer=None):
         with closing(self._connect()) as db, ActivityFeedStore._write(db):
             row = self._row(db, identity, responder, "responder")
+            if producer is not None and row["producer"] != _principal(producer):
+                raise KeyError("request not found")
             now = self._clock_stamp(db)
             current = self._record(row, now)
             if current["state"] == "expired":

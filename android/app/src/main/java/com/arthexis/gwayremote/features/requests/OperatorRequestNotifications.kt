@@ -32,7 +32,7 @@ internal object OperatorRequestNotifications {
     fun schedule(context: Context) {
         if (context.packageName != PRODUCTION_PACKAGE) return
         val manager = WorkManager.getInstance(context)
-        if (!validRequestToken(SecretStore(context).requestToken)) {
+        if (!validRequestToken(SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) })) {
             manager.cancelUniqueWork(PERIODIC)
             manager.cancelUniqueWork(NOW)
             clear(context)
@@ -84,11 +84,11 @@ class OperatorRequestWorker(context: Context, params: WorkerParameters) : Corout
     override suspend fun doWork(): Result = lock.withLock {
         val context = applicationContext
         if (context.packageName != PRODUCTION_PACKAGE) return@withLock Result.success()
-        val token = SecretStore(context).requestToken
+        val token = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
         if (!validRequestToken(token)) return@withLock Result.success()
         try {
             val page = withContext(Dispatchers.IO) { OperatorRequestTransport(token).pending() }
-            if (SecretStore(context).requestToken != token) return@withLock Result.success()
+            if (SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) } != token) return@withLock Result.success()
             if (page.items.isEmpty()) OperatorRequestNotifications.clear(context)
             else OperatorRequestNotifications.show(context)
             Result.success()

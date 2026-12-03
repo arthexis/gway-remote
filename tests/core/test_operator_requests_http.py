@@ -10,7 +10,7 @@ import unittest
 from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier
 from gway_remote.mcp_bearer_gateway import make_server
 from gway_remote.operator_requests import OperatorRequestStore
-from gway_remote.operator_requests_http import OperatorRequestAPI, PATH, PUBLISH, RESPOND
+from gway_remote.operator_requests_http import OperatorRequestAPI, PATH, PUBLISH, RESPOND, MOBILE_OPERATOR
 
 ID = "a" * 32
 
@@ -85,6 +85,33 @@ class OperatorRequestHTTPTests(unittest.TestCase):
         self.assertEqual(self.call("POST", path + "/answer", self.operator, self.answer), receipt)
         self.assertEqual(self.call("GET", path, self.producer), receipt)
         self.assertEqual(self.call("POST", path + "/cancel", self.producer, {})[0], 409)
+
+    def test_existing_identities_and_local_reply_isolation(self):
+        feed_id = self.feed.split("_")[1]
+        second = self.registry.issue(scope="gway:feed-publish", operator_approved=True)
+        second_id = second.split("_")[1]
+        api = self.server.operator_requests
+        api.mobile_verify = lambda auth: auth == "Bearer mobile-test"
+        feed_grants = {key: {"enabled": True, "source": "/nodes/gway-001", "nodes": ["gway-001"]} for key in (feed_id, second_id)}
+        api.feed_grants = lambda: feed_grants
+        self.grants[MOBILE_OPERATOR] = {"enabled": True, "role": "responder"}
+        for key in (feed_id, second_id):
+            self.grants[key] = {"enabled": True, "role": "producer", "responder": MOBILE_OPERATOR, "local_reply": True}
+        self.assertEqual(self.call("POST", PATH, self.feed, self.question)[0], 201)
+        second_request = {**self.question, "id": "c"*32}
+        self.assertEqual(self.call("POST", PATH, second, second_request)[0], 201)
+        self.assertEqual(len(self.call("GET", PATH, "mobile-test")[1]["items"]), 2)
+        self.assertEqual(len(self.call("GET", PATH, self.feed)[1]["items"]), 1)
+        self.assertEqual(self.call("POST", PATH+"/"+"c"*32+"/answer", self.feed, self.answer)[0], 404)
+        self.assertEqual(self.call("POST", PATH, "mobile-test", self.question)[0], 403)
+        self.assertEqual(self.call("GET", PATH, "invalid-mobile")[0], 403)
+        self.grants[feed_id]["local_reply"] = False
+        self.assertEqual(self.call("POST", PATH+"/"+ID+"/answer", self.feed, self.answer)[0], 403)
+        self.assertEqual(self.call("POST", PATH+"/"+ID+"/answer", "mobile-test", self.answer)[0], 200)
+        self.assertEqual(self.call("GET", PATH+"/"+ID, self.feed)[1]["state"], "answered")
+        feed_grants[feed_id]["enabled"] = False
+        self.assertEqual(self.call("GET", PATH+"/"+ID, self.feed)[0], 403)
+        self.assertEqual(self.call("POST", PATH+"/"+"c"*32+"/answer", second, self.answer)[0], 200)
 
     def test_grant_reload_and_revocation(self):
         self.assertEqual(self.call("POST", PATH, self.producer, self.question)[0], 201)

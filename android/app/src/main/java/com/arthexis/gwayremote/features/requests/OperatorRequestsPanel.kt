@@ -24,7 +24,7 @@ internal fun OperatorRequestsPanel(token: String, refreshRequest: Long = 0L) {
         return
     }
     if (!validRequestToken(token)) {
-        Text("Configura la credencial de respuestas en Configuración.")
+        Text("Conecta GWay Remote a https://remote.arthexis.com desde Configuración.")
         return
     }
     key(token) { RequestList(token, refreshRequest) }

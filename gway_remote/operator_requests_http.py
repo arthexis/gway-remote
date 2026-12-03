@@ -1,6 +1,7 @@
 """Opt-in private HTTP interface. No command execution or global feed projection."""
 from pathlib import Path
 import json
+import http.client
 import re
 import sqlite3
 from urllib.parse import parse_qs, urlsplit
@@ -14,6 +15,8 @@ PATH = "/api/operator-requests"
 GRANTS = Path("/etc/gway-remote/operator-requests.json")
 PUBLISH = "gway:request-publish"
 RESPOND = "gway:feed-respond"
+# Reserved logical operator inbox, authenticated by the existing mobile API.
+MOBILE_OPERATOR = "000000000000000000000000"
 
 
 def is_request_path(path):
@@ -30,11 +33,13 @@ def validate_grants(grants):
         if type(rule) is not dict or type(rule.get("enabled")) is not bool:
             raise ValueError("invalid request grant")
         if rule.get("role") == "producer":
-            if set(rule) != {"enabled", "role", "responder"}:
+            if (set(rule) not in ({"enabled", "role", "responder"}, {"enabled", "role", "responder", "local_reply"})
+                    or ("local_reply" in rule and type(rule["local_reply"]) is not bool)
+                    or principal == MOBILE_OPERATOR):
                 raise ValueError("invalid producer grant")
             target = _principal(rule["responder"])
             target_rule = grants.get(target)
-            if target == principal or type(target_rule) is not dict or target_rule.get("role") != "responder":
+            if target == principal or (rule.get("local_reply") and target != MOBILE_OPERATOR) or type(target_rule) is not dict or target_rule.get("role") != "responder":
                 raise ValueError("invalid responder binding")
         elif rule.get("role") == "responder":
             if set(rule) != {"enabled", "role"}:
@@ -56,8 +61,10 @@ def parse_body(raw):
 
 
 class OperatorRequestAPI:
-    def __init__(self, store, verifier, load_grants=load_request_grants):
+    def __init__(self, store, verifier, load_grants=load_request_grants, *, mobile_verify=None, feed_grants=None):
         self.store, self.verifier, self.load_grants = store, verifier, load_grants
+        self.mobile_verify = mobile_verify
+        self.feed_grants = feed_grants
 
     def authenticate(self, bearer):
         for role, scope in (("producer", PUBLISH), ("responder", RESPOND)):
@@ -65,9 +72,29 @@ class OperatorRequestAPI:
                 actor = self.verifier.request_principal(bearer, scope=scope)
                 grants = validate_grants(self.load_grants())
                 grant = grants.get(actor, {})
-                if grant.get("enabled") is not True or grant.get("role") != role:
+                if actor == MOBILE_OPERATOR or grant.get("enabled") is not True or grant.get("role") != role:
                     raise PermissionError("request grant required")
                 return actor, role, grants
+        # The existing feed publisher is scoped to its own explicit routing
+        # grant, and must remain enabled in the feed policy.
+        if self.feed_grants is not None and self.verifier.verify(bearer, required_scope="gway:feed-publish"):
+            actor = self.verifier.feed_principal(bearer)
+            grants = validate_grants(self.load_grants())
+            grant = grants.get(actor, {})
+            feed = self.feed_grants().get(actor, {})
+            if (actor == MOBILE_OPERATOR or grant.get("enabled") is not True
+                    or grant.get("role") != "producer" or feed.get("enabled") is not True
+                    or feed.get("source") != "/nodes/gway-001" or "gway-001" not in feed.get("nodes", [])):
+                raise PermissionError("request publisher not permitted")
+            return actor, "producer", grants
+        # Never reinterpret an MCP-format bearer as a mobile credential.
+        # All authenticated mobile devices share the existing operator inbox.
+        if (self.mobile_verify is not None and not bearer.startswith("gwr_")
+                and re.fullmatch(r"[!-~]{1,153}", bearer)):
+            grants = validate_grants(self.load_grants())
+            if grants.get(MOBILE_OPERATOR) == {"enabled": True, "role": "responder"}:
+                if self.mobile_verify("Bearer " + bearer):
+                    return MOBILE_OPERATOR, "responder", grants
         raise PermissionError("request credential required")
 
     def dispatch(self, method, path, identity, body=None):
@@ -89,14 +116,15 @@ class OperatorRequestAPI:
                 record, inserted = self.store.create(body, producer=actor, responder=target)
                 return (201 if inserted else 200), record
             if method == "GET":
-                if role != "responder":
+                local = role == "producer" and grants[actor].get("local_reply") is True and grants.get(MOBILE_OPERATOR, {}).get("enabled") is True
+                if role != "responder" and not local:
                     raise PermissionError("responder required")
                 query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True,
                                  max_num_fields=2, encoding="utf-8", errors="strict")
                 if set(query) - {"after", "limit"} or any(len(v) != 1 for v in query.values()):
                     raise ValueError("invalid query")
-                return 200, self.store.list_pending(responder=actor,
-                    after=_number(query.get("after", ["0"])[0], 2**63 - 1),
+                return 200, self.store.list_pending(responder=MOBILE_OPERATOR if local else actor,
+                    producer=actor if local else None, after=_number(query.get("after", ["0"])[0], 2**63 - 1),
                     limit=_number(query.get("limit", ["20"])[0], 20, 1))
         parts = parsed.path[len(PATH)+1:].split("/")
         if (not parsed.path.startswith(PATH + "/") or parsed.query
@@ -107,9 +135,11 @@ class OperatorRequestAPI:
             return 200, self.store.get(request_id, actor=actor, role=role)
         if method == "POST" and len(parts) == 2:
             if parts[1] == "answer":
-                if role != "responder":
+                local = role == "producer" and grants[actor].get("local_reply") is True and grants.get(MOBILE_OPERATOR, {}).get("enabled") is True
+                if role != "responder" and not local:
                     raise PermissionError("responder required")
-                record, _ = self.store.answer(request_id, body, responder=actor)
+                record, _ = self.store.answer(request_id, body, responder=MOBILE_OPERATOR if local else actor,
+                                              producer=actor if local else None)
                 return 200, record
             if parts[1] == "cancel":
                 if role != "producer":
@@ -166,6 +196,6 @@ def handle(handler, method):
         status, value = 409, {"error": "request_conflict"}
     except (ValueError, TypeError, UnicodeError, RecursionError):
         status, value = 400, {"error": "invalid_request"}
-    except (FeedCapacityError, sqlite3.Error, OSError, RuntimeError):
+    except (FeedCapacityError, sqlite3.Error, OSError, RuntimeError, http.client.HTTPException):
         status, value = 503, {"error": "requests_unavailable"}
     return _respond(handler, status, value)

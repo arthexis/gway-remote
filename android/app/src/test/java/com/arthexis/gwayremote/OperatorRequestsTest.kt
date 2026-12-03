@@ -42,7 +42,10 @@ class OperatorRequestsTest {
         assertThrows(IllegalArgumentException::class.java) { parseRequestPage(page, 1) }
         page.put("next_cursor", 2)
         assertThrows(IllegalArgumentException::class.java) { parseRequestPage(page, 0) }
-        assertTrue(validRequestToken("gwr_" + "a".repeat(24) + "_token"))
-        assertFalse(validRequestToken("mobile-token"))
+        assertFalse(validRequestToken("gwr_" + "a".repeat(24) + "_token"))
+        assertTrue(validRequestToken("mobile-token"))
+        assertEquals("mobile-token", mobileRequestToken("https://remote.arthexis.com", "mobile-token"))
+        assertEquals("", mobileRequestToken("https://example.invalid", "mobile-token"))
+        assertEquals("", mobileRequestToken("http://remote.arthexis.com", "mobile-token"))
     }
 }
