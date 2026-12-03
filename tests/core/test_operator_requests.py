@@ -96,6 +96,14 @@ class OperatorRequestsTests(unittest.TestCase):
         with self.assertRaises(RequestClosed):
             reopened.answer(ID, self.answer(), responder=OPERATOR)
 
+    def test_rejected_late_answer_persists_expiration(self):
+        self.create()
+        self.now += timedelta(hours=2)
+        with self.assertRaises(RequestClosed):
+            self.store.answer(ID, self.answer(), responder=OPERATOR)
+        self.now -= timedelta(hours=2)
+        self.assertEqual(self.store.get(ID, actor=OPERATOR, role="responder")["state"], "expired")
+
     def test_cancellation_is_terminal_and_idempotent(self):
         self.create()
         cancelled, inserted = self.store.cancel(ID, producer=PRODUCER)
