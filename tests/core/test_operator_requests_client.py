@@ -87,6 +87,20 @@ class OperatorRequestClientTests(unittest.TestCase):
                                   client_factory=lambda config: client), 1)
         self.assertEqual(client.create.call_count, 2)
 
+    def test_cli_explicit_responder_config_does_not_replace_default(self):
+        alternate = self.file.with_name("responder.json")
+        config = {**self.config, "role": "responder"}
+        alternate.write_text(json.dumps(config))
+        alternate.chmod(0o600)
+        client = Mock()
+        client.pending.return_value = {"items": []}
+        factory = Mock(return_value=client)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["--config", str(alternate), "pending"], config_path=self.file,
+                                  client_factory=factory), 0)
+        factory.assert_called_once_with(config)
+        self.assertEqual(load_config(self.file)["role"], "producer")
+
     def test_wait_is_bounded_and_nonmutating(self):
         client = RequestClient(self.config)
         client.get = Mock(return_value=self.record)
