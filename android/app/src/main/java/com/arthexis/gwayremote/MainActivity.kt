@@ -2,6 +2,8 @@ package com.arthexis.gwayremote
 
 import com.arthexis.gwayremote.ui.shell.CompanionScreen
 import com.arthexis.gwayremote.features.feed.FeedNotifications
+import com.arthexis.gwayremote.features.requests.OperatorRequestNotifications
+import android.content.Intent
 import com.arthexis.gwayremote.features.feed.PRODUCTION_PACKAGE
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -29,8 +31,22 @@ import androidx.core.view.WindowInsetsControllerCompat
 
 /** Android entry point only; module navigation and controllers live elsewhere. */
 class MainActivity : ComponentActivity() {
+    private var requestNavigation by mutableStateOf(0L)
+
+    private fun handleRequestIntent(intent: Intent?) {
+        if (intent?.action == OperatorRequestNotifications.OPEN) {
+            requestNavigation++
+            intent.action = null
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleRequestIntent(intent)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleRequestIntent(intent)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         // Android 15+ enforces transparent edge-to-edge system bars; draw their
         // background in Compose instead of relying on deprecated bar colors.
@@ -45,8 +61,9 @@ class MainActivity : ComponentActivity() {
         UpdateNotifications.schedule(this)
         val store = SecretStore(this)
         FeedNotifications.schedule(this)
+        OperatorRequestNotifications.schedule(this)
         if (packageName == PRODUCTION_PACKAGE && Build.VERSION.SDK_INT >= 33 &&
-            store.token.isNotBlank() && ContextCompat.checkSelfPermission(this,
+            (store.token.isNotBlank() || store.requestToken.isNotBlank()) && ContextCompat.checkSelfPermission(this,
                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             val prefs = getSharedPreferences("feed_notification_permission", Context.MODE_PRIVATE)
             if (!prefs.getBoolean("asked", false)) {
@@ -66,7 +83,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 SystemBarLayout {
-                    CompanionScreen(store, appearance) { next ->
+                    CompanionScreen(store, appearance, requestNavigation = requestNavigation) { next ->
                         appearance = next
                         appearancePrefs.edit().putString("mode", next.name).apply()
                     }
@@ -78,6 +95,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         FeedNotifications.schedule(this)
+        OperatorRequestNotifications.schedule(this)
     }
 }
 
