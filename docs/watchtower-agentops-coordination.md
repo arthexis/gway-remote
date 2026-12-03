@@ -71,3 +71,25 @@ Keep local workspace locks until invocation-specific workspaces are accepted.
 Review both coordinated changes before deployment; do not initialize or restore
 an old snapshot. If rollback is necessary, quiesce and reconcile all claims;
 never recreate a unique repository index while multiple claims coexist.
+
+
+## External repository claim protocol (staged)
+
+The existing wire shape remains unchanged for issue claims. External writers
+use the same repository hash and a domain-separated invocation identity,
+with the additional field kind=external_repository. Old peers reject this
+shape rather than accidentally granting an ordinary issue reservation.
+The central ledger adds a kind column transactionally, retaining historic
+identities. New external acquisition is disabled unless the root-managed
+configuration explicitly sets external_repository_leases=true. Existing
+external claims remain fenced and can settle even if the flag is disabled.
+
+An external claim contends with every active claim for that repository;
+ordinary issue claims contend with external claims, but continue to coexist
+with other issue claims as before. No central TTL or forced takeover.
+Only exact node, epoch, identity, kind, repository and token can release.
+Repeated and delayed requests cannot resurrect a released identity.
+
+Do not enable until the node adapter and all writer entrypoints are migrated
+and tested on the isolated canary. Never downgrade a ledger with external
+claims to an unaware authority. No rollout in this change.

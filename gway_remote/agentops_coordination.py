@@ -52,7 +52,8 @@ def membership(epoch, members):
 
 def entry(row, *, decision=False):
     keys = {"repo","identity","token","state"}
-    require(type(row) is dict and set(row) == keys
+    require(type(row) is dict and (set(row) == keys or
+            (set(row) == keys | {"kind"} and row["kind"] == "external_repository"))
             and matches(HEX,row["repo"]) and matches(HEX,row["identity"])
             and matches(TOKEN,row["token"])
             and row["state"] in (("reserved","busy","replayed","released") if decision
@@ -69,11 +70,12 @@ def batch(rows, *, decision=False):
 
 
 class Ledger:
-    def __init__(self, path, *, epoch, members):
+    def __init__(self, path, *, epoch, members, external_enabled=False):
         membership(epoch,members)
         self.path = Path(path)
         self.epoch = epoch
         self.members = sorted(members)
+        self.external_enabled = external_enabled is True
 
     def _check(self, *, exists=True):
         info = self.path.parent.lstat()
@@ -115,6 +117,9 @@ class Ledger:
             db.execute("BEGIN IMMEDIATE")
             require([tuple(r) for r in db.execute("SELECT epoch,members FROM meta")]
                     == [(self.epoch,json.dumps(self.members))])
+            columns = {r[1] for r in db.execute("PRAGMA table_info(reservations)")}
+            if "kind" not in columns:
+                db.execute("ALTER TABLE reservations ADD COLUMN kind TEXT NOT NULL DEFAULT 'issue' CHECK(kind IN ('issue','external_repository'))")
             yield db
             db.commit()
         except BaseException:
@@ -127,12 +132,13 @@ class Ledger:
         require(node in self.members)
         entry(row)
         repo,identity,token = row["repo"],row["identity"],row["token"]
+        kind = row.get("kind", "issue")
         with self.transaction() as db:
             # Migrate legacy ledgers in the same validated transaction. The
             # identity primary key and exact owner/token remain authoritative.
             db.execute("DROP INDEX IF EXISTS active_repo")
             old=db.execute("SELECT * FROM reservations WHERE identity=?",(identity,)).fetchone()
-            same=bool(old and (old["repo"],old["node"],old["token"])==(repo,node,token))
+            same=bool(old and (old["repo"],old["node"],old["token"],old["kind"])==(repo,node,token,kind))
             if row["state"]=="terminal":
                 # Never release another owner or infer termination from age.
                 require(same and old["state"] in ("reserved","released"))
@@ -143,10 +149,21 @@ class Ledger:
             elif old:
                 state="reserved" if same and old["state"]=="reserved" else "replayed"
             else:
-                require(db.execute("SELECT count(*) FROM reservations").fetchone()[0]<MAX_HISTORY)
-                db.execute("INSERT INTO reservations VALUES (?,?,?,?,'reserved',?,NULL)",
-                           (identity,repo,node,token,now()))
-                state="reserved"
+                # Existing issue claims coexist; external writers are exclusive.
+                require(kind == "issue" or self.external_enabled)
+                conflicting = db.execute(
+                    """SELECT 1 FROM reservations WHERE repo=? AND state='reserved'
+                       AND (?='external_repository' OR kind='external_repository') LIMIT 1""",
+                    (repo,kind)).fetchone()
+                if conflicting:
+                    state="busy"
+                else:
+                    require(db.execute("SELECT count(*) FROM reservations").fetchone()[0]<MAX_HISTORY)
+                    db.execute("""INSERT INTO reservations
+                       (identity,repo,node,token,state,created_at,released_at,kind)
+                       VALUES (?,?,?,?,'reserved',?,NULL,?)""",
+                       (identity,repo,node,token,now(),kind))
+                    state="reserved"
         return {**row,"state":state}
 
     def counts(self):
@@ -221,7 +238,8 @@ def load_config(path=CONFIG):
     require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022
             and info.st_nlink==1 and info.st_size<=4096)
     data=json.loads(Path(path).read_text())
-    require(type(data) is dict and set(data)=={"schema","epoch","members"} and data["schema"]==1)
+    require(type(data) is dict and set(data) in ({"schema","epoch","members"}, {"schema","epoch","members","external_repository_leases"}) and data["schema"]==1
+            and type(data.get("external_repository_leases", False)) is bool)
     membership(data["epoch"],data["members"])
     return data
 
@@ -237,7 +255,8 @@ def main():
     args=parser.parse_args()
     cfg=load_config(CANARY_CONFIG if args.canary else CONFIG)
     ledger=Ledger(CANARY_DATABASE if args.canary else DATABASE,
-                  epoch=cfg["epoch"],members=cfg["members"])
+                  epoch=cfg["epoch"],members=cfg["members"],
+                  external_enabled=cfg.get("external_repository_leases", False))
     if args.counts:
         print(json.dumps(ledger.counts(),sort_keys=True))
         return 0
