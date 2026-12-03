@@ -9,7 +9,7 @@ class ModuleArchitectureTests(unittest.TestCase):
     def test_activity_is_only_a_shell_entry_point(self):
         main = (ANDROID / "MainActivity.kt").read_text()
         screen = (ANDROID / "ui/shell/CompanionScreen.kt").read_text()
-        self.assertIn("CompanionScreen(store, appearance)", main)
+        self.assertIn("CompanionScreen(store, appearance, requestNavigation = requestNavigation)", main)
         self.assertNotIn("OperationPalette(", main)
         self.assertNotIn("OperationPanelHost(", main)
         self.assertNotIn("BenchmarkRunner(", main)
