@@ -30,3 +30,12 @@ class AndroidOAuthActivationTests(unittest.TestCase):
         self.assertIn("Restore exact existing proxy snippet", rollback)
         self.assertIn("when: not item.stat.exists", rollback)
         self.assertIn("Validate restored Nginx config before reload", rollback)
+
+    def test_reload_convergence_is_bounded_and_html_is_not_parsed(self):
+        plan = (ROOT / "ansible/playbooks/watchtower-android-oauth.yml").read_text()
+        self.assertIn("until: live_asset.status | default(0) == 200", plan)
+        self.assertIn("live_asset.json | default([])", plan)
+        self.assertNotIn("live_asset.content | from_json", plan)
+        self.assertIn("retries: 5", plan)
+        self.assertIn("origin_asset_status", plan)
+        self.assertNotIn("--insecure", plan)
