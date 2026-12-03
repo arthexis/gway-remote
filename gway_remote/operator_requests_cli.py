@@ -4,7 +4,7 @@ import json
 import sys
 import uuid
 
-from .operator_requests_client import CONFIG, RequestClient, RequestClientError, expiry, load_config
+from .operator_requests_client import CONFIG, RequestClient, RequestClientError, expiry, load_config, existing_feed_config
 from .operator_requests import validate_request
 
 
@@ -55,6 +55,7 @@ def main(argv=None, *, config_path=CONFIG, client_factory=RequestClient):
     parser = argparse.ArgumentParser(prog="gway-remote request",
                                      description="Private operator questions and replies")
     parser.add_argument("--config", default=str(config_path), help="Private role-specific request configuration")
+    parser.add_argument("--local-reply", action="store_true", help="Use existing local Feed identity for permitted own-question replies")
     subs = parser.add_subparsers(dest="command", required=True)
     create = subs.add_parser("create")
     create.add_argument("title")
@@ -73,7 +74,13 @@ def main(argv=None, *, config_path=CONFIG, client_factory=RequestClient):
     pending.add_argument("--limit", type=int, default=20)
     args = parser.parse_args(argv)
     try:
-        client = client_factory(load_config(args.config))
+        if args.local_reply:
+            if args.command not in ("get", "pending", "answer") or args.config != str(config_path):
+                raise ValueError("local reply is limited to get, pending and answer")
+            config = existing_feed_config(role="responder")
+        else:
+            config = load_config(args.config)
+        client = client_factory(config)
         if args.command == "create":
             result = submit(args, client)
         elif args.command == "get":
