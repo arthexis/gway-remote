@@ -1,12 +1,12 @@
 {
   "--help": {
     "code": 0,
-    "stdout_sha256": "b8bd6694ce4c85dc1dbdd523f1dbad4d7bc469613e56da2648314b306892d73f",
+    "stdout_sha256": "bb5b3f9ee4012dba49bfd6e2c62d2f57cea4b92a49bf794293597b719fab136a",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "bearer --help": {
     "code": 0,
-    "stdout_sha256": "affb72e507699b04a9be3ea2c569226398e7c3e6b54b9b78f9960b37b76f5c9a",
+    "stdout_sha256": "e4c7cafe3f0664e6c5d8531faea2640bddc7f19f34667cde3831987aa5e65708",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "exec --help": {
@@ -93,5 +93,10 @@
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "stderr_sha256": "6d20f706625beddccb715e4e14908119a9fe5fad95154089068ac764b756f649"
+  },
+  "bearer install-observer --help": {
+    "code": 0,
+    "stdout_sha256": "01ed5fa8547de6b9eaeeade7a52987a8f8a1e8b097f62256dbd224d6daec0e7b",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   }
 }

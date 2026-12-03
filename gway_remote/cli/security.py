@@ -1,13 +1,18 @@
 """Watchtower enrollment, identity and security CLI contracts."""
+import getpass
 import json
 import os
+import re
+import stat
 import subprocess
 import sys
+import time
+import warnings
 from pathlib import Path
 
 def register(subparsers, names):
     if "bearer" in names:
-        bearer_parser = subparsers.add_parser("bearer", help="Local Watchtower-only MCP bearer administration")
+        bearer_parser = subparsers.add_parser("bearer", help="Local MCP bearer administration")
         bearer_ops = bearer_parser.add_subparsers(dest="bearer_action", required=True)
         bearer_issue = bearer_ops.add_parser("issue", help="Generate a scoped MCP bearer at the local console")
         bearer_issue.add_argument("--days", type=int, default=30)
@@ -19,6 +24,11 @@ def register(subparsers, names):
         bind.add_argument("--allow-local-reply", action="store_true", help="Permit the enrolled producer to answer its own questions via LCD")
         probe = bearer_ops.add_parser("issue-health-probe", help="Issue isolated renewable probe identity at Watchtower console")
         probe.add_argument("--days", type=int, default=30)
+        observer = bearer_ops.add_parser(
+            "install-observer", help="Install a read-only bearer on the local MCP monitor")
+        observer.add_argument(
+            "--days", type=int, default=29,
+            help="Remaining bearer validity to record conservatively (8..89 days; default: 29)")
         bearer_revoke = bearer_ops.add_parser("revoke", help="Revoke an issued bearer by public ID")
         bearer_revoke.add_argument("key_id")
     if "exec" in names:
@@ -88,6 +98,42 @@ def register(subparsers, names):
         watchtower_parser.add_argument("--wireguard-endpoint", help="approved public UDP host:port")
         watchtower_parser.add_argument("--read-only-stage", action="store_true", help="serve health and reject enrollment without opening ledger/config/WireGuard")
 
+_OBSERVER_INSTALLER = Path("/usr/local/libexec/gway-mcp-external-health")
+_OBSERVER_BEARER = re.compile(r"gwr_[0-9a-f]{24}_[A-Za-z0-9_-]{43}")
+
+
+def _install_observer_bearer(args, parser):
+    if not 8 <= args.days <= 89:
+        parser.error("bearer install-observer --days must be 8..89")
+    if os.geteuid() != 0 or not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
+        parser.exit(1, "gway-remote: installing an observer bearer requires a root interactive console\n")
+    try:
+        installer = _OBSERVER_INSTALLER.lstat()
+        if (not stat.S_ISREG(installer.st_mode) or installer.st_uid != 0
+                or stat.S_IMODE(installer.st_mode) != 0o755):
+            raise PermissionError("unsafe monitor installer")
+    except OSError:
+        parser.exit(1, "gway-remote: install the managed MCP monitor before configuring its bearer\n")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            bearer = getpass.getpass("Read-only observer bearer: ")
+        if not _OBSERVER_BEARER.fullmatch(bearer):
+            raise ValueError("invalid bearer")
+        state = {"bearer": bearer, "expires_at": int(time.time()) + args.days * 86400}
+        completed = subprocess.run(
+            [str(_OBSERVER_INSTALLER), "--install-read-bearer"],
+            input=json.dumps(state).encode("utf-8"), stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=45, check=False)
+        if completed.returncode != 0:
+            raise ValueError("installer refused")
+    except (OSError, ValueError, EOFError, KeyboardInterrupt, getpass.GetPassWarning,
+            subprocess.SubprocessError):
+        parser.exit(1, "gway-remote: read-only observer bearer was not installed\n")
+    print("Read-only observer bearer installed.")
+    return True
+
+
 def dispatch(args, parser):
     if args.command == "exec":
         from ..watchtower_exec_eligibility import run_action
@@ -133,6 +179,8 @@ def dispatch(args, parser):
                         + type(exc).__name__ + "\\n")
         return True
     if args.command == "bearer":
+        if args.bearer_action == "install-observer":
+            return _install_observer_bearer(args, parser)
         # CLI-exclusive operator action. Never registered in MCP, mobile API, or
         # Agent Ops adapters. Issue requires an interactive console to avoid
         # leaking the one-time plaintext token to CI, log capture, or agents.
