@@ -21,7 +21,7 @@ SOUNDS = ("ok", "notice", "attention", "warning", "error", "busy", "critical")
 
 CSMS_VIEWS = {
     "status": ("status",),
-    "chargers": ("chargers",),
+    "chargers": ("cps",),  # stable mobile alias for the documented CLI command
     "charge-points": ("cps",),
     "transactions": ("txn",),
     "events": ("events",),
@@ -31,24 +31,49 @@ CSMS_VIEWS = {
 }
 
 
+_CSMS_MOBILE_JSON = {
+    "status": ("ocpp-csms/status/v1", ()),
+    "chargers": ("ocpp-csms/status/v1", ()),
+    "charge-points": ("ocpp-csms/status/v1", ()),
+    "events": ("ocpp-csms/events/v1", ("--limit", "50")),
+    "alerts": ("ocpp-csms/alert/v1", ("--limit", "50")),
+}
+
+
 def csms_view(arguments):
-    if not isinstance(arguments, dict) or set(arguments) != {"view"}:
+    if not isinstance(arguments, dict) or "view" not in arguments or set(arguments) - {"view", "format"}:
         raise ValueError("invalid_arguments")
     view = arguments["view"]
     if not isinstance(view, str) or view not in CSMS_VIEWS:
         raise ValueError("invalid_csms_view")
+    mode = arguments.get("format", "text")
+    if mode not in ("text", "cards"):
+        raise ValueError("invalid_csms_format")
+    structured = _CSMS_MOBILE_JSON.get(view) if mode == "cards" else None
+    flags = (*structured[1], "--json") if structured else ()
     executable = shutil.which("ocpp-csms") or str(Path.home() / ".local/bin/ocpp-csms")
     if not Path(executable).is_file():
         raise RuntimeError("csms_cli_not_found")
     try:
         completed = subprocess.run(
-            [executable, "--data-dir", str(Path.home() / "ocpp-csms-data"), *CSMS_VIEWS[view]],
+            [executable, "--data-dir", str(Path.home() / "ocpp-csms-data"), *CSMS_VIEWS[view], *flags],
             capture_output=True, text=True, timeout=15, check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise RuntimeError("csms_command_failed")
     if completed.returncode:
         raise RuntimeError("csms_command_failed")
-    return {"view": view, "output": completed.stdout[:65536], "truncated": len(completed.stdout) > 65536}
+    output = completed.stdout
+    if structured:
+        if len(output.encode("utf-8")) > 65536:
+            raise RuntimeError("csms_response_too_large")
+        try:
+            result = json.loads(output)
+        except ValueError as exc:
+            raise RuntimeError("csms_invalid_response") from exc
+        if not isinstance(result, dict) or result.get("schema") != structured[0] or not isinstance(result.get("data"), dict):
+            raise RuntimeError("csms_invalid_response")
+        return {"view": view, "payload": result, "truncated": False}
+    return {"view": view, "output": output[:65536], "truncated": len(output) > 65536}
 
 OPERATIONS = {"probe-csms": csms_probe, "status": status,
               "status-quick": lambda: status(depth="quick")}
@@ -94,7 +119,8 @@ def commands():
             + [{"name": "benchmark-echo", "read_only": True, "arguments": {
                 "payload": {"type": "string", "max_length": 4096, "required": True}}}]
             + [{"name": "csms-view", "read_only": True, "arguments": {
-                "view": {"type": "choice", "choices": list(CSMS_VIEWS), "required": True}}}]
+                "view": {"type": "choice", "choices": list(CSMS_VIEWS), "required": True},
+                 "format": {"type": "choice", "choices": ["text", "cards"], "required": False}}}]
             + [               {"name": "sound-motifs", "read_only": True, "arguments": {}},
                {"name": "sound-play", "read_only": False, "arguments": {
                 "sound": {"type": "choice", "choices": list(SOUNDS), "required": True},

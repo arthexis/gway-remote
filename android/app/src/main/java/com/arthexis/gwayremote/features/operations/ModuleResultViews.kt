@@ -49,14 +49,16 @@ internal fun CsmsInspectionPanel(output: String?, view: String = "status") {
     if (output == null) return
     val result = remember(output) { runCatching { JSONObject(output).optJSONObject("result") }.getOrNull() }
     if (result == null) {
-        Text("Inspection response unavailable", color = MaterialTheme.colorScheme.error)
+        Text("El servidor no devolvió el resultado de la consulta.", color = MaterialTheme.colorScheme.error)
         return
     }
     if (result.optBoolean("truncated", false)) {
-        Text("Output truncated to 64 KB", color = MaterialTheme.colorScheme.error)
+        Text("El resultado se truncó a 64 KiB", color = MaterialTheme.colorScheme.error)
     }
-    val content = result.optString("output", "")
-    CsmsCompactInspection(view, content)
+    val resultView = result.optString("view", view)
+    val payload = result.optJSONObject("payload")
+    if (payload != null) CsmsStructuredInspection(resultView, payload)
+    else CsmsCompactInspection(resultView, result.optString("output", ""))
 }
 
 @Composable

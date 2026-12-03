@@ -146,7 +146,7 @@ class ModuleOperationViewModel(
 
     fun inspectCsms(view: String) {
         if (!active("csms")) return
-        val request = OperationRequests.explicit("csms-view", mapOf("view" to view)) ?: return
+        val request = OperationRequests.explicit("csms-view", mapOf("view" to view, "format" to "cards")) ?: return
         run("csms", request, "CSMS inspection failed")
     }
 
