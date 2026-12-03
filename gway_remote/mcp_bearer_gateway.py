@@ -1182,6 +1182,16 @@ def main():
                     or request_path.resolve() == Path(args.database).resolve()
                     or (activity_feed is not None and request_path.resolve() == activity_feed.store.path.resolve())):
                 raise ValueError("dedicated operator request database required")
+            if os.environ.get("GWAY_OPERATOR_REQUESTS_REQUIRE_VOLUME") == "1":
+                from .activity_feed_maintenance import check_volume
+                root = Path("/var/lib/gwayfeed")
+                if request_path != root / "operator-requests" / "requests.sqlite3":
+                    raise ValueError("unexpected operator request volume path")
+                check_volume(root, "central")
+                if request_path.parent.resolve() != request_path.parent or request_path.parent.stat().st_dev != root.stat().st_dev:
+                    raise PermissionError("operator request directory not on private volume")
+                if activity_feed is None:
+                    raise RuntimeError("existing private feed volume not ready")
             load_request_grants()
             operator_requests = OperatorRequestAPI(OperatorRequestStore(request_path), verifier)
         except (OSError, ValueError, RuntimeError, __import__("sqlite3").Error):
