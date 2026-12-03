@@ -47,8 +47,6 @@ object FeatureRegistry {
             FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
         FeatureSpec("deployments", "Despliegues", "rocket",
             setOf("deploy", "repositories", "follow", "release"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
-        FeatureSpec("github-health", "GitHub Health", "github",
-            setOf("github", "ci", "alerts", "watch"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
         FeatureSpec("liturgia", "Liturgia", "file-text", setOf("biblia", "lecturas", "misal"), FeatureKind.LOCAL_PANEL),
         FeatureSpec("app-update", "Actualizaciones de la app", "update",
             setOf("apk", "release", "install", "upgrade"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.SETTINGS)

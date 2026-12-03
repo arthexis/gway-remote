@@ -26,14 +26,14 @@ class FeatureRegistryTest {
     }
 
     @Test fun searchIncludesLocalFeatureAndOperationKeywords() {
-        assertEquals("github-health", FeatureRegistry.search("ci alerts").single().id)
+        assertNull(FeatureRegistry.get("github-health"))
         assertEquals("notifications", FeatureRegistry.search("audio").single().id)
         assertEquals(FeatureRegistry.features.size, FeatureRegistry.search(" ").size)
     }
 
     @Test fun stageAHomeKeepsOperationalFunctionsAndAgentOps() {
         assertEquals(
-            setOf("system", "agent-ops", "deployments", "github-health", "odoo-quotations", "odoo-opportunities"),
+            setOf("system", "agent-ops", "deployments", "odoo-quotations", "odoo-opportunities"),
             FeatureRegistry.home.map { it.id }.toSet()
         )
         assertEquals(

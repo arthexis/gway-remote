@@ -5,7 +5,6 @@ import com.arthexis.gwayremote.ui.components.ModulePage
 import com.arthexis.gwayremote.features.operations.OperationModulePage
 import com.arthexis.gwayremote.features.benchmark.BenchmarkModule
 import com.arthexis.gwayremote.features.deployments.DeploymentsPanel
-import com.arthexis.gwayremote.features.githubhealth.GitHubHealthPanel
 import com.arthexis.gwayremote.features.odoo.OdooQuotationsPanel
 import com.arthexis.gwayremote.features.odoo.OdooOpportunitiesPanel
 import com.arthexis.gwayremote.features.liturgia.LiturgiaPanel
@@ -204,7 +203,6 @@ fun CompanionScreen(
                     "deployments" -> ModulePage {
                         DeploymentsPanel(settings.endpoint, settings.token)
                     }
-                    "github-health" -> ModulePage { GitHubHealthPanel(settings.endpoint, settings.token) }
                     "system", "csms", "notifications", "agent-ops" ->
                         OperationModulePage(selectedModuleId, settings.endpoint, settings.token)
                     else -> ModulePage {

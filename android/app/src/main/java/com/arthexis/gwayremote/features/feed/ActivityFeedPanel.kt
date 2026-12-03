@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.arthexis.gwayremote.features.requests.FeedOperatorRequests
+import com.arthexis.gwayremote.features.githubhealth.GitHubActivityAlerts
 import com.arthexis.gwayremote.ui.components.CardLinkButton
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import kotlinx.coroutines.CancellationException
@@ -147,6 +148,7 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
             },
             allowExternalActions = !isCanary,
             paging = paging,
+            githubAlerts = { show -> GitHubActivityAlerts(endpoint, token, refreshRequest, show) },
             privateRequests = if (requestToken.isNotBlank()) {
                 { show -> FeedOperatorRequests(requestToken, refreshRequest, requestNavigation, show) }
             } else null,
@@ -184,7 +186,8 @@ internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, off
                          onRead: (Long) -> Unit,
                          onNavigate: (String) -> Unit, onLink: (String) -> Unit,
                          allowExternalActions: Boolean = true, paging: Boolean = false,
-                         privateRequests: (@Composable (Boolean) -> Unit)? = null) {
+                         privateRequests: (@Composable (Boolean) -> Unit)? = null,
+                         githubAlerts: (@Composable (Boolean) -> Unit)? = null) {
     HorizontalDivider()
     Text("Actividad reciente", style = MaterialTheme.typography.titleLarge)
     Text("Actividad reciente · desliza hacia abajo para actualizar",
@@ -195,7 +198,7 @@ internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, off
     if (busy && !paging) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (offline) Text("Historial offline", color = MaterialTheme.colorScheme.onSurfaceVariant)
     ModuleNotice(notice)
-    val categories = (state.items.map { it.category } + listOfNotNull(category, "Operaciones".takeIf { privateRequests != null })).distinct().sorted()
+    val categories = (state.items.map { it.category } + listOfNotNull(category, "Operaciones".takeIf { privateRequests != null }, "github".takeIf { githubAlerts != null })).distinct().sorted()
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(selected = category == null, onClick = { onCategory(null) }, label = { Text("Todos") })
         categories.forEach { value ->
@@ -204,6 +207,7 @@ internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, off
         }
     }
     privateRequests?.invoke(category == null || category == "Operaciones")
+    githubAlerts?.invoke(category == null || category == "github" || category == "ci")
     val visible = state.visible(category)
     if (visible.isEmpty() && !busy && category != "Operaciones") Text("No hay actividad para mostrar")
     for (item in visible) {

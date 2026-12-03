@@ -24,7 +24,6 @@ internal data class FeedItem(
     val moduleId: String? get() = when (category) {
         "deployment", "deployments" -> "deployments"
         "agentops", "agent-ops" -> "agent-ops"
-        "github", "ci" -> "github-health"
         "fleet", "system" -> "system"
         "ocpp", "csms" -> "csms"
         "odoo" -> "odoo-quotations"

@@ -27,7 +27,7 @@ class ModuleArchitectureTests(unittest.TestCase):
         registry = (ANDROID / "FeatureRegistry.kt").read_text()
         routes = (ANDROID / "ModuleRegistry.kt").read_text()
         screen = (ANDROID / "ui/shell/CompanionScreen.kt").read_text()
-        for module in ("deployments", "github-health", "odoo-quotations"):
+        for module in ("deployments", "odoo-quotations"):
             self.assertIn(f'FeatureSpec("{module}"', registry)
             self.assertIn(f'"{module}"', screen)
         self.assertIn("FeatureRegistry.features.filter", routes)
@@ -67,12 +67,12 @@ class ModuleArchitectureTests(unittest.TestCase):
         self.assertIn("fun ModuleNotice(", components)
         self.assertIn("fun ModuleActions(", components)
         shell = (ANDROID / "ui/shell/CompanionScreen.kt").read_text()
-        self.assertIn('"github-health" -> ModulePage', shell)
+        self.assertNotIn('"github-health" -> ModulePage', shell)
+        self.assertNotIn('"operator-requests" -> ModulePage', shell)
         self.assertNotIn("ModuleScrollPage(", shell)
         pages = {
             "features/benchmark/BenchmarkModule.kt": "benchmark",
             "features/deployments/DeploymentsPanel.kt": "deployments",
-            "features/githubhealth/GitHubHealthPanel.kt": "githubhealth",
             "features/operations/OperationModulePage.kt": "operations",
         }
         for path, name in pages.items():
