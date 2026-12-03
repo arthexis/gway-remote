@@ -16,12 +16,14 @@ import secrets
 import sqlite3
 import stat
 import subprocess
+import time
 
 HEX = re.compile(r"[a-f0-9]{64}\Z")
 TOKEN = re.compile(r"[a-f0-9]{32}\Z")
 NODE = re.compile(r"gway-[0-9]{3}\Z")
 MAX_HISTORY = 100000
 MAX_BATCH = 32
+QUOTA_BACKOFF = {'eligible': 60, 'denied': 300, 'unknown': 120}
 OPS = {"agentops_coordination_snapshot": frozenset({"operation","node","request_id","epoch"}),
        "agentops_coordination_apply": frozenset({"operation","node","request_id","epoch","decisions"})}
 CONFIG = Path("/etc/gway-mcp/agentops-coordination.json")
@@ -52,6 +54,14 @@ def membership(epoch, members):
 
 def entry(row, *, decision=False):
     keys = {"repo","identity","token","state"}
+    if type(row) is dict and row.get("kind") == "quota_probe":
+        terminal = row.get("state") == ("released" if decision else "terminal")
+        require(set(row) == keys | {"kind"} | ({"outcome"} if terminal else set())
+                and matches(HEX,row["repo"]) and matches(HEX,row["identity"])
+                and matches(TOKEN,row["token"])
+                and row["state"] in (("reserved","busy","replayed","released") if decision else ("pending","terminal"))
+                and (not terminal or row["outcome"] in QUOTA_BACKOFF))
+        return row
     require(type(row) is dict and (set(row) == keys or
             (set(row) == keys | {"kind"} and row["kind"] == "external_repository"))
             and matches(HEX,row["repo"]) and matches(HEX,row["identity"])
@@ -70,12 +80,13 @@ def batch(rows, *, decision=False):
 
 
 class Ledger:
-    def __init__(self, path, *, epoch, members, external_enabled=False):
+    def __init__(self, path, *, epoch, members, external_enabled=False, quota_enabled=False):
         membership(epoch,members)
         self.path = Path(path)
         self.epoch = epoch
         self.members = sorted(members)
         self.external_enabled = external_enabled is True
+        self.quota_enabled = quota_enabled is True
 
     def _check(self, *, exists=True):
         info = self.path.parent.lstat()
@@ -120,6 +131,13 @@ class Ledger:
             columns = {r[1] for r in db.execute("PRAGMA table_info(reservations)")}
             if "kind" not in columns:
                 db.execute("ALTER TABLE reservations ADD COLUMN kind TEXT NOT NULL DEFAULT 'issue' CHECK(kind IN ('issue','external_repository'))")
+            db.execute("""CREATE TABLE IF NOT EXISTS quota_probes (
+                identity TEXT PRIMARY KEY, account TEXT NOT NULL, node TEXT NOT NULL,
+                token TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','released')),
+                outcome TEXT, released_at REAL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS quota_cooldowns (
+                account TEXT PRIMARY KEY, not_before REAL NOT NULL)""")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS active_quota_probe ON quota_probes(account) WHERE state='reserved'")
             yield db
             db.commit()
         except BaseException:
@@ -133,6 +151,8 @@ class Ledger:
         entry(row)
         repo,identity,token = row["repo"],row["identity"],row["token"]
         kind = row.get("kind", "issue")
+        if kind == "quota_probe":
+            return self.resolve_quota(node,row)
         with self.transaction() as db:
             # Migrate legacy ledgers in the same validated transaction. The
             # identity primary key and exact owner/token remain authoritative.
@@ -151,6 +171,7 @@ class Ledger:
             else:
                 # Existing issue claims coexist; external writers are exclusive.
                 require(kind == "issue" or self.external_enabled)
+                require(db.execute("SELECT 1 FROM quota_probes WHERE identity=?", (identity,)).fetchone() is None)
                 conflicting = db.execute(
                     """SELECT 1 FROM reservations WHERE repo=? AND state='reserved'
                        AND (?='external_repository' OR kind='external_repository') LIMIT 1""",
@@ -163,6 +184,43 @@ class Ledger:
                        (identity,repo,node,token,state,created_at,released_at,kind)
                        VALUES (?,?,?,?,'reserved',?,NULL,?)""",
                        (identity,repo,node,token,now(),kind))
+                    state="reserved"
+        return {**row,"state":state}
+
+    def resolve_quota(self,node,row):
+        """Separate account authority; never release an issue/repository claim."""
+        require(node in self.members and row.get("kind")=="quota_probe")
+        entry(row)
+        account,ident,token=row["repo"],row["identity"],row["token"]
+        with self.transaction() as db:
+            old=db.execute("SELECT * FROM quota_probes WHERE identity=?",(ident,)).fetchone()
+            same=bool(old and (old["account"],old["node"],old["token"])==(account,node,token))
+            if row["state"]=="terminal":
+                require(same)
+                outcome=row["outcome"]
+                if old["state"]=="released":
+                    require(old["outcome"]==outcome)
+                else:
+                    stamp=time.time()
+                    db.execute("UPDATE quota_probes SET state='released',outcome=?,released_at=? WHERE identity=?",
+                               (outcome,stamp,ident))
+                    db.execute("""INSERT INTO quota_cooldowns(account,not_before) VALUES (?,?)
+                        ON CONFLICT(account) DO UPDATE SET not_before=MAX(not_before,excluded.not_before)""",
+                        (account,stamp+QUOTA_BACKOFF[outcome]))
+                state="released"
+            elif old:
+                state="reserved" if same and old["state"]=="reserved" else "replayed"
+            else:
+                require(self.quota_enabled)
+                require(db.execute("SELECT 1 FROM reservations WHERE identity=?",(ident,)).fetchone() is None)
+                cooldown=db.execute("SELECT not_before FROM quota_cooldowns WHERE account=?",(account,)).fetchone()
+                if ((cooldown and time.time()<cooldown[0]) or
+                        db.execute("SELECT 1 FROM quota_probes WHERE account=? AND state='reserved'",(account,)).fetchone()):
+                    state="busy"
+                else:
+                    require(db.execute("SELECT count(*) FROM quota_probes").fetchone()[0]<MAX_HISTORY)
+                    db.execute("INSERT INTO quota_probes VALUES (?,?,?,?,'reserved',NULL,NULL)",
+                               (ident,account,node,token))
                     state="reserved"
         return {**row,"state":state}
 
@@ -238,8 +296,9 @@ def load_config(path=CONFIG):
     require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022
             and info.st_nlink==1 and info.st_size<=4096)
     data=json.loads(Path(path).read_text())
-    require(type(data) is dict and set(data) in ({"schema","epoch","members"}, {"schema","epoch","members","external_repository_leases"}) and data["schema"]==1
-            and type(data.get("external_repository_leases", False)) is bool)
+    require(type(data) is dict and {"schema","epoch","members"} <= set(data) <= {"schema","epoch","members","external_repository_leases","quota_probe_coordination"} and data["schema"]==1
+            and type(data.get("external_repository_leases", False)) is bool
+            and type(data.get("quota_probe_coordination", False)) is bool)
     membership(data["epoch"],data["members"])
     return data
 
@@ -256,7 +315,8 @@ def main():
     cfg=load_config(CANARY_CONFIG if args.canary else CONFIG)
     ledger=Ledger(CANARY_DATABASE if args.canary else DATABASE,
                   epoch=cfg["epoch"],members=cfg["members"],
-                  external_enabled=cfg.get("external_repository_leases", False))
+                  external_enabled=cfg.get("external_repository_leases", False),
+                  quota_enabled=cfg.get("quota_probe_coordination", False))
     if args.counts:
         print(json.dumps(ledger.counts(),sort_keys=True))
         return 0

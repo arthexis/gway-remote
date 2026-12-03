@@ -93,3 +93,18 @@ Repeated and delayed requests cannot resurrect a released identity.
 Do not enable until the node adapter and all writer entrypoints are migrated
 and tested on the isolated canary. Never downgrade a ledger with external
 claims to an unaware authority. No rollout in this change.
+
+
+## Account-scoped quota recovery probes (staged)
+A quota_probe kind reuses the authenticated snapshot/apply transport. The
+repo field is a domain-separated opaque account partition, not a repository.
+A separate table and partial unique index enforce one active probe per
+account across nodes. Exact terminal evidence carries only eligible, denied
+or unknown; it releases the probe and establishes a central minimum delay
+(60, 300 or 120 seconds respectively). No percentages, account IDs, tokens
+from Codex, or conversation data are transmitted. An interrupted/unreachable
+owner remains fenced indefinitely, not until a TTL. Replays cannot extend a
+cooldown or resurrect a retired identity. Eligibility is not a resume grant.
+New grants require quota_probe_coordination=true in the root configuration;
+default false, no config rollout in this change. Issue and repository grants
+remain independent. Never downgrade while quota coordination is enabled.
