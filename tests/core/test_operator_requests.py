@@ -86,6 +86,16 @@ class OperatorRequestsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.create(id="4"*32, expires_at=(self.now + timedelta(days=8)).isoformat())
 
+    def test_observed_expiration_survives_clock_rollback(self):
+        self.create()
+        self.now += timedelta(hours=2)
+        self.assertEqual(self.store.get(ID, actor=OPERATOR, role="responder")["state"], "expired")
+        self.now -= timedelta(hours=2)
+        reopened = OperatorRequestStore(self.path, clock=lambda: self.now)
+        self.assertEqual(reopened.get(ID, actor=PRODUCER, role="producer")["state"], "expired")
+        with self.assertRaises(RequestClosed):
+            reopened.answer(ID, self.answer(), responder=OPERATOR)
+
     def test_cancellation_is_terminal_and_idempotent(self):
         self.create()
         cancelled, inserted = self.store.cancel(ID, producer=PRODUCER)
