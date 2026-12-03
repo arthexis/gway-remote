@@ -13,7 +13,8 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 from .mcp_bearer import BearerRegistry
-from .mcp_link import LinkFlow, RESOURCE, ISSUER, OAUTH_PAGE_STYLE, _connect_error
+from .mcp_link import (LinkFlow, RESOURCE, ISSUER, OAUTH_PAGE_STYLE, _connect_error,
+                       ANDROID_CLIENT, ANDROID_REDIRECT, ANDROID_CONNECT)
 
 
 AUTHORIZE_FIELDS = frozenset({"client_id", "redirect_uri", "resource", "response_type",
@@ -93,15 +94,16 @@ def callback_handoff(destination, registered_callback):
             or parsed.fragment or not destination.startswith(registered_callback + delimiter)):
         raise ValueError("unsafe_callback_handoff")
     url = escape(destination, quote=True)
+    client_name = "GWay Remote" if registered_callback == ANDROID_REDIRECT else "ChatGPT"
     return ("<!doctype html><html lang='en'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
             "<meta http-equiv='refresh' content='0;url=" + url + "'>"
-            "<title>Returning to ChatGPT</title>"
+            "<title>Returning to " + client_name + "</title>"
             + OAUTH_PAGE_STYLE + "</head><body>"
             "<main><h1>Connected to GWA Remote</h1>"
-            "<p>Authorization accepted. Returning to ChatGPT...</p>"
+            + "<p>Authorization accepted. Returning to " + client_name + "...</p>"
             "<p>If you are not redirected automatically, "
-            "<a rel='noreferrer' href='" + url + "'>Continue to ChatGPT</a>.</p>"
+            "<a rel='noreferrer' href='" + url + "'>Continue to " + client_name + "</a>.</p>"
             "</main></body></html>")
 
 
@@ -109,10 +111,26 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    @property
+    def flow(self):
+        # Each Handler instance serves one request; only exact client/path
+        # selection can choose a flow. Cookies and code stores do not mix.
+        return getattr(self, "_flow", self.server.link)
+
+    def select_client(self, client_id):
+        android = getattr(self.server, "android_link", None)
+        if client_id == ANDROID_CLIENT and android is not None:
+            self._flow = android
+
+    def cookie_settings(self):
+        if self.flow.client_id == ANDROID_CLIENT:
+            return "gwa_link_android", ANDROID_CONNECT
+        return "gwa_link", "/"
+
     def audit(self, phase, reason, status, values=None):
         comparisons = None
         if values is not None:
-            flow = self.server.link
+            flow = self.flow
             requested_scopes = values.get("scope", "").split(" ")
             comparisons = {"client_match": values.get("client_id") == flow.client_id,
                            "redirect_match": values.get("redirect_uri") == flow.redirect_uri,
@@ -137,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
         # Chromium applies form-action to the post-submission callback redirect.
         # Only the protected, registered callback origin may leave this site.
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
-                         "form-action 'self' " + self.server.link.callback_origin + "; base-uri 'none'")
+                         "form-action 'self' " + self.flow.callback_origin + "; base-uri 'none'")
         for key, value in headers:
             self.send_header(key, value)
         self.end_headers()
@@ -149,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
             cookie.load(self.headers.get("Cookie", ""))
         except Exception:
             return ""
-        morsel = cookie.get("gwa_link")
+        morsel = cookie.get(self.cookie_settings()[0])
         return "" if morsel is None else morsel.value
 
     def form(self):
@@ -189,6 +207,9 @@ class Handler(BaseHTTPRequestHandler):
             self.audit("metadata", "discovery", 200)
             return self.respond(200, json.dumps({"resource": RESOURCE,
                    "authorization_servers": [ISSUER], "scopes_supported": ["gway:read", "gway:execute"]}), "application/json")
+        if path.path == "/oauth/android/callback" and getattr(self.server, "android_link", None):
+            # A browser fallback must never echo the authorization code.
+            return self.respond(200, "Return to GWay Remote on your phone and reopen the authorization link.")
         if path.path != "/oauth/authorize":
             return self.respond(404)
         try:
@@ -201,10 +222,11 @@ class Handler(BaseHTTPRequestHandler):
             self.audit("authorize", "malformed", 400)
             return self.respond(400)
         values = oauth_values({k: v[0] for k, v in params.items()}, AUTHORIZE_FIELDS)
+        self.select_client(values.get("client_id"))
         # Omitted scope: allow explicit choice on the form, defaulting to read.
         # Client-requested scope remains fixed and cannot be escalated.
         try:
-            session, page = self.server.link.begin(**values)
+            session, page = self.flow.begin(**values)
         except (TypeError, ValueError) as exc:
             # Invalid clients and callback URIs must never be redirected.
             # Valid registered clients receive RFC 9207 issuer identification
@@ -212,7 +234,7 @@ class Handler(BaseHTTPRequestHandler):
             reason = failure_reason(exc)
             error = ("invalid_scope" if reason == "invalid_scope"
                      else "invalid_request")
-            destination = self.server.link.authorization_error_redirect(
+            destination = self.flow.authorization_error_redirect(
                 client_id=values.get("client_id"),
                 redirect_uri=values.get("redirect_uri"),
                 state=values.get("state"), error=error)
@@ -222,8 +244,9 @@ class Handler(BaseHTTPRequestHandler):
             self.audit("authorize", reason, 303, values)
             return self.respond(303, headers=[("Location", destination)])
         self.audit("authorize", "page", 200, values)
+        cookie, path = self.cookie_settings()
         return self.respond(200, page, "text/html; charset=utf-8",
-                            [("Set-Cookie", "gwa_link=" + session + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=300")])
+                            [("Set-Cookie", f"{cookie}={session}; Path={path}; Secure; HttpOnly; SameSite=Lax; Max-Age=300")])
 
     def do_POST(self):
         params = self.form()
@@ -231,9 +254,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.path in ("/connect", "/oauth/token"):
                 self.audit("connect" if self.path == "/connect" else "token", "malformed", 400)
             return self.respond(400)
-        if self.path == "/connect":
+        if self.path in ("/connect", ANDROID_CONNECT):
+            if self.path == ANDROID_CONNECT:
+                self.select_client(ANDROID_CLIENT)
+                if self.flow.client_id != ANDROID_CLIENT:
+                    return self.respond(404)
             try:
-                dest = self.server.link.connect(self.get_cookie(), params.get("csrf"), params.get("bearer"),
+                dest = self.flow.connect(self.get_cookie(), params.get("csrf"), params.get("bearer"),
                                                 selected_scope=params.get("scope"))
             except (ValueError, TypeError) as exc:
                 reason = failure_reason(exc)
@@ -248,13 +275,14 @@ class Handler(BaseHTTPRequestHandler):
             # the POST. Chromium may suppress the latter under form-action CSP,
             # consuming the one-shot session while leaving the form displayed.
             try:
-                handoff = callback_handoff(dest, self.server.link.redirect_uri)
+                handoff = callback_handoff(dest, self.flow.redirect_uri)
             except ValueError:
                 self.audit("connect", "invalid_request", 403)
                 return self.respond(403)
             self.audit("connect", "code", 200)
+            cookie, path = self.cookie_settings()
             return self.respond(200, handoff, "text/html; charset=utf-8",
-                [("Set-Cookie", "gwa_link=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0")])
+                [("Set-Cookie", f"{cookie}=; Path={path}; Secure; HttpOnly; SameSite=Lax; Max-Age=0")])
         if self.path != "/oauth/token":
             return self.respond(404)
         # Registered as a public PKCE client (token_endpoint_auth_method=none).
@@ -264,17 +292,18 @@ class Handler(BaseHTTPRequestHandler):
             self.audit("token", "unsupported_auth", 400)
             return self.respond(400, '{"error":"invalid_client"}', "application/json")
         values = oauth_values(params, TOKEN_FIELDS)
+        self.select_client(values.get("client_id"))
         try:
             if values.get("grant_type") == "refresh_token":
                 if set(values) not in ({"client_id", "grant_type", "refresh_token"},
                                        {"client_id", "grant_type", "resource", "refresh_token"}):
                     raise ValueError("invalid_grant")
-                payload = self.server.link.refresh(**values)
+                payload = self.flow.refresh(**values)
             elif values.get("grant_type") == "authorization_code":
                 if set(values) != {"client_id", "code", "redirect_uri",
                                    "code_verifier", "grant_type", "resource"}:
                     raise ValueError("invalid_grant")
-                payload = self.server.link.redeem(**values)
+                payload = self.flow.redeem(**values)
             else:
                 raise ValueError("invalid_grant")
         except (TypeError, ValueError) as exc:
@@ -291,9 +320,15 @@ def main():
     a = p.parse_args()
     client = os.environ.get("GWAY_MCP_OAUTH_CLIENT_ID", "")
     redirect = os.environ.get("GWAY_MCP_OAUTH_REDIRECT_URI", "")
-    flow = LinkFlow(BearerRegistry(a.database), client_id=client, redirect_uri=redirect)
+    if client == ANDROID_CLIENT:
+        raise ValueError("reserved_android_client")
+    registry = BearerRegistry(a.database)
+    flow = LinkFlow(registry, client_id=client, redirect_uri=redirect)
+    android = (LinkFlow(registry, client_id=ANDROID_CLIENT, redirect_uri=ANDROID_REDIRECT)
+               if os.environ.get("GWAY_MCP_ANDROID_OAUTH_ENABLED") == "1" else None)
     with ThreadingHTTPServer(("127.0.0.1", a.port), Handler) as server:
         server.link = flow
+        server.android_link = android
         server.serve_forever()
 
 if __name__ == "__main__":
