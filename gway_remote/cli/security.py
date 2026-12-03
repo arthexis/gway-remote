@@ -11,7 +11,11 @@ def register(subparsers, names):
         bearer_ops = bearer_parser.add_subparsers(dest="bearer_action", required=True)
         bearer_issue = bearer_ops.add_parser("issue", help="Generate a scoped MCP bearer at the local console")
         bearer_issue.add_argument("--days", type=int, default=30)
-        bearer_issue.add_argument("--scope", choices=("gway:read", "gway:execute"), default="gway:read")
+        from ..mcp_bearer import REQUEST_SCOPES
+        bearer_issue.add_argument("--scope", choices=("gway:read", "gway:execute", *sorted(REQUEST_SCOPES)), default="gway:read")
+        bind = bearer_ops.add_parser("bind-requests", help="Bind existing request producer and responder principals")
+        bind.add_argument("producer_id")
+        bind.add_argument("responder_id")
         probe = bearer_ops.add_parser("issue-health-probe", help="Issue isolated renewable probe identity at Watchtower console")
         probe.add_argument("--days", type=int, default=30)
         bearer_revoke = bearer_ops.add_parser("revoke", help="Revoke an issued bearer by public ID")
@@ -131,8 +135,24 @@ def dispatch(args, parser):
         # CLI-exclusive operator action. Never registered in MCP, mobile API, or
         # Agent Ops adapters. Issue requires an interactive console to avoid
         # leaking the one-time plaintext token to CI, log capture, or agents.
-        if args.bearer_action in ("issue", "issue-health-probe") and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        if args.bearer_action in ("issue", "issue-health-probe", "bind-requests") and not (sys.stdin.isatty() and sys.stdout.isatty()):
             parser.exit(1, "gway-remote: issuing a bearer requires an interactive console\\n")
+        from ..mcp_bearer import REQUEST_SCOPES
+        if args.bearer_action == "bind-requests":
+            from ..operator_request_enrollment import bind_requests
+            if os.geteuid() != 0:
+                parser.exit(1, "gway-remote: request binding requires root on Watchtower\n")
+            if input("Type bind-requests to authorize this producer/responder binding: ") != "bind-requests":
+                parser.exit(1, "request binding cancelled\n")
+            try:
+                changed = bind_requests(args.producer_id, args.responder_id)
+            except (OSError, ValueError, RuntimeError, PermissionError, __import__("sqlite3").Error):
+                parser.exit(1, "gway-remote: request binding unavailable or denied\n")
+            print(json.dumps({"bound": True, "changed": changed}))
+            return True
+        if args.bearer_action == "issue" and args.scope in REQUEST_SCOPES:
+            if input("Type " + args.scope + " to authorize this dedicated credential: ") != args.scope:
+                parser.exit(1, "request credential issuance cancelled\n")
         if args.bearer_action == "issue-health-probe":
             if not 1 <= args.days <= 30:
                 parser.error("probe lifetime must be 1..30 days")
@@ -150,7 +170,7 @@ def dispatch(args, parser):
                 if not 1 <= args.days <= 90:
                     parser.error("bearer issue --days must be 1..90")
                 print(registry.issue(scope=args.scope, lifetime=args.days * 86400,
-                                     operator_approved=(args.scope == "gway:execute")))
+                                     operator_approved=(args.scope == "gway:execute" or args.scope in REQUEST_SCOPES)))
                 print("Save the credential securely; this value will not be shown again.", file=sys.stderr)
             elif args.bearer_action == "issue-health-probe":
                 print(json.dumps(registry.issue_health_probe_pair(lifetime=args.days*86400,operator_approved=True)))

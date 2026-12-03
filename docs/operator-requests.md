@@ -269,3 +269,45 @@ in the same OS UID as an unattended agent producer. In particular, do not
 enable physical answering on a shared agent host merely because it has an
 LCD; use Android unless a separately trusted operator console is available.
 Do not enable AgentOps flags before authenticated end-to-end canary testing.
+
+
+### Interactive enrollment on Watchtower
+
+From your own trusted interactive Watchtower SSH terminal (not a logged
+automation, agent or ChatGPT tool), run the installed root-owned runtime:
+
+```sh
+sudo python3 -I /opt/gway-mcp/current/run.py bearer issue --scope gway:request-publish --days 30
+sudo python3 -I /opt/gway-mcp/current/run.py bearer issue --scope gway:feed-respond --days 30
+```
+
+Type the exact displayed scope to authorize each issuance. Each token is
+shown once, only on the interactive console. Never paste it into chat,
+shell arguments, issue comments, or the other role's configuration.
+The public principal ID is the 24 hex characters after the `gwr_` prefix
+and before the next underscore. Bind the two public IDs on Watchtower:
+
+```sh
+sudo python3 -I /opt/gway-mcp/current/run.py bearer bind-requests PRODUCER_ID RESPONDER_ID
+```
+
+Type `bind-requests` when prompted. The binding verifies live, unrevoked
+root credentials with the two exact dedicated scopes. It atomically
+adds the intended grant pair, preserves all existing grants and refuses
+to change an existing producer binding or re-enable a disabled grant.
+Identical binding is idempotent; no gateway restart is required. If a
+binding is wrong, stop and review the grant snapshot and revoke the
+unneeded credentials explicitly. Never retry issuance merely because a
+token was lost.
+
+Install the producer token privately in the intended producer account's
+0600 token file and configure the separate request CLI JSON as described
+above. Use a trusted terminal and an editor (or securely hidden input);
+do not use a token on a command line. On Android 0.2.811, open
+Configuración, find Solicitudes de operador, enter only the responder
+token and save. Do not install that responder token on gway-001 while
+the same UID runs AgentOps. For initial acceptance, submit an innocuous
+test question from the producer CLI and answer it on Android. Verify
+the exact receipt with `gway-remote request get REQUEST_ID` before
+enabling the optional AgentOps flags. The request panel can refresh
+immediately; background notifications are scheduled, not push.
