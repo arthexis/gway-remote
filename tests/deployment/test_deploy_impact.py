@@ -3,6 +3,9 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from gway_remote import deploy_impact
 
 from gway_remote.deploy_impact import SAFE_PATHS, ANDROID_DELIVERY_PATHS, AEON_DELIVERY_PATHS, ANDROID_LITURGIA_PATHS, ANDROID_RESIDUAL_UX_PATHS, POLICY_PATHS, classify_paths, classify_push
 
@@ -178,6 +181,48 @@ class PushImpactTests(unittest.TestCase):
             git("commit","-qam","other")
             self.assertEqual(classify_push(before,git("rev-parse","HEAD"),runner=runner),"deploy")
 
+    def test_observer_node_only_requires_exact_transition_and_complete_push(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            def runner(argv, **kwargs):
+                return subprocess.run(["git", "-C", d, *argv[1:]], **kwargs)
+            def git(*args):
+                return runner(["git", *args], capture_output=True, check=True).stdout.strip()
+            def commit(message):
+                git("add", ".")
+                git("commit", "-qm", message)
+                return git("rev-parse", "HEAD").decode()
+            paths = deploy_impact._OBSERVER_CLI_PUSH_PATHS
+            cli = deploy_impact._OBSERVER_CLI_PATH
+            git("init", "-q")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "user.name", "Hermetic test")
+            for name in paths:
+                p = root / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("baseline")
+            before = commit("baseline")
+            for name in paths:
+                (root / name).write_text("reviewed")
+            after = commit("node-only review")
+            old, new = (git("rev-parse", rev + ":" + cli) for rev in (before, after))
+            self.assertEqual(classify_push(before, after, runner=runner), "deploy")
+            with patch.object(deploy_impact, "_OBSERVER_CLI_TRANSITION", (old, new)):
+                self.assertEqual(classify_push(before, after, runner=runner), "node-only")
+                (root / "deploy.sh").write_text("mixed change")
+                mixed = commit("mixed push")
+                self.assertEqual(classify_push(before, mixed, runner=runner), "deploy")
+                git("reset", "--hard", after)
+                git("update-index", "--chmod=+x", cli)
+                git("commit", "-qm", "mode changed")
+                mode = git("rev-parse", "HEAD").decode()
+                self.assertEqual(classify_push(before, mode, runner=runner), "deploy")
+                git("reset", "--hard", after)
+                (root / cli).write_text("future code")
+                changed = commit("different code")
+                self.assertEqual(classify_push(before, changed, runner=runner), "deploy")
+                self.assertEqual(classify_push(after, changed, runner=runner), "deploy")
+
     def test_admission_runs_before_any_self_hosted_job(self):
         workflow = (ROOT / ".github/workflows/deploy-backend.yml").read_text()
         self.assertIn("runs-on: ubuntu-latest", workflow)
@@ -185,7 +230,11 @@ class PushImpactTests(unittest.TestCase):
         self.assertIn("python3 -m gway_remote.deploy_impact", workflow)
         self.assertIn("needs: admission", workflow)
         self.assertIn("needs: [admission, deploy]", workflow)
-        self.assertEqual(workflow.count("needs.admission.outputs.deploy == 'true'"), 2)
+        self.assertEqual(workflow.count("needs.admission.outputs.deploy == 'true'"), 1)
+        node, watchtower = workflow.split("  watchtower:", 1)
+        self.assertIn("needs.admission.outputs.deploy == 'true'", node)
+        self.assertIn("needs.admission.outputs.watchtower_deploy == 'true'", watchtower)
+        self.assertNotIn("needs.admission.outputs.deploy == 'true'", watchtower)
         self.assertIn("needs.admission.result == 'success'", workflow)
         self.assertIn("github.event.before", workflow)
         self.assertIn("github.sha", workflow)
