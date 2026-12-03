@@ -12,7 +12,7 @@ MENU = "Abrir menú de módulos"
 CLOSE_MENU = "Cerrar el menú de navegación"
 DRAWER_ROWS = ("Benchmark", "Notifications", "Assigned Issues", "Oportunidades",
                "Cotizaciones", "Deployments", "MCP Access", "GitHub Health",
-               "Liturgia", "App update", "Configuración")
+               "Liturgia", "App update", "Configuración", "Asignaciones", "Despliegues")
 
 
 def _snapshot(device, serial, rotation, dimensions):

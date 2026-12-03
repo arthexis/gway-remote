@@ -23,7 +23,7 @@ class ModuleNavigationComposeTest {
         var selected by mutableStateOf(ModuleRegistry.HOME)
         rule.setContent {
             MaterialTheme {
-                ModuleDrawerContent(selectedId = selected, updateAvailable = false,
+                ModuleDrawerContent(selectedId = selected,
                     onSelect = { selected = it })
             }
         }
@@ -32,6 +32,9 @@ class ModuleNavigationComposeTest {
         rule.runOnIdle { assertEquals("system", selected) }
         rule.onNodeWithText("Configuración").performScrollTo().performClick()
         rule.runOnIdle { assertEquals(ModuleRegistry.SETTINGS, selected) }
+        rule.onNodeWithText("Medir rendimiento").assertDoesNotExist()
+        rule.onNodeWithText("Actualizaciones de la app").assertDoesNotExist()
+        rule.onNodeWithText("MCP Access").assertDoesNotExist()
         rule.onNodeWithText("Filter operations").assertDoesNotExist()
         rule.onNodeWithText("More tools and settings").assertDoesNotExist()
     }
@@ -68,7 +71,7 @@ class ModuleNavigationComposeTest {
         var checks = 0
         rule.setContent {
             MaterialTheme {
-                if (open) ModuleUpdatePage(null, status, false, false, { checks++ }, {}, {})
+                if (open) ModuleUpdatePage(null, status, false, false, { checks++ }, {}, {}, onBack = { open = false })
                 else ModuleHomePage("1.2.3", null, status, false, { open = true })
             }
         }
@@ -76,7 +79,8 @@ class ModuleNavigationComposeTest {
         rule.onNodeWithText("Comprobar actualizaciones").assertDoesNotExist()
         rule.runOnIdle { assertEquals(1, checks); status = "Checked" }
         rule.onNodeWithText("Checked").assertExists()
-        rule.runOnIdle { assertEquals(1, checks); open = false }
+        rule.runOnIdle { assertEquals(1, checks) }
+        rule.onNodeWithText("Volver a Inicio").performClick()
         rule.onNodeWithContentDescription("Actualizaciones").performClick()
         rule.runOnIdle { assertEquals(2, checks) }
     }

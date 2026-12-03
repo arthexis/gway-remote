@@ -89,7 +89,7 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
                 offline = false
                 withContext(Dispatchers.IO) { cache.clear(token) }
                 notice = if (e.status in setOf(401, 403)) "Acceso al feed no autorizado"
-                    else "Activity Feed aún no habilitado"
+                    else "Actividad reciente aún no habilitado"
             } else {
                 val now = System.currentTimeMillis()
                 if (state.savedAt !in (now - CACHE_AGE_MS)..now) {
@@ -119,9 +119,9 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
                 }
         }
     }
-    if (isCanary) Text("Activity Feed · CANARY (USB)", style = MaterialTheme.typography.labelMedium)
+    if (isCanary) Text("Actividad reciente · CANARY (USB)", style = MaterialTheme.typography.labelMedium)
     if (!configured) {
-        Text("Activity Feed", style = MaterialTheme.typography.titleMedium)
+        Text("Actividad reciente", style = MaterialTheme.typography.titleMedium)
         ModuleNotice(if (isCanary) "Feed aislado: requiere prueba USB autorizada." else "Configura la API Key y el endpoint HTTPS desde el menú lateral.")
     } else {
         FeedContent(state, category, busy, offline, notice,
@@ -156,7 +156,7 @@ internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, off
                          onNavigate: (String) -> Unit, onLink: (String) -> Unit,
                          allowExternalActions: Boolean = true) {
     HorizontalDivider()
-    Text("Activity Feed", style = MaterialTheme.typography.titleLarge)
+    Text("Actividad reciente", style = MaterialTheme.typography.titleLarge)
     Text("Actividad reciente · desliza hacia abajo para actualizar",
         style = MaterialTheme.typography.bodySmall,
         modifier = if (!busy && !offline && notice == null)

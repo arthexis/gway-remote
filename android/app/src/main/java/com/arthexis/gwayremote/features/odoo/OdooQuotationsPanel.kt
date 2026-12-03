@@ -2,7 +2,6 @@ package com.arthexis.gwayremote.features.odoo
 
 import com.arthexis.gwayremote.*
 import com.arthexis.gwayremote.ui.components.ModulePage
-import com.arthexis.gwayremote.ui.components.ModuleHeader
 import com.arthexis.gwayremote.ui.components.ModuleLoading
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import com.arthexis.gwayremote.ui.components.ModuleActions
@@ -27,6 +26,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+internal fun quotationFooter(amount: String, date: String, state: String): String =
+    "$amount · ${date.take(10)}" + if (state == "sent") " · Enviado" else ""
 
 private data class QuotationSummary(
     val id: Int, val name: String, val customer: String, val date: String,
@@ -157,7 +159,6 @@ fun OdooQuotationsPanel(
         modifier = Modifier.fillMaxSize().testTag("odoo-quotations-refresh")
     ) {
         ModulePage {
-        ModuleHeader("Cotizaciones · Odoo", "Busca por folio o cliente y guarda el PDF oficial. Desliza hacia abajo para actualizar.")
         OutlinedTextField(
             value = query, onValueChange = { query = it.take(80) },
             label = { Text("Folio o cliente") }, singleLine = true,
@@ -200,7 +201,7 @@ fun OdooQuotationsPanel(
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "${row.amount} · ${row.date.take(10)}",
+                        quotationFooter(row.amount, row.date, row.state),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis

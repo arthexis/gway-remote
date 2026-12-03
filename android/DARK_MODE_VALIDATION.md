@@ -17,7 +17,7 @@ D1–D3 add a Compose Material 3 theme, native window bar styling, and a persist
 4. Choose **Dark** and disable Android dark mode. The application should remain dark.
 5. Force-stop and reopen the app. The chosen appearance should persist.
 6. Return to **System** and reopen: it must follow Android again. With Android automatic dark-theme scheduling enabled, verify the transition at the next scheduled change.
-7. Check the **App update** orange dot (when an update is actually available), two-column palette, System, CSMS, Notifications, Settings text fields and error/result cards in both themes. Check contrast and readability with a large font setting.
+7. Check the **Actualizaciones de la app** indicator (when an update is actually available), two-column palette, System, CSMS, Notifications, Settings text fields and error/result cards in both themes. Check contrast and readability with a large font setting.
 8. In particular verify the startup/splash background, system bars, keyboard and edge-to-edge inset regions; report any remaining flash of the wrong theme.
 
 ## Known boundaries

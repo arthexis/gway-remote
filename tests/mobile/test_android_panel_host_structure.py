@@ -27,16 +27,25 @@ class ModuleArchitectureTests(unittest.TestCase):
         registry = (ANDROID / "FeatureRegistry.kt").read_text()
         routes = (ANDROID / "ModuleRegistry.kt").read_text()
         screen = (ANDROID / "ui/shell/CompanionScreen.kt").read_text()
-        for module in ("deployments", "github-health", "mcp-access", "odoo-quotations"):
+        for module in ("deployments", "github-health", "odoo-quotations"):
             self.assertIn(f'FeatureSpec("{module}"', registry)
             self.assertIn(f'"{module}"', screen)
         self.assertIn("FeatureRegistry.features.filter", routes)
-        self.assertIn("ModuleRegistry.modules.forEach", (ANDROID / "ui/shell/ModuleShell.kt").read_text())
+        self.assertIn("ModuleRegistry.drawerModules.forEach", (ANDROID / "ui/shell/ModuleShell.kt").read_text())
         self.assertIn('"benchmark" -> ModulePage', screen)
-        self.assertIn('BenchmarkModule(settings.endpoint, settings.token)', screen)
+        self.assertIn('BenchmarkModule(feedConnection.first, feedConnection.second)', screen)
         self.assertIn("rememberAppUpdateController()", screen)
         self.assertIn("package com.arthexis.gwayremote.features.updates", (ANDROID / "features/updates/AppUpdateController.kt").read_text())
         self.assertIn("AppUpdateController(", (ANDROID / "features/updates/AppUpdateController.kt").read_text())
+
+    def test_retired_mcp_access_does_not_ship_android_client(self):
+        self.assertNotIn('"mcp-access"', (ANDROID / "FeatureRegistry.kt").read_text())
+        self.assertNotIn('"mcp-access"', (ANDROID / "ui/shell/CompanionScreen.kt").read_text())
+        self.assertFalse((ANDROID / "McpPasskeyClient.kt").exists())
+        self.assertFalse((ANDROID / "features/mcp/McpAccessPanel.kt").exists())
+        android = ROOT / "android/app"
+        self.assertNotIn("androidx.credentials:", (android / "build.gradle.kts").read_text())
+        self.assertNotIn("asset_statements", (android / "src/main/AndroidManifest.xml").read_text())
 
     def test_operation_modules_do_not_render_legacy_panel_chrome(self):
         source = (ANDROID / "features/operations/OperationModulePage.kt").read_text()
@@ -64,8 +73,6 @@ class ModuleArchitectureTests(unittest.TestCase):
             "features/benchmark/BenchmarkModule.kt": "benchmark",
             "features/deployments/DeploymentsPanel.kt": "deployments",
             "features/githubhealth/GitHubHealthPanel.kt": "githubhealth",
-            "features/odoo/OdooQuotationsPanel.kt": "odoo",
-            "features/mcp/McpAccessPanel.kt": "mcp",
             "features/operations/OperationModulePage.kt": "operations",
         }
         for path, name in pages.items():

@@ -10,7 +10,6 @@ import com.arthexis.gwayremote.features.odoo.OdooQuotationsPanel
 import com.arthexis.gwayremote.features.odoo.OdooOpportunitiesPanel
 import com.arthexis.gwayremote.features.liturgia.LiturgiaPanel
 import com.arthexis.gwayremote.features.liturgia.AuthenticatedLiturgiaSource
-import com.arthexis.gwayremote.features.mcp.McpAccessPanel
 import com.arthexis.gwayremote.features.updates.rememberAppUpdateController
 import com.arthexis.gwayremote.features.feed.ActivityFeedPanel
 import com.arthexis.gwayremote.features.feed.FeedRefreshHost
@@ -96,7 +95,7 @@ fun CompanionScreen(
 
     BackHandler(enabled = drawerState.isOpen || selectedModuleId != ModuleRegistry.HOME) {
         if (drawerState.isOpen) scope.launch { drawerState.close() }
-        else navigate(ModuleRegistry.HOME)
+        else navigate(ModuleRegistry.parentOf(selectedModuleId) ?: ModuleRegistry.HOME)
     }
 
     val installedVersion = remember(context) {
@@ -111,7 +110,6 @@ fun CompanionScreen(
         drawerContent = {
             ModuleDrawerContent(
                 selectedId = selectedModuleId,
-                updateAvailable = updates.available != null,
                 onSelect = ::navigate
             )
         }
@@ -187,7 +185,9 @@ fun CompanionScreen(
                                     feedback = e.message ?: "Configuración inválida"
                                 }
                             },
-                            feedback = feedback
+                            feedback = feedback,
+                            onOpenBenchmark = { navigate("benchmark") },
+                            savedConnection = feedConnection
                         )
 
                     }
@@ -203,20 +203,19 @@ fun CompanionScreen(
                             onCheck = updates.check,
                             onDownload = updates.download,
                             onInstall = updates.install,
+                            onBack = { navigate(ModuleRegistry.HOME) },
                             updatesEnabled = updates.updatesEnabled
                         )
                     }
                     "benchmark" -> ModulePage {
-                        BenchmarkModule(settings.endpoint, settings.token)
+                        TextButton(onClick = { navigate(ModuleRegistry.SETTINGS) }) { Text("Volver a Configuración") }
+                        BenchmarkModule(feedConnection.first, feedConnection.second)
                     }
                     "odoo-opportunities" -> OdooOpportunitiesPanel(settings.endpoint, settings.token)
                     "liturgia" -> LiturgiaPanel(remember(settings.endpoint, settings.token) { AuthenticatedLiturgiaSource(settings.endpoint, settings.token) })
                     "odoo-quotations" -> OdooQuotationsPanel(settings.endpoint, settings.token)
                     "deployments" -> ModulePage {
                         DeploymentsPanel(settings.endpoint, settings.token)
-                    }
-                    "mcp-access" -> ModulePage {
-                        McpAccessPanel(onClose = { navigate(ModuleRegistry.HOME) })
                     }
                     "github-health" -> ModulePage { GitHubHealthPanel(settings.endpoint, settings.token) }
                     "system", "csms", "notifications", "agent-ops" ->

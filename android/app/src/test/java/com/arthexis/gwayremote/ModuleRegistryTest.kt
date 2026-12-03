@@ -17,6 +17,18 @@ class ModuleRegistryTest {
         assertNull(ModuleRegistry.get("arbitrary-execute"))
     }
 
+    @Test fun settingsAndHomeToolsHaveParentsAndDoNotAppearInTheDrawer() {
+        for ((id, parent) in mapOf("benchmark" to ModuleRegistry.SETTINGS, "app-update" to ModuleRegistry.HOME)) {
+            assertEquals(parent, ModuleRegistry.parentOf(id))
+            assertEquals(id, ModuleNavigationState().select(id).selectedId)
+            assertFalse(ModuleRegistry.drawerModules.any { it.id == id })
+        }
+        assertNull(ModuleRegistry.get("mcp-access"))
+        assertEquals("Despliegues", ModuleRegistry.get("deployments")?.label)
+        assertEquals("Asignaciones", ModuleRegistry.get("agent-ops")?.label)
+        assertEquals("OCPP CSMS", ModuleRegistry.get("csms")?.label)
+    }
+
     @Test fun navigatingDoesNotOpenPanelsOrRunCommands() {
         val initial = ModuleNavigationState()
         val selected = initial.select("csms")

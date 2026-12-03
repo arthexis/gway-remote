@@ -48,7 +48,7 @@ fun DeploymentsPanel(endpoint: String, token: String) {
     val error = model.error
     val busy = model.busy
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        ModuleHeader("Deployments", "GWAY-001 · Seguimiento y despacho explícito")
+        ModuleHeader("Despliegues", "GWAY-001 · Seguimiento y despacho explícito")
         val controller = overview?.optJSONObject("controller")
         ModuleSectionTitle("GWAY Remote server (automatic)")
         Text("Updated: " + (controller?.optString("last_successful_update")?.takeIf { it.isNotBlank() && it != "null" } ?: "Unknown"))

@@ -17,6 +17,13 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -29,7 +36,6 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun ModuleDrawerContent(
     selectedId: String,
-    updateAvailable: Boolean,
     onSelect: (String) -> Unit
 ) {
     ModalDrawerSheet(Modifier.widthIn(max = 340.dp)) {
@@ -38,7 +44,7 @@ internal fun ModuleDrawerContent(
             Text("GWay Remote", style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp))
             HorizontalDivider()
-            ModuleRegistry.modules.forEach { module ->
+            ModuleRegistry.drawerModules.forEach { module ->
                 val image = when (module.id) {
                     ModuleRegistry.HOME -> Icons.Filled.Home
                     ModuleRegistry.SETTINGS -> Icons.Filled.Settings
@@ -48,10 +54,7 @@ internal fun ModuleDrawerContent(
                     selected = selectedId == module.id,
                     onClick = { onSelect(module.id) },
                     icon = { Icon(image, contentDescription = null) },
-                    label = { Text(module.label) },
-                    badge = if (updateAvailable && module.id == "app-update") {
-                        { Text("●", color = MaterialTheme.colorScheme.primary) }
-                    } else null
+                    label = { Text(module.label) }
                 )
             }
         }
@@ -99,11 +102,13 @@ internal fun ModuleUpdatePage(
     onCheck: () -> Unit,
     onDownload: () -> Unit,
     onInstall: () -> Unit,
-    updatesEnabled: Boolean = true
+    updatesEnabled: Boolean = true,
+    onBack: (() -> Unit)? = null
 ) {
     LaunchedEffect(updatesEnabled) { if (updatesEnabled) onCheck() }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ModuleHeader("Actualizaciones de la aplicación")
+        onBack?.let { TextButton(onClick = it) { Text("Volver a Inicio") } }
+        ModuleHeader("Actualizaciones de la app")
         ModuleLoading(updating)
         Text(if (!updatesEnabled) AppUpdateChannel.CANARY_NOTICE
             else if (update == null) "No hay una actualización disponible detectada."
@@ -134,8 +139,32 @@ internal fun ModuleSettingsPage(
     onEndpointChange: (String) -> Unit,
     onTokenChange: (String) -> Unit,
     onSave: () -> Unit,
-    feedback: String
+    feedback: String,
+    onOpenBenchmark: () -> Unit = {},
+    savedConnection: Pair<String, String>? = null
 ) {
+    val saved = savedConnection?.takeIf { it.first.isNotBlank() && it.second.isNotBlank() }
+    val currentIsSaved = saved != null && saved.first == settings.endpoint.trim() && saved.second == settings.token
+    var apiHealth by remember(saved) { mutableStateOf<String?>(null) }
+    LaunchedEffect(saved) {
+        if (saved != null) {
+            apiHealth = "Comprobando la API…"
+            apiHealth = try {
+                val response = withContext(Dispatchers.IO) {
+                    ApiClient(saved.first, saved.second).request("/api/v1/health")
+                }
+                if (response.optString("status") == "ok" && response.optString("api") == "gway-remote/v1") {
+                    "✓ API disponible"
+                } else "Respuesta de API inesperada"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                if (e.status in setOf(401, 403)) "La API rechazó la credencial" else "API no disponible (HTTP ${e.status})"
+            } catch (_: Exception) {
+                "No se pudo conectar con la API"
+            }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ModuleSectionTitle("Apariencia")
         ModuleActions {
@@ -156,5 +185,9 @@ internal fun ModuleSettingsPage(
             modifier = Modifier.fillMaxWidth(), singleLine = true)
         Button(onClick = onSave) { Text("Guardar configuración") }
         ModuleNotice(feedback, isError = feedback != "Configuración guardada")
+        if (currentIsSaved) {
+            apiHealth?.let { Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+        }
+        OutlinedButton(onClick = onOpenBenchmark, enabled = saved != null) { Text("Medir rendimiento") }
     }
 }
