@@ -30,3 +30,8 @@ class ObserverTests(TestCase):
             with self.assertRaises(TimeoutError):coordinator.run({'days':30,'lead_days':10},Path(tmp),bastion=lambda:True,runner=fail)
             with self.assertRaises(RuntimeError):coordinator.run({'days':30,'lead_days':10},Path(tmp),bastion=lambda:True,runner=fail)
             self.assertEqual(calls,[1])
+
+    def test_force_can_rotate_early(self):
+        self.expiry=1000+20*86400
+        self.assertEqual(o.renew(30,10,invoke=self.invoke,now=lambda:1000,force=True)['renewal'],'rotated')
+        self.assertEqual(self.calls,['status','issue','install'])

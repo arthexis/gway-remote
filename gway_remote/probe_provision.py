@@ -77,7 +77,7 @@ def provision(days,*,invoke=child):
         invoke(AUTH,'revoke',{'parent_id':parent});raise
 
 
-def renew_existing(days, lead_days, *, invoke=child, now=time.time):
+def renew_existing(days, lead_days, *, invoke=child, now=time.time, force=False):
     """Rotate an idle known probe without revoking any uncertain identity."""
     if type(days) is not int or type(lead_days) is not int or not 1 <= lead_days < days <= 30:
         raise ValueError('invalid renewal window')
@@ -89,7 +89,7 @@ def renew_existing(days, lead_days, *, invoke=child, now=time.time):
     verified = invoke(AUTH, 'inspect', {'parent_id':old['parent_id']})
     if verified != {'unrevoked':True, 'parent_expires_at':old['parent_expires_at']}:
         raise PermissionError('existing probe parent unavailable')
-    if old['refresh_state'] == 'ready' and old['parent_expires_at'] > int(now()) + lead_days * 86400:
+    if not force and old['refresh_state'] == 'ready' and old['parent_expires_at'] > int(now()) + lead_days * 86400:
         return {'node':NODE, 'scope':PROBE_SCOPE, 'renewal':'not_due'}
     state = invoke(AUTH, 'issue', {'days':days})
     parent = state.get('parent_id')
@@ -108,16 +108,17 @@ def renew_existing(days, lead_days, *, invoke=child, now=time.time):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('node',choices=[NODE]);parser.add_argument('--days',type=int,default=30)
-    parser.add_argument('--renew-before-days',type=int);args=parser.parse_args(argv)
+    parser.add_argument('--renew-before-days',type=int);parser.add_argument('--force',action='store_true');args=parser.parse_args(argv)
     try:
         if os.geteuid()!=0 or not sys.stdin.isatty() or not sys.stdout.isatty():raise PermissionError('interactive root console required')
         if not 1<=args.days<=30:raise ValueError('invalid lifetime')
         if args.renew_before_days is not None and not 1<=args.renew_before_days<args.days:raise ValueError('invalid renewal window')
+        if args.force and args.renew_before_days is None:raise ValueError('force requires renewal mode')
         if input('Type gway-001 to provision the isolated health probe: ').strip()!=NODE:raise PermissionError('operator confirmation required')
         fd=os.open('/var/lib/gway-mcp-auth/probe-provision.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            result = (provision(args.days) if args.renew_before_days is None else renew_existing(args.days,args.renew_before_days))
+            result = (provision(args.days) if args.renew_before_days is None else renew_existing(args.days,args.renew_before_days,force=args.force))
             print(json.dumps(result,sort_keys=True))
         finally:os.close(fd)
         return 0

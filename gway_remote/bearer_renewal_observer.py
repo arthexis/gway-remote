@@ -11,11 +11,11 @@ def validate(entry):
     return entry
 
 
-def run(entry, state_dir, *, bastion=None, runner=None):
+def run(entry, state_dir, *, bastion=None, runner=None, force=False):
     validate(entry)
     fake = {'node':'gway-001', 'days':30, 'lead_days':1}
     def invoke(_):
         remote = {'node':'gway-001', **entry}
-        return coordinator.invoke(remote, observer=True)
+        return coordinator.invoke(remote, observer=True, force=force)
     return coordinator.run(fake, Path(state_dir) / 'observer', probe=True,
                            bastion=bastion, runner=runner or invoke)

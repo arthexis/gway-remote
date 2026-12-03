@@ -165,3 +165,13 @@ class ParentRenewalTest(TestCase):
                     with self.assertRaises(PermissionError):p.internal('renew-parent',{'principal':principal})
                 registry.revoke(root)
                 with self.assertRaises(PermissionError):p.internal('renew-parent',{'principal':root})
+
+    def test_force_rotates_before_window_without_changing_policy(self):
+        policy=p.grant('gway-001',['arthexis/gway-remote'])
+        def child(account,action,payload):
+            if action=='status':return {'configured':True,'principal':ROOT,'credential_id':CHILD}
+            if action=='inspect-child':return {'verified':True,'active':True,'parent_active':True,'expires_at':1000+20*86400,'parent_expires_at':1000+90*86400}
+            raise AssertionError(action)
+        with patch.object(p,'provision',return_value={'rotation':True}) as provision:
+            result=p.renew_existing('gway-001',['arthexis/gway-remote'],30,5,child=child,read=lambda:{ROOT:policy},now=lambda:1000,force=True)
+            self.assertEqual(result['renewal'],'rotated');provision.assert_called_once()

@@ -96,3 +96,11 @@ class ProbeRenewalTests(unittest.TestCase):
             return self.invoke(account,action,payload)
         with self.assertRaises(TimeoutError): p.renew_existing(30,5,invoke=lost,now=lambda:1000)
         self.assertNotIn('revoke',self.calls)
+
+    def test_force_rotates_before_deadline(self):
+        self.old['parent_expires_at']=1000+20*86400
+        def invoke(account,action,payload):
+            if action=='inspect':self.calls.append(action);return {'unrevoked':True,'parent_expires_at':self.old['parent_expires_at']}
+            return self.invoke(account,action,payload)
+        self.assertEqual(p.renew_existing(30,5,invoke=invoke,now=lambda:1000,force=True)['renewal'],'rotated')
+        self.assertIn('replace',self.calls)

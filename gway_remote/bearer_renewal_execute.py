@@ -175,7 +175,7 @@ def send(token, expires):
     mail['send_message'](values, channel='primary', subject='GWay Remote bearer renewal', body=body, attachments=[])
 
 
-def main():
+def main(*, force=False):
     STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     lockfd = os.open(STATE_DIR/'lock', os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW, 0o600)
     with os.fdopen(lockfd, 'a') as lock:
@@ -208,7 +208,7 @@ def main():
         status = remote_status(current)
         if not status.get('active') or status.get('scope') != 'gway:execute':
             raise RuntimeError('current parent is invalid or expired')
-        if status['expires_at'] - int(time.time()) > LEAD:
+        if not force and status['expires_at'] - int(time.time()) > LEAD:
             print('current bearer is not yet due for renewal'); return
         mail_context()
         state['phase']='issuing'; save(state)
@@ -229,9 +229,16 @@ def cli(argv=None):
     parser = argparse.ArgumentParser(description='Check configured GWAY bearer renewal policies')
     parser.add_argument('action', choices=('run','validate'))
     parser.add_argument('--config', type=Path, default=CONFIG)
+    parser.add_argument('--identity', help='Configured identity (execute, observer, probe, feed:NODE, or lcd:ORIGIN)')
+    parser.add_argument('--force', action='store_true', help='Renew the selected identity before its normal window')
     args = parser.parse_args(argv)
     try:
         execute, feeds, probe, observer, lcd = configure(args.config)
+        if args.force and (args.action != 'run' or not args.identity):
+            raise ValueError('force requires one selected identity')
+        configured = ({'execute'} if execute else set()) | ({'probe'} if probe is not None else set()) | ({'observer'} if observer is not None else set()) | {'feed:'+x['node'] for x in feeds} | {'lcd:'+x['origin'] for x in lcd}
+        if args.identity and args.identity not in configured:
+            raise ValueError('identity is not configured')
         if args.action == 'validate':
             print('renewal policy valid; identities=' + str(int(execute) + len(feeds) + int(probe is not None) + int(observer is not None) + len(lcd)))
             return 0
@@ -264,22 +271,24 @@ def cli(argv=None):
             except Exception as exc:
                 print(name + ': blocked (' + type(exc).__name__ + ')', file=sys.stderr)
                 outcomes.append(False)
-        if execute:
+        if execute and (not args.identity or args.identity == 'execute'):
             def execute_check():
-                main()
+                main(force=args.force)
                 return 'checked'
             run_one('execute', execute_check)
-        if observer is not None:
+        if observer is not None and (not args.identity or args.identity == 'observer'):
             from .bearer_renewal_observer import run as run_observer
-            run_one('observer', lambda: run_observer(observer, STATE_DIR, bastion=lambda:True))
-        if probe is not None:
-            run_one('probe', lambda: run(probe, STATE_DIR, probe=True, bastion=lambda:True))
+            run_one('observer', lambda: run_observer(observer, STATE_DIR, bastion=lambda:True, force=args.force))
+        if probe is not None and (not args.identity or args.identity == 'probe'):
+            run_one('probe', lambda: run(probe, STATE_DIR, probe=True, bastion=lambda:True, force=args.force))
         for entry in feeds:
-            run_one('feed ' + entry['node'], lambda entry=entry: run(entry, STATE_DIR, bastion=lambda:True))
+            if not args.identity or args.identity == 'feed:'+entry['node']:
+                run_one('feed ' + entry['node'], lambda entry=entry: run(entry, STATE_DIR, bastion=lambda:True, force=args.force))
         if lcd:
             from .bearer_renewal_lcd import run as run_lcd
             for entry in lcd:
-                run_one('lcd ' + entry['origin'], lambda entry=entry: run_lcd(entry, STATE_DIR, bastion=lambda:True))
+                if not args.identity or args.identity == 'lcd:'+entry['origin']:
+                    run_one('lcd ' + entry['origin'], lambda entry=entry: run_lcd(entry, STATE_DIR, bastion=lambda:True, force=args.force))
         return 0 if outcomes and all(outcomes) else 1
     except Exception as exc:
         print('bearer renewal blocked: ' + type(exc).__name__, file=sys.stderr)

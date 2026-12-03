@@ -73,7 +73,7 @@ def save(grants, path=POLICY_PATH):
         if os.path.exists(tmp):os.unlink(tmp)
 
 
-def prepare(origin, current_id, days, lead_days, *, invoke=issuer, read=read_grants, write=save, now=time.time):
+def prepare(origin, current_id, days, lead_days, *, invoke=issuer, read=read_grants, write=save, now=time.time, force=False):
     if (origin not in ORIGINS or not ID.fullmatch(current_id) or type(days) is not int
             or type(lead_days) is not int or not 1 <= lead_days < days <= 90):
         raise ValueError('invalid renewal policy')
@@ -88,7 +88,7 @@ def prepare(origin, current_id, days, lead_days, *, invoke=issuer, read=read_gra
            'expires_at':(stamp+timedelta(seconds=20)).isoformat(),'device':'lcd',
            'action':'status','arguments':{},'hops':0}
     authorize(event,verified_principal=principal,grants=grants)
-    if expiry>int(now())+lead_days*86400: return {'origin':origin,'renewal':'not_due'}
+    if not force and expiry>int(now())+lead_days*86400: return {'origin':origin,'renewal':'not_due'}
     if len(grants) >= 64: raise PermissionError('source grant capacity exhausted')
     issued=invoke('issue',{'days':days});token=issued.get('credential')
     match=re.fullmatch(r'gwr_([0-9a-f]{24})_[A-Za-z0-9_-]{43}',token or '')
@@ -103,6 +103,7 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('origin',choices=sorted(ORIGINS));p.add_argument('current_id')
     p.add_argument('--days',type=int,default=30);p.add_argument('--renew-before-days',type=int,default=5)
+    p.add_argument('--force',action='store_true')
     args=p.parse_args(argv)
     try:
         if os.geteuid()!=0 or not sys.stdin.isatty() or not sys.stdout.isatty():raise PermissionError('trusted console required')
@@ -112,7 +113,7 @@ def main(argv=None):
             info=os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o077:raise PermissionError('unsafe lock')
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            result=prepare(args.origin,args.current_id,args.days,args.renew_before_days)
+            result=prepare(args.origin,args.current_id,args.days,args.renew_before_days,force=args.force)
             print(json.dumps(result,sort_keys=True))
         finally:os.close(fd)
         return 0

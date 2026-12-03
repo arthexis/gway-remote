@@ -39,9 +39,10 @@ def source_call(origin,payload,*,run=subprocess.run):
     return value
 
 
-def prepare(entry,current_id):
+def prepare(entry,current_id,*,force=False):
     args=SSH[:1]+['-tt']+SSH[1:]+['watchtower','sudo','-n','gway-remote','lcd-renew-prepare',entry['origin'],current_id,
                                     '--days',str(entry['days']),'--renew-before-days',str(entry['lead_days'])]
+    if force:args.append('--force')
     master,slave=pty.openpty();proc=subprocess.Popen(args,stdin=slave,stdout=slave,stderr=slave,close_fds=True);os.close(slave)
     data=b'';confirmed=False
     try:
@@ -76,12 +77,12 @@ def prepare(entry,current_id):
         os.close(master)
 
 
-def renew(entry,*,source=source_call,issue=prepare):
+def renew(entry,*,source=source_call,issue=prepare,force=False):
     origin=entry['origin']
     before=source(origin,{'operation':'status','origin':origin})
     current=before.get('credential_id')
     if type(current) is not str or not ID.fullmatch(current):raise ValueError('invalid current source receipt')
-    result=issue(entry,current)
+    result=issue(entry,current,force=force) if force else issue(entry,current)
     if result['renewal']=='not_due':return 'not_due'
     token=result.get('credential');match=TOKEN.fullmatch(token) if type(token) is str else None
     if not match or result.get('previous_id')!=current:raise ValueError('invalid prepared source identity')
@@ -91,8 +92,8 @@ def renew(entry,*,source=source_call,issue=prepare):
     return 'rotated'
 
 
-def run(entry,state_dir,*,bastion=None,runner=None):
+def run(entry,state_dir,*,bastion=None,runner=None,force=False):
     validate(entry)
     fake={'node':'gway-001','days':30,'lead_days':1}
     return coordinator.run(fake,Path(state_dir)/('lcd-'+entry['origin']),probe=True,bastion=bastion,
-                           runner=runner or (lambda _:renew(entry)))
+                           runner=runner or (lambda _:renew(entry,force=force)))

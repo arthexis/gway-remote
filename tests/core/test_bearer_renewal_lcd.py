@@ -52,3 +52,12 @@ class LCDCoordinatorTests(TestCase):
     def test_unapproved_host_rejected(self):
         self.entry['origin']='example.com'
         with self.assertRaises(ValueError):a.validate(self.entry)
+
+    def test_force_issues_before_window(self):
+        grant={'source':'ocpp-abb-1','targets':['gway-001'],'operations':['lcd.status'],'enabled':True}
+        calls=[]
+        def issue(action,payload):
+            calls.append(action)
+            return {'principal':OLD,'expires_at':90000000} if action=='inspect' else {'credential':TOKEN}
+        result=p.prepare('ocpp-abb-1',OLD,30,5,invoke=issue,read=lambda:{OLD:grant},write=lambda value:None,now=lambda:1000,force=True)
+        self.assertEqual(result['renewal'],'prepared');self.assertEqual(calls,['inspect','issue'])

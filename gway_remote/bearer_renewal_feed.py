@@ -49,7 +49,7 @@ def atomic(path, data):
         if os.path.exists(name): os.unlink(name)
 
 
-def invoke(entry, *, probe=False, observer=False):
+def invoke(entry, *, probe=False, observer=False, force=False):
     """PTY is required by the existing root console; never return raw output."""
     args = ['ssh', '-tt', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
             '-o', 'ConnectTimeout=10', 'watchtower', 'sudo', '-n', 'gway-remote']
@@ -64,6 +64,7 @@ def invoke(entry, *, probe=False, observer=False):
                  '--renew-before-days', str(entry['lead_days'])]
         for repo in entry['repositories']: args.extend(['--repository', repo])
         if entry['notifications']: args.append('--notifications')
+    if force: args.append('--force')
     master, slave = pty.openpty()
     proc = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
     os.close(slave)
@@ -109,9 +110,9 @@ def validate_probe(entry):
     return entry
 
 
-def run(entry, state_dir, *, runner=None, bastion=None, probe=False):
+def run(entry, state_dir, *, runner=None, bastion=None, probe=False, force=False):
     entry = validate_probe(entry) if probe else validate(entry)
-    if runner is None: runner = lambda item: invoke(item, probe=probe)
+    if runner is None: runner = lambda item: invoke(item, probe=probe, force=force)
     prefix = 'probe-' if probe else 'feed-'
     if bastion is None:
         def bastion():

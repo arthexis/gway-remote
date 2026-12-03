@@ -44,14 +44,14 @@ def child(account,action,payload):
     except Exception:raise RuntimeError('observer provisioning unavailable') from None
 
 
-def renew(days,lead_days,*,invoke=child,now=time.time):
+def renew(days,lead_days,*,invoke=child,now=time.time,force=False):
     if type(days) is not int or type(lead_days) is not int or not 7<lead_days<days<=89:
         raise ValueError('invalid observer renewal policy')
     old=invoke(GATEWAY,'status',{})
     if (old.get('configured') is not True or type(old.get('credential_id')) is not str
             or not re.fullmatch('[0-9a-f]{24}',old['credential_id']) or type(old.get('expires_at')) is not int):
         raise PermissionError('observer identity unavailable')
-    if old['expires_at']>int(now())+lead_days*86400:
+    if not force and old['expires_at']>int(now())+lead_days*86400:
         return {'node':NODE,'scope':'gway:read','renewal':'not_due'}
     state=invoke(AUTH,'issue',{'days':days})
     match=TOKEN.fullmatch(state.get('bearer',''))
@@ -66,7 +66,7 @@ def renew(days,lead_days,*,invoke=child,now=time.time):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('node',choices=[NODE]);parser.add_argument('--days',type=int,default=30)
-    parser.add_argument('--renew-before-days',type=int,default=10);args=parser.parse_args(argv)
+    parser.add_argument('--renew-before-days',type=int,default=10);parser.add_argument('--force',action='store_true');args=parser.parse_args(argv)
     try:
         if os.geteuid()!=0 or not sys.stdin.isatty() or not sys.stdout.isatty():raise PermissionError('trusted console required')
         if input('Type gway-001 to renew the read-only observer: ').strip()!=NODE:raise PermissionError('confirmation mismatch')
@@ -75,7 +75,7 @@ def main(argv=None):
             st=os.fstat(fd)
             if not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_mode&0o077:raise PermissionError('unsafe lock')
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            print(json.dumps(renew(args.days,args.renew_before_days),sort_keys=True))
+            print(json.dumps(renew(args.days,args.renew_before_days,force=args.force),sort_keys=True))
         finally:os.close(fd)
         return 0
     except Exception:

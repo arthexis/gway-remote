@@ -75,3 +75,9 @@ class CoordinatorCLITests(unittest.TestCase):
              patch.object(r,'main') as execute:
             self.assertEqual(r.cli(['run']),0)
             execute.assert_not_called()
+
+    def test_force_requires_selected_identity_before_any_dispatch(self):
+        with patch.object(r,'configure',return_value=(True,[],None,None,[])), \
+             patch.object(r.subprocess,'run') as call:
+            self.assertEqual(r.cli(['run','--force']),1)
+            call.assert_not_called()

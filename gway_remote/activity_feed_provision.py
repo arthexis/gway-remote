@@ -236,7 +236,7 @@ def provision(node, repositories, days, *, notifications=False, child=_child, re
 
 
 def renew_existing(node, repositories, days, lead_days, *, notifications=False,
-                   child=_child, read=load_feed_grants, save=save_grants, now=time.time):
+                   child=_child, read=load_feed_grants, save=save_grants, now=time.time, force=False):
     """Rotate only an existing, exactly bound feed producer when it is due."""
     if type(lead_days) is not int or not 1 <= lead_days < days <= 30:
         raise ValueError("invalid renewal window")
@@ -257,7 +257,7 @@ def renew_existing(node, repositories, days, lead_days, *, notifications=False,
             or type(status.get("parent_expires_at")) is not int
             or status["expires_at"] <= current or status["parent_expires_at"] <= current):
         raise PermissionError("feed identity unavailable or expired")
-    if status["expires_at"] > current + lead_days * 86400:
+    if not force and status["expires_at"] > current + lead_days * 86400:
         return {"node": node, "scope": "gway:feed-publish", "renewal": "not_due"}
     if status["parent_expires_at"] <= current + days * 86400:
         renewed = child(AUTH, 'renew-parent', {'principal':principal})
@@ -294,6 +294,7 @@ def main(argv=None):
     p.add_argument("--days",type=int,default=30)
     p.add_argument("--renew-before-days",type=int,
                    help="Rotate an existing exact producer only when its child is near expiry")
+    p.add_argument("--force",action="store_true",help="Renew the exact producer even before its normal window")
     modes = p.add_mutually_exclusive_group()
     modes.add_argument("--notifications",action="store_true",help="Explicitly allow notifications when provisioning a new producer (or rotating an identical policy)")
     modes.add_argument("--enable-notifications",action="store_true",help="Extend the existing exact node grant without credential rotation")
@@ -305,6 +306,8 @@ def main(argv=None):
             raise ValueError("invalid credential lifetime")
         if args.renew_before_days is not None and (args.enable_notifications or not 1 <= args.renew_before_days < args.days):
             raise ValueError("invalid renewal policy")
+        if args.force and args.renew_before_days is None:
+            raise ValueError("force requires renewal mode")
         if args.enable_notifications:
             if args.repository or args.node not in ("gway-001", "ocpp-abb-1"):
                 raise PermissionError("exact existing notification target required")
@@ -322,7 +325,7 @@ def main(argv=None):
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             result = (enable_notifications(args.node) if args.enable_notifications else
-                      renew_existing(args.node,args.repository,args.days,args.renew_before_days,notifications=args.notifications)
+                      renew_existing(args.node,args.repository,args.days,args.renew_before_days,notifications=args.notifications,force=args.force)
                       if args.renew_before_days is not None else
                       provision(args.node,args.repository,args.days,notifications=args.notifications))
             print(json.dumps(result,sort_keys=True))

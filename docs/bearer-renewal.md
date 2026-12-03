@@ -11,9 +11,12 @@ The existing `gway-bearer-renewal.service` and timer can use the unit files in
 is a deferred success, not an error. The check must see the verified key and
 then establish the existing pinned SSH route; key presence alone is not SSH
 success. `gway-remote bearer-renewal run --config PATH` triggers the same check
-manually. It is not an unconditional issuance command: identities rotate only
-inside their configured renewal windows. Each configured identity is checked
-independently; a blocked identity does not prevent other checks.
+manually. By default, identities rotate only inside their configured renewal
+windows. To renew a single configured identity immediately, use for example
+`gway-remote bearer-renewal run --identity probe --force`; other names are
+`execute`, `observer`, `feed:NODE` and `lcd:ORIGIN`. Force never bypasses an
+uncertain receipt or identity-binding checks. Each configured identity is
+checked independently; a blocked identity does not prevent other checks.
 
 * Execute preserves the old service's private state and waiting-for-reconnect
   behavior. It sends the replacement using the already configured secure mail
