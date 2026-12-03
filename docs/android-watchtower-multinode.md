@@ -106,3 +106,12 @@ Field acceptance, after separate authorization: lab evidence on 001;
 missing/denied catalog leaves diagnostics unavailable; switch node/source
 during a read; compare history and findings with Reports; verify no OCPP
 wire command is sent. No device security changes.
+
+
+P4.4b companion: arthexis/ocpp-controller#2 implements the three staged
+read tools over the existing owner-bound provider protocol. GWay Remote
+classifies ocpp_controller as owner-bound, so legacy calls cannot bypass
+the verified principal path. No manifest is installed; no new route is
+advertised or granted merely by this classification. The provider launcher,
+existing Reports session resolver and operator/CP bindings still need
+reviewed host configuration and lab acceptance before activation.

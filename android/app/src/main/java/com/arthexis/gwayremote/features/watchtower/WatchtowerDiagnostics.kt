@@ -60,7 +60,7 @@ private fun DiagnosticEvidence(fleet: WatchtowerFleet, target: DiagnosticTarget)
         Text("Archivos recibidos",style=MaterialTheme.typography.titleSmall)
         if (data.archives.isEmpty()) Text("No hay archivos en esta página.")
         data.archives.forEach { archive ->
-            OutlinedCard(Modifier.fillMaxWidth(),onClick={ digest=archive.digest }) {
+            OutlinedCard(modifier=Modifier.fillMaxWidth(),onClick={ digest=archive.digest }) {
                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     Text(csmsReceiveTime(archive.receivedAt))
                     Text(archive.size.toString() + " B · SHA-256 " + archive.digest.take(12) + "…",
