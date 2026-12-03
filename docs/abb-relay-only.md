@@ -110,7 +110,10 @@ deleted or bypassed to install a new receiver. Before rollout:
    service identities, active job ledger and original provisioning receipt.
    Gate on no active execution jobs, verify exact package and previous
    package, and retain the existing relay grant. Receiver first, gateway second;
-   an old receiver still denies new RPCs. No new SSH keys or general deployment
+   an old receiver still denies new RPCs. Watchtower omits ABB by default;
+   canonical routing and explicit `GWAY_MCP_ABB_CSMS_READ_ENABLED=1` are both
+   required, through separately reviewed gateway configuration. Rolling back
+   the setting must exclude ABB again without altering the relay grant. No new SSH keys or general deployment
    inventory. A gateway-only rollout cannot enable the old receiver.
 3. Provision the CSMS read-only manifest through the repository-owned
    installer on the exact active CSMS release (`ocpp_csms_mcp_enabled=true`,

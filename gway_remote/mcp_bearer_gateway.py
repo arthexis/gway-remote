@@ -1109,7 +1109,10 @@ def main():
         from .mcp_provider_transport import ProviderTransport
         transport = execution.relay.transport
         federation = FederatedProviders(
-            transport=ProviderTransport(transport),
+            transport=ProviderTransport(
+                transport, abb_read_enabled=(
+                    routing_mode != "legacy"
+                    and os.environ.get("GWAY_MCP_ABB_CSMS_READ_ENABLED") == "1")),
             nodes=lambda: tuple(transport.transports) if hasattr(transport, "transports")
             else (transport.node.node,),
             canonical=routing_mode != "legacy",

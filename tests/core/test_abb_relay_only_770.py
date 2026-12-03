@@ -185,7 +185,7 @@ class AbbReadOnlyTests(unittest.TestCase):
 
         node = Mock()
         node.invoke.side_effect = receiver
-        transport = ProviderTransport(object())
+        transport = ProviderTransport(object(), abb_read_enabled=True)
         with patch('gway_remote.mcp_provider_transport.pinned_transport', return_value=node), \
              patch('gway_remote.node_exec_protocol.require_account'), \
              patch('gway_remote.mcp_installed_providers.discover_installed_providers',
@@ -202,3 +202,14 @@ class AbbReadOnlyTests(unittest.TestCase):
                                  {'ok': True})
             self.assertEqual([call.args[0]['operation'] for call in node.invoke.call_args_list],
                              ['provider_list', 'provider_read', 'provider_list', 'provider_read'])
+
+
+    def test_gateway_default_disables_abb_transport(self):
+        from gway_remote.mcp_provider_transport import ProviderTransport
+        transport = ProviderTransport(object())
+        self.assertFalse(transport.supports_discovery(NODE))
+        self.assertTrue(transport.supports_discovery("gway-001"))
+        with patch("gway_remote.mcp_provider_transport.pinned_transport") as pinned:
+            with self.assertRaisesRegex(PermissionError, "not enabled"):
+                transport.invoke(NODE, {"operation": "provider_list"}, trusted_scope="read")
+            pinned.assert_not_called()
