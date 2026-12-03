@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun OperatorRequestsPanel(token: String) {
+internal fun OperatorRequestsPanel(token: String, refreshRequest: Long = 0L) {
     if (LocalContext.current.packageName != PRODUCTION_PACKAGE) {
         Text("Solicitudes de operador no disponibles en esta instalación de pruebas.")
         return
@@ -27,11 +27,11 @@ internal fun OperatorRequestsPanel(token: String) {
         Text("Configura la credencial de respuestas en Configuración.")
         return
     }
-    key(token) { RequestList(token) }
+    key(token) { RequestList(token, refreshRequest) }
 }
 
 @Composable
-private fun RequestList(token: String) {
+private fun RequestList(token: String, refreshRequest: Long) {
     val client = remember(token) { OperatorRequestTransport(token) }
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<OperatorRequest>>(emptyList()) }
@@ -61,7 +61,7 @@ private fun RequestList(token: String) {
         } finally { busy = false }
     }
 
-    LaunchedEffect(client) { refresh() }
+    LaunchedEffect(client, refreshRequest) { refresh() }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("Solicitudes pendientes", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
         TextButton(onClick = { scope.launch { refresh() } }, enabled = !busy) { Text("Actualizar") }
