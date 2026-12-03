@@ -36,4 +36,13 @@ class WatchtowerLinkTest {
         ]}""")
         assertEquals(listOf(FleetNode("gway-001", "reachable")), visibleFleetNodes(response))
     }
+    @Test fun csmsDiscoveryUsesOnlyAdvertisedReadRoutes() {
+        val catalog = JSONObject("""{"tools":[
+            {"name":"ocpp__charger_list","source":"ocpp","required_scope":"gway:read",
+              "nodes":["gway-001","gway-005","../gway-002"]},
+            {"name":"ocpp__charger_status","source":"ocpp","required_scope":"gway:read","nodes":["ocpp-abb-1"]},
+            {"name":"ocpp__restart","source":"ocpp","required_scope":"gway:execute","nodes":["gway-002"]}
+        ]}""")
+        assertEquals(setOf("gway-001", "gway-005"), watchtowerCsmsNodes(catalog))
+    }
 }

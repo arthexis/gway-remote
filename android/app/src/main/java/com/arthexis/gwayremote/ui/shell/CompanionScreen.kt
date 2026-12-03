@@ -6,6 +6,7 @@ import com.arthexis.gwayremote.features.operations.OperationModulePage
 import com.arthexis.gwayremote.features.watchtower.WatchtowerSession
 import com.arthexis.gwayremote.features.watchtower.WatchtowerConnectionSettings
 import com.arthexis.gwayremote.features.watchtower.WatchtowerNodes
+import com.arthexis.gwayremote.features.watchtower.WatchtowerCsms
 import com.arthexis.gwayremote.features.benchmark.BenchmarkModule
 import com.arthexis.gwayremote.features.deployments.DeploymentsPanel
 import com.arthexis.gwayremote.features.odoo.OdooQuotationsPanel
@@ -214,8 +215,10 @@ internal fun CompanionScreen(
                     "system" -> if (watchtower == null) {
                         OperationModulePage(selectedModuleId, feedConnection.first, feedConnection.second)
                     } else WatchtowerNodes(watchtower, feedConnection.first, feedConnection.second)
-                    "csms", "agent-ops" ->
-                        OperationModulePage(selectedModuleId, settings.endpoint, settings.token)
+                    "csms" -> if (watchtower == null) {
+                        OperationModulePage("csms", feedConnection.first, feedConnection.second)
+                    } else WatchtowerCsms(watchtower, feedConnection.first, feedConnection.second)
+                    "agent-ops" -> OperationModulePage(selectedModuleId, settings.endpoint, settings.token)
                     else -> ModulePage {
                         Text("Módulo no disponible", color = MaterialTheme.colorScheme.error)
                     }

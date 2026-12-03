@@ -24,9 +24,45 @@ internal fun visibleFleetNodes(result: JSONObject): List<FleetNode> {
     }.distinctBy { it.id }
 }
 
+internal fun watchtowerCsmsNodes(catalog: JSONObject): Set<String> {
+    val tools = catalog.getJSONArray("tools")
+    require(tools.length() <= 512)
+    val rows = (0 until tools.length()).mapNotNull(tools::optJSONObject)
+        .filter { it.optString("name") == "ocpp__charger_list" && it.optString("source") == "ocpp"
+            && it.optString("required_scope") == "gway:read" && !it.optBoolean("legacy_alias") }
+    if (rows.size != 1) return emptySet()
+    val nodes = rows.single().optJSONArray("nodes") ?: return emptySet()
+    require(nodes.length() <= 256)
+    return (0 until nodes.length()).map { nodes.optString(it) }.filter(fleetNodeId::matches).toSet()
+}
+
 /** Deliberately not a generic command client. Screens get only reviewed reads. */
 internal class WatchtowerFleet(private val session: WatchtowerSession) {
     suspend fun nodes() = visibleFleetNodes(read("node_list", JSONObject()))
+
+    suspend fun csmsNodes() = watchtowerCsmsNodes(read("mcp_catalog_inspect", JSONObject()))
+
+    suspend fun chargers(node: String): JSONObject {
+        require(fleetNodeId.matches(node))
+        return read("ocpp__charger_list", JSONObject().put("node", node))
+    }
+
+    suspend fun csmsDetail(node: String, charger: String, view: String): JSONObject {
+        require(fleetNodeId.matches(node) && charger.isNotBlank() && charger.length <= 256)
+        val (tool, paged) = when (view) {
+            "charger_status" -> "ocpp__charger_status" to false
+            "event_list" -> "ocpp__event_list" to true
+            "transaction_list" -> "ocpp__transaction_list" to true
+            else -> throw IllegalArgumentException("Unsupported read")
+        }
+        val args = JSONObject().put("node", node).put("charge_point_id", charger)
+        if (paged) args.put("limit", 20)
+        return read(tool, args).also { reply ->
+            val returned = if (paged) reply.optString("charge_point_id")
+                           else reply.optJSONObject("charger")?.optString("charge_point_id")
+            require(returned == charger) // Never attribute a mismatched reading to the selected charger.
+        }
+    }
 
     suspend fun node(id: String): JSONObject {
         require(fleetNodeId.matches(id))

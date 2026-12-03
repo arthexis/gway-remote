@@ -39,12 +39,16 @@ class SecretStore(context: Context) {
                 String(cipher.doFinal(raw.copyOfRange(12, raw.size)), Charsets.UTF_8)
             } catch (_: Exception) { "" }
         }
-    private fun writeToken(name: String, value: String) {
-            if (value.isBlank()) { prefs.edit().remove(name).apply(); return }
+    private fun writeToken(name: String, value: String, durable: Boolean = false) {
+        val edit = prefs.edit()
+        if (value.isBlank()) {
+            edit.remove(name)
+        } else {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key())
             val raw = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-            val edit = prefs.edit().putString(name, Base64.encodeToString(raw, Base64.NO_WRAP))
+            edit.putString(name, Base64.encodeToString(raw, Base64.NO_WRAP))
+        }
         if (durable) check(edit.commit()) else edit.apply()
     }
 
