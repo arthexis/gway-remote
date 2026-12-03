@@ -33,7 +33,8 @@ def validate_grants(grants):
             if set(rule) != {"enabled", "role", "responder"}:
                 raise ValueError("invalid producer grant")
             target = _principal(rule["responder"])
-            if target == principal or grants.get(target, {}).get("role") != "responder":
+            target_rule = grants.get(target)
+            if target == principal or type(target_rule) is not dict or target_rule.get("role") != "responder":
                 raise ValueError("invalid responder binding")
         elif rule.get("role") == "responder":
             if set(rule) != {"enabled", "role"}:
