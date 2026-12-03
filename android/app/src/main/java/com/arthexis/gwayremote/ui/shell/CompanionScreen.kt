@@ -212,7 +212,7 @@ fun CompanionScreen(
                         }
                     }
                     "operator-requests" -> ModulePage {
-                        OperatorRequestsPanel(requestToken)
+                        OperatorRequestsPanel(requestToken, requestNavigation)
                     }
                     "app-update" -> ModulePage {
                         ModuleUpdatePage(
