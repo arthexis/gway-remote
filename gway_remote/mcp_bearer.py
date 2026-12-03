@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 SCOPES = frozenset({"gway:read", "gway:execute", "gway:lcd-sound", "gway:feed-publish"})
+REQUEST_SCOPES = frozenset({"gway:request-publish", "gway:feed-respond"})
 COMBINED_SCOPE = "gway:execute gway:read"
 PROBE_SCOPE = "gway:health-probe"
 PROBE_CLIENT = "gway-health-probe-001"
@@ -21,7 +22,7 @@ def _scope_grants(stored, required):
     """Legacy single-scope rows stay unchanged; combined grants are explicit."""
     if PROBE_SCOPE in (stored, required):
         return stored == required == PROBE_SCOPE
-    if required in {"gway:lcd-sound", "gway:feed-publish"}:
+    if required in {"gway:lcd-sound", "gway:feed-publish"} | REQUEST_SCOPES:
         return stored == required
     return (required in SCOPES and (stored == required or stored == COMBINED_SCOPE)
             or required == COMBINED_SCOPE and stored == COMBINED_SCOPE)
@@ -65,11 +66,11 @@ class BearerRegistry:
         return con
 
     def issue(self, *, scope="gway:read", lifetime=DEFAULT_LIFETIME, parent_id=None, operator_approved=False):
-        if scope not in SCOPES or not isinstance(lifetime, int) or not 60 <= lifetime <= 90 * 86400:
+        if scope not in SCOPES | REQUEST_SCOPES or not isinstance(lifetime, int) or not 60 <= lifetime <= 90 * 86400:
             raise ValueError("invalid_scope_or_lifetime")
         # Never let existing OAuth/delegation code mint execute credentials.
         # Only an explicit trusted console path may opt in.
-        if scope in {"gway:execute", "gway:lcd-sound", "gway:feed-publish"} and operator_approved is not True and parent_id is None:
+        if scope in {"gway:execute", "gway:lcd-sound", "gway:feed-publish"} | REQUEST_SCOPES and operator_approved is not True and parent_id is None:
             raise PermissionError("execution scope requires direct operator issuance")
         expires_at = int(time.time()) + lifetime
         if parent_id is not None:
@@ -199,7 +200,7 @@ class BearerRegistry:
                 "scope": row[3]}
 
     def verify(self, credential, *, required_scope="gway:read"):
-        if required_scope not in SCOPES | {PROBE_SCOPE} or not isinstance(credential, str):
+        if required_scope not in SCOPES | REQUEST_SCOPES | {PROBE_SCOPE} or not isinstance(credential, str):
             return False
         parts = credential.split("_", 2)
         if len(parts) != 3 or parts[0] != "gwr" or len(parts[1]) != 24:
@@ -277,7 +278,7 @@ class BearerVerifier:
         self.path = Path(path)
 
     def verify(self, credential, *, required_scope="gway:read"):
-        if required_scope not in SCOPES | {PROBE_SCOPE} or not isinstance(credential, str):
+        if required_scope not in SCOPES | REQUEST_SCOPES | {PROBE_SCOPE} or not isinstance(credential, str):
             return False
         parts = credential.split("_", 2)
         if len(parts) != 3 or parts[0] != "gwr" or len(parts[1]) != 24:
@@ -316,6 +317,12 @@ class BearerVerifier:
         """Stable feed-only producer identity, independent of MCP execution."""
         if not self.verify(credential, required_scope="gway:feed-publish"):
             raise PermissionError("feed publisher credential required")
+        return self._feed_root(credential)
+
+    def request_principal(self, credential, *, scope):
+        """Exclusive console-issued request identity, not an OAuth or MCP grant."""
+        if scope not in REQUEST_SCOPES or not self.verify(credential, required_scope=scope):
+            raise PermissionError("operator request credential required")
         return self._feed_root(credential)
 
     def _feed_root(self, credential):

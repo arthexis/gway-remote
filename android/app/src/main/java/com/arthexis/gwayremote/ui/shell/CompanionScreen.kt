@@ -15,6 +15,11 @@ import com.arthexis.gwayremote.features.updates.rememberAppUpdateController
 import com.arthexis.gwayremote.features.feed.ActivityFeedPanel
 import com.arthexis.gwayremote.features.feed.FeedRefreshHost
 import com.arthexis.gwayremote.features.feed.FeedCache
+import com.arthexis.gwayremote.features.feed.PRODUCTION_PACKAGE
+import com.arthexis.gwayremote.features.requests.*
+import com.arthexis.gwayremote.ui.components.CardLinkButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 import android.content.Context
 import android.content.Intent
@@ -41,6 +46,7 @@ import kotlinx.coroutines.launch
 fun CompanionScreen(
     store: SecretStore,
     appearance: AppearanceMode = AppearanceMode.SYSTEM,
+    requestNavigation: Long = 0L,
     onAppearanceChange: (AppearanceMode) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -53,6 +59,9 @@ fun CompanionScreen(
     }
     var feedConnection by remember { mutableStateOf(store.endpoint.ifBlank { "https://remote.arthexis.com" } to store.token) }
     LaunchedEffect(store) { store.removeLegacyFeedToken() }
+    var requestToken by remember { mutableStateOf(store.requestToken) }
+    var requestDraft by remember { mutableStateOf(requestToken) }
+    var requestNotice by remember { mutableStateOf("") }
     var selectedModuleId by rememberSaveable { mutableStateOf(ModuleRegistry.HOME) }
     var feedback by remember { mutableStateOf("") }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -81,6 +90,10 @@ fun CompanionScreen(
             feedback = ""
         }
         scope.launch { drawerState.close() }
+    }
+
+    LaunchedEffect(requestNavigation) {
+        if (requestNavigation > 0) navigate("operator-requests")
     }
 
     BackHandler(enabled = drawerState.isOpen || selectedModuleId != ModuleRegistry.HOME) {
@@ -137,6 +150,15 @@ fun CompanionScreen(
                             onOpenUpdate = { navigate("app-update") },
                             updatesEnabled = updates.updatesEnabled
                         )
+                        if (context.packageName == PRODUCTION_PACKAGE && validRequestToken(requestToken)) {
+                            ElevatedCard(Modifier.fillMaxWidth()) {
+                                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Solicitudes de operador", modifier = Modifier.weight(1f))
+                                    CardLinkButton("Responder solicitudes", onClick = { navigate("operator-requests") })
+                                }
+                            }
+                        }
                         key(feedConnection) {
                             ActivityFeedPanel(feedConnection.first, feedConnection.second,
                                 onNavigate = ::navigate, refreshRequest = refreshRequest,
@@ -167,6 +189,30 @@ fun CompanionScreen(
                             },
                             feedback = feedback
                         )
+                        if (context.packageName == PRODUCTION_PACKAGE) {
+                        HorizontalDivider()
+                        Text("Solicitudes de operador", style = MaterialTheme.typography.titleMedium)
+                        Text("Credencial independiente de respuestas. Solo se usa en remote.arthexis.com.")
+                        OutlinedTextField(requestDraft, { requestDraft = it }, label = { Text("Token de respuestas") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            visualTransformation = PasswordVisualTransformation())
+                        Button(onClick = {
+                            if (requestDraft.isBlank() || validRequestToken(requestDraft.trim())) {
+                                try {
+                                    store.requestToken = requestDraft.trim()
+                                    requestToken = store.requestToken
+                                    requestDraft = requestToken
+                                    requestNotice = "Credencial guardada"
+                                    OperatorRequestNotifications.clear(context)
+                                    OperatorRequestNotifications.schedule(context)
+                                } catch (_: Exception) { requestNotice = "No se pudo guardar la credencial" }
+                            } else requestNotice = "Formato de credencial inválido"
+                        }) { Text("Guardar token de respuestas") }
+                        if (requestNotice.isNotBlank()) Text(requestNotice)
+                        }
+                    }
+                    "operator-requests" -> ModulePage {
+                        OperatorRequestsPanel(requestToken, requestNavigation)
                     }
                     "app-update" -> ModulePage {
                         ModuleUpdatePage(

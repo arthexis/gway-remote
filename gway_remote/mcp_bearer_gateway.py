@@ -378,6 +378,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self):
+        from .operator_requests_http import is_request_path, handle as handle_request
+        if is_request_path(self.path):
+            return handle_request(self, "GET")
         from .mobile_feed_read import is_mobile_feed_path, handle_mobile_feed
         if is_mobile_feed_path(self.path):
             return handle_mobile_feed(self)
@@ -434,6 +437,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        from .operator_requests_http import is_request_path, handle as handle_request
+        if is_request_path(self.path):
+            return handle_request(self, "POST")
         if getattr(self.server, "activity_feed", None) is not None:
             from .activity_feed_http import is_feed_path, handle
             if is_feed_path(self.path):
@@ -1039,7 +1045,7 @@ class GatewayServer(ThreadingHTTPServer):
             print("artifact_purge_deferred", file=sys.stderr, flush=True)
 
 
-def make_server(address, registry, upstream, backend_token, *, execution=None, bridge_sessions=None, bridge_transport=None, approved_sources=None, federation=None, lcd_sound_ingress_enabled=False, lcd_sound_dispatch=None, lcd_sound_grants_loader=None, activity_feed=None, health_probe_enabled=False, artifact_api=None):
+def make_server(address, registry, upstream, backend_token, *, execution=None, bridge_sessions=None, bridge_transport=None, approved_sources=None, federation=None, lcd_sound_ingress_enabled=False, lcd_sound_dispatch=None, lcd_sound_grants_loader=None, activity_feed=None, health_probe_enabled=False, artifact_api=None, operator_requests=None):
     from urllib.parse import urlsplit
     parsed = urlsplit(upstream)
     if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port or parsed.path != "/mcp" or parsed.query or parsed.fragment or parsed.username or parsed.password:
@@ -1063,6 +1069,7 @@ def make_server(address, registry, upstream, backend_token, *, execution=None, b
     if type(health_probe_enabled) is not bool:
         raise ValueError('invalid probe activation')
     server.health_probe_enabled=health_probe_enabled
+    server.operator_requests = operator_requests
     server.activity_feed = activity_feed
     server.artifact_api = artifact_api
     server.lcd_sound_ingress_enabled = lcd_sound_ingress_enabled
@@ -1161,6 +1168,24 @@ def main():
         else:
             load_feed_grants()  # fail closed before creating storage
             activity_feed = ActivityFeedAPI(ActivityFeedStore(feed_path), verifier, load_feed_grants)
+    operator_requests = None
+    request_switch = os.environ.get("GWAY_OPERATOR_REQUESTS_ENABLED", "0")
+    if request_switch not in ("0", "1"):
+        raise ValueError("invalid operator request activation flag")
+    if request_switch == "1":
+        from pathlib import Path
+        from .operator_requests import OperatorRequestStore
+        from .operator_requests_http import OperatorRequestAPI, load_request_grants
+        try:
+            request_path = Path(os.environ.get("GWAY_OPERATOR_REQUESTS_DATABASE", ""))
+            if (not request_path.is_absolute() or ".." in request_path.parts
+                    or request_path.resolve() == Path(args.database).resolve()
+                    or (activity_feed is not None and request_path.resolve() == activity_feed.store.path.resolve())):
+                raise ValueError("dedicated operator request database required")
+            load_request_grants()
+            operator_requests = OperatorRequestAPI(OperatorRequestStore(request_path), verifier)
+        except (OSError, ValueError, RuntimeError, __import__("sqlite3").Error):
+            print("operator_requests_unavailable", file=sys.stderr, flush=True)
     artifact_api = None
     artifact_switch = os.environ.get("GWAY_ARTIFACT_STORE_ENABLED", "0")
     if artifact_switch not in ("0", "1"):
@@ -1206,7 +1231,7 @@ def main():
                          token, execution=execution, approved_sources=approved_sources,
                          federation=federation,
                          lcd_sound_ingress_enabled=ingress_enabled, activity_feed=activity_feed,
-                         health_probe_enabled=os.environ.get("GWAY_MCP_HEALTH_PROBE_ENABLED")=="1", artifact_api=artifact_api, **options) as service:
+                         health_probe_enabled=os.environ.get("GWAY_MCP_HEALTH_PROBE_ENABLED")=="1", artifact_api=artifact_api, operator_requests=operator_requests, **options) as service:
             service.serve_forever()
     finally:
         if started is not None:
