@@ -38,7 +38,7 @@ def grant(node, repositories, *, notifications=False):
             "repositories":[None,*sorted(set(repositories))],"types":[*TYPES, *(["notification.requested"] if notifications else [])]}
 
 
-def _child(account, action, payload, *, handler=None):
+def _child(account, action, payload, *, handler=None, timeout=25):
     """Private root-console child, never an externally callable issuer CLI."""
     if os.geteuid() != 0 or account not in (AUTH,GATEWAY):
         raise PermissionError("root operator required")
@@ -63,7 +63,7 @@ def _child(account, action, payload, *, handler=None):
     os.close(writefd)
     try:
         raw = bytearray()
-        deadline = time.monotonic()+25
+        deadline = time.monotonic()+timeout
         while True:
             remaining = deadline-time.monotonic()
             if remaining<=0 or not select.select([readfd],[],[],remaining)[0]:
@@ -89,27 +89,30 @@ def _child(account, action, payload, *, handler=None):
             os.waitpid(pid,0)
 
 
-def check_child(registry, principal, key, *, revoke=False):
+def check_child(registry, principal, key, *, revoke=False, inspect=False):
     """A node-reported ID may never revoke a root or another producer."""
     if not ID.fullmatch(principal) or not ID.fullmatch(key) or key == principal:
         raise PermissionError("invalid delegated producer identity")
     with registry._db() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
-            "SELECT c.scope, d.parent_id, p.scope FROM credentials c "
+            "SELECT c.scope, d.parent_id, p.scope, c.expires_at, c.revoked_at, p.expires_at, p.revoked_at FROM credentials c "
             "JOIN delegations d ON d.key_id=c.key_id "
             "JOIN credentials p ON p.key_id=d.parent_id WHERE c.key_id=?",
             (key,)).fetchone()
-        if row != ("gway:feed-publish", principal, "gway:feed-publish"):
+        if not row or row[:3] != ("gway:feed-publish", principal, "gway:feed-publish"):
             raise PermissionError("credential does not belong to this producer")
         if revoke:
             db.execute("UPDATE credentials SET revoked_at=? WHERE key_id=? AND revoked_at IS NULL",
                        (int(time.time()), key))
+    if inspect:
+        return {"verified":True,"expires_at":row[3],"active":row[4] is None,
+                "parent_expires_at":row[5],"parent_active":row[6] is None}
     return {"verified":True}
 
 
 def internal(action, payload):
-    account = AUTH if action in ("issue","revoke","check-child") else GATEWAY
+    account = AUTH if action in ("issue","revoke","check-child","inspect-child","renew-parent") else GATEWAY
     if os.geteuid() != pwd.getpwnam(account).pw_uid:
         raise PermissionError("incorrect service owner")
     if action == "issue":
@@ -136,11 +139,25 @@ def internal(action, payload):
                 registry.revoke(principal)
             raise
         return {"principal":principal,"credential":token}
-    if action in ("revoke","check-child"):
+    if action in ("revoke","check-child","inspect-child"):
         if set(payload) != {"id","principal"}:
             raise ValueError("invalid delegated credential request")
         return check_child(BearerRegistry(DATABASE),payload["principal"],payload["id"],
-                           revoke=action=="revoke")
+                           revoke=action=="revoke",inspect=action=="inspect-child")
+    if action == 'renew-parent':
+        if set(payload) != {'principal'} or not ID.fullmatch(payload['principal']):
+            raise ValueError('invalid producer parent')
+        stamp = int(time.time())
+        with BearerRegistry(DATABASE)._db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            principal = payload['principal']
+            row = db.execute('SELECT scope,expires_at,revoked_at FROM credentials WHERE key_id=?', (principal,)).fetchone()
+            parent = db.execute('SELECT 1 FROM delegations WHERE key_id=?', (principal,)).fetchone()
+            if not row or row[0] != 'gway:feed-publish' or row[1] <= stamp or row[2] is not None or parent:
+                raise PermissionError('producer parent unavailable')
+            expiry = max(row[1], stamp + 90 * 86400)
+            db.execute('UPDATE credentials SET expires_at=? WHERE key_id=?', (expiry, principal))
+        return {'renewed':True, 'parent_expires_at':expiry}
     from .watchtower_exec_service import load_service
     from .watchtower_exec_transport import pinned_transport
     if action == "status" and set(payload) == {"node"}:
@@ -208,14 +225,48 @@ def provision(node, repositories, days, *, notifications=False, child=_child, re
         if receipt != {"configured":True,"principal":root,"credential_id":key,"delivered":True}:
             raise RuntimeError("uncorrelated delivery")
     except BaseException:
-        # The node may have committed the pointer before losing its ACK.
-        # Keep the stable grant/root for retry; revoke only the uncertain child.
-        child(AUTH,"revoke",{"id":key,"principal":root})
+        # A timed-out install may still commit after an immediate status read.
+        # Revoking the replacement here could disable the active producer.
+        # Preserve both identities until an operator reconciles the result.
         raise
     if old.get("configured") and old["credential_id"] != key:
         child(AUTH,"revoke",{"id":old["credential_id"],"principal":root})
     return {"node":node,"configured":True,"scope":"gway:feed-publish",
             "delivery":"verified","rotation":bool(old.get("configured"))}
+
+
+def renew_existing(node, repositories, days, lead_days, *, notifications=False,
+                   child=_child, read=load_feed_grants, save=save_grants, now=time.time):
+    """Rotate only an existing, exactly bound feed producer when it is due."""
+    if type(lead_days) is not int or not 1 <= lead_days < days <= 30:
+        raise ValueError("invalid renewal window")
+    policy = grant(node, repositories, notifications=notifications)
+    grants = read()
+    matches = [p for p, value in grants.items() if value.get("source") == policy["source"]]
+    if len(matches) != 1 or grants[matches[0]] != policy:
+        raise PermissionError("feed producer policy unavailable or changed")
+    principal = matches[0]
+    old = child(GATEWAY, "status", {"node": node})
+    if not old.get("configured") or old.get("principal") != principal or not ID.fullmatch(old.get("credential_id", "")):
+        raise PermissionError("feed producer binding unavailable or changed")
+    status = child(AUTH, "inspect-child", {"id": old["credential_id"], "principal": principal})
+    current = int(now())
+    if (status.get("verified") is not True or status.get("active") is not True
+            or status.get("parent_active") is not True
+            or type(status.get("expires_at")) is not int
+            or type(status.get("parent_expires_at")) is not int
+            or status["expires_at"] <= current or status["parent_expires_at"] <= current):
+        raise PermissionError("feed identity unavailable or expired")
+    if status["expires_at"] > current + lead_days * 86400:
+        return {"node": node, "scope": "gway:feed-publish", "renewal": "not_due"}
+    if status["parent_expires_at"] <= current + days * 86400:
+        renewed = child(AUTH, 'renew-parent', {'principal':principal})
+        if (renewed.get('renewed') is not True or type(renewed.get('parent_expires_at')) is not int
+                or renewed['parent_expires_at'] <= current + days * 86400):
+            raise RuntimeError('feed parent renewal uncertain')
+    result = provision(node, repositories, days, notifications=notifications,
+                       child=child, read=read, save=save)
+    return {**result, "renewal": "rotated"}
 
 
 def enable_notifications(node, *, read=load_feed_grants, save=save_grants):
@@ -241,6 +292,8 @@ def main(argv=None):
     p.add_argument("node",nargs="?")
     p.add_argument("--repository",action="append",default=[])
     p.add_argument("--days",type=int,default=30)
+    p.add_argument("--renew-before-days",type=int,
+                   help="Rotate an existing exact producer only when its child is near expiry")
     modes = p.add_mutually_exclusive_group()
     modes.add_argument("--notifications",action="store_true",help="Explicitly allow notifications when provisioning a new producer (or rotating an identical policy)")
     modes.add_argument("--enable-notifications",action="store_true",help="Extend the existing exact node grant without credential rotation")
@@ -250,6 +303,8 @@ def main(argv=None):
             raise PermissionError("interactive Watchtower root console required")
         if not 1<=args.days<=30:
             raise ValueError("invalid credential lifetime")
+        if args.renew_before_days is not None and (args.enable_notifications or not 1 <= args.renew_before_days < args.days):
+            raise ValueError("invalid renewal policy")
         if args.enable_notifications:
             if args.repository or args.node not in ("gway-001", "ocpp-abb-1"):
                 raise PermissionError("exact existing notification target required")
@@ -267,6 +322,8 @@ def main(argv=None):
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             result = (enable_notifications(args.node) if args.enable_notifications else
+                      renew_existing(args.node,args.repository,args.days,args.renew_before_days,notifications=args.notifications)
+                      if args.renew_before_days is not None else
                       provision(args.node,args.repository,args.days,notifications=args.notifications))
             print(json.dumps(result,sort_keys=True))
         finally:

@@ -27,7 +27,7 @@ class ProvisionTest(TestCase):
         self.assertNotIn(TOKEN,str(result))
         self.assertEqual(result["scope"],"gway:feed-publish")
 
-    def test_uncertain_install_revokes_only_child(self):
+    def test_uncertain_install_preserves_child_for_reconciliation(self):
         grants={}
         calls=[]
         def child(account,action,payload):
@@ -37,7 +37,7 @@ class ProvisionTest(TestCase):
             calls.append(payload["id"])
         with self.assertRaises(RuntimeError):
             p.provision("gway-001",["arthexis/gway-remote"],30,child=child,read=lambda:grants,save=grants.update)
-        self.assertEqual(calls,[CHILD])
+        self.assertEqual(calls,[])
         self.assertIn(ROOT,grants)
 
     def test_node_private_pointer_after_verified_delivery(self):
@@ -108,3 +108,60 @@ class ProvisionTest(TestCase):
             self.assertFalse(registry.verify(child,required_scope="gway:feed-publish"))
             self.assertTrue(registry.verify(root,required_scope="gway:feed-publish"))
             self.assertTrue(registry.verify(other,required_scope="gway:feed-publish"))
+
+class FeedRenewalTest(TestCase):
+    def setUp(self):
+        self.node = 'gway-001'
+        self.repos = ['arthexis/gway-remote']
+        self.policy = p.grant(self.node, self.repos)
+        self.calls = []
+        self.expiry = 1000 + 86400 * 20
+        self.parent_expiry = 1000 + 86400 * 90
+
+    def child(self, account, action, payload):
+        self.calls.append(action)
+        if action == 'status': return {'configured': True, 'principal': ROOT, 'credential_id': CHILD}
+        if action == 'inspect-child': return {'verified': True, 'active': True, 'parent_active': True, 'expires_at': self.expiry, 'parent_expires_at': self.parent_expiry}
+        if action == 'renew-parent': return {'renewed':True,'parent_expires_at':1000+86400*90}
+        raise AssertionError('unexpected credential mutation: ' + action)
+
+    def run_renewal(self):
+        return p.renew_existing(self.node, self.repos, 30, 5, child=self.child,
+                                read=lambda: {ROOT:self.policy}, now=lambda: 1000)
+
+    def test_not_due_does_not_issue(self):
+        self.assertEqual(self.run_renewal()['renewal'], 'not_due')
+        self.assertEqual(self.calls, ['status', 'inspect-child'])
+
+    def test_due_calls_existing_verified_rotation(self):
+        self.expiry = 1000 + 86400
+        with patch.object(p, 'provision', return_value={'rotation':True}) as rotation:
+            self.assertEqual(self.run_renewal()['renewal'], 'rotated')
+            rotation.assert_called_once()
+
+    def test_expiring_parent_is_renewed_before_child_rotation(self):
+        self.expiry = 1000 + 86400
+        self.parent_expiry = 1000 + 86400 * 10
+        with patch.object(p, 'provision', return_value={'rotation':True}) as rotation:
+            self.assertEqual(self.run_renewal()['renewal'], 'rotated')
+            rotation.assert_called_once()
+        self.assertEqual(self.calls, ['status','inspect-child','renew-parent'])
+
+class ParentRenewalTest(TestCase):
+    def test_renews_only_active_undelegated_feed_parent(self):
+        from types import SimpleNamespace
+        from gway_remote.mcp_bearer import BearerRegistry
+        import time
+        with TemporaryDirectory() as tmp:
+            db=Path(tmp)/'credentials.sqlite3';registry=BearerRegistry(db)
+            root=registry.issue(scope='gway:feed-publish',operator_approved=True,lifetime=86400).split('_',2)[1]
+            other=registry.issue(scope='gway:execute',operator_approved=True,lifetime=86400).split('_',2)[1]
+            delegated=registry.issue(scope='gway:feed-publish',parent_id=root,lifetime=3600).split('_',2)[1]
+            with patch.object(p,'DATABASE',db), patch.object(p.os,'geteuid',return_value=123), \
+                 patch.object(p.pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=123)):
+                result=p.internal('renew-parent',{'principal':root})
+                self.assertGreater(result['parent_expires_at'],int(time.time())+89*86400)
+                for principal in (other,delegated):
+                    with self.assertRaises(PermissionError):p.internal('renew-parent',{'principal':principal})
+                registry.revoke(root)
+                with self.assertRaises(PermissionError):p.internal('renew-parent',{'principal':root})

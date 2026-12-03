@@ -1,0 +1,77 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from gway_remote import bearer_renewal_execute as r
+
+class RenewalTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.directory=Path(self.temp.name); self.initial=self.directory/'initial'; self.initial.write_bytes(b'gwr_'+b'a'*24+b'_oldsecret\n'); self.initial.chmod(0o600)
+        self.patches=[patch.object(r,'STATE_DIR',self.directory),patch.object(r,'STATE',self.directory/'state.json'),patch.object(r,'INITIAL',self.initial)]
+        self.patches.append(patch.object(r,'mail_context',return_value=({},{})))
+        for p in self.patches: p.start(); self.addCleanup(p.stop)
+        self.old=b'gwr_'+b'a'*24+b'_oldsecret'; self.new=b'gwr_'+b'b'*24+b'_newsecret'
+    def status(self, token):
+        return {'scope':'gway:execute','active':True,'expires_at':int(time.time())+(r.LEAD-1 if token==self.old else 30*86400),'linked':False}
+    def test_due_sends_once_and_waits_for_reconnection(self):
+        with patch.object(r,'remote_status',side_effect=self.status),patch.object(r,'issue',return_value=self.new) as issue,patch.object(r,'send') as send:
+            r.main(); r.main()
+            self.assertEqual(issue.call_count,1); self.assertEqual(send.call_count,1)
+            state=json.loads(r.STATE.read_text()); self.assertEqual(state['phase'],'waiting')
+            self.assertEqual(r.read_token(Path(state['pending'])),self.new)
+    def test_uncertain_send_blocks_retry(self):
+        with patch.object(r,'remote_status',side_effect=self.status),patch.object(r,'issue',return_value=self.new) as issue,patch.object(r,'send',side_effect=OSError):
+            with self.assertRaises(OSError): r.main()
+            self.assertEqual(json.loads(r.STATE.read_text())['phase'],'sending')
+            with self.assertRaises(RuntimeError): r.main()
+            self.assertEqual(issue.call_count,1)
+    def test_not_due_does_not_issue_or_send(self):
+        with patch.object(r,'remote_status',return_value={'scope':'gway:execute','active':True,'expires_at':int(time.time())+30*86400}),patch.object(r,'issue') as issue,patch.object(r,'send') as send:
+            r.main(); issue.assert_not_called(); send.assert_not_called()
+    def test_linked_replacement_promotes_and_waits_until_due(self):
+        newfile=self.directory/'replacement'; newfile.write_bytes(self.new+b'\n'); newfile.chmod(0o600)
+        r.save({'phase':'waiting','pending':str(newfile),'current':str(self.initial)})
+        with patch.object(r,'remote_status',return_value={'scope':'gway:execute','active':True,'expires_at':int(time.time())+30*86400,'linked':True}),patch.object(r,'issue') as issue:
+            r.main(); issue.assert_not_called()
+            self.assertEqual(json.loads(r.STATE.read_text()),{'phase':'current','current':str(newfile)})
+
+if __name__=='__main__': unittest.main()
+
+class ConfigurationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / 'renewal.toml'
+        self.addCleanup(patch.object(r, 'RECIPIENT', r.RECIPIENT).stop)
+
+    def write_policy(self, text, mode=0o600):
+        self.path.write_text(text)
+        self.path.chmod(mode)
+
+    def test_valid_policy_sets_recipient_and_lead(self):
+        self.write_policy('[execute]\nrecipient="user@example.com"\nlead_days=5\n')
+        with patch.object(r, 'RECIPIENT', None), patch.object(r, 'LEAD', 1):
+            r.configure(self.path)
+            self.assertEqual(r.RECIPIENT, 'user@example.com')
+            self.assertEqual(r.LEAD, 5 * 86400)
+
+    def test_permissions_and_unknown_identity_fail_closed(self):
+        self.write_policy('[execute]\nrecipient="user@example.com"\nlead_days=5\n', 0o644)
+        with self.assertRaises(PermissionError): r.configure(self.path)
+        self.write_policy('[execute]\nrecipient="user@example.com"\nlead_days=5\n[probe]\nenabled=true\n')
+        with self.assertRaises(ValueError): r.configure(self.path)
+
+class CoordinatorCLITests(unittest.TestCase):
+    def test_absent_bastion_defers_without_running_any_identity(self):
+        from types import SimpleNamespace
+        with patch.object(r,'configure',return_value=(True,[],None,None,[])), \
+             patch.object(r.subprocess,'run',return_value=SimpleNamespace(returncode=1,stdout='absent\n')), \
+             patch.object(r,'main') as execute:
+            self.assertEqual(r.cli(['run']),0)
+            execute.assert_not_called()
