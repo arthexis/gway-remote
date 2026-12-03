@@ -126,6 +126,7 @@ class OperatorRequestStore:
                         CHECK(producer != responder))""")
                     db.execute("CREATE INDEX requests_responder ON requests(responder,seq)")
                     db.execute("CREATE INDEX requests_expiry ON requests(state,expires_at)")
+                    db.execute("CREATE TABLE request_clock (slot INTEGER PRIMARY KEY CHECK(slot=1), stamp TEXT NOT NULL)")
                     db.execute(f"PRAGMA application_id={APPLICATION_ID}")
                     db.execute("PRAGMA user_version=1")
 
@@ -145,6 +146,18 @@ class OperatorRequestStore:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("clock must be timezone-aware")
         return value.astimezone(timezone.utc)
+
+    def _clock_stamp(self, db):
+        # A durable high-water mark prevents observed expiry from reversing
+        # when NTP or an operator moves the wall clock backwards. All callers
+        # hold a write transaction; no separate background timer is needed.
+        now = _stamp(self._now())
+        row = db.execute("SELECT stamp FROM request_clock WHERE slot=1").fetchone()
+        if row is not None and row[0] >= now:
+            return row[0]
+        admit(self.path, WAL_BYTES)
+        db.execute("INSERT INTO request_clock VALUES(1,?) ON CONFLICT(slot) DO UPDATE SET stamp=excluded.stamp", (now,))
+        return now
 
     @staticmethod
     def _record(row, now):
@@ -176,8 +189,8 @@ class OperatorRequestStore:
         request = validate_request(value)
         payload = _canonical(request)
         with closing(self._connect()) as db, ActivityFeedStore._write(db):
-            now = self._now()
-            stamp = _stamp(now)
+            stamp = self._clock_stamp(db)
+            now = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
             old = db.execute("SELECT * FROM requests WHERE id=?", (request["id"],)).fetchone()
             if old:
                 if old["producer"] != producer or old["responder"] != responder or old["payload"] != payload:
@@ -194,8 +207,9 @@ class OperatorRequestStore:
             return self._record(self._row(db, request["id"], producer, "producer"), stamp), True
 
     def get(self, identity, *, actor, role):
-        with closing(self._connect()) as db:
-            return self._record(self._row(db, identity, actor, role), _stamp(self._now()))
+        with closing(self._connect()) as db, ActivityFeedStore._write(db):
+            row = self._row(db, identity, actor, role)
+            return self._record(row, self._clock_stamp(db))
 
     def list_pending(self, *, responder, after=0, limit=20):
         responder = _principal(responder)
@@ -203,8 +217,8 @@ class OperatorRequestStore:
             raise ValueError("invalid cursor")
         if type(limit) is not int or not 1 <= limit <= 20:
             raise ValueError("invalid limit")
-        with closing(self._connect()) as db:
-            now = _stamp(self._now())
+        with closing(self._connect()) as db, ActivityFeedStore._write(db):
+            now = self._clock_stamp(db)
             rows = db.execute("""SELECT * FROM requests WHERE responder=? AND seq>?
                               AND state='pending' AND expires_at>? ORDER BY seq LIMIT ?""",
                               (responder, after, now, limit + 1)).fetchall()
@@ -215,7 +229,7 @@ class OperatorRequestStore:
     def answer(self, identity, value, *, responder):
         with closing(self._connect()) as db, ActivityFeedStore._write(db):
             row = self._row(db, identity, responder, "responder")
-            now = _stamp(self._now())
+            now = self._clock_stamp(db)
             current = self._record(row, now)
             answer = validate_answer(value, current["request"])
             payload = _canonical(answer)
@@ -231,7 +245,7 @@ class OperatorRequestStore:
     def cancel(self, identity, *, producer):
         with closing(self._connect()) as db, ActivityFeedStore._write(db):
             row = self._row(db, identity, producer, "producer")
-            now = _stamp(self._now())
+            now = self._clock_stamp(db)
             current = self._record(row, now)
             if current["state"] == "cancelled":
                 return current, False
