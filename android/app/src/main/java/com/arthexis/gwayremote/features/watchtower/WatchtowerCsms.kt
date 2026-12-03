@@ -111,7 +111,7 @@ private fun CsmsNodeEvidence(fleet: WatchtowerFleet, node: String, refresh: Int)
     val chargers = (0 until (rows?.length() ?: 0)).mapNotNull { rows?.optJSONObject(it) }
     val active = charger?.takeIf { id -> chargers.any { it.optString("charge_point_id") == id } }
     LaunchedEffect(active, view, refresh) {
-        if (active != null) {
+        if (active != null && view != "diagnostics") {
             reading = true
             try { records = fleet.csmsDetail(node, active, view) }
             catch (e: CancellationException) { throw e }
@@ -139,10 +139,15 @@ private fun CsmsNodeEvidence(fleet: WatchtowerFleet, node: String, refresh: Int)
     if (active != null) {
         Text(active, style = MaterialTheme.typography.titleMedium)
         ModuleActions {
-            listOf("charger_status" to "Estado", "event_list" to "Eventos", "transaction_list" to "Transacciones")
+            listOf("charger_status" to "Estado", "event_list" to "Eventos", "transaction_list" to "Transacciones",
+                "diagnostics" to "Diagnósticos")
                 .forEach { (key, label) ->
                     FilterChip(selected = view == key, onClick = { view = key }, label = { Text(label) })
                 }
+        }
+        if (view == "diagnostics") {
+            key(node, active) { WatchtowerDiagnostics(fleet, node, active, refresh) }
+            return
         }
         ModuleLoading(reading)
         ModuleNotice(detailError, isError = true)

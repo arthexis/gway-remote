@@ -2,7 +2,7 @@
 import re
 
 # Receiver and sender must agree on this operator-reviewed opt-in.
-OWNER_BOUND_PROVIDERS = frozenset({"aeon_score", "desktop_artifact"})
+OWNER_BOUND_PROVIDERS = frozenset({"aeon_score", "desktop_artifact", "ocpp_controller"})
 _RESERVED = frozenset({"principal", "principal_id", "verified_principal", "auth_context"})
 
 def owner_bound(provider):
