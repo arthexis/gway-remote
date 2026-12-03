@@ -132,6 +132,53 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
         }
     }
 
+    suspend fun diagnosticTargets(node: String, charger: String): List<DiagnosticTarget> {
+        require(fleetNodeId.matches(node) && diagnosticChargerId.matches(charger))
+        val catalog = read("mcp_catalog_inspect", JSONObject())
+        if (node !in diagnosticReadNodes(catalog)) return emptyList()
+        return parseDiagnosticTargets(read("ocpp_controller__diagnostic_targets",
+            JSONObject().put("node", node).put("charger_id", charger)), node, charger)
+    }
+
+    suspend fun diagnosticHistory(target: DiagnosticTarget, page: Int, eventPage: Int): DiagnosticHistory {
+        require(page in 1..1000 && eventPage in 1..1000)
+        return parseDiagnosticHistory(read("ocpp_controller__diagnostic_history",
+            target.arguments().put("page", page).put("event_page", eventPage)), target, page, eventPage)
+    }
+
+    suspend fun diagnosticAnalysis(target: DiagnosticTarget, digest: String): DiagnosticAnalysis {
+        require(diagnosticDigest.matches(digest))
+        return parseDiagnosticAnalysis(read("ocpp_controller__diagnostic_analysis",
+            target.arguments().put("sha256", digest)), target, digest)
+    }
+
+    suspend fun diagnosticProgress(target: DiagnosticTarget,id: String): DiagnosticProgress {
+        val catalog=read("mcp_catalog_inspect",JSONObject())
+        require(target.node in diagnosticStatusNodes(catalog))
+        val args=diagnosticSubmissionArgs(target,id).apply { remove("limit") }
+        return parseDiagnosticProgress(read("ocpp_controller__diagnostic_status",args),target,id)
+    }
+
+    suspend fun diagnosticCanSubmit(target: DiagnosticTarget): Boolean {
+        if ("gway:execute" !in session.status.value.scopes) return false
+        return target.node in diagnosticWriteNodes(read("mcp_catalog_inspect", JSONObject()))
+    }
+
+    suspend fun diagnosticPreview(target: DiagnosticTarget, id: String): DiagnosticPreview {
+        require(diagnosticCanSubmit(target))
+        val token = session.access("gway:execute")
+        val result = call("ocpp_controller__diagnostic_preview",
+            diagnosticSubmissionArgs(target,id), "gway:execute", expectedToken=token)
+        return DiagnosticPreview(target,id,parseDiagnosticPreview(result,target,id),token)
+    }
+
+    suspend fun diagnosticSubmit(preview: DiagnosticPreview): String {
+        require(preview.ready && diagnosticCanSubmit(preview.target))
+        return parseDiagnosticSubmission(call("ocpp_controller__diagnostic_submit",
+            diagnosticSubmissionArgs(preview.target,preview.id), "gway:execute",
+            expectedToken=preview.sessionToken),preview.target,preview.id)
+    }
+
     suspend fun deploymentTargets(repository: String): WatchtowerDeploymentCatalogue {
         require(repository.matches(Regex("[a-z0-9-]{1,64}")))
         val nodes = nodes().filter { it.id != "gway-001" }
@@ -189,8 +236,9 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
 
     private suspend fun read(tool: String, args: JSONObject): JSONObject = call(tool, args, "gway:read")
 
-    private suspend fun call(tool: String, args: JSONObject, scope: String): JSONObject {
+    private suspend fun call(tool: String, args: JSONObject, scope: String, expectedToken: String? = null): JSONObject {
         val token = session.access(scope)
+        require(expectedToken == null || expectedToken == token)
         return withContext(Dispatchers.IO) {
             val doc = JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call")
                 .put("params", JSONObject().put("name", tool).put("arguments", args))

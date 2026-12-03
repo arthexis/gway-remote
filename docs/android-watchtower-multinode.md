@@ -74,3 +74,80 @@ Use a reviewed authorized Watchtower principal and only fixed reads:
    the built-in updater; use scope `published` in the acceptance workflow to
    verify the installed digest, signer, version and the read-only screen walk.
    Do not change device security settings or acceptance gates to force a pass.
+
+
+## Diagnostics Android — P4.4a (read-only, staged)
+
+Diagnostics is available in the CSMS charger detail. It discovers only
+canonical ocpp_controller__diagnostic_targets, ocpp_controller__diagnostic_history
+and ocpp_controller__diagnostic_analysis, from provider ocpp_controller,
+with explicit node advertisement, gway:read and no legacy alias.
+If any route is missing, no diagnostic provider call is made.
+
+Proposed companion provider contract:
+- targets: node and charger_id; reply has schema
+  ocpp-controller/diagnostic-targets/v1, node, charger_id, source_ids.
+- history: node, source_id, charger_id, page, event_page; returns the
+  Reports history envelope with an additional authenticated node field.
+- analysis: node, source_id, charger_id, sha256; returns the Reports
+  analysis envelope with an additional authenticated node field.
+
+The provider must own admitted node/source/charger bindings. Android never
+infers a source from a node. Multiple sources require explicit selection.
+Only validated bounded evidence is rendered; no raw logs, paths, URLs,
+capabilities or credentials. Changing selection discards previous results.
+No writes, polling, SSH or fallback. This is a staged client contract,
+not an installed provider. The companion provider must integrate existing
+Watchtower principal admission and reviewed service bindings before activation.
+ABB relay policy remains unchanged. A later increment adds preview,
+explicit confirmation and persistent request identity recovery.
+
+Field acceptance, after separate authorization: lab evidence on 001;
+missing/denied catalog leaves diagnostics unavailable; switch node/source
+during a read; compare history and findings with Reports; verify no OCPP
+wire command is sent. No device security changes.
+
+
+P4.4b companion: arthexis/ocpp-controller#2 implements the three staged
+read tools over the existing owner-bound provider protocol. GWay Remote
+classifies ocpp_controller as owner-bound, so legacy calls cannot bypass
+the verified principal path. No manifest is installed; no new route is
+advertised or granted merely by this classification. The provider launcher,
+existing Reports session resolver and operator/CP bindings still need
+reviewed host configuration and lab acceptance before activation.
+
+
+### P4.4c — Request preview and explicit confirmation
+
+If both canonical diagnostic_preview and diagnostic_submit are advertised
+with gway:execute for the selected node, the app checks readiness using a
+fresh UUID and shows the exact node, origin, charger and Collector
+destination in a confirmation dialog. Cancel sends no GetDiagnostics.
+The preview is held only in memory and bound to the current access token;
+a changed or refreshed token fails closed rather than switching identity.
+Before submit, the app synchronously commits the non-secret request ID
+to a private per-target ledger, then makes one typed call. A lost response,
+process interruption or cancellation does not generate another ID or
+automatically retry. No credentials, raw receipts or log contents are stored.
+A reserved target is intentionally blocked until P4.4d exact recovery.
+Accepted means direct acknowledgement, not Collector receipt.
+Provider #2 advertises write tools only with an explicit host submitter;
+read-only hosts expose neither. No production grant, installation,
+long-running worker or new credential is added.
+
+
+### P4.4d — Recovery and terminal closure
+
+New submission now additionally requires exact diagnostic_status read
+advertisement. The private per-target ledger recovers the saved ID when
+reopening the screen or restarting Android. It performs one read after
+submission/re-entry and on explicit Consultar progreso; no repeating
+worker or automatic submit is used. The server checks receipt ownership
+before accessing CSMS. Missing claims, revoked access and failures retain
+the local block. Exact verified Collector terminal states or a durable
+confirmed pre-dispatch rejection without contradictory evidence allow
+explicit closure; closure compares the saved ID again before deleting it.
+A received digest links to the existing bounded findings viewer.
+If a send never reached Controller, absence is not proof of rejection:
+operator reconciliation is required; there is intentionally no force-clear.
+No production activation or physical device test is implied.
