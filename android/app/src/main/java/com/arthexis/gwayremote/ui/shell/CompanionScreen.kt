@@ -59,9 +59,7 @@ fun CompanionScreen(
     }
     var feedConnection by remember { mutableStateOf(store.endpoint.ifBlank { "https://remote.arthexis.com" } to store.token) }
     LaunchedEffect(store) { store.removeLegacyFeedToken() }
-    var requestToken by remember { mutableStateOf(store.requestToken) }
-    var requestDraft by remember { mutableStateOf(requestToken) }
-    var requestNotice by remember { mutableStateOf("") }
+    val requestToken = mobileRequestToken(feedConnection.first, feedConnection.second)
     var selectedModuleId by rememberSaveable { mutableStateOf(ModuleRegistry.HOME) }
     var feedback by remember { mutableStateOf("") }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -181,6 +179,8 @@ fun CompanionScreen(
                                     val next = store.endpoint to store.token
                                     if (feedConnection != next) FeedCache(context).clear()
                                     feedConnection = next
+                                    OperatorRequestNotifications.clear(context)
+                                    OperatorRequestNotifications.schedule(context)
                                     settings = settings.saved()
                                     feedback = "Configuración guardada"
                                 } catch (e: Exception) {
@@ -189,27 +189,7 @@ fun CompanionScreen(
                             },
                             feedback = feedback
                         )
-                        if (context.packageName == PRODUCTION_PACKAGE) {
-                        HorizontalDivider()
-                        Text("Solicitudes de operador", style = MaterialTheme.typography.titleMedium)
-                        Text("Credencial independiente de respuestas. Solo se usa en remote.arthexis.com.")
-                        OutlinedTextField(requestDraft, { requestDraft = it }, label = { Text("Token de respuestas") },
-                            modifier = Modifier.fillMaxWidth(), singleLine = true,
-                            visualTransformation = PasswordVisualTransformation())
-                        Button(onClick = {
-                            if (requestDraft.isBlank() || validRequestToken(requestDraft.trim())) {
-                                try {
-                                    store.requestToken = requestDraft.trim()
-                                    requestToken = store.requestToken
-                                    requestDraft = requestToken
-                                    requestNotice = "Credencial guardada"
-                                    OperatorRequestNotifications.clear(context)
-                                    OperatorRequestNotifications.schedule(context)
-                                } catch (_: Exception) { requestNotice = "No se pudo guardar la credencial" }
-                            } else requestNotice = "Formato de credencial inválido"
-                        }) { Text("Guardar token de respuestas") }
-                        if (requestNotice.isNotBlank()) Text(requestNotice)
-                        }
+
                     }
                     "operator-requests" -> ModulePage {
                         OperatorRequestsPanel(requestToken, requestNavigation)
