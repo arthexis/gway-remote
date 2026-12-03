@@ -183,6 +183,11 @@ class FederatedProviders:
             tool_supported = {n for n, seen in self._select_tool_support.items()
                               if n in nodes and 0 <= now - seen <= 300}
         def discover_one(node):
+            from .node_exec_contract import RELAY_ONLY_NODE
+            if node == RELAY_ONLY_NODE and not self.canonical:
+                # A new ABB instance must never acquire a legacy name.
+                return None, {'state': 'excluded', 'category': 'policy_excluded',
+                              'attempts': 0, 'elapsed_ms': 0}
             try:
                 if selection is not None and node in supported:
                     if requested_tool is not None and node in tool_supported:

@@ -8,16 +8,18 @@ import subprocess
 import time
 
 from .watchtower_exec_transport import pinned_transport
-from .node_exec_contract import RELAY_ONLY_NODE, RELAY_ONLY_OPERATIONS
+from .node_exec_contract import RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS
 
 
 class ProviderTransport:
-    def __init__(self, execution_transport):
+    def __init__(self, execution_transport, *, abb_read_enabled=False):
         self.execution_transport = execution_transport
+        self.abb_read_enabled = abb_read_enabled is True
 
     def supports_discovery(self, node):
         # Project the actual transport policy, not a new permission grant.
-        return node != RELAY_ONLY_NODE or 'provider_list' in RELAY_ONLY_OPERATIONS
+        return (node != RELAY_ONLY_NODE or
+                self.abb_read_enabled and 'provider_list' in ABB_PROVIDER_READ_OPERATIONS)
 
     def invoke_principal(self, node, request, *, trusted_scope, verified_principal):
         from .mcp_owner_bound_wire import make_payload
@@ -31,6 +33,8 @@ class ProviderTransport:
         return response["result"]
 
     def invoke(self, node, request, *, trusted_scope):
+        if not self.supports_discovery(node):
+            raise PermissionError("ABB provider read is not enabled")
         if trusted_scope not in ("read", "execute"):
             raise PermissionError("invalid provider scope")
         if type(request) is not dict or request.get("operation") not in ("provider_list", "provider_select", "provider_select_tool", "provider_call", "provider_read"):
