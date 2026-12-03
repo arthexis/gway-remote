@@ -44,6 +44,12 @@ class FeatureRegistryTest {
         assertTrue(FeatureRegistry.get("agent-ops")?.operation?.autoExecuteOnOpen == true)
     }
 
+    @Test fun operationsScreenKeepsStableRequestIdentity() {
+        assertEquals("Operations", FeatureRegistry.get("operator-requests")?.label)
+        assertTrue(FeatureRegistry.search("operations").any { it.id == "operator-requests" })
+        assertTrue(FeatureRegistry.search("preguntas").any { it.id == "operator-requests" })
+    }
+
     @Test fun secondaryToolsRemainSearchableAndOpenable() {
         val secondary = FeatureRegistry.secondary.map { it.id }.toSet()
         assertEquals(secondary, FeatureRegistry.visible("", true).map { it.id }.toSet() -

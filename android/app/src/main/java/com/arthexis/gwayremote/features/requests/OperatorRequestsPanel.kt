@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun OperatorRequestsPanel(token: String, refreshRequest: Long = 0L) {
     if (LocalContext.current.packageName != PRODUCTION_PACKAGE) {
-        Text("Solicitudes de operador no disponibles en esta instalación de pruebas.")
+        Text("Operations no está disponible en esta instalación de pruebas.")
         return
     }
     if (!validRequestToken(token)) {
