@@ -19,6 +19,7 @@ MAX_ROWS = 4096
 MAX_TTL = timedelta(days=7)
 DB_BYTES = 64 * 1024 * 1024
 WAL_BYTES = 8 * 1024 * 1024
+APPLICATION_ID = 0x47575251
 _ID = re.compile(r"[a-f0-9]{32}\Z")
 _PRINCIPAL = re.compile(r"[a-f0-9]{24}\Z")
 _CHOICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
@@ -109,6 +110,9 @@ class OperatorRequestStore:
                 raise RuntimeError("request ledger requires WAL")
             with ActivityFeedStore._write(db):
                 version = db.execute("PRAGMA user_version").fetchone()[0]
+                app_id = db.execute("PRAGMA application_id").fetchone()[0]
+                if (version == 1 and app_id != APPLICATION_ID) or (version == 0 and app_id != 0):
+                    raise RuntimeError("not an operator request ledger")
                 if version not in (0, 1):
                     raise RuntimeError("unsupported request ledger schema")
                 if not version:
@@ -122,6 +126,7 @@ class OperatorRequestStore:
                         CHECK(producer != responder))""")
                     db.execute("CREATE INDEX requests_responder ON requests(responder,seq)")
                     db.execute("CREATE INDEX requests_expiry ON requests(state,expires_at)")
+                    db.execute(f"PRAGMA application_id={APPLICATION_ID}")
                     db.execute("PRAGMA user_version=1")
 
     def _connect(self):
