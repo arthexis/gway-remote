@@ -1,0 +1,61 @@
+package com.arthexis.gwayremote
+
+import com.arthexis.gwayremote.features.watchtower.*
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class WatchtowerLinkTest {
+    private val state = "s".repeat(43)
+    private val code = "c".repeat(54)
+    private val callback = "$WATCHTOWER_CALLBACK?state=$state&iss=https%3A%2F%2Fremote.arthexis.com&code=$code"
+
+    @Test fun callbackRequiresExactHttpsOriginIssuerAndUniqueParameters() {
+        assertEquals(code, watchtowerCallbackParameters(callback)?.get("code"))
+        for (bad in listOf(callback.replace("https://", "http://"), callback + "&state=$state",
+            callback.replace("/oauth/android/callback", "/oauth/android/elsewhere"),
+            callback.replace("remote.arthexis.com&code", "other.example&code"),
+            callback.replace("://remote.arthexis.com/", "://evil@remote.arthexis.com/"),
+            callback + "#fragment", callback + "&error=invalid_request")) {
+            assertNull(watchtowerCallbackParameters(bad))
+        }
+    }
+
+    @Test fun tokenWithUnknownOrDuplicateScopeIsNotUsed() {
+        assertEquals(setOf("gway:read", "gway:execute"), watchtowerScopes("gway:execute gway:read"))
+        assertTrue(watchtowerScopes("gway:read gway:read").isEmpty())
+        assertTrue(watchtowerScopes("gway:read admin").isEmpty())
+    }
+
+    @Test fun fleetDoesNotExposeUnregisteredOrMalformedSelectors() {
+        val response = JSONObject("""{"schema":1,"nodes":[
+            {"node":"gway-001","registered":true,"reachable":"reachable"},
+            {"node":"gway-001","registered":true,"reachable":"unknown"},
+            {"node":"gway-002","registered":false,"reachable":"unknown"},
+            {"node":"../gway-005","registered":true,"reachable":"reachable"}
+        ]}""")
+        assertEquals(listOf(FleetNode("gway-001", "reachable")), visibleFleetNodes(response))
+    }
+    @Test fun csmsDiscoveryUsesOnlyAdvertisedReadRoutes() {
+        val catalog = JSONObject("""{"tools":[
+            {"name":"ocpp__charger_list","source":"ocpp","required_scope":"gway:read",
+              "nodes":["gway-001","gway-005","../gway-002"]},
+            {"name":"ocpp__charger_status","source":"ocpp","required_scope":"gway:read","nodes":["ocpp-abb-1"]},
+            {"name":"ocpp__restart","source":"ocpp","required_scope":"gway:execute","nodes":["gway-002"]}
+        ]}""")
+        assertEquals(setOf("gway-001", "gway-005"), watchtowerCsmsNodes(catalog))
+    }
+    @Test fun deploymentRequiresExactRepositoryAliasAndBoundNode() {
+        val manifest = JSONObject("""{"node":"gway-005","applications":[
+          {"application":"agentops","alias":"gway-agent-ops","revision":"${"a".repeat(40)}","status":"declared"},
+          {"application":"ocpp","alias":null,"revision":"${"b".repeat(40)}","status":"declared"},
+          {"application":"lcd_sound","alias":"gway-lcd-sound","revision":null,"status":"not_enabled"}
+        ]}""")
+        assertEquals("agentops", watchtowerDeploymentTarget(manifest, "gway-005", "gway-agent-ops")?.app)
+        assertNull(watchtowerDeploymentTarget(manifest, "gway-005", "ocpp-csms"))
+        assertNull(watchtowerDeploymentTarget(manifest, "gway-005", "gway-lcd-sound"))
+        assertThrows(IllegalArgumentException::class.java) {
+            watchtowerDeploymentTarget(manifest, "gway-002", "gway-agent-ops")
+        }
+    }
+}

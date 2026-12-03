@@ -705,6 +705,11 @@ def health_is_authenticated(tree):
     if not isinstance(tree,dict) or tree.get("truncated") is not False:
         return False
     elements = tree.get("elements", [])
+    settings = [e for e in elements if e.get("resource_id") == "rc-api-health"]
+    if settings:
+        return (len(settings) == 1
+                and settings[0].get("text") == "✓ API disponible"
+                and sum(e.get("text") == "Configuración" for e in elements) == 1)
     if not any(e.get("text") == "API health" for e in elements):
         return False
     texts = [e.get("text","") for e in elements if isinstance(e.get("text"),str)]

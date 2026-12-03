@@ -38,7 +38,7 @@ internal object OperatorRequestNotifications {
             clear(context)
             return
         }
-        val channel = NotificationChannel(CHANNEL, "Operations", NotificationManager.IMPORTANCE_DEFAULT)
+        val channel = NotificationChannel(CHANNEL, "Solicitudes de operador", NotificationManager.IMPORTANCE_DEFAULT)
         channel.description = "Aviso privado de preguntas pendientes"
         channel.lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)

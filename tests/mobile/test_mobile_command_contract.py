@@ -5,18 +5,18 @@ from gway_remote import mobile
 # This is deliberately independent of the implementation's OPERATIONS mapping.
 # Review every addition to this list as an API exposure/security change.
 EXPECTED_COMMANDS = frozenset({
-    "status", "status-quick", "probe-csms", "lcd-message", "sound-play", "sound-motifs",
+    "status", "status-quick", "probe-csms", "lcd-message", "sound-play", "sound-motifs", "node-notification",
     "csms-view", "benchmark-echo",
     "codex-tasks", "codex-task", "codex-issues", "agent-issues", "agent-status", "agent-observe", "agent-issue", "agent-preview",
     "odoo-quotations", "odoo-opportunities", "liturgia-read",
-    "deployments-overview", "deployments-progress", "deployments-validate", "deployments-dispatch", "deployments-observe", "deployments-follow",
+    "deployments-overview", "deployments-targets", "deployments-progress", "deployments-validate", "deployments-dispatch", "deployments-observe", "deployments-follow",
 })
 READ_ONLY = frozenset({
     "odoo-quotations", "odoo-opportunities", "liturgia-read",
     "status", "status-quick", "probe-csms", "sound-motifs",
     "csms-view", "benchmark-echo",
     "codex-tasks", "codex-task", "codex-issues", "agent-issues", "agent-status", "agent-observe", "agent-preview",
-    "deployments-overview", "deployments-progress", "deployments-validate", "deployments-observe", "deployments-follow",
+    "deployments-overview", "deployments-targets", "deployments-progress", "deployments-validate", "deployments-observe", "deployments-follow",
 })
 
 

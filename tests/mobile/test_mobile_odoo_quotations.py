@@ -46,6 +46,29 @@ class OdooMobileBridgeTests(unittest.TestCase):
                          "Cotización S100 ADL - Porsche.pdf")
         self.assertIn("sale_order_template_id", run.call_args.args[1][5])
 
+    def test_details_use_only_bound_vehicle_and_configured_record_origin(self):
+        order = {"id": 100, "name": "S100", "state": "sent",
+                 "partner_id": [12, "Fixture"],
+                 "sale_order_template_id": [9, "Instalación Tesla 40A"]}
+        lead = {"id": 8, "partner_id": [12, "Fixture"], "name": "Porsche #99: Fixture"}
+        vehicle = {"id": 7, "partner_id": [12, "Fixture"], "porsche_ticket": "99", "brand": "Porsche"}
+        replies = [[order], [dict(order, opportunity_id=[8, "Lead"])], [lead], [vehicle]]
+        with patch.dict("os.environ", {"GWAY_REMOTE_ODOO_ORIGIN": "https://odoo.example"}):
+            with patch.object(odoo, "_run", side_effect=map(json.dumps, replies)):
+                row = odoo.search({"details": True})["quotations"][0]
+            self.assertEqual(row["vehicle_brand"], "Porsche")
+            self.assertEqual(row["odoo_record_url"],
+                             "https://odoo.example/web#id=100&model=sale.order&view_type=form")
+            replies[-1] = [vehicle, dict(vehicle, id=9)]
+            with patch.object(odoo, "_run", side_effect=map(json.dumps, replies)):
+                self.assertIsNone(odoo.search({"details": True})["quotations"][0]["vehicle_brand"])
+
+    def test_record_link_never_includes_credentials_query_or_untrusted_path(self):
+        for invalid in ("", "http://odoo.example", "https://token@odoo.example",
+                        "https://odoo.example/web", "https://odoo.example?token=secret"):
+            with self.subTest(origin=invalid):
+                self.assertIsNone(odoo.quotation_record_url(10, invalid))
+
     def test_search_is_read_only_and_bounded(self):
         calls = []
         def runner(executable, args, timeout=30):

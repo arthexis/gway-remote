@@ -32,6 +32,8 @@ class AgentOpsViewModel : ViewModel() {
 
     var observeLoading by mutableStateOf(false)
         private set
+    var observedExecution by mutableStateOf<Pair<String, String>?>(null)
+        private set
     var observeResult by mutableStateOf<String?>(null)
         private set
     var observeError by mutableStateOf<String?>(null)
@@ -64,6 +66,7 @@ class AgentOpsViewModel : ViewModel() {
     fun observe(ref: String, at: String) {
         if (observeLoading) return
         observeLoading = true
+        observedExecution = ref to at
         observeResult = null
         observeError = null
         viewModelScope.launch {

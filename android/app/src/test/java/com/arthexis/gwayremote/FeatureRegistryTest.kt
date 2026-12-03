@@ -26,28 +26,27 @@ class FeatureRegistryTest {
     }
 
     @Test fun searchIncludesLocalFeatureAndOperationKeywords() {
-        assertEquals("github-health", FeatureRegistry.search("ci alerts").single().id)
-        assertEquals("notifications", FeatureRegistry.search("audio").single().id)
+        assertNull(FeatureRegistry.get("github-health"))
+        assertNull(FeatureRegistry.get("notifications"))
         assertEquals(FeatureRegistry.features.size, FeatureRegistry.search(" ").size)
     }
 
     @Test fun stageAHomeKeepsOperationalFunctionsAndAgentOps() {
         assertEquals(
-            setOf("system", "agent-ops", "deployments", "github-health", "mcp-access", "odoo-quotations", "odoo-opportunities", "operator-requests"),
+            setOf("system", "agent-ops", "deployments", "odoo-quotations", "odoo-opportunities"),
             FeatureRegistry.home.map { it.id }.toSet()
         )
         assertEquals(
-            setOf("csms", "benchmark", "notifications", "app-update", "liturgia"),
+            setOf("csms", "benchmark", "app-update", "liturgia"),
             FeatureRegistry.secondary.map { it.id }.toSet()
         )
         assertEquals(FeatureGroup.SETTINGS, FeatureRegistry.get("app-update")?.group)
         assertTrue(FeatureRegistry.get("agent-ops")?.operation?.autoExecuteOnOpen == true)
     }
 
-    @Test fun operationsScreenKeepsStableRequestIdentity() {
-        assertEquals("Operations", FeatureRegistry.get("operator-requests")?.label)
-        assertTrue(FeatureRegistry.search("operations").any { it.id == "operator-requests" })
-        assertTrue(FeatureRegistry.search("preguntas").any { it.id == "operator-requests" })
+    @Test fun operationsAreNotASeparateScreen() {
+        assertNull(FeatureRegistry.get("operator-requests"))
+        assertNull(ModuleRegistry.get("operator-requests"))
     }
 
     @Test fun secondaryToolsRemainSearchableAndOpenable() {
@@ -55,14 +54,11 @@ class FeatureRegistryTest {
         assertEquals(secondary, FeatureRegistry.visible("", true).map { it.id }.toSet() -
             FeatureRegistry.home.map { it.id }.toSet())
         assertEquals(FeatureRegistry.home.map { it.id }, FeatureRegistry.visible("", false).map { it.id })
-        assertEquals("notifications", FeatureRegistry.visible("audio", false).single().id)
         assertEquals("app-update", FeatureRegistry.visible("upgrade", false).single().id)
         for (id in secondary) {
             assertNotNull("Secondary feature must remain addressable: $id", FeatureRegistry.get(id))
         }
-        // UI entry is inert until Watchtower advertises real passkey capability.
-        assertEquals(FeatureKind.LOCAL_PANEL, FeatureRegistry.get("mcp-access")?.kind)
-        assertNull(FeatureRegistry.get("mcp-access")?.operation)
+        assertNull(FeatureRegistry.get("mcp-access"))
         assertNull(FeatureRegistry.get("bearer"))
     }
 

@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree
+
 from gway_remote.mcp_link import ANDROID_CONNECT, ANDROID_REDIRECT
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +36,13 @@ class AndroidOAuthDeploymentTests(unittest.TestCase):
         paths = ROOT / "deploy/mcp-bearer"
         snippet = (paths / "nginx-android-oauth.conf.disabled").read_text()
         base = (paths / "nginx-link-locations.example").read_text()
+        manifest = ElementTree.parse(ROOT / "android/app/src/main/AndroidManifest.xml")
+        ns = "{http://schemas.android.com/apk/res/android}"
+        callback = [item for item in manifest.iter("data")
+                    if item.get(ns + "host") == "remote.arthexis.com"]
+        self.assertEqual(len(callback), 1)
+        self.assertEqual(callback[0].get(ns + "scheme"), "https")
+        self.assertEqual(callback[0].get(ns + "path"), "/oauth/android/callback")
         self.assertEqual(ANDROID_REDIRECT, "https://remote.arthexis.com/oauth/android/callback")
         locations = (f"location = {ANDROID_CONNECT}", "location = /oauth/android/callback",
                      "location = /.well-known/assetlinks.json")

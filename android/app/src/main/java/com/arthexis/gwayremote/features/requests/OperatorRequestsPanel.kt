@@ -11,27 +11,29 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.arthexis.gwayremote.ui.components.CardLinkButton
+import com.arthexis.gwayremote.ui.components.ModuleActions
+import com.arthexis.gwayremote.ui.components.ModuleNotice
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** This source is private to the current responder. Never copy it into the
+ * public activity cache or identify it by the public feed sequence number. */
 @Composable
-internal fun OperatorRequestsPanel(token: String, refreshRequest: Long = 0L) {
-    if (LocalContext.current.packageName != PRODUCTION_PACKAGE) {
-        Text("Operations no está disponible en esta instalación de pruebas.")
-        return
-    }
-    if (!validRequestToken(token)) {
-        Text("Conecta GWay Remote a https://remote.arthexis.com desde Configuración.")
-        return
-    }
-    key(token) { RequestList(token, refreshRequest) }
+internal fun FeedOperatorRequests(token: String, refreshRequest: Long, requestNavigation: Long, visible: Boolean) {
+    if (LocalContext.current.packageName != PRODUCTION_PACKAGE || !validRequestToken(token)) return
+    key(token) { RequestCards(token, refreshRequest, requestNavigation, visible) }
 }
 
 @Composable
-private fun RequestList(token: String, refreshRequest: Long) {
+private fun RequestCards(token: String, refreshRequest: Long, requestNavigation: Long, visible: Boolean) {
     val client = remember(token) { OperatorRequestTransport(token) }
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<OperatorRequest>>(emptyList()) }
@@ -40,6 +42,8 @@ private fun RequestList(token: String, refreshRequest: Long) {
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(false) }
+    var detailId by remember { mutableStateOf<String?>(null) }
+    var confirmAnswer by remember { mutableStateOf<Pair<OperatorRequest, org.json.JSONObject>?>(null) }
 
     suspend fun refresh(append: Boolean = false) {
         if (busy) return
@@ -47,7 +51,8 @@ private fun RequestList(token: String, refreshRequest: Long) {
         notice = ""
         try {
             val page = withContext(Dispatchers.IO) { client.pending(if (append) cursor else 0) }
-            items = (if (append) items + page.items else page.items).distinctBy { it.id }
+            val history = if (append) items else items.filter { it.state != "pending" }
+            items = (page.items + history).distinctBy { it.id }.sortedByDescending { it.seq }
             cursor = page.next
             more = page.more
             loaded = true
@@ -61,49 +66,96 @@ private fun RequestList(token: String, refreshRequest: Long) {
         } finally { busy = false }
     }
 
-    LaunchedEffect(client, refreshRequest) { refresh() }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("Solicitudes pendientes", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-        TextButton(onClick = { scope.launch { refresh() } }, enabled = !busy) { Text("Actualizar") }
+    LaunchedEffect(client, refreshRequest, requestNavigation) { refresh() }
+
+    fun submit(request: OperatorRequest, answer: org.json.JSONObject) {
+        if (busy || items.none { it.id == request.id && it.state == "pending" }) return
+        busy = true
+        notice = ""
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    try { client.answer(request, answer) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { client.get(request.id) }
+                }
+                items = items.map { if (it.id == request.id) result else it }
+                notice = if (result.state == "answered" && result.answerId == answer.getString("id")) {
+                    "Respuesta enviada."
+                } else if (result.state == "pending") {
+                    "La solicitud sigue pendiente. Puedes reintentar la misma respuesta."
+                } else {
+                    requestStateLabel(result.state)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                notice = "No se pudo confirmar la respuesta. Actualiza antes de volver a enviarla."
+            } finally { busy = false }
+        }
     }
-    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (notice.isNotEmpty()) Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (loaded && items.isEmpty()) Text("No hay solicitudes pendientes.")
-    items.forEach { request ->
-        key(request.id) {
-            OperatorRequestCard(request, busy) { answer ->
-                scope.launch {
-                    if (busy) return@launch
-                    busy = true
-                    notice = ""
-                    try {
-                        val result = withContext(Dispatchers.IO) {
-                            try { client.answer(request, answer) }
-                            catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { client.get(request.id) }
+
+    if (visible) {
+        ModuleNotice(notice)
+        if (loaded && items.isEmpty()) Text("No hay solicitudes pendientes.")
+        items.forEach { request ->
+            key(request.id) {
+                OutlinedCard(Modifier.fillMaxWidth().testTag("feed-request-${request.id}")) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(request.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            CardLinkButton("Ver detalle de la operación", onClick = { detailId = request.id })
                         }
-                        if (result.state != "pending") {
-                            items = items.filterNot { it.id == request.id }
-                            notice = when {
-                                result.state == "answered" && result.answerId == answer.getString("id") ->
-                                    "Respuesta enviada."
-                                result.state == "answered" -> "La solicitud ya fue respondida."
-                                result.state == "expired" -> "La solicitud ha caducado."
-                                else -> "La solicitud fue cancelada."
+                        if (request.state == "pending") {
+                            Text(request.question, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            if (!request.multiple) {
+                                ModuleActions {
+                                    request.choices.forEach { choice ->
+                                        OutlinedButton(enabled = !busy, onClick = {
+                                            if (request.canAnswer(setOf(choice.id), "")) {
+                                                confirmAnswer = request to request.answer(setOf(choice.id), "")
+                                            }
+                                        }) { Text(choice.label) }
+                                    }
+                                }
+                            }
+                            if (request.multiple || request.allowText) {
+                                TextButton(enabled = !busy, onClick = { detailId = request.id }) { Text("Responder") }
                             }
                         } else {
-                            notice = "La solicitud sigue pendiente. Puedes reintentar la misma respuesta."
+                            Text(requestStateLabel(request.state))
                         }
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) {
-                        notice = "No se pudo confirmar la respuesta. Actualiza antes de volver a enviarla."
-                    } finally { busy = false }
+                    }
+                }
+            }
+        }
+        if (more) TextButton(onClick = { scope.launch { refresh(true) } }, enabled = !busy) {
+            Text("Ver más solicitudes")
+        }
+    }
+    items.firstOrNull { it.id == detailId }?.let { request ->
+        Dialog(onDismissRequest = { detailId = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { detailId = null }) { Text("Volver a Actividad reciente") }
+                    if (request.state == "pending") OperatorRequestCard(request, busy) { submit(request, it) }
+                    else {
+                        Text(request.title, style = MaterialTheme.typography.titleMedium)
+                        Text(request.task, style = MaterialTheme.typography.labelMedium)
+                        Text(request.question)
+                        Text(requestStateLabel(request.state))
+                    }
+                    ModuleNotice(notice)
                 }
             }
         }
     }
-    if (more) OutlinedButton(onClick = { scope.launch { refresh(true) } }, enabled = !busy) {
-        Text("Cargar más")
+    confirmAnswer?.let { (request, answer) ->
+        RequestAnswerConfirmation(busy, onDismiss = { confirmAnswer = null }, onConfirm = {
+            confirmAnswer = null
+            submit(request, answer)
+        })
     }
 }
 
@@ -146,13 +198,23 @@ internal fun OperatorRequestCard(
             }
         }
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+    if (confirm) RequestAnswerConfirmation(busy, onDismiss = { confirm = false }, onConfirm = {
+        confirm = false
+        if (request.canAnswer(selected, text)) onAnswer(request.answer(selected, text))
+    })
+}
+
+private fun requestStateLabel(state: String): String = when (state) {
+    "answered" -> "Solicitud respondida."
+    "expired" -> "La solicitud ha caducado."
+    "cancelled" -> "La solicitud fue cancelada."
+    else -> "Pendiente"
+}
+
+@Composable
+private fun RequestAnswerConfirmation(busy: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) =
+    AlertDialog(onDismissRequest = onDismiss,
         title = { Text("Confirmar respuesta") },
         text = { Text("Se enviará la respuesta al solicitante. No se ejecutará ningún comando directamente.") },
-        confirmButton = {
-            TextButton(onClick = {
-                confirm = false
-                if (request.canAnswer(selected, text)) onAnswer(request.answer(selected, text))
-            }, enabled = !busy) { Text("Confirmar") }
-        }, dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancelar") } })
-}
+        confirmButton = { TextButton(onClick = onConfirm, enabled = !busy) { Text("Confirmar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } })

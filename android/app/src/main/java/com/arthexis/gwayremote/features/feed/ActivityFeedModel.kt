@@ -24,7 +24,6 @@ internal data class FeedItem(
     val moduleId: String? get() = when (category) {
         "deployment", "deployments" -> "deployments"
         "agentops", "agent-ops" -> "agent-ops"
-        "github", "ci" -> "github-health"
         "fleet", "system" -> "system"
         "ocpp", "csms" -> "csms"
         "odoo" -> "odoo-quotations"
@@ -80,6 +79,9 @@ internal data class FeedState(
     val more: Boolean = false,
     val savedAt: Long = 0
 ) {
+    fun prefetchCursor(busy: Boolean, offline: Boolean, notice: String?): Long? =
+        next.takeIf { more && !busy && !offline && notice == null }
+
     fun merge(page: FeedPage, fresh: Boolean, now: Long): FeedState {
         val combined = (if (fresh) page.items else items + page.items)
             .distinctBy { it.seq }.sortedByDescending { it.seq }.take(CACHE_LIMIT)

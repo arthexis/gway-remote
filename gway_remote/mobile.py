@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import os
+import platform
 import json
 import tempfile
 import subprocess
@@ -21,7 +22,7 @@ SOUNDS = ("ok", "notice", "attention", "warning", "error", "busy", "critical")
 
 CSMS_VIEWS = {
     "status": ("status",),
-    "chargers": ("chargers",),
+    "chargers": ("cps",),  # stable mobile alias for the documented CLI command
     "charge-points": ("cps",),
     "transactions": ("txn",),
     "events": ("events",),
@@ -31,24 +32,49 @@ CSMS_VIEWS = {
 }
 
 
+_CSMS_MOBILE_JSON = {
+    "status": ("ocpp-csms/status/v1", ()),
+    "chargers": ("ocpp-csms/status/v1", ()),
+    "charge-points": ("ocpp-csms/status/v1", ()),
+    "events": ("ocpp-csms/events/v1", ("--limit", "50")),
+    "alerts": ("ocpp-csms/alert/v1", ("--limit", "50")),
+}
+
+
 def csms_view(arguments):
-    if not isinstance(arguments, dict) or set(arguments) != {"view"}:
+    if not isinstance(arguments, dict) or "view" not in arguments or set(arguments) - {"view", "format"}:
         raise ValueError("invalid_arguments")
     view = arguments["view"]
     if not isinstance(view, str) or view not in CSMS_VIEWS:
         raise ValueError("invalid_csms_view")
+    mode = arguments.get("format", "text")
+    if mode not in ("text", "cards"):
+        raise ValueError("invalid_csms_format")
+    structured = _CSMS_MOBILE_JSON.get(view) if mode == "cards" else None
+    flags = (*structured[1], "--json") if structured else ()
     executable = shutil.which("ocpp-csms") or str(Path.home() / ".local/bin/ocpp-csms")
     if not Path(executable).is_file():
         raise RuntimeError("csms_cli_not_found")
     try:
         completed = subprocess.run(
-            [executable, "--data-dir", str(Path.home() / "ocpp-csms-data"), *CSMS_VIEWS[view]],
+            [executable, "--data-dir", str(Path.home() / "ocpp-csms-data"), *CSMS_VIEWS[view], *flags],
             capture_output=True, text=True, timeout=15, check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise RuntimeError("csms_command_failed")
     if completed.returncode:
         raise RuntimeError("csms_command_failed")
-    return {"view": view, "output": completed.stdout[:65536], "truncated": len(completed.stdout) > 65536}
+    output = completed.stdout
+    if structured:
+        if len(output.encode("utf-8")) > 65536:
+            raise RuntimeError("csms_response_too_large")
+        try:
+            result = json.loads(output)
+        except ValueError as exc:
+            raise RuntimeError("csms_invalid_response") from exc
+        if not isinstance(result, dict) or result.get("schema") != structured[0] or not isinstance(result.get("data"), dict):
+            raise RuntimeError("csms_invalid_response")
+        return {"view": view, "payload": result, "truncated": False}
+    return {"view": view, "output": output[:65536], "truncated": len(output) > 65536}
 
 OPERATIONS = {"probe-csms": csms_probe, "status": status,
               "status-quick": lambda: status(depth="quick")}
@@ -62,7 +88,8 @@ def commands():
              {"name": "odoo-quotations", "read_only": True, "arguments": {
                  "query": {"type": "string", "max_length": 80, "required": False},
                  "limit": {"type": "integer", "min": 1, "max": 30, "required": False},
-                 "page": {"type": "integer", "min": 1, "max": 1000, "required": False}}},
+                 "page": {"type": "integer", "min": 1, "max": 1000, "required": False},
+                 "details": {"type": "boolean", "required": False}}},
              {"name": "deployments-follow", "read_only": True, "arguments": {
                  "request_id": {"type": "string", "required": True}}},
              {"name": "deployments-observe", "read_only": True, "arguments": {
@@ -70,8 +97,12 @@ def commands():
              {"name": "deployments-dispatch", "read_only": False, "arguments": {
                  "target": {"type": "choice", "choices": ["all"] + [name for name, _ in mobile_deployments.TARGETS], "required": True},
                  "request_id": {"type": "string", "required": True},
-                 "confirm": {"type": "boolean", "required": True}}},
+                 "confirm": {"type": "boolean", "required": True},
+                 "node": {"type": "choice", "choices": ["gway-001"], "required": False}}},
              {"name": "deployments-overview", "read_only": True, "arguments": {}},
+             {"name": "deployments-targets", "read_only": True, "arguments": {
+                 "target": {"type": "choice", "choices": [name for name, _ in mobile_deployments.TARGETS],
+                            "required": True}}},
              {"name": "deployments-progress", "read_only": True, "arguments": {}},
              {"name": "deployments-validate", "read_only": True, "arguments": {
                  "target": {"type": "choice", "choices": ["all"] + [name for name, _ in mobile_deployments.TARGETS],
@@ -94,8 +125,13 @@ def commands():
             + [{"name": "benchmark-echo", "read_only": True, "arguments": {
                 "payload": {"type": "string", "max_length": 4096, "required": True}}}]
             + [{"name": "csms-view", "read_only": True, "arguments": {
-                "view": {"type": "choice", "choices": list(CSMS_VIEWS), "required": True}}}]
+                "view": {"type": "choice", "choices": list(CSMS_VIEWS), "required": True},
+                 "format": {"type": "choice", "choices": ["text", "cards"], "required": False}}}]
             + [               {"name": "sound-motifs", "read_only": True, "arguments": {}},
+               {"name": "node-notification", "read_only": False, "arguments": {
+                 "node": {"type": "string", "required": True},
+                 "lcd": {"type": "object", "required": False},
+                 "sound": {"type": "choice", "choices": list(SOUNDS), "required": False}}},
                {"name": "sound-play", "read_only": False, "arguments": {
                 "sound": {"type": "choice", "choices": list(SOUNDS), "required": True},
                 "motif": {"type": "string", "required": False}}},
@@ -105,7 +141,7 @@ def commands():
                 "duration_seconds": {"type": "integer", "min": 30, "max": 300, "required": False}}}])
 
 
-def lcd_message(arguments):
+def _lcd_args(arguments):
     if not isinstance(arguments, dict) or not {"line1", "line2"} <= set(arguments) or set(arguments) - {"line1", "line2", "duration_seconds"}:
         raise ValueError("invalid_arguments")
     duration = arguments.get("duration_seconds", 30)
@@ -117,6 +153,11 @@ def lcd_message(arguments):
         raise ValueError("lcd_lines_must_be_16_printable_ascii_characters_or_less")
     if not any(lines):
         raise ValueError("lcd_message_empty")
+    return lines, duration
+
+
+def lcd_message(arguments):
+    lines, duration = _lcd_args(arguments)
     # The existing gway-lcd-sound runner consumes event lockfiles and
     # resumes its normal rotation when this timestamp expires.
     LCD_DIR.mkdir(parents=True, exist_ok=True)
@@ -170,6 +211,36 @@ def sound_play(arguments):
     return result
 
 
+def node_notification(arguments, *, node_identity=platform.node, queue_lcd=lcd_message, play_sound=sound_play):
+    """One explicit mobile request, bound to the local node, never forwarded."""
+    if type(arguments) is not dict or set(arguments) - {"node", "lcd", "sound"}:
+        raise ValueError("invalid_notification_request")
+    node = arguments.get("node")
+    if type(node) is not str or not node or node != node_identity():
+        raise ValueError("notification_destination_not_available")
+    # Validate all requested actions before starting either one.
+    if "lcd" not in arguments and "sound" not in arguments:
+        raise ValueError("notification_empty")
+    if "lcd" in arguments:
+        _lcd_args(arguments["lcd"])
+    if "sound" in arguments and arguments["sound"] not in SOUNDS:
+        raise ValueError("invalid_sound")
+    result = {"origin": node, "destination": node, "lcd": "not_requested", "sound": "not_requested"}
+    if "lcd" in arguments:
+        try:
+            queue_lcd(arguments["lcd"])
+            result["lcd"] = "queued"
+        except Exception:
+            result["lcd"] = "failed"
+    if "sound" in arguments:
+        try:
+            play_sound({"sound": arguments["sound"]})
+            result["sound"] = "played"
+        except Exception:
+            result["sound"] = "failed"
+    return result
+
+
 def codex_mobile(name, arguments):
     if not isinstance(arguments, dict):
         raise ValueError("invalid_arguments")
@@ -197,6 +268,8 @@ def execute(name, arguments):
         return mobile_deploy_dispatch.dispatch(arguments)
     if name == "deployments-overview":
         return mobile_deployments.overview(arguments)
+    if name == "deployments-targets":
+        return mobile_deployments.destination_view(arguments)
     if name == "deployments-progress":
         return mobile_deployments.progress(arguments)
     if name == "deployments-validate":
@@ -223,6 +296,8 @@ def execute(name, arguments):
         return csms_view(arguments)
     if name == "sound-motifs":
         return sound_motifs(arguments)
+    if name == "node-notification":
+        return node_notification(arguments)
     if name == "sound-play":
         return sound_play(arguments)
     if name == "lcd-message":

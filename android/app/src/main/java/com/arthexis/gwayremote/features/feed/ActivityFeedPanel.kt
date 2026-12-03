@@ -2,6 +2,7 @@ package com.arthexis.gwayremote.features.feed
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -11,15 +12,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.arthexis.gwayremote.features.requests.FeedOperatorRequests
+import com.arthexis.gwayremote.features.githubhealth.GitHubActivityAlerts
 import com.arthexis.gwayremote.ui.components.CardLinkButton
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -53,30 +57,32 @@ internal fun FeedRefreshHost(content: @Composable (Long, (Boolean) -> Unit) -> U
 
 @Composable
 internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (String) -> Unit,
-                               refreshRequest: Long = 0L, onBusyChanged: (Boolean) -> Unit = {}) {
+                               refreshRequest: Long = 0L, onBusyChanged: (Boolean) -> Unit = {},
+                               scrollState: ScrollState? = null, requestToken: String = "", requestNavigation: Long = 0L) {
     val context = LocalContext.current
     val cache = remember(context, endpoint) { FeedCache(context.applicationContext, endpoint) }
     val repository = remember(context, endpoint) { FeedRepository(context.applicationContext, endpoint) }
     val isCanary = context.packageName == CANARY_PACKAGE
     val configured = !isCanary && validMobileFeedKey(token) && runCatching { mobileFeedOrigin(endpoint) }.isSuccess
-    val scope = rememberCoroutineScope()
     var state by remember(endpoint, token) { mutableStateOf(FeedState()) }
     var category by remember(endpoint, token) { mutableStateOf<String?>(null) }
     var busy by remember(endpoint, token) { mutableStateOf(configured) }
+    var paging by remember(endpoint, token) { mutableStateOf(false) }
     var offline by remember(endpoint, token) { mutableStateOf(false) }
     var notice by remember(endpoint, token) { mutableStateOf<String?>(null) }
 
     val refreshLock = remember(endpoint, token) { Mutex() }
     val currentRequest by rememberUpdatedState(refreshRequest)
     val busyCallback by rememberUpdatedState(onBusyChanged)
-    LaunchedEffect(busy) { busyCallback(busy) }
+    LaunchedEffect(busy, paging) { busyCallback(busy && !paging) }
 
-    suspend fun refresh(fresh: Boolean) = refreshLock.withLock {
+    suspend fun refresh(fresh: Boolean, cursor: Long? = null) = refreshLock.withLock {
         if (!configured) return@withLock
-        if (!fresh && (!state.more || state.next == null)) return@withLock
+        if (!fresh && (!state.more || cursor == null || state.next != cursor || offline || notice != null)) return@withLock
+        paging = !fresh
         busy = true
         try {
-            val page = repository.page(token, if (fresh) null else state.next)
+            val page = repository.page(token, cursor)
             state = state.merge(page, fresh, System.currentTimeMillis())
             offline = false
             notice = null
@@ -89,7 +95,7 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
                 offline = false
                 withContext(Dispatchers.IO) { cache.clear(token) }
                 notice = if (e.status in setOf(401, 403)) "Acceso al feed no autorizado"
-                    else "Activity Feed aún no habilitado"
+                    else "Actividad reciente aún no habilitada"
             } else {
                 val now = System.currentTimeMillis()
                 if (state.savedAt !in (now - CACHE_AGE_MS)..now) {
@@ -97,9 +103,9 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
                     withContext(Dispatchers.IO) { cache.clear(token) }
                 }
                 offline = state.items.isNotEmpty()
-                notice = if (offline) "Sin conexión · mostrando historial guardado" else "Feed no disponible"
+                notice = if (offline) "Sin conexión · mostrando historial guardado" else "Actividad reciente no disponible"
             }
-        } finally { busy = false }
+        } finally { busy = false; paging = false }
     }
 
     LaunchedEffect(endpoint, token) {
@@ -119,14 +125,17 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
                 }
         }
     }
-    if (isCanary) Text("Activity Feed · CANARY (USB)", style = MaterialTheme.typography.labelMedium)
+    val prefetchPx = with(LocalDensity.current) { 224.dp.roundToPx() }
+    FeedAutoPagination(scrollState, prefetchPx, cursorAtEnd = {
+        if (configured) state.prefetchCursor(busy, offline, notice) else null
+    }, onLoad = { refresh(false, it) })
+    if (isCanary) Text("Actividad reciente · CANARY (USB)", style = MaterialTheme.typography.labelMedium)
     if (!configured) {
-        Text("Activity Feed", style = MaterialTheme.typography.titleMedium)
+        Text("Actividad reciente", style = MaterialTheme.typography.titleMedium)
         ModuleNotice(if (isCanary) "Feed aislado: requiere prueba USB autorizada." else "Configura la API Key y el endpoint HTTPS desde el menú lateral.")
     } else {
         FeedContent(state, category, busy, offline, notice,
             onCategory = { category = it },
-            onMore = { scope.launch { refresh(false) } },
             onRead = { seq ->
                 val snapshot = state.mark(seq)
                 // Publish only after the atomic local write succeeds.
@@ -138,6 +147,11 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
                 }
             },
             allowExternalActions = !isCanary,
+            paging = paging,
+            githubAlerts = { show -> GitHubActivityAlerts(endpoint, token, refreshRequest, show) },
+            privateRequests = if (requestToken.isNotBlank()) {
+                { show -> FeedOperatorRequests(requestToken, refreshRequest, requestNavigation, show) }
+            } else null,
             onNavigate = onNavigate,
             onLink = { link ->
                 safeFeedLink(link)?.let {
@@ -148,24 +162,43 @@ internal fun ActivityFeedPanel(endpoint: String, token: String, onNavigate: (Str
     }
 }
 
+/** Observe the existing Home scroller, without nesting another scroll container. */
+@Composable
+internal fun FeedAutoPagination(
+    scroll: ScrollState?, prefetchPx: Int,
+    cursorAtEnd: () -> Long?, onLoad: suspend (Long) -> Unit
+) {
+    val cursorProvider by rememberUpdatedState(cursorAtEnd)
+    val load by rememberUpdatedState(onLoad)
+    LaunchedEffect(scroll, prefetchPx) {
+        if (scroll == null) return@LaunchedEffect
+        snapshotFlow {
+            val max = scroll.maxValue
+            if (max != Int.MAX_VALUE && max - scroll.value <= prefetchPx) cursorProvider() else null
+        }.filterNotNull().collect { load(it) }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, offline: Boolean,
                          notice: String?, onCategory: (String?) -> Unit,
-                         onMore: () -> Unit, onRead: (Long) -> Unit,
+                         onRead: (Long) -> Unit,
                          onNavigate: (String) -> Unit, onLink: (String) -> Unit,
-                         allowExternalActions: Boolean = true) {
+                         allowExternalActions: Boolean = true, paging: Boolean = false,
+                         privateRequests: (@Composable (Boolean) -> Unit)? = null,
+                         githubAlerts: (@Composable (Boolean) -> Unit)? = null) {
     HorizontalDivider()
-    Text("Activity Feed", style = MaterialTheme.typography.titleLarge)
+    Text("Actividad reciente", style = MaterialTheme.typography.titleLarge)
     Text("Actividad reciente · desliza hacia abajo para actualizar",
         style = MaterialTheme.typography.bodySmall,
         modifier = if (!busy && !offline && notice == null)
             Modifier.testTag("rc-feed-ready").semantics { testTagsAsResourceId = true }
         else Modifier)
-    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (busy && !paging) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (offline) Text("Historial offline", color = MaterialTheme.colorScheme.onSurfaceVariant)
     ModuleNotice(notice)
-    val categories = (state.items.map { it.category } + listOfNotNull(category)).distinct().sorted()
+    val categories = (state.items.map { it.category } + listOfNotNull(category, "Operaciones".takeIf { privateRequests != null }, "github".takeIf { githubAlerts != null })).distinct().sorted()
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(selected = category == null, onClick = { onCategory(null) }, label = { Text("Todos") })
         categories.forEach { value ->
@@ -173,8 +206,10 @@ internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, off
                 label = { Text(value) })
         }
     }
+    privateRequests?.invoke(category == null || category == "Operaciones")
+    githubAlerts?.invoke(category == null || category == "github" || category == "ci")
     val visible = state.visible(category)
-    if (visible.isEmpty() && !busy) Text("No hay actividad para mostrar")
+    if (visible.isEmpty() && !busy && category != "Operaciones") Text("No hay actividad para mostrar")
     for (item in visible) {
         key(item.seq) {
             val dismissAction by rememberUpdatedState(onRead)
@@ -238,6 +273,6 @@ internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, off
             }
         }
     }
-    if (state.more) OutlinedButton(onClick = onMore, enabled = !busy) { Text("Cargar anteriores") }
-    else if (state.items.size >= CACHE_LIMIT) Text("Límite de historial local alcanzado")
+    if (paging) LinearProgressIndicator(Modifier.fillMaxWidth())
+    else if (!state.more && state.items.size >= CACHE_LIMIT) Text("Límite de historial local alcanzado")
 }

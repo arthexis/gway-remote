@@ -1,6 +1,9 @@
 package com.arthexis.gwayremote
 
 import com.arthexis.gwayremote.ui.shell.CompanionScreen
+import com.arthexis.gwayremote.features.watchtower.WatchtowerSession
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import com.arthexis.gwayremote.features.feed.FeedNotifications
 import com.arthexis.gwayremote.features.requests.OperatorRequestNotifications
 import android.content.Intent
@@ -31,9 +34,16 @@ import androidx.core.view.WindowInsetsControllerCompat
 
 /** Android entry point only; module navigation and controllers live elsewhere. */
 class MainActivity : ComponentActivity() {
+    private lateinit var watchtower: WatchtowerSession
     private var requestNavigation by mutableStateOf(0L)
 
     private fun handleRequestIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val callback = intent.dataString ?: return
+            intent.data = null
+            lifecycleScope.launch { watchtower.accept(callback) }
+            return
+        }
         if (intent?.action == OperatorRequestNotifications.OPEN) {
             requestNavigation++
             intent.action = null
@@ -46,6 +56,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        watchtower = WatchtowerSession(this)
         handleRequestIntent(intent)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         // Android 15+ enforces transparent edge-to-edge system bars; draw their
@@ -83,7 +94,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 SystemBarLayout {
-                    CompanionScreen(store, appearance, requestNavigation = requestNavigation) { next ->
+                    CompanionScreen(store, appearance, requestNavigation = requestNavigation, watchtower = watchtower) { next ->
                         appearance = next
                         appearancePrefs.edit().putString("mode", next.name).apply()
                     }

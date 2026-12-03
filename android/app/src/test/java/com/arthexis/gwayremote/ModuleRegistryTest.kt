@@ -17,6 +17,18 @@ class ModuleRegistryTest {
         assertNull(ModuleRegistry.get("arbitrary-execute"))
     }
 
+    @Test fun settingsAndHomeToolsHaveParentsAndDoNotAppearInTheDrawer() {
+        for ((id, parent) in mapOf("benchmark" to ModuleRegistry.SETTINGS, "app-update" to ModuleRegistry.HOME)) {
+            assertEquals(parent, ModuleRegistry.parentOf(id))
+            assertEquals(id, ModuleNavigationState().select(id).selectedId)
+            assertFalse(ModuleRegistry.drawerModules.any { it.id == id })
+        }
+        assertNull(ModuleRegistry.get("mcp-access"))
+        assertEquals("Despliegues", ModuleRegistry.get("deployments")?.label)
+        assertEquals("Asignaciones", ModuleRegistry.get("agent-ops")?.label)
+        assertEquals("OCPP CSMS", ModuleRegistry.get("csms")?.label)
+    }
+
     @Test fun navigatingDoesNotOpenPanelsOrRunCommands() {
         val initial = ModuleNavigationState()
         val selected = initial.select("csms")
@@ -24,9 +36,8 @@ class ModuleRegistryTest {
         assertEquals("csms", selected.selectedId)
         assertEquals("csms", selected.select("not-an-installed-module").selectedId)
         assertEquals(ModuleRegistry.HOME, selected.select(ModuleRegistry.HOME).selectedId)
-        assertEquals("notifications", selected.select("notifications").selectedId)
-        assertEquals(ExecutionPolicy.EXPLICIT_INPUT,
-            FeatureRegistry.get("notifications")!!.operation!!.policy)
+        assertNull(ModuleRegistry.get("notifications"))
+        assertEquals(selected, selected.select("notifications"))
         assertEquals(ExecutionPolicy.AUTO_READ,
             FeatureRegistry.get("csms")!!.operation!!.policy)
     }

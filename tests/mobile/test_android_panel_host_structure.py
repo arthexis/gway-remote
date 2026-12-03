@@ -9,7 +9,7 @@ class ModuleArchitectureTests(unittest.TestCase):
     def test_activity_is_only_a_shell_entry_point(self):
         main = (ANDROID / "MainActivity.kt").read_text()
         screen = (ANDROID / "ui/shell/CompanionScreen.kt").read_text()
-        self.assertIn("CompanionScreen(store, appearance, requestNavigation = requestNavigation)", main)
+        self.assertIn("CompanionScreen(store, appearance, requestNavigation = requestNavigation, watchtower = watchtower)", main)
         self.assertNotIn("OperationPalette(", main)
         self.assertNotIn("OperationPanelHost(", main)
         self.assertNotIn("BenchmarkRunner(", main)
@@ -27,27 +27,36 @@ class ModuleArchitectureTests(unittest.TestCase):
         registry = (ANDROID / "FeatureRegistry.kt").read_text()
         routes = (ANDROID / "ModuleRegistry.kt").read_text()
         screen = (ANDROID / "ui/shell/CompanionScreen.kt").read_text()
-        for module in ("deployments", "github-health", "mcp-access", "odoo-quotations"):
+        for module in ("deployments", "odoo-quotations"):
             self.assertIn(f'FeatureSpec("{module}"', registry)
             self.assertIn(f'"{module}"', screen)
         self.assertIn("FeatureRegistry.features.filter", routes)
-        self.assertIn("ModuleRegistry.modules.forEach", (ANDROID / "ui/shell/ModuleShell.kt").read_text())
+        self.assertIn("ModuleRegistry.drawerModules.forEach", (ANDROID / "ui/shell/ModuleShell.kt").read_text())
         self.assertIn('"benchmark" -> ModulePage', screen)
-        self.assertIn('BenchmarkModule(settings.endpoint, settings.token)', screen)
+        self.assertIn('BenchmarkModule(feedConnection.first, feedConnection.second)', screen)
         self.assertIn("rememberAppUpdateController()", screen)
         self.assertIn("package com.arthexis.gwayremote.features.updates", (ANDROID / "features/updates/AppUpdateController.kt").read_text())
         self.assertIn("AppUpdateController(", (ANDROID / "features/updates/AppUpdateController.kt").read_text())
 
+    def test_retired_mcp_access_does_not_ship_android_client(self):
+        self.assertNotIn('"mcp-access"', (ANDROID / "FeatureRegistry.kt").read_text())
+        self.assertNotIn('"mcp-access"', (ANDROID / "ui/shell/CompanionScreen.kt").read_text())
+        self.assertFalse((ANDROID / "McpPasskeyClient.kt").exists())
+        self.assertFalse((ANDROID / "features/mcp/McpAccessPanel.kt").exists())
+        android = ROOT / "android/app"
+        self.assertNotIn("androidx.credentials:", (android / "build.gradle.kts").read_text())
+        self.assertNotIn("asset_statements", (android / "src/main/AndroidManifest.xml").read_text())
+
     def test_operation_modules_do_not_render_legacy_panel_chrome(self):
         source = (ANDROID / "features/operations/OperationModulePage.kt").read_text()
-        self.assertIn("ModuleSystemContent(", source)
+        self.assertIn("ModuleNodeContent(", source)
         self.assertIn("CsmsUnifiedPanel(", source)
         self.assertIn("ModuleNotificationsContent(", source)
         self.assertIn("AgentOpsPanel(", source)
-        self.assertIn("DisposableEffect(id)", source)
+        self.assertIn("DisposableEffect(id, endpoint, token)", source)
         for legacy in ("OperationPalette(", "OperationPanelHost(", "PanelChrome(", "StandardPanel(", "LocalPanelHost("):
             self.assertNotIn(legacy, source)
-        self.assertIn("operations::executeNotification", source)
+        self.assertIn("NodeNotificationAction(endpoint, token, node)", source)
         self.assertIn("ModuleOperationViewModel = viewModel()", source)
 
     def test_ui_and_feature_packages_use_shared_visual_contract(self):
@@ -58,14 +67,12 @@ class ModuleArchitectureTests(unittest.TestCase):
         self.assertIn("fun ModuleNotice(", components)
         self.assertIn("fun ModuleActions(", components)
         shell = (ANDROID / "ui/shell/CompanionScreen.kt").read_text()
-        self.assertIn('"github-health" -> ModulePage', shell)
+        self.assertNotIn('"github-health" -> ModulePage', shell)
+        self.assertNotIn('"operator-requests" -> ModulePage', shell)
         self.assertNotIn("ModuleScrollPage(", shell)
         pages = {
             "features/benchmark/BenchmarkModule.kt": "benchmark",
             "features/deployments/DeploymentsPanel.kt": "deployments",
-            "features/githubhealth/GitHubHealthPanel.kt": "githubhealth",
-            "features/odoo/OdooQuotationsPanel.kt": "odoo",
-            "features/mcp/McpAccessPanel.kt": "mcp",
             "features/operations/OperationModulePage.kt": "operations",
         }
         for path, name in pages.items():

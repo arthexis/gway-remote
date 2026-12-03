@@ -3,22 +3,21 @@ package com.arthexis.gwayremote.ui.shell
 import com.arthexis.gwayremote.*
 import com.arthexis.gwayremote.ui.components.ModulePage
 import com.arthexis.gwayremote.features.operations.OperationModulePage
+import com.arthexis.gwayremote.features.watchtower.WatchtowerSession
+import com.arthexis.gwayremote.features.watchtower.WatchtowerConnectionSettings
+import com.arthexis.gwayremote.features.watchtower.WatchtowerNodes
+import com.arthexis.gwayremote.features.watchtower.WatchtowerCsms
 import com.arthexis.gwayremote.features.benchmark.BenchmarkModule
 import com.arthexis.gwayremote.features.deployments.DeploymentsPanel
-import com.arthexis.gwayremote.features.githubhealth.GitHubHealthPanel
 import com.arthexis.gwayremote.features.odoo.OdooQuotationsPanel
 import com.arthexis.gwayremote.features.odoo.OdooOpportunitiesPanel
 import com.arthexis.gwayremote.features.liturgia.LiturgiaPanel
 import com.arthexis.gwayremote.features.liturgia.AuthenticatedLiturgiaSource
-import com.arthexis.gwayremote.features.mcp.McpAccessPanel
 import com.arthexis.gwayremote.features.updates.rememberAppUpdateController
 import com.arthexis.gwayremote.features.feed.ActivityFeedPanel
 import com.arthexis.gwayremote.features.feed.FeedRefreshHost
 import com.arthexis.gwayremote.features.feed.FeedCache
-import com.arthexis.gwayremote.features.feed.PRODUCTION_PACKAGE
 import com.arthexis.gwayremote.features.requests.*
-import com.arthexis.gwayremote.ui.components.CardLinkButton
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 import android.content.Context
@@ -34,6 +33,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -41,15 +43,17 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /** Shell owns navigation only. A module owns its own controls, state and output. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
-fun CompanionScreen(
+internal fun CompanionScreen(
     store: SecretStore,
     appearance: AppearanceMode = AppearanceMode.SYSTEM,
     requestNavigation: Long = 0L,
+    watchtower: WatchtowerSession? = null,
     onAppearanceChange: (AppearanceMode) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val homeScrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
     val updates = rememberAppUpdateController()
     var settings by remember {
@@ -91,12 +95,12 @@ fun CompanionScreen(
     }
 
     LaunchedEffect(requestNavigation) {
-        if (requestNavigation > 0) navigate("operator-requests")
+        if (requestNavigation > 0) navigate(ModuleRegistry.HOME)
     }
 
     BackHandler(enabled = drawerState.isOpen || selectedModuleId != ModuleRegistry.HOME) {
         if (drawerState.isOpen) scope.launch { drawerState.close() }
-        else navigate(ModuleRegistry.HOME)
+        else navigate(ModuleRegistry.parentOf(selectedModuleId) ?: ModuleRegistry.HOME)
     }
 
     val installedVersion = remember(context) {
@@ -111,7 +115,6 @@ fun CompanionScreen(
         drawerContent = {
             ModuleDrawerContent(
                 selectedId = selectedModuleId,
-                updateAvailable = updates.available != null,
                 onSelect = ::navigate
             )
         }
@@ -121,7 +124,10 @@ fun CompanionScreen(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
-                    title = { Text(ModuleRegistry.get(selectedModuleId)?.label ?: "GWay Remote") },
+                    title = {
+                        Text(ModuleRegistry.get(selectedModuleId)?.label ?: "GWay Remote",
+                            Modifier.testTag("rc-screen-" + selectedModuleId).semantics { testTagsAsResourceId = true })
+                    },
                     navigationIcon = {
                         IconButton(
                             onClick = { scope.launch { drawerState.open() } },
@@ -139,7 +145,7 @@ fun CompanionScreen(
                 key(selectedModuleId) {
                 when (selectedModuleId) {
                     ModuleRegistry.HOME -> FeedRefreshHost { refreshRequest, onBusyChanged ->
-                        ModulePage {
+                        ModulePage(scrollState = homeScrollState) {
                         ModuleHomePage(
                             installedVersion = installedVersion,
                             availableUpdate = updates.available,
@@ -148,19 +154,11 @@ fun CompanionScreen(
                             onOpenUpdate = { navigate("app-update") },
                             updatesEnabled = updates.updatesEnabled
                         )
-                        if (context.packageName == PRODUCTION_PACKAGE && validRequestToken(requestToken)) {
-                            ElevatedCard(Modifier.fillMaxWidth()) {
-                                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Operations", modifier = Modifier.weight(1f))
-                                    CardLinkButton("Abrir Operations", onClick = { navigate("operator-requests") })
-                                }
-                            }
-                        }
                         key(feedConnection) {
                             ActivityFeedPanel(feedConnection.first, feedConnection.second,
                                 onNavigate = ::navigate, refreshRequest = refreshRequest,
-                                onBusyChanged = onBusyChanged)
+                                onBusyChanged = onBusyChanged, scrollState = homeScrollState,
+                                requestToken = requestToken, requestNavigation = requestNavigation)
                         }
                         }
                     }
@@ -187,12 +185,11 @@ fun CompanionScreen(
                                     feedback = e.message ?: "Configuración inválida"
                                 }
                             },
-                            feedback = feedback
+                            feedback = feedback,
+                            onOpenBenchmark = { navigate("benchmark") },
+                            savedConnection = feedConnection
                         )
-
-                    }
-                    "operator-requests" -> ModulePage {
-                        OperatorRequestsPanel(requestToken, requestNavigation)
+                        if (watchtower != null) WatchtowerConnectionSettings(watchtower)
                     }
                     "app-update" -> ModulePage {
                         ModuleUpdatePage(
@@ -203,24 +200,25 @@ fun CompanionScreen(
                             onCheck = updates.check,
                             onDownload = updates.download,
                             onInstall = updates.install,
+                            onBack = { navigate(ModuleRegistry.HOME) },
                             updatesEnabled = updates.updatesEnabled
                         )
                     }
                     "benchmark" -> ModulePage {
-                        BenchmarkModule(settings.endpoint, settings.token)
+                        TextButton(onClick = { navigate(ModuleRegistry.SETTINGS) }) { Text("Volver a Configuración") }
+                        BenchmarkModule(feedConnection.first, feedConnection.second)
                     }
                     "odoo-opportunities" -> OdooOpportunitiesPanel(settings.endpoint, settings.token)
                     "liturgia" -> LiturgiaPanel(remember(settings.endpoint, settings.token) { AuthenticatedLiturgiaSource(settings.endpoint, settings.token) })
                     "odoo-quotations" -> OdooQuotationsPanel(settings.endpoint, settings.token)
-                    "deployments" -> ModulePage {
-                        DeploymentsPanel(settings.endpoint, settings.token)
-                    }
-                    "mcp-access" -> ModulePage {
-                        McpAccessPanel(onClose = { navigate(ModuleRegistry.HOME) })
-                    }
-                    "github-health" -> ModulePage { GitHubHealthPanel(settings.endpoint, settings.token) }
-                    "system", "csms", "notifications", "agent-ops" ->
-                        OperationModulePage(selectedModuleId, settings.endpoint, settings.token)
+                    "deployments" -> DeploymentsPanel(feedConnection.first, feedConnection.second, watchtower)
+                    "system" -> if (watchtower == null) {
+                        OperationModulePage(selectedModuleId, feedConnection.first, feedConnection.second)
+                    } else WatchtowerNodes(watchtower, feedConnection.first, feedConnection.second)
+                    "csms" -> if (watchtower == null) {
+                        OperationModulePage("csms", feedConnection.first, feedConnection.second)
+                    } else WatchtowerCsms(watchtower, feedConnection.first, feedConnection.second)
+                    "agent-ops" -> OperationModulePage(selectedModuleId, settings.endpoint, settings.token)
                     else -> ModulePage {
                         Text("Módulo no disponible", color = MaterialTheme.colorScheme.error)
                     }

@@ -11,10 +11,10 @@ class FeatureButtonTest {
     }
 
     @Test fun actionMetadataIsPreserved() {
-        val feature = FeatureRegistry.get("github-health")!!
+        val feature = FeatureRegistry.get("odoo-quotations")!!
         val action = PaletteAction(feature.id, feature.label, feature.icon, {})
-        assertEquals("github-health", action.id)
-        assertEquals("GitHub Health", action.label)
+        assertEquals("odoo-quotations", action.id)
+        assertEquals("Cotizaciones", action.label)
         assertTrue(action.enabled)
     }
 }
