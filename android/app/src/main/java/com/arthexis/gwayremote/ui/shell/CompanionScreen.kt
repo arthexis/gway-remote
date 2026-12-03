@@ -15,6 +15,7 @@ import com.arthexis.gwayremote.features.updates.rememberAppUpdateController
 import com.arthexis.gwayremote.features.feed.ActivityFeedPanel
 import com.arthexis.gwayremote.features.feed.FeedRefreshHost
 import com.arthexis.gwayremote.features.feed.FeedCache
+import com.arthexis.gwayremote.features.feed.PRODUCTION_PACKAGE
 import com.arthexis.gwayremote.features.requests.*
 import com.arthexis.gwayremote.ui.components.CardLinkButton
 import androidx.compose.ui.Alignment
@@ -149,7 +150,7 @@ fun CompanionScreen(
                             onOpenUpdate = { navigate("app-update") },
                             updatesEnabled = updates.updatesEnabled
                         )
-                        if (validRequestToken(requestToken)) {
+                        if (context.packageName == PRODUCTION_PACKAGE && validRequestToken(requestToken)) {
                             ElevatedCard(Modifier.fillMaxWidth()) {
                                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
@@ -188,6 +189,7 @@ fun CompanionScreen(
                             },
                             feedback = feedback
                         )
+                        if (context.packageName == PRODUCTION_PACKAGE) {
                         HorizontalDivider()
                         Text("Solicitudes de operador", style = MaterialTheme.typography.titleMedium)
                         Text("Credencial independiente de respuestas. Solo se usa en remote.arthexis.com.")
@@ -207,6 +209,7 @@ fun CompanionScreen(
                             } else requestNotice = "Formato de credencial inválido"
                         }) { Text("Guardar token de respuestas") }
                         if (requestNotice.isNotBlank()) Text(requestNotice)
+                        }
                     }
                     "operator-requests" -> ModulePage {
                         OperatorRequestsPanel(requestToken)
