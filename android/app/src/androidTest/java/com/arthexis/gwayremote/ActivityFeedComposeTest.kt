@@ -1,5 +1,6 @@
 package com.arthexis.gwayremote
 
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
@@ -28,6 +29,26 @@ class ActivityFeedComposeTest {
         rule.onNodeWithText("Actualizar actividad").assertDoesNotExist()
     }
 
+    @Test fun reachingEndLoadsEachCursorOnceAndStopsAtFinalPage() {
+        var state by mutableStateOf(FeedState(next = 20, more = true))
+        val loads = mutableListOf<Long>()
+        rule.setContent {
+            MaterialTheme {
+                val scroll = rememberScrollState()
+                ModulePage(scrollState = scroll) {
+                    repeat(80) { androidx.compose.material3.Text("Entrada $it") }
+                    FeedAutoPagination(scroll, 64, { state.prefetchCursor(false, false, null) }) { cursor ->
+                        loads.add(cursor)
+                        state = if (cursor == 20L) state.copy(next = 10) else state.copy(next = null, more = false)
+                    }
+                }
+            }
+        }
+        rule.runOnIdle { assertEquals(emptyList<Long>(), loads) }
+        rule.onNodeWithText("Entrada 79").performScrollTo()
+        rule.runOnIdle { assertEquals(listOf(20L, 10L), loads) }
+    }
+
     @Test fun filtersOfflineReadAndNavigation() {
         var state by mutableStateOf(FeedState(items = listOf(
             FeedItem(2, "Deploy completed", "Example", "deployment", "success", "2026-11-24T10:00:00Z", "2026-11-24T10:00:00Z"),
@@ -35,12 +56,11 @@ class ActivityFeedComposeTest {
         ), next = 1, more = true))
         var category by mutableStateOf<String?>(null)
         var opened = ""
-        var more = 0
         rule.setContent {
             MaterialTheme {
                 ModulePage {
                     FeedContent(state, category, false, true, null, { category = it },
-                        { more++ }, { state = state.mark(it) }, { opened = it }, {})
+                        { state = state.mark(it) }, { opened = it }, {})
                 }
             }
         }
@@ -59,8 +79,8 @@ class ActivityFeedComposeTest {
         rule.onNodeWithText("Node connected").assertExists()
         rule.onNodeWithContentDescription("Abrir módulo").assertExists()
         rule.onNodeWithText("Abrir módulo").assertDoesNotExist()
-        rule.onNodeWithText("Cargar anteriores").performScrollTo().performClick()
-        rule.runOnIdle { assertEquals("", opened); assertEquals(1, more) }
+        rule.onNodeWithText("Cargar anteriores").assertDoesNotExist()
+        rule.runOnIdle { assertEquals("", opened) }
         rule.onNodeWithContentDescription("Abrir módulo").performScrollTo().performClick()
         rule.runOnIdle { assertEquals("system", opened) }
     }

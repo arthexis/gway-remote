@@ -116,7 +116,7 @@ class ModuleNavigationComposeTest {
         var attempts = 0
         rule.setContent {
             MaterialTheme { ModulePage {
-                FeedContent(state, null, false, false, null, {}, {},
+                FeedContent(state, null, false, false, null, {},
                     { attempts++; if (!fail) state = state.mark(it) }, {}, {})
             } }
         }

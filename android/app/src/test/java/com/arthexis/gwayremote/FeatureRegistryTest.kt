@@ -33,7 +33,7 @@ class FeatureRegistryTest {
 
     @Test fun stageAHomeKeepsOperationalFunctionsAndAgentOps() {
         assertEquals(
-            setOf("system", "agent-ops", "deployments", "github-health", "odoo-quotations", "odoo-opportunities", "operator-requests"),
+            setOf("system", "agent-ops", "deployments", "github-health", "odoo-quotations", "odoo-opportunities"),
             FeatureRegistry.home.map { it.id }.toSet()
         )
         assertEquals(
@@ -44,10 +44,9 @@ class FeatureRegistryTest {
         assertTrue(FeatureRegistry.get("agent-ops")?.operation?.autoExecuteOnOpen == true)
     }
 
-    @Test fun operationsScreenKeepsStableRequestIdentity() {
-        assertEquals("Operations", FeatureRegistry.get("operator-requests")?.label)
-        assertTrue(FeatureRegistry.search("operations").any { it.id == "operator-requests" })
-        assertTrue(FeatureRegistry.search("preguntas").any { it.id == "operator-requests" })
+    @Test fun operationsAreNotASeparateScreen() {
+        assertNull(FeatureRegistry.get("operator-requests"))
+        assertNull(ModuleRegistry.get("operator-requests"))
     }
 
     @Test fun secondaryToolsRemainSearchableAndOpenable() {

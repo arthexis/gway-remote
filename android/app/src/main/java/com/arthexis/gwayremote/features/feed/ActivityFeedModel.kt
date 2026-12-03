@@ -80,6 +80,9 @@ internal data class FeedState(
     val more: Boolean = false,
     val savedAt: Long = 0
 ) {
+    fun prefetchCursor(busy: Boolean, offline: Boolean, notice: String?): Long? =
+        next.takeIf { more && !busy && !offline && notice == null }
+
     fun merge(page: FeedPage, fresh: Boolean, now: Long): FeedState {
         val combined = (if (fresh) page.items else items + page.items)
             .distinctBy { it.seq }.sortedByDescending { it.seq }.take(CACHE_LIMIT)

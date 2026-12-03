@@ -47,8 +47,6 @@ object FeatureRegistry {
             FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
         FeatureSpec("deployments", "Despliegues", "rocket",
             setOf("deploy", "repositories", "follow", "release"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
-        FeatureSpec("operator-requests", "Operations", "file-text",
-            setOf("preguntas", "respuestas", "codex", "requests", "operaciones", "operations"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
         FeatureSpec("github-health", "GitHub Health", "github",
             setOf("github", "ci", "alerts", "watch"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
         FeatureSpec("liturgia", "Liturgia", "file-text", setOf("biblia", "lecturas", "misal"), FeatureKind.LOCAL_PANEL),
