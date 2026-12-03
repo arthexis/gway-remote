@@ -76,6 +76,11 @@ ansible-playbook -i localhost, -c local \
 ansible-playbook -i localhost, -c local \
   "$tmp/source/ansible/playbooks/watchtower-mobile-feed-route.yml"
 
+# Existing owner-approved Android App Links on the same TLS gateway, with
+# independent rollback. No changes to charger access or OAuth credentials.
+ansible-playbook -i localhost, -c local \
+  "$tmp/source/ansible/playbooks/watchtower-android-oauth.yml"
+
 actual=$(readlink /opt/gway-mcp/current)
 [ "$actual" = "releases/$sha" ] || {
   echo "Watchtower current release does not match requested SHA" >&2; exit 1;
