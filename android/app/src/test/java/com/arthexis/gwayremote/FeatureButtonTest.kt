@@ -14,7 +14,7 @@ class FeatureButtonTest {
         val feature = FeatureRegistry.get("odoo-quotations")!!
         val action = PaletteAction(feature.id, feature.label, feature.icon, {})
         assertEquals("odoo-quotations", action.id)
-        assertEquals("GitHub Health", action.label)
+        assertEquals("Cotizaciones", action.label)
         assertTrue(action.enabled)
     }
 }

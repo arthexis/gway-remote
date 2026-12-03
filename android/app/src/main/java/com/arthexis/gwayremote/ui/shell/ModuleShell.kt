@@ -36,6 +36,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
 /** The drawer is an overlay; its children select destinations, not panels. */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun ModuleDrawerContent(
     selectedId: String,
@@ -55,6 +56,7 @@ internal fun ModuleDrawerContent(
                 }
                 NavigationDrawerItem(
                     selected = selectedId == module.id,
+                    modifier = Modifier.testTag("rc-nav-" + module.id).semantics { testTagsAsResourceId = true },
                     onClick = { onSelect(module.id) },
                     icon = { Icon(image, contentDescription = null) },
                     label = { Text(module.label) }

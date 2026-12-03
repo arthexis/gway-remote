@@ -1,8 +1,9 @@
 import unittest
+from unittest.mock import call
 from unittest.mock import Mock
 from pathlib import Path
 from gway_remote.android_release_candidate import Candidate, SignedArtifact
-from gway_remote.android_rc_acceptance import (SMOKE_CHECKS, FULL_CHECKS, PhysicalSmoke,
+from gway_remote.android_rc_acceptance import (SMOKE_CHECKS, FULL_CHECKS, SCREEN_ROUTES, PhysicalSmoke,
     smoke_receipt, validate_smoke_receipt, verify_installed, validate_run,
     verify_deployment_guard, tagged_control_ready)
 
@@ -76,6 +77,37 @@ class AcceptanceTests(unittest.TestCase):
         self.assertTrue(tagged_control_ready([label,tag],"rc-feed-refresh"))
         self.assertFalse(tagged_control_ready([label,dict(tag,enabled=False)],"rc-feed-refresh"))
         self.assertFalse(tagged_control_ready([tag,tag],"rc-feed-refresh"))
+
+    def test_current_smoke_visits_all_reviewed_routes_without_submitting(self):
+        device = Mock()
+        device.size.return_value = (1080, 2220)
+        device.screen_state.return_value = {"rotation": 0}
+        probe = PhysicalSmoke(device, "LAB", pause=lambda _:None)
+        probe.navigate_current = Mock(return_value={"elements": [{"text": "Versión instalada: 0.2.800"}]})
+        probe.home_feed = Mock()
+        probe.tap = Mock()
+        probe.wait = Mock(return_value={"elements": [
+            {"resource_id":"rc-deploy-submit", "enabled":False},
+            {"resource_id":"rc-deploy-confirm", "checkable":True, "checked":False},
+        ]})
+        self.assertEqual(probe.run_current(self.c), dict.fromkeys(SMOKE_CHECKS, "pass"))
+        self.assertEqual(probe.navigate_current.call_args_list,
+                         [call("home"), *map(call, SCREEN_ROUTES), call("home")])
+        self.assertEqual(probe.tap.call_args_list, [
+            call("description", "Actualizaciones"), call("text", "Volver a Inicio"),
+            call("text", "Enviar notificación"), call("text", "Cancelar"),
+            call("text", "Medir rendimiento"), call("text", "Volver a Configuración"),
+        ])
+        device.adb.assert_not_called()
+
+    def test_current_route_not_allowed_to_pass_with_drawer_visible(self):
+        probe = PhysicalSmoke(Mock(size=Mock(return_value=(1080, 2220)),
+            screen_state=Mock(return_value={"rotation":0})), "LAB")
+        title = {"resource_id": "rc-screen-home", "enabled": True}
+        menu = {"description": "Abrir menú de módulos"}
+        self.assertTrue(probe.on_screen({"elements":[title, menu]}, "home"))
+        close = {"description": "Cerrar el menú de navegación"}
+        self.assertFalse(probe.on_screen({"elements":[title, menu, close]}, "home"))
 
     def test_workflow_restricted_to_reviewed_main(self):
         root = Path(__file__).resolve().parents[2]

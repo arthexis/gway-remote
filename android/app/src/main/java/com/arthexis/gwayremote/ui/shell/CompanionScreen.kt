@@ -29,6 +29,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,7 +39,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /** Shell owns navigation only. A module owns its own controls, state and output. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun CompanionScreen(
     store: SecretStore,
@@ -116,7 +119,10 @@ fun CompanionScreen(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
-                    title = { Text(ModuleRegistry.get(selectedModuleId)?.label ?: "GWay Remote") },
+                    title = {
+                        Text(ModuleRegistry.get(selectedModuleId)?.label ?: "GWay Remote",
+                            Modifier.testTag("rc-screen-" + selectedModuleId).semantics { testTagsAsResourceId = true })
+                    },
                     navigationIcon = {
                         IconButton(
                             onClick = { scope.launch { drawerState.open() } },

@@ -1,11 +1,13 @@
 """Candidate-bound physical evidence. No secrets, customer text or raw trees in receipts."""
 import time
 from gway_remote.android_release_candidate import PACKAGE, SignedArtifact, require
-from gway_remote.android_rc_health import MENU, _snapshot, _point, fresh_health
+from gway_remote.android_rc_health import MENU, CLOSE_MENU, _snapshot, _point, fresh_health
 
 WORKFLOW = "android-release-candidate-accept.yml"
 SMOKE_CHECKS = ("health", "home", "updates", "opportunities", "liturgia_today",
                 "quotation_list", "deployment_controls_visible", "feed_view")
+SCREEN_ROUTES = ("system", "csms", "agent-ops", "deployments", "odoo-opportunities",
+                 "odoo-quotations", "liturgia", "settings")
 FULL_CHECKS = frozenset(SMOKE_CHECKS + (
     "opportunity_refresh_and_stale", "opportunity_consent_and_copy_contract",
     "liturgia_reader_search_comparison", "liturgia_local_library_and_errors",
@@ -73,8 +75,11 @@ class PhysicalSmoke:
 
     def drawer_scroll(self, down):
         tree = self.observe()
-        require(sum(self.has(tree, n) for n in ("System", "Cotizaciones", "Deployments",
-                    "MCP Access", "Liturgia", "GitHub Health")) >= 2, "drawer_unconfirmed")
+        rows = tree["elements"]
+        known = ("System", "Nodos", "Cotizaciones", "Deployments", "Despliegues",
+                 "MCP Access", "Liturgia", "GitHub Health", "Asignaciones", "OCPP CSMS")
+        require(any(row.get("description") == CLOSE_MENU for row in rows)
+                and sum(self.has(tree, n) for n in known) >= 2, "drawer_unconfirmed")
         w, h = self.dimensions
         x, top, bottom = w*2//5, h*3//10, h*8//10
         require(self.device.serial() == self.serial, "usb_identity_changed")
@@ -94,20 +99,44 @@ class PhysicalSmoke:
                                  any(r.get("description") == MENU for r in t["elements"]))
         raise ValueError("physical_module_not_visible")
 
+    def on_screen(self, tree, route):
+        rows = tree["elements"]
+        return (tagged_control_ready(rows, "rc-screen-" + route)
+                and any(row.get("description") == MENU for row in rows)
+                and not any(row.get("description") == CLOSE_MENU for row in rows))
+
+    def navigate_current(self, route):
+        require(route in ("home", *SCREEN_ROUTES), "physical_route_unapproved")
+        tag = "rc-nav-" + route
+        self.tap("description", MENU)
+        for direction in (None, False, True, True):
+            if direction is not None:
+                self.drawer_scroll(direction)
+            tree = self.observe()
+            if (any(row.get("description") == CLOSE_MENU for row in tree["elements"])
+                    and tagged_control_ready(tree["elements"], tag)):
+                self.tap("resource_id", tag)
+                return self.wait(lambda t: self.on_screen(t, route))
+        raise ValueError("physical_module_not_visible")
+
     def home_feed(self):
+        def has_feed(tree):
+            return any(self.has(tree, title) for title in ("Actividad reciente", "Activity Feed"))
+
         def ready(tree):
             rows = tree["elements"]
             unavailable = {"Acceso al feed no autorizado", "Activity Feed aún no habilitado",
-                           "Historial offline", "Feed no disponible",
+                           "Historial offline", "Feed no disponible", "Actividad reciente no disponible",
+                           "Actividad reciente aún no habilitada",
                            "Configura la API Key y el endpoint HTTPS desde el menú lateral."}
             if any(row.get("text") in unavailable for row in rows):
                 return False  # transient offline cache is not a successful live observation
-            return (self.has(tree, "Activity Feed")
+            return (has_feed(tree)
                     and (tagged_control_ready(rows, "rc-feed-ready")
                          or tagged_control_ready(rows, "rc-feed-refresh")))
         # This probe only views the Home feed; never mark a real item read.
         tree = self.observe()
-        if not self.has(tree, "Activity Feed"):
+        if not has_feed(tree):
             self.scroll_home(down=True)
             self.wait(ready)
             self.scroll_home(down=False)
@@ -127,9 +156,57 @@ class PhysicalSmoke:
                         bottom if down else top, x, top if down else bottom, 450)
         self.pause(0.4)
 
+    def run_current(self, candidate):
+        """V2 layout: visit every drawer route and the two moved subpages.
+        The unchanged receipt shape retains legacy promotion compatibility;
+        'home' now also requires the complete route walk for tagged builds."""
+        checks = {"health": "pass"}
+        home = self.navigate_current("home")
+        require(self.has(home, "Versión instalada: " + candidate.version_name), "home_version_unverified")
+        self.home_feed()
+        checks["feed_view"] = "pass"
+        self.tap("description", "Actualizaciones")
+        self.wait(lambda t: self.on_screen(t, "app-update") and self.has(t, "Volver a Inicio"))
+        self.tap("text", "Volver a Inicio")
+        self.wait(lambda t: self.on_screen(t, "home"))
+        checks["updates"] = "pass"
+
+        for route in SCREEN_ROUTES:
+            self.navigate_current(route)
+            if route == "system":
+                self.wait(lambda t: self.has(t, "Estado del nodo"))
+                self.tap("text", "Enviar notificación")
+                self.wait(lambda t: self.has(t, "LCD · Línea 1") and self.has(t, "Cancelar"))
+                self.tap("text", "Cancelar")
+                self.wait(lambda t: self.on_screen(t, "system"))
+            elif route == "deployments":
+                controls = self.wait(lambda t: bool(tagged_rows(t["elements"], "rc-deploy-submit")))
+                verify_deployment_guard(controls)
+                checks["deployment_controls_visible"] = "pass"
+            elif route == "odoo-opportunities":
+                self.wait(lambda t: self.on_screen(t, "odoo-opportunities"))
+                checks["opportunities"] = "pass"
+            elif route == "odoo-quotations":
+                self.wait(lambda t: self.has(t, "Folio o cliente"))
+                checks["quotation_list"] = "pass"
+            elif route == "liturgia":
+                self.wait(lambda t: self.has(t, "Hoy") and self.has(t, "Leer en DHH"))
+                checks["liturgia_today"] = "pass"
+            elif route == "settings":
+                self.wait(lambda t: tagged_control_ready(t["elements"], "rc-api-health"))
+                self.tap("text", "Medir rendimiento")
+                self.wait(lambda t: self.on_screen(t, "benchmark") and self.has(t, "Volver a Configuración"))
+                self.tap("text", "Volver a Configuración")
+                self.wait(lambda t: self.on_screen(t, "settings"))
+        self.navigate_current("home")
+        checks["home"] = "pass"
+        return checks
+
     def run(self, candidate):
         checks = {}
         require(fresh_health(self.device, self.serial, pause=self.pause), "health_unverified")
+        if self.on_screen(self.observe(), "settings"):
+            return self.run_current(candidate)
         checks["health"] = "pass"
         home = self.navigate("Inicio", "Inicio")
         require(self.has(home, "Versión instalada: " + candidate.version_name), "home_version_unverified")
