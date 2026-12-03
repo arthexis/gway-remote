@@ -152,8 +152,8 @@ fun CompanionScreen(
                             ElevatedCard(Modifier.fillMaxWidth()) {
                                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Solicitudes de operador", modifier = Modifier.weight(1f))
-                                    CardLinkButton("Responder solicitudes", onClick = { navigate("operator-requests") })
+                                    Text("Operations", modifier = Modifier.weight(1f))
+                                    CardLinkButton("Abrir Operations", onClick = { navigate("operator-requests") })
                                 }
                             }
                         }
