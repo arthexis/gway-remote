@@ -8,6 +8,7 @@ Type=simple
 User=gway-mcp-gateway
 Group=gway-mcp-read
 EnvironmentFile=/etc/gway-mcp-gateway/backend.env
+EnvironmentFile=-/etc/gway-mcp-gateway/artifacts.env
 UMask=0077
 PrivateDevices=true
 ProtectKernelTunables=true

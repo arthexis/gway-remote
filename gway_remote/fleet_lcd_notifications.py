@@ -20,9 +20,6 @@ TARGETS = {
     "gelectriic.com": ("gway-mcp-gateway.service", "nginx.service"),
     "ocpp-abb-1": ("ocpp-reports-ingest.service", "ocpp-reports-collector.service",
                    "ocpp-csms.service"),
-    # gway-004 has a verified SSH host pin and dedicated installation user.
-    # Do not auto-enroll 002/005: DNS/host-pin prerequisites are not met.
-    "gway-004": ("node-ssh",),
 }
 STATE = Path.home() / ".local/state/gway-remote/fleet-notifications.json"
 SOUND = {"down": "critical", "unreachable": "warning",
@@ -32,6 +29,19 @@ NOTICE_SEVERITY = {"down": "critical", "unreachable": "error",
 REASONS = {"down": "SERVICE_DOWN", "unreachable": "NODE_UNREACHABLE",
            "degraded": "PROBE_UNKNOWN", "recovered": "RECOVERED"}
 
+BASTION_SOCKET = "/run/bastion-ssh/agent.sock"
+WATCHTOWER_TUNNEL = "10.90.0.1"
+
+
+def bastion_available(*, run=subprocess.run):
+    """Presence of an agent identity is a prerequisite, not a health result."""
+    try:
+        result = run(["ssh-add", "-l"], env={**os.environ, "SSH_AUTH_SOCK": BASTION_SOCKET},
+                     timeout=4, capture_output=True, check=False)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
 
 def probe(node, service, *, run=subprocess.run):
     """Only fixed known nodes and units; no caller-supplied commands."""
@@ -39,38 +49,58 @@ def probe(node, service, *, run=subprocess.run):
         raise ValueError("unapproved fleet target")
     argv = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "ConnectTimeout=5", "-o", "ConnectionAttempts=1"]
-    if node == "gway-004":
-        argv += ["arthe@" + node, "/usr/bin/true"]
+    if node == "gelectriic.com":
+        argv += ["-o", "HostKeyAlias=gelectriic.com", "-o", "IdentityAgent=" + BASTION_SOCKET,
+                 "ubuntu@" + WATCHTOWER_TUNNEL, "/usr/bin/systemctl", "is-active", "--quiet", service]
     else:
+        proxy = ("ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 "
+                 "-o HostKeyAlias=gelectriic.com -o IdentityAgent=" + BASTION_SOCKET +
+                 " ubuntu@" + WATCHTOWER_TUNNEL + " -W %h:%p")
+        argv += ["-o", "ProxyCommand=" + proxy,
+                 "-o", "HostKeyAlias=customer.gelectriic.com",
+                 "-o", "IdentityAgent=" + BASTION_SOCKET]
         argv += ["ubuntu@" + node, "/usr/bin/systemctl", "is-active", "--quiet", service]
     try:
         result = run(argv, timeout=9, capture_output=True, check=False)
     except (OSError, subprocess.TimeoutExpired):
-        return "unreachable"
+        return "probe_unavailable"
     if result.returncode == 0:
         return "healthy"
     if result.returncode == 3:
-        return "degraded" if service == "node-ssh" else "down"
+        return "down"
     if result.returncode == 255:
-        return "unreachable"
+        stderr = getattr(result, "stderr", b"") or b""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        lowered = stderr.lower()
+        if "permission denied" in lowered or "no identities" in lowered:
+            return "probe_unavailable"
+        if "host key verification failed" in lowered or "remote host identification has changed" in lowered:
+            return "degraded"
+        return "probe_unavailable"
     return "degraded"
 
 
 def update(previous, observed, now):
     """Two separate failing probes and two healthy recoveries."""
-    if observed not in ("healthy", "down", "unreachable", "degraded"):
+    if observed not in ("healthy", "down", "unreachable", "degraded", "probe_unavailable"):
         raise ValueError("invalid fleet observation")
     current = dict(previous or {"active": None, "last": None,
                                 "bad_count": 0, "good_count": 0, "episode": ""})
     old = current["active"]
     event = None
-    if observed == "healthy":
+    if observed == "probe_unavailable":
+        # Keep the last incident for audit, but never infer recovery or renew
+        # an error lease while there is no authentication evidence.
+        current.update(last=observed, bad_count=0, good_count=0)
+    elif observed == "healthy":
         current["good_count"] = current.get("good_count", 0) + 1
         current["bad_count"] = 0
         current["last"] = observed
         if old is not None and current["good_count"] >= 2:
             current["active"] = None
-            event = "recovered"
+            if old != "unreachable":
+                event = "recovered"
     else:
         if current.get("last") == observed:
             current["bad_count"] = current.get("bad_count", 0) + 1
@@ -154,7 +184,7 @@ def emit(document, *, sound=None, run=subprocess.run, home=None):
 
 
 def cycle(*, state=STATE, now=None, monitor=probe, sender=emit, allow_send=True,
-          dry_run=False):
+          dry_run=False, identity_check=bastion_available):
     if socket.gethostname().split(".", 1)[0] != "gway-001":
         raise PermissionError("fleet health monitor is approved on gway-001 only")
     now = now or datetime.now(timezone.utc)
@@ -168,10 +198,16 @@ def cycle(*, state=STATE, now=None, monitor=probe, sender=emit, allow_send=True,
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         checks = load(state)
         output = []
+        identity_available = identity_check()
+        unavailable = 0
         for node, services in TARGETS.items():
             for service in services:
                 key = node + "|" + service
-                observed = monitor(node, service)
+                observed = monitor(node, service) if identity_available else "probe_unavailable"
+                if observed == "unreachable":
+                    observed = "probe_unavailable"
+                if observed == "probe_unavailable":
+                    unavailable += 1
                 previous = checks.get(key)
                 next_state, transition = update(previous, observed, now)
                 checks[key] = next_state
@@ -179,7 +215,7 @@ def cycle(*, state=STATE, now=None, monitor=probe, sender=emit, allow_send=True,
                     output.append((event_document(node, service, transition,
                                                   next_state["episode"]),
                                    SOUND[transition]))
-                elif next_state.get("active") is not None:
+                elif observed != "probe_unavailable" and next_state.get("active") in ("down", "degraded"):
                     output.append((event_document(node, service, next_state["active"],
                                                   next_state["episode"]), None))
         # The journal is committed before display/audio. A crash cannot
@@ -197,7 +233,10 @@ def cycle(*, state=STATE, now=None, monitor=probe, sender=emit, allow_send=True,
                     except Exception:
                         pass
                 sender(document, sound=sound)
-        return {"checked": len(checks), "published": len(output),
+        total = sum(len(services) for services in TARGETS.values())
+        return {"checked": total if identity_available else 0, "targets": total,
+                "published": len(output), "bastion_identity_available": identity_available,
+                "probe_unavailable": unavailable,
                 "transitions": sum(s is not None for _, s in output)}
     finally:
         os.close(fd)

@@ -144,7 +144,7 @@ class CandidateLedger:
             raise
 
     def record(self, candidate_id, stage, evidence):
-        require(stage in STAGES[1:] and isinstance(evidence, dict) and bool(evidence),
+        require(stage in (*STAGES[1:], "review_ready") and isinstance(evidence, dict) and bool(evidence),
                 "invalid_stage_evidence")
         payload = self.encode(evidence)
         self.db.execute("BEGIN IMMEDIATE")
@@ -155,7 +155,39 @@ class CandidateLedger:
                 require(prior[0] == payload, "immutable_evidence_conflict")
                 self.db.commit()
                 return False
-            predecessor = STAGES[STAGES.index(stage)-1]
+            state = self.read(candidate_id)
+            if stage == "review_ready":
+                require(set(state) == {"allocated", "built", "signed"}
+                        and evidence.get("scope") in ("owner_review_ready_v1", "owner_review_ready_v2")
+                        and evidence.get("candidate_id") == candidate_id
+                        and evidence.get("artifact_id") == state["signed"].get("artifact_id")
+                        and evidence.get("apk_sha256") == state["signed"].get("apk_sha256")
+                        and evidence.get("signing_run_id") == state["signed"].get("run_id"),
+                        "review_ready_evidence_invalid")
+                require(self.db.execute("SELECT 1 FROM dispatch_intent WHERE candidate_id=? AND stage='installed'",(candidate_id,)).fetchone() is None,
+                        "physical_install_already_reserved")
+                if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_run'").fetchone():
+                    require(self.db.execute("SELECT 1 FROM coordinator_run WHERE candidate_id=? AND stage='install'",(candidate_id,)).fetchone() is None,
+                            "physical_install_already_reserved")
+                predecessor = "signed"
+            elif stage == "approved" and "review_ready" in state:
+                require(evidence.get("review_mode") == "owner_review_v1"
+                        and evidence.get("candidate_id") == candidate_id
+                        and evidence.get("apk_sha256") == state["review_ready"].get("apk_sha256")
+                        and evidence.get("review_sign_run") == state["review_ready"].get("signing_run_id")
+                        and type(evidence.get("approval_run")) is int and evidence["approval_run"] > 0,
+                        "owner_approval_evidence_invalid")
+                predecessor = "review_ready"
+            else:
+                require("review_ready" not in state or stage == "published",
+                        "owner_review_lane_conflict")
+                predecessor = STAGES[STAGES.index(stage)-1]
+            if stage == "published" and "review_ready" in state:
+                require(evidence.get("review_mode") == "owner_review_v1"
+                        and evidence.get("review_sign_run") == state["review_ready"].get("signing_run_id")
+                        and evidence.get("apk_sha256") == state["review_ready"].get("apk_sha256")
+                        and evidence.get("approval_run") == state.get("approved", {}).get("approval_run"),
+                        "owner_publication_evidence_invalid")
             require(self.db.execute("SELECT 1 FROM evidence WHERE candidate_id=? AND stage=?",
                                     (candidate_id, predecessor)).fetchone() is not None,
                     "previous_stage_missing")
@@ -268,6 +300,8 @@ class CandidateLedger:
         payload = self.encode(inputs)
         self.db.execute("BEGIN IMMEDIATE")
         try:
+            require(stage != "installed" or "review_ready" not in self.read(candidate_id),
+                    "owner_review_lane_conflict")
             prior = self.db.execute("SELECT inputs,run_id FROM dispatch_intent WHERE candidate_id=? AND stage=?",
                                     (candidate_id, stage)).fetchone()
             if prior:
@@ -335,7 +369,7 @@ def validate_signing_revision(candidate, workflow_sha, gate):
 
 
 def dispatch_candidate(ledger, candidate, stage, *, artifact_id=None, build_run_id=None,
-                       workflow_sha=None, gate=None):
+                       workflow_sha=None, gate=None, compatible_review=False):
     """Owner-side coordinator adapter. Resume only the exact recorded run.
 
     This is not a publication or device operation. Signing remains subject to
@@ -348,19 +382,33 @@ def dispatch_candidate(ledger, candidate, stage, *, artifact_id=None, build_run_
     workflow_sha = candidate.source_sha if workflow_sha is None else workflow_sha
     require(gate.api("branches/main")["commit"]["sha"] == workflow_sha, "candidate_superseded")
     if stage == "built":
-        require(workflow_sha == candidate.source_sha, "build_revision_mismatch")
+        if compatible_review:
+            from gway_remote.android_rc_compatibility import source_compatible
+            source_compatible(gate, candidate, workflow_sha)
+        else:
+            require(workflow_sha == candidate.source_sha, "build_revision_mismatch")
         workflow = "android-release-candidate.yml"
         inputs = {"expected_sha": candidate.source_sha, "version_code": str(candidate.version_code)}
+        if compatible_review:
+            inputs["workflow_sha"] = workflow_sha
     elif stage == "signed":
         require(all(type(v) is int and v > 0 for v in (artifact_id, build_run_id)),
                 "invalid_build_artifact")
         built = state.get("built", {})
         require(built.get("artifact_id") == artifact_id and built.get("run_id") == build_run_id,
                 "build_evidence_mismatch")
-        validate_signing_revision(candidate, workflow_sha, gate)
+        if compatible_review:
+            from gway_remote.android_rc_compatibility import source_compatible, delivery_compatible
+            source_compatible(gate, candidate, workflow_sha)
+            build_workflow_sha = built.get("workflow_sha", candidate.source_sha)
+            delivery_compatible(gate, build_workflow_sha, workflow_sha)
+        else:
+            validate_signing_revision(candidate, workflow_sha, gate)
         workflow = "android-release-candidate-sign.yml"
         inputs = {"expected_sha": candidate.source_sha, "build_run_id": str(build_run_id),
                   "artifact_id": str(artifact_id), "workflow_sha": workflow_sha}
+        if compatible_review:
+            inputs["build_workflow_sha"] = build_workflow_sha
     else:
         raise ValueError("unsupported_dispatch_stage")
     new, run_id = ledger.claim_dispatch(candidate.candidate_id, stage, inputs)
@@ -368,7 +416,7 @@ def dispatch_candidate(ledger, candidate, stage, *, artifact_id=None, build_run_
         run_id = gate.create_run(workflow, **inputs)
         ledger.bind_dispatch(candidate.candidate_id, stage, run_id)
     require(run_id is not None, "dispatch_uncertain_reconcile_before_retry")
-    gate.await_dispatch_visibility(workflow, run_id, workflow_sha)
+    gate.await_dispatch_visibility(workflow, run_id, None if compatible_review else workflow_sha)
     return run_id
 
 
@@ -408,7 +456,7 @@ def plan_promotion(artifact, *, existing_release, **acceptance):
     return "verify_noop"
 
 
-def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, artifact_dir=None, gate=None):
+def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, artifact_dir=None, gate=None, observed_run=None):
     """Accept only the exact successful, owner-dispatched workflow and its artifact."""
     import tempfile
     from pathlib import Path
@@ -425,11 +473,28 @@ def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, art
     workflow = ("android-release-candidate.yml" if stage == "built"
                 else "android-release-candidate-sign.yml")
     intent = json.loads(row[1])
-    workflow_sha = candidate.source_sha if stage == "built" else intent.get("workflow_sha")
+    workflow_sha = intent.get("workflow_sha", candidate.source_sha if stage == "built" else None)
     require(isinstance(workflow_sha,str) and SHA.fullmatch(workflow_sha), "missing_signing_workflow_revision")
+    compatible = ("workflow_sha" in intent if stage == "built" else "build_workflow_sha" in intent)
+    if compatible:
+        from gway_remote.android_rc_compatibility import actual_delivery_revision
+        workflow_sha = actual_delivery_revision(gate, workflow, run_id, workflow_sha, **({"run":observed_run} if observed_run is not None else {}))
     if stage == "signed":
-        validate_signing_revision(candidate, workflow_sha, gate)
-    run = gate.wait_run(workflow, run_id, "workflow_dispatch", workflow_sha)
+        if "build_workflow_sha" in intent:
+            from gway_remote.android_rc_compatibility import source_compatible, delivery_compatible
+            source_compatible(gate, candidate, workflow_sha)
+            delivery_compatible(gate, intent["build_workflow_sha"], workflow_sha)
+        else:
+            validate_signing_revision(candidate, workflow_sha, gate)
+    elif "workflow_sha" in intent:
+        from gway_remote.android_rc_compatibility import source_compatible
+        source_compatible(gate, candidate, workflow_sha)
+    if observed_run is None:
+        run = gate.wait_run(workflow, run_id, "workflow_dispatch", workflow_sha)
+    else:
+        run=observed_run
+        gate.verify_run_identity(run,workflow,run_id,"workflow_dispatch",workflow_sha)
+        require(run.get("run_attempt")==1 and run.get("status")=="completed" and run.get("conclusion")=="success","hosted_run_unverified")
     require((run.get("actor") or {}).get("login") == gate.OWNER
             and (run.get("triggering_actor") or {}).get("login") == gate.OWNER,
             "unexpected_run_actor")
@@ -460,6 +525,9 @@ def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, art
             require(manifest.get("build_run_id") == run_id
                     and manifest.get("unsigned_sha256") == digest, "unsigned_evidence_mismatch")
             evidence = {"run_id":run_id, "artifact_id":artifact_id, "unsigned_sha256":digest}
+            if "workflow_sha" in intent:
+                require(manifest.get("build_workflow_sha") == workflow_sha, "build_workflow_mismatch")
+                evidence["workflow_sha"] = workflow_sha
         else:
             from gway_remote.android_canary_certificate import certificate_sha256
             built = state.get("built", {})
@@ -471,6 +539,10 @@ def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, art
             require(isinstance(pinned_certificate,str) and HEX.fullmatch(pinned_certificate)
                     and manifest.get("certificate_sha256") == pinned_certificate
                     and certificate_sha256(file) == pinned_certificate, "certificate_mismatch")
+            if "build_workflow_sha" in intent:
+                require(intent["build_workflow_sha"] == built.get("workflow_sha", candidate.source_sha)
+                        and manifest.get("build_workflow_sha") == intent["build_workflow_sha"],
+                        "build_workflow_mismatch")
             persist_private_apk(file, artifact_dir, candidate.candidate_id, digest)
             evidence = {"run_id":run_id, "artifact_id":artifact_id, "apk_sha256":digest,
                         "certificate_sha256":pinned_certificate, "workflow_sha":workflow_sha}
@@ -523,6 +595,83 @@ INSTALL_FIX_PATHS = DELIVERY_FIX_PATHS | frozenset({
     "gway_remote/deploy_impact.py",
     "tests/deployment/test_deploy_impact.py",
 })
+
+
+def compatible_revision(candidate, revision, gate, *, revision_ci_run, backend_run, current=True):
+    """Reuse an immutable APK only across reviewed, independently tested backend changes."""
+    from gway_remote.android_rc_contracts import successful_run
+    from gway_remote.deploy_impact import SAFE_PATHS, POLICY_PATHS
+    require(isinstance(revision, str) and SHA.fullmatch(revision), "invalid_workflow_revision")
+    if current:
+        require(gate.api("branches/main")["commit"]["sha"] == revision, "candidate_superseded")
+    require(gate.api(f"git/commits/{candidate.source_sha}")["tree"]["sha"] == candidate.source_tree,
+            "source_tree_mismatch")
+    require(type(revision_ci_run) is int and revision_ci_run > 0
+            and type(backend_run) is int and backend_run > 0 and revision_ci_run != backend_run,
+            "compatible_evidence_missing")
+
+    def diff(before, after):
+        if before == after:
+            return []
+        comparison = gate.api(f"compare/{before}...{after}")
+        rows = comparison.get("files", [])
+        require(comparison.get("status") == "ahead"
+                and (comparison.get("merge_base_commit") or {}).get("sha") == before
+                and type(comparison.get("total_commits")) is int
+                and 0 < comparison["total_commits"] <= 60 and 0 < len(rows) < 300
+                and all(r.get("status") in ("added", "modified", "removed")
+                        and isinstance(r.get("filename"), str) for r in rows),
+                "candidate_superseded")
+        return [r["filename"] for r in rows]
+
+    def android_tree(sha):
+        rows = gate.api(f"git/trees/{sha}").get("tree", [])
+        matches = [r.get("sha") for r in rows if r.get("path") == "android" and r.get("type") == "tree"]
+        require(len(matches) == 1 and isinstance(matches[0], str) and SHA.fullmatch(matches[0]),
+                "android_tree_unverified")
+        return matches[0]
+
+    tree = android_tree(candidate.source_sha)
+    require(android_tree(revision) == tree, "android_tree_changed")
+    allowed = SAFE_PATHS | POLICY_PATHS | {".github/workflows/deploy-backend.yml", "deploy.sh"}
+    require(all(p != ".github/workflows/android-release-candidate.yml"
+                and (p in allowed or p.startswith(("gway_remote/", "tests/", "ansible/", "deploy/", "scripts/", "docs/")))
+                for p in diff(candidate.source_sha, revision)), "candidate_superseded")
+    successful_run(gate, "ci.yml", revision_ci_run, revision, "CI")
+    run = gate.api(f"actions/runs/{backend_run}")
+    backend = run.get("head_sha")
+    require(isinstance(backend, str) and SHA.fullmatch(backend), "backend_revision_unverified")
+    gate.verify_run_identity(run, "deploy-backend.yml", backend_run, "push", backend)
+    require(run.get("head_branch") == "main" and run.get("run_attempt") == 1
+            and run.get("status") == "completed" and run.get("conclusion") == "success"
+            and (run.get("head_repository") or {}).get("full_name") == gate.REPO,
+            "backend_deployment_unverified")
+    # The deployed runtime must match the acceptance revision. Only existing
+    # reviewed non-runtime delivery/evidence paths may follow that deployment.
+    require(android_tree(backend) == tree, "android_tree_changed")
+    diff(candidate.source_sha, backend)
+    require(set(diff(backend, revision)) <= (SAFE_PATHS | POLICY_PATHS),
+            "backend_revision_unverified")
+    jobs = gate.api(f"actions/runs/{backend_run}/jobs?per_page=100")
+    rows = jobs["jobs"]
+    require(jobs.get("total_count") == len(rows) and all(j.get("conclusion") == "success" for j in rows),
+            "backend_deployment_unverified")
+    for name, steps in (
+        ("deploy", ("Transactional install, restart and authenticated health",
+                    "Converge isolated gway-001 MCP runtime through Ansible")),
+        ("Deploy Watchtower MCP", ("Converge reviewed Watchtower MCP release over existing operator SSH",
+                                  "Verify live gway-001 MCP upstream excludes retired AgentOps tools",
+                                  "Verify authenticated mobile Feed delivery")),
+    ):
+        matches = [j for j in rows if j.get("name") == name]
+        require(len(matches) == 1 and all(
+            len([s for s in matches[0].get("steps", []) if s.get("name") == step
+                 and s.get("conclusion") == "success"]) == 1 for step in steps),
+            "backend_deployment_unverified")
+    if current:
+        require(gate.api("branches/main")["commit"]["sha"] == revision, "candidate_superseded")
+    return {"revision": revision, "android_tree": tree, "revision_ci_run": revision_ci_run,
+            "backend_revision": backend, "backend_run": backend_run}
 
 
 def validate_install_revision(candidate, revision, gate):
@@ -582,7 +731,7 @@ def health_is_authenticated(tree):
 def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, install_run_id,
                              expected_digest, expected_certificate, expected_artifact_id,
                              preflight_only=False, allow_unverified_auth=False, gate=None, call=None, device=None,
-                             inspect=None, hostname=None, fresh_check=None):
+                             inspect=None, hostname=None, fresh_check=None, revision_ci_run=None, backend_run=None):
     """Reviewed hardware workflow only. No credential reads, reset or publication."""
     import socket
     from gway_remote import android_canary_install as usb
@@ -594,7 +743,11 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
     inspect = inspect or installed_evidence
     device = device or Device()
     require((hostname or socket.gethostname()).split(".")[0] == "gway-001", "wrong_device")
-    validate_install_revision(candidate, workflow_sha, gate)
+    if revision_ci_run is not None or backend_run is not None:
+        require(not allow_unverified_auth, "compatible_install_requires_auth")
+        compatible_revision(candidate, workflow_sha, gate, revision_ci_run=revision_ci_run, backend_run=backend_run)
+    else:
+        validate_install_revision(candidate, workflow_sha, gate)
     run = gate.api(f"actions/runs/{install_run_id}")
     require(run.get("id") == install_run_id and run.get("path") == ".github/workflows/"+INSTALL_WORKFLOW
             and run.get("event") == "workflow_dispatch" and run.get("head_sha") == workflow_sha
@@ -758,7 +911,7 @@ def reconciliation_status(ledger, candidate, *, artifact_dir, gate):
         blockers.append("publication_held")
     return {"candidate_id": candidate.candidate_id, "version_code": candidate.version_code,
             "source_sha": candidate.source_sha, "current_main": main_sha,
-            "recorded_stages": [stage for stage in STAGES if stage in state],
+            "recorded_stages": [stage for stage in (*STAGES[:5], "review_ready", *STAGES[5:]) if stage in state],
             "upgrade_health": upgrade_health,
             "consecutive_upgrade_health": chain,
             "local_signed_artifact_verified": verified, "publication_hold": held,
@@ -798,6 +951,8 @@ def main(argv=None):
     lab.add_argument("--artifact-id", type=int, required=True)
     lab.add_argument("--digest", required=True)
     lab.add_argument("--certificate", required=True)
+    lab.add_argument("--revision-ci-run", type=int)
+    lab.add_argument("--backend-run", type=int)
     lab.add_argument("--preflight-only", action="store_true")
     lab.add_argument("--allow-unverified-auth", action="store_true")
     args = parser.parse_args(argv)
@@ -843,7 +998,8 @@ def main(argv=None):
                                    expected_artifact_id=args.artifact_id,expected_digest=args.digest,
                                    expected_certificate=args.certificate,preflight_only=args.preflight_only,
                                    allow_unverified_auth=args.allow_unverified_auth,device=device,
-                                   fresh_check=fresh_health if automatic else None)
+                                   fresh_check=fresh_health if automatic else None,
+                                   revision_ci_run=args.revision_ci_run, backend_run=args.backend_run)
                 finally:
                     if automatic and initial.get("screen_on") is False:
                         try:

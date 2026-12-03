@@ -273,3 +273,43 @@ enqueue during flush or enqueue; operators can still explicitly purge dead rows.
 Delivered receipts may also be evicted earlier under capacity pressure. Central
 Feed retention and event identity are unchanged. Flush reports expired and purged
 counts separately from delivery attempts.
+
+### Explicit receiver denial
+
+A publisher receiving the fixed API response HTTP 403 with JSON
+`{"error":"forbidden"}` retains the original immutable event as dead
+under the existing 30-day-from-creation retention policy. It does not
+automatically retry a confirmed policy denial or widen a grant. HTTP 401,
+unrecognized 403 responses, unavailable transport and server errors retain
+bounded retry behavior. An operator must investigate authorization before
+any separately reviewed replay; the queue is not automatically purged on
+denial. Routine daily health reports are not implicitly authorized.
+
+The existing GitHub Health monitor is the only CI episode source. Its
+publisher derives the node from the configured /nodes/<node> source and
+never from GitHub metadata. Do not enable the hook until an operator
+verifies the existing principal's exact node, repository and CI-event
+grants. Do not add unrelated repositories to an AgentOps grant merely
+to activate CI, because the current grant lists form a cross-product.
+No historical replay or synthetic production CI event is required.
+
+### Operator-local producer policy audit (#705)
+
+On the existing authorized Watchtower console, use the maintenance entry point:
+
+    gway-remote feed-maintenance audit-grants --node gway-001
+
+This reports enabled and disabled policies for the exact node source,
+including repository and event-type allowlists, without principal IDs,
+credentials or event contents. If multiple policies match, the operator may
+select the exact stable root principal already configured on the producer
+using `--principal <existing-root-id>`; this is a nonsecret identifier,
+not the bearer. A matching policy does not prove an unexpired credential
+or successful delivery. Missing or ambiguous policy is not authorization.
+
+This is an operator-local read-only extension, not an MCP or HTTP endpoint.
+It does not read the credential database, provision identities, write grants,
+enable hooks, send events or perform backups. Default aggregate-only output
+is unchanged. Verify producer execution accounts and service opt-ins separately.
+OCPP Reports can run under a distinct service account: never copy the
+installation user's publisher token or relax private file permissions.

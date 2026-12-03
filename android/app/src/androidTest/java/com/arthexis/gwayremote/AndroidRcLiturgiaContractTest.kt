@@ -2,8 +2,13 @@ package com.arthexis.gwayremote
 
 import android.os.Build
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.test.platform.app.InstrumentationRegistry
 import com.arthexis.gwayremote.features.liturgia.*
 import org.junit.Assert.*
@@ -35,7 +40,8 @@ class AndroidRcLiturgiaContractTest {
         if (isolated) context.deleteSharedPreferences(prefsName)
     }
 
-    private inner class Fixture : LiturgiaSource {
+    private inner class Fixture(private val complete: Boolean = true) : LiturgiaSource {
+        val dailyEditions = CopyOnWriteArrayList<String>()
         val days = CopyOnWriteArrayList<Pair<LocalDate, String>>()
         val searches = CopyOnWriteArrayList<Int>()
         val reads = CopyOnWriteArrayList<Pair<String, Passage>>()
@@ -45,9 +51,15 @@ class AndroidRcLiturgiaContractTest {
         override suspend fun books(edition: String) = listOf(BibleBook("GEN", "Fixture Genesis", "OT", listOf(1, 2)))
         override suspend fun readings(day: LocalDate, form: String, edition: String): DayReadings {
             days.add(day to form)
-            return DayReadings(day, "Fixture celebration", form, "partial", "partial",
+            dailyEditions.add(edition)
+            return DayReadings(day, "Fixture celebration", if (form == "auto") "ordinary" else form, "partial", "partial",
                 listOf(Reading("first", "Fixture reading", "GEN 1:1", "text_available",
-                    listOf(Passage("GEN", 1, 1, 1)), verses = listOf(Verse("GEN", 1, 1, restricted)))),
+                    listOf(Passage("GEN", 1, 1, 1)), verses = listOf(Verse("GEN", 1, 1, restricted)),
+                    dhhPassages = listOf(DhhPassage("GEN", 1, 1))),
+                    Reading("psalm", "Fixture psalm", "PSA 95:1-2, 6-7", "unverified", emptyList(), note = "Local range unavailable",
+                        dhhPassages = if (complete) listOf(DhhPassage("PSA", 95, 1, 95, 2), DhhPassage("PSA", 95, 6, 95, 7)) else emptyList()),
+                    Reading("gospel", "Fixture gospel", "LUK 21:34-36", "reference_only", emptyList(),
+                        dhhPassages = listOf(DhhPassage("LUK", 21, 34, 21, 36)))),
                 listOf("Fixture source"))
         }
         override suspend fun verse(passage: Passage, edition: String, offset: Int): VersePage {
@@ -67,28 +79,149 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithText(label).performScrollTo().performClick()
     }
 
-    @Test fun dayFormAndRightsBoundary() {
+    @Test fun calendarNavigationAndTrackerKeepReadingSelection() {
         val source = Fixture()
         rule.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        rule.onNodeWithContentDescription("Año Largo", substring = true).performScrollTo().performClick()
+        rule.onNodeWithText("Año Largo: convención de seis fases").assertExists()
+        rule.onNodeWithText("Cerrar").performClick()
+        click("Calendario")
+        rule.onNodeWithText("Calendario fijo internacional (IFC)").assertExists()
+        val count = source.days.size
+        rule.onNodeWithContentDescription("Mes siguiente").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(count, source.days.size)
+        rule.onAllNodes(hasContentDescription("1 ", substring = true) and hasText("1"))[0].performScrollTo().performClick()
         rule.onNodeWithText("Fixture celebration").assertExists()
-        rule.onNodeWithText("Cobertura: partial").assertExists()
+        rule.onNodeWithContentDescription("Volver a hoy").performScrollTo().performClick()
+    }
+
+    @Test fun leapAndYearDaysAreSelectable() {
+        var selected: LocalDate? = null
+        rule.setContent { MaterialTheme {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                FixedCalendarView(LocalDate.of(2024, 6, 16), LocalDate.of(2024, 1, 1), null, { selected = it }, {})
+            }
+        } }
+        rule.onNodeWithText("Día bisiesto (fuera de semana)").performScrollTo().performClick()
+        assertEquals(LocalDate.of(2024, 6, 17), selected)
+        rule.onNodeWithText("Junio 2024").performScrollTo().performClick()
+        rule.onNodeWithText("Diciembre").performClick()
+        rule.onNodeWithText("Día del año (fuera de semana)").performScrollTo().performClick()
+        assertEquals(LocalDate.of(2024, 12, 31), selected)
+    }
+
+    @Test fun dayFormAndRightsBoundary() {
+        val source = Fixture()
+        val opened = CopyOnWriteArrayList<String>()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
+        rule.onNodeWithText("Fixture celebration").assertExists()
+        rule.onNodeWithText("Cobertura: partial").assertDoesNotExist()
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Fixture reading").assertExists()
+        rule.onNodeWithText("Salmo responsorial").assertExists()
+        rule.onNodeWithText("Local range unavailable").assertDoesNotExist()
+        rule.onNodeWithText("Fixture gospel").assertExists()
+        rule.onAllNodesWithText("Leer en DHH").assertCountEquals(1)
+        rule.onNodeWithText("Consultar GEN 1:1").assertDoesNotExist()
+        rule.onNodeWithText("Salmos 95:1-2, 6-7").assertExists()
+        click("Leer en DHH")
+        assertEquals(1, opened.size)
+        assertEquals("https://www.biblegateway.com/passage/?search=Génesis 1:1, Salmos 95:1-2, Salmos 95:6-7, Lucas 21:34-36&version=DHH",
+            java.net.URLDecoder.decode(opened.single(), "UTF-8"))
+        assertTrue(source.reads.isEmpty())
+        assertTrue(source.dailyEditions.all { it == DEFAULT_EDITION })
         val first = source.days.first().first
         click("›")
         rule.waitUntil(5000) { source.days.any { it.first == first.plusDays(1) } }
-        rule.onNodeWithText(first.plusDays(1).toString()).assertExists()
-        click("auto")
+        rule.onNodeWithText(first.plusDays(1).format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale("es", "MX")))).assertExists()
+        click("Automática")
         rule.onNodeWithText("Propia").performClick()
         rule.waitUntil(5000) { source.days.any { it == (first.plusDays(1) to "proper") } }
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
     }
 
-    @Test fun readerComparisonBookmarkAndHistory() {
+    @Test fun pullRefreshKeepsSelectedDateAndTodayLabelTracksNavigation() {
         val source = Fixture()
         rule.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        val today = source.days.first().first
+        val format = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale("es", "MX"))
+        rule.onNodeWithText(today.format(format) + " (hoy)").assertExists()
+        rule.onNodeWithContentDescription("Actualizar").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Día anterior").performClick()
+        val previous = today.minusDays(1)
+        rule.waitUntil(5000) { source.days.lastOrNull() == (previous to "auto") }
+        rule.onNodeWithText(previous.format(format)).assertExists()
+        rule.onNodeWithText(previous.format(format) + " (hoy)").assertDoesNotExist()
+        val before = source.days.size
+        rule.onNodeWithTag("liturgia-refresh").performTouchInput { swipeDown() }
+        rule.waitUntil(5000) { source.days.size > before && source.days.last() == (previous to "auto") }
+        rule.onNodeWithText(previous.format(format)).assertExists()
+        rule.onNodeWithContentDescription("Volver a hoy").performClick()
+        rule.onNodeWithText(today.format(format) + " (hoy)").assertExists()
+    }
+
+    @Test fun incompleteDailyReferencesHaveNoPartialLinks() {
+        val source = Fixture(complete = false)
+        val opened = CopyOnWriteArrayList<String>()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
+        rule.onNodeWithText("Salmo responsorial").assertExists()
+        rule.onNodeWithText("Local range unavailable").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Información litúrgica").performScrollTo().performClick()
+        rule.onNodeWithText("Local range unavailable").assertExists()
+        rule.onNodeWithText("Cerrar").performClick()
+        rule.onNodeWithText("El enlace completo no está disponible: faltan referencias verificadas.").assertExists()
+        rule.onNodeWithText("Leer en DHH").assertDoesNotExist()
+        rule.onNodeWithText("Consultar GEN 1:1").assertDoesNotExist()
+        assertTrue(opened.isEmpty())
+        assertTrue(source.reads.isEmpty())
+    }
+
+    @Test fun daySelectionAndAccessibleDateControlsSurviveRestoration() {
+        val source = Fixture()
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        rule.onNodeWithContentDescription("Día anterior").assertExists()
+        rule.onNodeWithContentDescription("Volver a hoy").assertExists()
+        val day = source.days.first().first.plusDays(1)
+        rule.onNodeWithContentDescription("Día siguiente").performScrollTo().performClick()
+        click("Automática")
+        rule.onNodeWithText("Propia").performClick()
+        rule.waitUntil(5000) { source.days.contains(day to "proper") }
+        val before = source.days.size
+        restoration.emulateSavedInstanceStateRestore()
+        rule.waitUntil(5000) { source.days.size > before && source.days.last() == (day to "proper") }
+        rule.onNodeWithText(day.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale("es", "MX")))).assertExists()
+        rule.onNodeWithText("Propia").assertExists()
+        rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
+    }
+
+    @Test fun submittedSearchAndPageSurviveRestoration() {
+        val source = Fixture()
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        click("Buscar")
+        rule.onNodeWithText("Palabra o frase").performScrollTo().performTextInput("amor")
+        rule.onAllNodesWithText("Buscar")[1].performScrollTo().performClick()
+        click("Más")
+        rule.waitUntil(5000) { source.searches.contains(25) }
+        val before = source.searches.size
+        restoration.emulateSavedInstanceStateRestore()
+        rule.waitUntil(5000) { source.searches.size > before && source.searches.last() == 25 }
+        rule.onNodeWithText("Resultados: amor").assertExists()
+        rule.onNodeWithText("GEN 1:26").assertExists()
+        rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
+    }
+
+    @Test fun readerComparisonBookmarkAndHistory() {
+        val source = Fixture()
+        val opened = CopyOnWriteArrayList<String>()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
         click("Biblia")
         click("Seleccionar")
         rule.onNodeWithText("Fixture Genesis").performClick()
+        click("Leer pasaje en DHH")
+        assertTrue(java.net.URLDecoder.decode(opened.single(), "UTF-8").contains("Génesis 1&version=DHH"))
         click("Consultar")
         rule.onNodeWithText("GEN 1:1").assertExists()
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
@@ -116,13 +249,17 @@ class AndroidRcLiturgiaContractTest {
 
     @Test fun searchPaginationAndSanitizedError() {
         val source = Fixture()
-        rule.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        val opened = CopyOnWriteArrayList<String>()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
         click("Buscar")
         rule.onAllNodesWithText("Buscar")[1].assertIsNotEnabled()
         rule.onNodeWithText("Palabra o frase").performScrollTo().performTextInput("amor")
         rule.onAllNodesWithText("Buscar")[1].performScrollTo().performClick()
         rule.onNodeWithText("GEN 1:1").assertExists()
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
+        click("Leer en DHH")
+        assertTrue(java.net.URLDecoder.decode(opened.single(), "UTF-8").contains("Génesis 1:1&version=DHH"))
+        rule.onNodeWithText("Sin resultados en esta edición instalada.").assertDoesNotExist()
         click("Más")
         rule.waitUntil(5000) { source.searches.contains(25) }
         rule.onNodeWithText("GEN 1:26").assertExists()

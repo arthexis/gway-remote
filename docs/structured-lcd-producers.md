@@ -12,17 +12,19 @@ node/service tuples through existing SSH identities and pinned host keys:
 
 | Target | Account | Evidence |
 | --- | --- | --- |
-| gelectriic.com (WT) | ubuntu | nginx.service, gway-mcp-gateway.service |
-| ocpp-abb-1 (ABB1) | ubuntu | ocpp-csms.service, ocpp-reports-ingest.service, ocpp-reports-collector.service |
-| gway-004 (004) | arthe | fixed `true` command for pinned SSH reachability, never service state |
+| gelectriic.com (WT) | ubuntu | nginx.service, gway-mcp-gateway.service over the pinned WireGuard endpoint |
+| ocpp-abb-1 (ABB1) | ubuntu | ocpp-csms.service, ocpp-reports-ingest.service, ocpp-reports-collector.service via the pinned Watchtower jump host |
 
-These are initially *read-only*. gway-002 is not DNS-resolvable from 001 and
-gway-005 lacks an accepted pinned SSH host key at the audited preflight; neither
-may be declared offline by this observer. Any new node requires separately
-verified host enrollment/trust and an explicit reviewed target list change.
+These are *read-only*. Individual satellite node connectivity is not monitored
+or displayed as an outage; nodes may be deliberately disconnected. The former
+gway-004 SSH check is retired without deleting historical state.
 
-Every check yields `healthy`, `down` (remote systemctl specifically inactive),
-`unreachable` (SSH unreachable) or `degraded` (indeterminate result).
+Every service check yields `healthy`, `down` (remote systemctl specifically
+inactive), `probe_unavailable` (missing Bastion identity or unreachable SSH),
+or `degraded` (indeterminate result such as host-key verification failure).
+Unavailable probes do not report a node offline, renew an error notice, or
+resolve an existing incident. Their count and Bastion availability are exposed
+in the timer's JSON result. No host key is acquired or replaced automatically.
 Two consecutive bad observations are required for a new incident, and two
 healthy observations for recovery. A startup baseline is silent. The private
 state journal is written **before** sending any LCD/Sound output; a failed

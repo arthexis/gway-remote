@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
 
 URL = 'https://remote.arthexis.com/mcp'
 TOKEN_FILE = Path('/etc/gway-mcp-monitor/oauth.json')
+READ_BEARER_FILE = TOKEN_FILE.with_name('service-bearer.json')
+READ_BEARER_PATTERN = re.compile(r'gwr_[0-9a-f]{24}_[A-Za-z0-9_-]{43}')
 REFRESH_URL = 'https://remote.arthexis.com/oauth/token'
 
 
@@ -76,6 +78,31 @@ def _write_state(path, state):
     finally:
         if os.path.exists(name):
             os.unlink(name)
+
+
+def validate_read_bearer(state):
+    if (type(state) is not dict or set(state) != {'bearer', 'expires_at'}
+            or not isinstance(state['bearer'], str)
+            or not READ_BEARER_PATTERN.fullmatch(state['bearer'])
+            or type(state['expires_at']) is not int):
+        raise ValueError('invalid service bearer')
+    return state
+
+
+def read_service_bearer(path):
+    """The protected file opts in; unsafe or invalid files never fall back."""
+    _private_parent(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                or not 0 < info.st_size <= 1024):
+            raise ValueError('unsafe service bearer')
+        return validate_read_bearer(json.loads(stream.read(1025)))
 
 
 def access_token(path=TOKEN_FILE, *, opener=urlopen, now=time.time, scope="gway:read", client=None):
@@ -406,13 +433,73 @@ def publish_execution(*, path=PROBE_STATUS, token_path=PROBE_TOKEN, now=time.tim
         if os.path.exists(name):os.unlink(name)
 
 
+def read_bearer_has_no_execute(token, *, opener):
+    # The gateway advertises all tools to support scope upgrades. The scope
+    # challenge, not catalog presence, proves this bearer cannot execute.
+    # This diagnostic request intentionally has no request ID or command:
+    # even a wrongly scoped credential cannot dispatch work.
+    body = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"node_exec_diagnostic","arguments":{}}}'
+    request = Request(URL, data=body, method='POST',
+                      headers={'Authorization': 'Bearer ' + token,
+                               'Content-Type': 'application/json', 'Accept': 'application/json',
+                               'MCP-Protocol-Version': '2025-03-26'})
+    try:
+        with opener(request, timeout=15) as response:
+            raw = response.read(8193)
+            if response.status != 200 or len(raw) > 8192:
+                return False
+        reply = json.loads(raw)
+        result = reply['result']
+        challenges = result['_meta']['mcp/www_authenticate']
+        return (reply.get('id') == 1 and result.get('isError') is True
+                and result.get('content') == [{'type': 'text',
+                    'text': 'Execution requires gway:execute authorization.'}]
+                and type(challenges) is list
+                and any(type(value) is str and 'scope="gway:execute"' in value
+                        for value in challenges))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def service_bearer_check(state, *, now=None, opener=None):
+    now = time.time if now is None else now
+    if state['expires_at'] <= int(now()):
+        return 'credential_unavailable'
+    opener = opener or build_opener(NoRedirect()).open
+    result = probe(state['bearer'], opener=opener)
+    if result == 'ok' and state['expires_at'] <= int(now()) + 7 * 86400:
+        result = 'credential_expiring'
+    return result
+
+
+def install_read_bearer(state, path=None, *, now=time.time, opener=None):
+    path = READ_BEARER_FILE if path is None else path
+    _private_parent(path)
+    state = validate_read_bearer(state)
+    if not int(now()) + 7 * 86400 < state['expires_at'] <= int(now()) + 90 * 86400:
+        raise ValueError('invalid service bearer expiry')
+    # Check the actual gateway's execute denial before installing.
+    opener = opener or build_opener(NoRedirect()).open
+    if (not read_bearer_has_no_execute(state['bearer'], opener=opener)
+            or service_bearer_check(state, now=now, opener=opener) != 'ok'):
+        raise ValueError('service bearer check failed')
+    read_service_bearer(path)  # Reject unsafe existing paths; expiry is not checked here.
+    _write_state(path, state)
+
+
 def main(extended=False):
     token=None
     try:
-        token=access_token()
-        result = probe(token)
-        if result == 'ok' and _read_state(TOKEN_FILE)['parent_expires_at'] <= int(time.time()) + 7 * 86400:
-            result = 'credential_expiring'
+        state = read_service_bearer(READ_BEARER_FILE)
+        if state is not None:
+            result = service_bearer_check(state)
+            if result == 'ok':
+                token = state['bearer']
+        else:
+            token=access_token()
+            result = probe(token)
+            if result == 'ok' and _read_state(TOKEN_FILE)['parent_expires_at'] <= int(time.time()) + 7 * 86400:
+                result = 'credential_expiring'
     except RefreshUncertain:
         result = 'refresh_uncertain'
     except (OSError, ValueError, UnicodeError):
@@ -478,6 +565,19 @@ def install_probe_console(path=PROBE_TOKEN):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--install-read-bearer']:
+        try:
+            if os.geteuid() != 0 or sys.stdin.isatty():
+                raise PermissionError('root and protected stdin required')
+            raw = sys.stdin.buffer.read(1025)
+            if len(raw) > 1024:
+                raise ValueError('oversized service bearer state')
+            install_read_bearer(json.loads(raw))
+        except (OSError, ValueError, TypeError, UnicodeError):
+            print('Read-only service bearer installation refused', file=sys.stderr)
+            sys.exit(1)
+        print('Read-only service bearer installed')
+        sys.exit(0)
     if len(sys.argv)==2 and sys.argv[1] in ('--probe-provision-status','--probe-provision-install'):
         try:print(json.dumps(private_provision(sys.argv[1]),sort_keys=True))
         except (OSError,ValueError,TypeError,PermissionError,KeyError):sys.exit(1)

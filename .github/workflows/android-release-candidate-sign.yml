@@ -11,6 +11,11 @@ on:
       expected_sha:
         required: true
         type: string
+      build_workflow_sha:
+        description: Exact build delivery revision for compatible owner review
+        required: false
+        type: string
+        default: ''
       workflow_sha:
         description: Exact reviewed signing workflow revision
         required: true
@@ -33,6 +38,7 @@ jobs:
       ARTIFACT_ID: ${{ inputs.artifact_id }}
       EXPECTED_SHA: ${{ inputs.expected_sha }}
       WORKFLOW_SHA: ${{ inputs.workflow_sha }}
+      BUILD_WORKFLOW_SHA: ${{ inputs.build_workflow_sha }}
       APPROVED_SOURCE: ${{ vars.RC_APPROVED_SOURCE_SHA }}
       APPROVED_WORKFLOW: ${{ vars.RC_APPROVED_WORKFLOW_SHA }}
       REFERENCE_TAG: ${{ vars.RC_REFERENCE_TAG }}
@@ -51,10 +57,50 @@ jobs:
           [[ "$ENABLED" == true && "$BUILD_RUN" == "$APPROVED_RUN" && "$ARTIFACT_ID" == "$APPROVED_ARTIFACT" ]]
           [[ "$BUILD_RUN" =~ ^[1-9][0-9]*$ && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" == "$APPROVED_SOURCE" ]]
-          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && "$WORKFLOW_SHA" == "$GITHUB_SHA" && "$WORKFLOW_SHA" == "$APPROVED_WORKFLOW" ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$WORKFLOW_SHA" ]]
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && "$WORKFLOW_SHA" == "$APPROVED_WORKFLOW" ]]
+          ancestor() {
+            [[ "$1" == "$2" ]] || gh api "repos/$GITHUB_REPOSITORY/compare/$1...$2" | jq -e --arg sha "$1" '.status=="ahead" and .merge_base_commit.sha==$sha' >/dev/null
+          }
+          subtree() {
+            gh api "repos/$GITHUB_REPOSITORY/git/trees/$1" | jq -er --arg path "$2" 'select(.truncated==false) | [.tree[]|select(.path==$path and .type=="tree")|.sha] | select(length==1) | .[0] | select(test("^[0-9a-f]{40}$"))'
+          }
+          policy() {
+            local modules
+            subtree "$1" android || return 1
+            subtree "$1" .github || return 1
+            modules=$(subtree "$1" gway_remote) || return 1
+            gh api "repos/$GITHUB_REPOSITORY/git/trees/$modules" | jq -ec 'select(.truncated==false) | [.tree[]|select((.path|startswith("android_")) or .path=="__init__.py")|{path,type,sha}] | sort_by(.path) | select(length>5 and all(.[];.type=="blob" and (.sha|test("^[0-9a-f]{40}$"))))'
+          }
+          same_android() {
+            local a b
+            a=$(subtree "$1" android) && b=$(subtree "$2" android) && [[ -n "$a" && "$a" == "$b" ]]
+          }
+          same_policy() {
+            local a b
+            a=$(policy "$1") && b=$(policy "$2") && [[ -n "$a" && "$a" == "$b" ]]
+          }
+          check_main() {
+            local current
+            current=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
+            if [[ -n "$BUILD_WORKFLOW_SHA" ]]; then
+              ancestor "$GITHUB_SHA" "$current"
+              same_policy "$GITHUB_SHA" "$current"
+            else
+              [[ "$current" == "$WORKFLOW_SHA" && "$GITHUB_SHA" == "$WORKFLOW_SHA" ]]
+            fi
+          }
+          if [[ -n "$BUILD_WORKFLOW_SHA" ]]; then
+            [[ "$BUILD_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
+            ancestor "$EXPECTED_SHA" "$BUILD_WORKFLOW_SHA"
+            ancestor "$WORKFLOW_SHA" "$GITHUB_SHA"
+            same_policy "$WORKFLOW_SHA" "$GITHUB_SHA"
+            ancestor "$BUILD_WORKFLOW_SHA" "$GITHUB_SHA"
+            same_android "$EXPECTED_SHA" "$BUILD_WORKFLOW_SHA"
+            same_policy "$BUILD_WORKFLOW_SHA" "$GITHUB_SHA"
+          fi
+          check_main
           # A previously built candidate may survive only this exact delivery-only fix.
-          if [[ "$EXPECTED_SHA" != "$WORKFLOW_SHA" ]]; then
+          if [[ -z "$BUILD_WORKFLOW_SHA" && "$EXPECTED_SHA" != "$WORKFLOW_SHA" ]]; then
             gh api "repos/$GITHUB_REPOSITORY/compare/$EXPECTED_SHA...$WORKFLOW_SHA" | jq -e --arg base "$EXPECTED_SHA" '
               .status == "ahead" and .merge_base_commit.sha == $base and
               .total_commits <= 30 and (.files | length) > 0 and (.files | length) < 300 and
@@ -74,12 +120,16 @@ jobs:
           fi
           [[ "$APPROVED_DIGEST" =~ ^[0-9a-f]{64}$ && "$PINNED_CERT" =~ ^[0-9a-f]{64}$ ]]
           [[ "$APPROVED_VERSION" =~ ^[1-9][0-9]{0,9}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" | jq -e --arg sha "$EXPECTED_SHA" '.path == ".github/workflows/android-release-candidate.yml" and .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and .conclusion == "success" and .actor.login == "arthexis" and .triggering_actor.login == "arthexis"' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" | jq -e --arg run "$BUILD_RUN" --arg sha "$EXPECTED_SHA" '.expired == false and .name == ("unsigned-release-candidate-" + $run) and (.workflow_run.id|tostring) == $run and .workflow_run.head_sha == $sha' >/dev/null
+          BUILD_HEAD=${BUILD_WORKFLOW_SHA:-$EXPECTED_SHA}
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" | jq -e --arg sha "$BUILD_HEAD" '.path == ".github/workflows/android-release-candidate.yml" and .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and .conclusion == "success" and .actor.login == "arthexis" and .triggering_actor.login == "arthexis"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" | jq -e --arg run "$BUILD_RUN" --arg sha "$BUILD_HEAD" '.expired == false and .name == ("unsigned-release-candidate-" + $run) and (.workflow_run.id|tostring) == $run and .workflow_run.head_sha == $sha' >/dev/null
           gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --name "unsigned-release-candidate-$BUILD_RUN" --dir "$RUNNER_TEMP/rc-input"
           SRC="$RUNNER_TEMP/rc-input"
           [[ -f "$SRC/gway-remote-unsigned.apk" && ! -L "$SRC/gway-remote-unsigned.apk" ]]
           [[ "$(sha256sum "$SRC/gway-remote-unsigned.apk" | cut -d' ' -f1)" == "$APPROVED_DIGEST" ]]
+          if [[ -n "$BUILD_WORKFLOW_SHA" ]]; then
+            jq -e --arg sha "$BUILD_WORKFLOW_SHA" '.build_workflow_sha==$sha' "$SRC/manifest.json" >/dev/null
+          fi
           TREE=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$EXPECTED_SHA" --jq .tree.sha)
           jq -e --arg sha "$EXPECTED_SHA" --arg tree "$TREE" --arg digest "$APPROVED_DIGEST" --arg run "$BUILD_RUN" --arg version "$APPROVED_VERSION" --arg repo "$GITHUB_REPOSITORY" '.repository == $repo and .source_sha == $sha and .source_tree == $tree and .unsigned_sha256 == $digest and (.build_run_id|tostring) == $run and (.version_code|tostring) == $version and .version_name == ("0.2." + $version) and .package == "com.arthexis.gwayremote"' "$SRC/manifest.json" >/dev/null
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -89,7 +139,7 @@ jobs:
           if grep -q '^application-debuggable' <<< "$BADGING"; then exit 1; fi
           XML=$("$AAPT" dump xmltree "$SRC/gway-remote-unsigned.apk" AndroidManifest.xml)
           if grep -E 'android:(debuggable|testOnly)' <<< "$XML" | grep -Ev '0x0+$' | grep -q .; then exit 1; fi
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$WORKFLOW_SHA" ]]
+          check_main
           # Independent verification of the previously published production signer.
           [[ "$REFERENCE_TAG" =~ ^android-v0[.]2[.][1-9][0-9]*$ && "$REFERENCE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           mkdir -m 700 "$RUNNER_TEMP/rc-reference"
@@ -126,7 +176,7 @@ jobs:
           [[ "${CERT,,}" == "$PINNED_CERT" ]]
           [[ "$(grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' <<< "$REPORT")" == 1 ]]
           DIGEST=$(sha256sum "$DEST/gway-remote.apk" | cut -d' ' -f1)
-          jq --arg digest "$DIGEST" --arg cert "$PINNED_CERT" --arg workflow "$WORKFLOW_SHA" --argjson artifact "$ARTIFACT_ID" --argjson run "$GITHUB_RUN_ID" '. + {apk_sha256:$digest, certificate_sha256:$cert, signing_workflow_sha:$workflow, unsigned_artifact_id:$artifact, signing_run_id:$run}' "$SRC/manifest.json" > "$DEST/manifest.json"
+          jq --arg digest "$DIGEST" --arg cert "$PINNED_CERT" --arg workflow "$GITHUB_SHA" --argjson artifact "$ARTIFACT_ID" --argjson run "$GITHUB_RUN_ID" '. + {apk_sha256:$digest, certificate_sha256:$cert, signing_workflow_sha:$workflow, unsigned_artifact_id:$artifact, signing_run_id:$run}' "$SRC/manifest.json" > "$DEST/manifest.json"
           rm -f "$DEST/gway-remote.apk.idsig"
           test -s "$DEST/gway-remote.apk"
       - uses: actions/upload-artifact@v4

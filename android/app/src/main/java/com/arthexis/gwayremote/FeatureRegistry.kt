@@ -49,6 +49,8 @@ object FeatureRegistry {
             FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
         FeatureSpec("deployments", "Deployments", "rocket",
             setOf("deploy", "repositories", "follow", "release"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
+        FeatureSpec("operator-requests", "Operations", "file-text",
+            setOf("preguntas", "respuestas", "codex", "requests", "operaciones", "operations"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
         FeatureSpec("mcp-access", "MCP Access", "key-round",
             setOf("passkey", "webauthn", "bearer", "token", "revoke"), FeatureKind.LOCAL_PANEL,
             group = FeatureGroup.HOME),

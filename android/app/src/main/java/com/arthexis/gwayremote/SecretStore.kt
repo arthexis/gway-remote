@@ -51,6 +51,10 @@ class SecretStore(context: Context) {
         get() = readToken("token")
         set(value) = writeToken("token", value)
 
+    var requestToken: String
+        get() = readToken("operator_request_token")
+        set(value) = writeToken("operator_request_token", value)
+
     fun removeLegacyFeedToken() {
         prefs.edit().remove("feed_token").apply()
     }

@@ -45,6 +45,12 @@ def catalog_from_nodes(builtins, node_catalogs):
             if ("supports_provider_read" in provider and
                     type(provider["supports_provider_read"]) is not bool):
                 raise FederationError("invalid_provider_capability")
+            if ("supports_provider_select" in provider and
+                    type(provider["supports_provider_select"]) is not bool):
+                raise FederationError("invalid_provider_capability")
+            if ("supports_provider_select_tool" in provider and
+                    type(provider["supports_provider_select_tool"]) is not bool):
+                raise FederationError("invalid_provider_capability")
             source = provider["provider"]
             if type(source) is not str or not _PROVIDER.fullmatch(source):
                 raise FederationError("invalid_provider")

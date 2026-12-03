@@ -39,6 +39,8 @@ OPERATIONS = {
     "deployment_status": frozenset({"operation", "node", "request_id", "application"}),
     "deployment_run": frozenset({"operation", "node", "request_id", "application", "expected_revision"}),
     "provider_list": frozenset({"operation", "node", "request_id"}),
+    "provider_select": frozenset({"operation", "node", "request_id", "providers"}),
+    "provider_select_tool": frozenset({"operation", "node", "request_id", "providers", "tool"}),
     # Operation-bound read contract: no forwarded OAuth token or scope. The
     # owning node checks the current tool declaration before dispatch.
     "provider_read": frozenset({"operation", "node", "request_id", "provider", "tool", "arguments"}),
@@ -165,7 +167,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                                tool=req["tool"], arguments=req["arguments"],
                                authorized_scope=scope, verified_principal=req["principal"])
         return {"node": host, "request_id": rid, "result": result}
-    if op in ("provider_list", "provider_call", "provider_read"):
+    if op in ("provider_list", "provider_select", "provider_select_tool", "provider_call", "provider_read"):
         from .mcp_node_providers import dispatch_node_provider_request
         from .mcp_installed_providers import discover_installed_providers
         registrations = discover_installed_providers()
@@ -175,6 +177,10 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             registrations = tuple(r for r in registrations if abb_ocpp_registration(r))
         if op == "provider_list":
             request, scope = {"operation": "provider_list"}, "read"
+        elif op == "provider_select":
+            request, scope = {"operation": "provider_select", "providers": req["providers"]}, "read"
+        elif op == "provider_select_tool":
+            request, scope = {key: req[key] for key in ("operation", "providers", "tool")}, "read"
         elif op == "provider_read":
             # Stage B/P3: the verb itself requests only a read operation;
             # validate the LIVE declaration on the node. This is operation
@@ -197,6 +203,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         if host == RELAY_ONLY_NODE and op == "provider_list":
             if not all(abb_ocpp_catalog_allowed(p) for p in result["providers"]):
                 raise PermissionError("ABB provider catalog denied")
+            for provider in result["providers"]:
+                # The generic discovery helper also advertises optimizations
+                # that the restricted ABB wire explicitly does not accept.
+                provider.pop("supports_provider_select", None)
+                provider.pop("supports_provider_select_tool", None)
         if android_call and request.get("tool") == "scenario_run":
             from .android_invocation_trace import annotate_transport
             result = annotate_transport(result, rid, "node_transport",
@@ -211,6 +222,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         from .periodic_health_contract import COMMAND, validate_probe
         slot = validate_probe(host, rid, submit=op == 'periodic_health_submit')
         if op == 'periodic_health_submit':
+            # Reuse the already authenticated five-minute maintenance cadence.
+            # Only gway-001's existing private desktop spool is eligible.
+            if host == "gway-001" and trusted_relay is True:
+                from .desktop_artifact import maintain_spool
+                maintain_spool()
             try:
                 jobs.submit(host, COMMAND, request_id=rid, periodic_slot=slot)
             except RuntimeError as exc:

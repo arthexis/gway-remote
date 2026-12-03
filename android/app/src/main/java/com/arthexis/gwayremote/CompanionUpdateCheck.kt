@@ -16,7 +16,7 @@ internal object CompanionUpdateCheck {
             onUpdate(candidate)
             onStatus(if (candidate == null) "App is up to date" else "Update available: ${candidate.version}")
         } catch (e: Exception) {
-            onStatus(e.message ?: "Update check failed")
+            onStatus(e.message?.let { "Update check failed: $it" } ?: "Update check failed")
         } finally {
             onFinished()
         }

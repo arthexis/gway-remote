@@ -1,7 +1,7 @@
 {
   "--help": {
     "code": 0,
-    "stdout_sha256": "b8bd6694ce4c85dc1dbdd523f1dbad4d7bc469613e56da2648314b306892d73f",
+    "stdout_sha256": "bb5b3f9ee4012dba49bfd6e2c62d2f57cea4b92a49bf794293597b719fab136a",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "run --help": {
@@ -11,7 +11,7 @@
   },
   "bearer --help": {
     "code": 0,
-    "stdout_sha256": "23ce1cee1dd215e6c7ab427d90722f67171e5e92061abd3eae7e97854a4c6209",
+    "stdout_sha256": "e4c7cafe3f0664e6c5d8531faea2640bddc7f19f34667cde3831987aa5e65708",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "exec --help": {
@@ -166,12 +166,17 @@
   },
   "bearer issue --help": {
     "code": 0,
-    "stdout_sha256": "7574ed94302227352419f8452d52e1779f363ebebcbf94e72947f1eae49e564b",
+    "stdout_sha256": "4ac67498604fa8c5a01d810a646c828b222711fd724799c8c06ac78e64945a5b",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "watchtower adopt --help": {
     "code": 0,
     "stdout_sha256": "48d67573505a801fca001fedcc5d83f1c52e16366b98e7e4cfc264f607e2493a",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "bearer install-observer --help": {
+    "code": 0,
+    "stdout_sha256": "01ed5fa8547de6b9eaeeade7a52987a8f8a1e8b097f62256dbd224d6daec0e7b",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   }
 }

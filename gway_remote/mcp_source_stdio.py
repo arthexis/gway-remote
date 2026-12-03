@@ -247,27 +247,32 @@ def _check_tool_list(result):
     return tools
 
 
-def list_source_tools(registration, timeout=10):
+def list_source_tools(registration, timeout=10, *, requested_tool=None):
+    from .mcp_provider_selection import catalog_params
     with _Session(registration, timeout) as session:
         session.initialize()
-        return _check_tool_list(session.request(2, "tools/list", {}))
+        return _check_tool_list(session.request(2, "tools/list", catalog_params(registration, requested_tool)))
 
 
 def call_source_tool(registration, name, arguments, declared_tool, *, authorized_scope="read",
-                     timeout=10, invocation_id=None, verified_principal=None):
+                     timeout=10, invocation_id=None, verified_principal=None, live_catalog=False):
     """Execute only the currently declared tool under the caller's scope.
 
     Re-discovery in the same stdio session prevents a provider from changing
     its declaration between authorization and invocation.
     """
-    if type(name) is not str or type(arguments) is not dict or type(declared_tool) is not dict:
+    if (type(name) is not str or type(arguments) is not dict
+            or type(live_catalog) is not bool
+            or (live_catalog and declared_tool is not None)
+            or (not live_catalog and type(declared_tool) is not dict)):
         raise SourceProtocolError("invalid tool call")
     if authorized_scope not in ("read", "execute"):
         raise SourceProtocolError("invalid caller scope")
-    if declared_tool.get("name") != name:
-        raise SourceProtocolError("tool declaration mismatch")
-    if required_scope(declared_tool) == "execute" and authorized_scope != "execute":
-        raise SourceProtocolError("permission_denied")
+    if not live_catalog:
+        if declared_tool.get("name") != name:
+            raise SourceProtocolError("tool declaration mismatch")
+        if required_scope(declared_tool) == "execute" and authorized_scope != "execute":
+            raise SourceProtocolError("permission_denied")
     from .mcp_principal_admission import owner_bound, validate_principal, validate_owner_arguments
     if owner_bound(registration.source_id):
         validate_principal(verified_principal)
@@ -289,9 +294,23 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
         options = {"verified_principal": verified_principal, "authorized_scope": authorized_scope}
     with _Session(registration, timeout, **options) as session:
         session.initialize()
-        current = _check_tool_list(session.request(2, "tools/list", {}))
+        from .mcp_provider_selection import catalog_params
+        current = _check_tool_list(session.request(2, "tools/list", catalog_params(registration, name)))
         matching = [tool for tool in current if tool.get("name") == name]
-        if len(matching) != 1 or matching[0] != declared_tool:
+        if live_catalog:
+            # Validate the entire live catalog exactly as node discovery does.
+            # Authorization and dispatch share this one fresh process.
+            from .mcp_source_policy import classify_source_catalog
+            try:
+                classified = classify_source_catalog(registration, current)
+            except (TypeError, ValueError) as exc:
+                raise SourceProtocolError("invalid source tool declaration",
+                                          stage="discovery") from exc
+            matching = [tool for tool in classified["read"] + classified["execute_required"]
+                        if tool["name"] == name]
+            if len(matching) != 1:
+                raise SourceProtocolError("tool_not_found", stage="discovery")
+        elif len(matching) != 1 or matching[0] != declared_tool:
             raise SourceProtocolError("tool_declaration_changed")
         if required_scope(matching[0]) == "execute" and authorized_scope != "execute":
             raise SourceProtocolError("permission_denied")

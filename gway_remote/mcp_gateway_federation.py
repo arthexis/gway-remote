@@ -3,7 +3,108 @@
 The caller supplies a transport that is already bound to attested node IDs.
 """
 from .mcp_federated_catalog import catalog_from_nodes, route_provider_call, FederationError
+from concurrent.futures import Future, ThreadPoolExecutor
 import subprocess
+import logging
+import threading
+import time
+
+_LOG = logging.getLogger(__name__)
+TRANSPORT_ERRORS = (OSError, subprocess.SubprocessError)
+
+
+def failure_category(exc):
+    if isinstance(exc, PermissionError):
+        return 'permission_denied'
+    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+        return 'timeout'
+    if isinstance(exc, subprocess.CalledProcessError):
+        return 'ssh_exit'
+    if isinstance(exc, OSError):
+        return 'transport_error'
+    return 'invalid_catalog'
+
+
+def discover_node(transport, node, selection=None, requested_tool=None):
+    """At most two read-only attempts; never retry authorization or invalid data."""
+    started = time.monotonic()
+    supports = getattr(transport, 'supports_discovery', None)
+    if callable(supports) and supports(node) is False:
+        return None, {'state': 'excluded', 'category': 'policy_excluded', 'attempts': 0, 'elapsed_ms': 0}
+    # A receiver rollback may reject the new verb. Spend at most the existing
+    # two-attempt budget, including a compatibility fallback, never two more.
+    fallback = False
+    for attempt in (1, 2):
+        try:
+            request = {'operation': 'provider_list'} if selection is None else {
+                'operation': 'provider_select', 'providers': list(selection)}
+            if requested_tool is not None:
+                from .mcp_provider_selection import validate_tool_hint
+                request = {'operation': 'provider_select_tool', 'providers': list(selection),
+                           'tool': validate_tool_hint(list(selection), requested_tool)}
+            response = transport.invoke(node, request, trusted_scope='read')
+            if selection is not None and any(p['provider'] not in selection
+                                             for p in response['providers']):
+                raise FederationError("unexpected_selected_provider")
+            # Authenticate and validate the entire reply before counting it.
+            _, routes = catalog_from_nodes((), {node: response})
+        except PermissionError:
+            _LOG.warning('mcp_federation node=%s stage=provider_list category=permission_denied elapsed_ms=%d',
+                         node, int((time.monotonic()-started)*1000))
+            return None, {'state': 'denied', 'category': 'permission_denied', 'attempts': attempt,
+                          'elapsed_ms': int((time.monotonic()-started)*1000)}
+        except TRANSPORT_ERRORS as exc:
+            category = failure_category(exc)
+            _LOG.warning('mcp_federation node=%s stage=provider_list attempt=%d category=%s elapsed_ms=%d',
+                         node, attempt, category, int((time.monotonic()-started)*1000))
+            if attempt == 1 and selection is not None and category == 'ssh_exit':
+                selection, requested_tool = None, None
+                fallback = True
+            if attempt == 2:
+                return None, {'state': 'unavailable', 'category': category, 'attempts': attempt,
+                              'elapsed_ms': int((time.monotonic()-started)*1000)}
+        else:
+            status = {'state': 'available', 'category': 'ok', 'attempts': attempt,
+                      'elapsed_ms': int((time.monotonic()-started)*1000),
+                      'provider_count': sum(p['status'] == 'available' for p in response['providers']),
+                      'declared_provider_count': len(response['providers']), 'tool_count': len(routes)}
+            timings = [{ 'provider': p['provider'], 'state': p['status'], 'elapsed_ms': p['discovery_ms']}
+                       for p in response['providers']
+                       if type(p.get('discovery_ms')) is int and 0 <= p['discovery_ms'] <= 120000]
+            if timings:
+                status['provider_timings'] = timings
+            if selection is not None:
+                status['selected'] = True
+            if fallback:
+                status['selection_fallback'] = True
+            if attempt == 2:
+                _LOG.info('mcp_federation node=%s stage=provider_list category=recovered elapsed_ms=%d', node, status['elapsed_ms'])
+            return response, status
+
+
+class DiscoveryRoutes(dict):
+    """Live routes only; past names are used solely for 503 classification."""
+    def __init__(self, routes, health, prior, *, canonical=False):
+        super().__init__(routes)
+        self.health = health
+        self.prior = prior
+        self.canonical = canonical
+
+    def temporarily_unavailable(self, name, arguments, *, has_exec=False):
+        node = arguments.get('node', 'gway-001')
+        if type(node) is not str:
+            return False
+        if 'node' not in arguments and name not in self.prior.get(node, {}):
+            matches = [n for n, names in self.prior.items()
+                       if name in names and name.startswith(n.replace('-', '_') + '_')]
+            if len(matches) == 1:
+                node = matches[0]
+        scope = self.prior.get(node, {}).get(name)
+        if (scope == 'execute' and self.canonical and 'node' not in arguments
+                and not name.startswith(node.replace('-', '_') + '_')):
+            return False
+        return (self.health.get(node, {}).get('state') == 'unavailable'
+                and (scope == 'read' or (scope == 'execute' and has_exec)))
 
 
 class FederatedProviders:
@@ -14,25 +115,134 @@ class FederatedProviders:
         self.nodes = nodes
         self.canonical = canonical
         self.legacy_aliases = legacy_aliases
+        self._prior = {}
+        self._prior_lock = threading.Lock()
+
+        self._discovery_lock = threading.Lock()
+        self._inflight = {}
+        # Transport capability hint only: never a catalog or permission cache.
+        self._select_support = {}
+        self._select_tool_support = {}
+
+    def _discover_shared(self, node, selection=None, requested_tool=None):
+        """Coalesce overlapping live probes only; never cache a completed route.
+
+        Every caller still passes public scope admission and the node's fresh
+        declaration check. A denied or malformed catalog is never retried here.
+        """
+        key = ((node, selection, requested_tool) if requested_tool is not None else
+               (node, selection) if selection is not None else node)
+        with self._discovery_lock:
+            future = self._inflight.get(key)
+            leader = future is None
+            if leader:
+                future = Future()
+                self._inflight[key] = future
+        if leader:
+            try:
+                result = (discover_node(self.transport, node, selection, requested_tool)
+                          if requested_tool is not None else
+                          discover_node(self.transport, node) if selection is None
+                          else discover_node(self.transport, node, selection))
+            except BaseException as exc:
+                with self._discovery_lock:
+                    self._inflight.pop(key, None)
+                    future.set_exception(exc)
+                raise
+            else:
+                with self._discovery_lock:
+                    self._inflight.pop(key, None)
+                    future.set_result(result)
+                return result
+        # Two 15-second pinned SSH attempts plus a small scheduling margin.
+        # No stale declarations are admitted on timeout.
+        try:
+            return future.result(timeout=35)
+        except TimeoutError:
+            return None, {"state": "unavailable", "category": "timeout",
+                          "attempts": 0, "elapsed_ms": 35000}
 
     def discover(self, builtins=()):
-        replies = {}
-        for node in self.nodes():
-            # A transport outage must not hide healthy nodes or gateway tools.
-            # Invalid authenticated catalogs are not silently accepted.
+        return self._discover(builtins=builtins)
+
+    def discover_for_call(self, name):
+        """Read fresh selected catalogs on every admitted node; never dispatch a cached route."""
+        from .mcp_provider_selection import source_candidates
+        nodes = tuple(self.nodes())
+        selection = source_candidates(name, nodes)
+        hint = name.split("__", 1)[1] if selection == ("odoo",) else None
+        return self._discover(nodes=nodes, selection=selection, requested_tool=hint)
+
+    def _discover(self, builtins=(), *, nodes=None, selection=None, requested_tool=None):
+        replies, health = {}, {}
+        nodes = tuple(self.nodes()) if nodes is None else nodes
+        now = time.monotonic()
+        with self._prior_lock:
+            supported = {n for n, seen in self._select_support.items()
+                         if n in nodes and 0 <= now - seen <= 300}
+            tool_supported = {n for n, seen in self._select_tool_support.items()
+                              if n in nodes and 0 <= now - seen <= 300}
+        def discover_one(node):
+            from .node_exec_contract import RELAY_ONLY_NODE
+            if node == RELAY_ONLY_NODE and not self.canonical:
+                # A new ABB instance must never acquire a legacy name.
+                return None, {'state': 'excluded', 'category': 'policy_excluded',
+                              'attempts': 0, 'elapsed_ms': 0}
             try:
-                response = self.transport.invoke(
-                    node, {"operation": "provider_list"}, trusted_scope="read")
-            except (OSError, TimeoutError, ConnectionError, subprocess.SubprocessError):
-                continue
-            if type(response) is not dict:
-                raise FederationError("invalid_node_reply")
-            replies[node] = response
+                if selection is not None and node in supported:
+                    if requested_tool is not None and node in tool_supported:
+                        response, status = self._discover_shared(node, selection, requested_tool)
+                    else:
+                        response, status = self._discover_shared(node, selection)
+                    # discover_node owns the total two-attempt budget.
+                    return response, status
+                return self._discover_shared(node)
+            except (PermissionError, ValueError, TypeError, KeyError) as exc:
+                _LOG.warning('mcp_federation node=%s stage=provider_list category=%s',
+                             node, failure_category(exc))
+                raise
+        if len(nodes) <= 1:
+            results = [discover_one(node) for node in nodes]
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(nodes))) as pool:
+                results = list(pool.map(discover_one, nodes))
+        for node, (response, status) in zip(nodes, results):
+            health[node] = status
+            if response is not None:
+                replies[node] = response
         tools, routes = catalog_from_nodes(builtins, replies)
-        if not self.canonical:
-            return tools, routes
-        from .mcp_node_routing import canonical_catalog
-        return canonical_catalog(builtins, tools, routes, legacy_aliases=self.legacy_aliases)
+        if self.canonical:
+            from .mcp_node_routing import canonical_catalog
+            tools, routes = canonical_catalog(builtins, tools, routes, legacy_aliases=self.legacy_aliases)
+        # Only validated current declarations can update historical names.
+        # Bounded by enrolled nodes and catalog limits; never used to dispatch.
+        now = time.monotonic()
+        with self._prior_lock:
+            self._select_support = {n: stamp for n, stamp in self._select_support.items()
+                                    if n in nodes and now - stamp <= 300}
+            self._select_tool_support = {n: stamp for n, stamp in self._select_tool_support.items()
+                                         if n in nodes and now - stamp <= 300}
+            for node, response in replies.items():
+                providers = response["providers"]
+                if selection is None or "odoo" in selection:
+                    if any(p["provider"] == "odoo" and p.get("supports_provider_select_tool") is True
+                           for p in providers):
+                        self._select_tool_support[node] = now
+                    else:
+                        self._select_tool_support.pop(node, None)
+                if (health[node].get("selected") is True or
+                        (providers and all(p.get("supports_provider_select") is True for p in providers))):
+                    self._select_support[node] = now
+                else:
+                    self._select_support.pop(node, None)
+            self._prior = {n: entry for n, entry in self._prior.items()
+                           if n in nodes and now-entry[0] <= 300}
+            for node in replies if selection is None else ():
+                names = {name: route[3] for name, route in routes.items()
+                         if node in (route[5] if len(route) > 5 else (route[0],))}
+                self._prior[node] = (now, names)
+            prior = {n: entry[1] for n, entry in self._prior.items()}
+        return tools, DiscoveryRoutes(routes, health, prior, canonical=self.canonical)
 
     def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
         """Dispatch a route already authenticated and classified by the gateway.

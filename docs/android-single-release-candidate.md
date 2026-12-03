@@ -6,7 +6,7 @@ At main 531b8f9598f77afe6bc3fbdabf8b252dbafb0f30, android.yml assembles release 
 ## Target architecture
 One signed distribution APK per immutable candidate; no separate canary signing key, package overlay, or second distribution build. Test APKs/emulators may exist for premerge CI, but they are never distribution candidates and never get production signing material. Use the existing production certificate (pin public digest from independently verified latest release and installed stable app, never assume it matches). Do not provision another key.
 
-1. Premerge: ordinary unit, Compose/emulator and integrated CI continue. Preserve existing physical branch gate until an explicitly reviewed replacement is admitted. If physical acceptance is required before main merge, use a separately protected, reviewed integration ref with exact merge-tree proof and equivalent admission; do not sign arbitrary PR heads. Prefer protected main after CI and protected merge, then gate publication on physical acceptance. Feature flags default off for incomplete modules; authorization remains server-side. Do not weaken rulesets or use admin bypass.
+1. Premerge: ordinary unit and integrated CI continue. Compose/emulator is explicitly requested only. Preserve existing physical branch gate until an explicitly reviewed replacement is admitted. If physical acceptance is required before main merge, use a separately protected, reviewed integration ref with exact merge-tree proof and equivalent admission; do not sign arbitrary PR heads. Prefer protected main after CI and protected merge, then gate publication on physical acceptance. Feature flags default off for incomplete modules; authorization remains server-side. Do not weaken rulesets or use admin bypass.
 2. Candidate allocation: immutable reviewed commit/tree, monotonic versionCode higher than latest published AND lab installed versions, versionName and tag reserved once via a durable serialized ledger. Do not use independent workflow run counters. Record compatibility/feature manifest and candidate ID; identical resume reuses artifact; no rebuild after accepted digest. Concurrent main work may proceed without reusing candidate version; stale candidate cannot release a different tree; supersede by default if main advances unless protected immutable release-ref policy explicitly approved.
 3. Build unsigned release once from reviewed integrated commit with no signing secrets, write access or production credential; use pinned dependencies/actions, no shared writable cache with signer. Verify artifact provenance (workflow/ref/actor/run/status, exact artifact ID, source/tree, hash, package/version, non-debuggable, no test-only flag) in isolated trusted fresh runner. Sign only that immutable artifact in protected main workflow/environment, with existing GWAY_APK secrets scoped to signing step, no checkout/Gradle/PR scripts and least permissions. Restrict environment to protected reviewed refs/authorized approvals; verify existing public cert pin, key identity, package/version, apksigner verification, digest, no secrets in logs/artifacts. Sign once, never upload key. Persist signed APK and manifest privately with retention exceeding acceptance; if bytes expire, invalidate and allocate a fresh candidate, never rebuild under old acceptance.
 4. Single physical owner: extend #749 and reuse #752 dispatch barrier. Lease/fencing across install, hermetic and authenticated live checks, manual jobs included. Dedicate gway-001 Android as lab by explicit approval; only one production-ID app can be installed on it. Obtain public installed base APK digest, package/version/signing certificate via reviewed owner-only read-only workflow; distinguish installed stable credential presence from canary (no values read). Compare to pinned release certificate and candidate. If absent or wrong signer, missing live credential or version not increasing, stop; no automatic uninstall, data clear, downgrade, reset, new credential or migration of private data. Existing stable app's own data/Android Keystore should survive normal install -r if signer/package/UID compatible; prove with authenticated read-only smoke and local state before/after. Existing canary remains untouched until separate retirement approval; if credential exists only there, owner must authorize legitimate enrollment of lab stable app separately, never copy tokens. No installation on customer devices or distribution channels. Keep test device from auto-updating candidate unexpectedly using an explicit supported lab policy; no global production updater changes.
@@ -122,3 +122,198 @@ concurrent ABB development. Finish CI and the acceptance/promotion pipeline
 before allocating one successor. The new tests and workflow have not yet been
 physically validated. Do not reinstall 796 or close release-tracked issues
 before authorized publication and verification.
+
+
+### Compatible backend revisions
+
+A signed candidate retains its original full source SHA/tree and artifact identity. A later reviewed main with an unchanged Android subtree and unchanged build workflow may use the existing strict install and full acceptance workflows with the original CI/Compose/build evidence plus `revision_ci_run` (successful owner-dispatched CI at current main) and `backend_run` (successful main backend deployment including actual gway-001 and Watchtower convergence and authenticated checks). Only reviewed non-runtime delivery/evidence changes may follow the deployed revision. The full receipt records the compatibility revision and evidence, and promotion remains separately authorized and bound to that accepted revision (or its exact hold-marker removal). Neither backend compatibility nor the receipt authorizes publication. Uncertain ancestry, changed Android/build inputs, failed/skipped deployment, missing CI or main movement fails closed.
+
+
+### Owner-side resumable coordinator (#749)
+
+Use `python3 -m gway_remote.android_rc_coordinator --ledger "$HOME/.local/state/gway-android-rc/ledger.sqlite" --artifact-dir "$HOME/.local/state/gway-android-rc/artifacts" --sha SOURCE --tree TREE --version VERSION` to verify an accepted or published historical candidate without writes. For an already allocated candidate, add `--execute --revision REVIEWED_MAIN` on gway-001. The existing owner GitHub CLI session is required. The same ledger stores exact outer workflow requests; a local exclusive lock prevents concurrent coordinators. It reuses original CI and Compose evidence or dispatches only missing exact-main workflows, then existing build/sign/install/full acceptance. It waits up to 3600 seconds per invocation (bounded 0–5400), resumes from durable receipts and never retries a failed or uncertain request automatically. `--ci-run`, `--compose-run`, `--install-run`, `--acceptance-run` adopt explicitly identified existing runs; the normal workflow and receipt validators still apply. A compatible later main requires an already signed candidate, actual `--backend-run` and verified exact current CI (optional `--revision-ci-run`). Main movement stops new operations. Original source evidence must already exist if main moved.
+
+Signing still requires owner authorization of exact environment pins and approval of the protected environment. The coordinator reports required pins (no secrets), dispatches only when they match, and restores the switch to false after the exact terminal signing run if the pins are still its own. It cannot approve the environment. An accepted receipt is recorded only after independent full reconciliation; publication is never dispatched, authorized or implied. If a workflow fails or a dispatch ID is uncertain, stop and inspect existing receipts; do not delete ledger rows or retry mutations. Existing manual acceptance and install runs can be adopted explicitly before starting a coordinator; a tracked failed build/sign/install run needs owner-led reconciliation, not replay. For the read-only full acceptance only, after diagnosing and correcting the cause, explicitly add `--retry-acceptance FAILED_RUN_ID`. The exact terminal failure and absence of any full receipt are independently checked; the failed attempt stays in the ledger, a single child is reserved before dispatch, and resuming the same option cannot create another child. No successful or uncertain acceptance can be retried. If an outer workflow dispatch response was lost, explicitly adopt the independently identified run using its matching run option; a null intent is never automatically replayed. Polling observes only the current active run until it completes, rather than re-downloading earlier evidence every interval. Historical published verification is independent of current main and does not change the app, credentials, release or ledger. Artifacts must still be available for full receipt verification. No new required status checks, automatic merging, scheduled service or credential.
+
+### Recovery of a confirmed pre-install failure
+
+The owner coordinator may accept `--retry-install OLD_RUN` on an independently CI-validated compatible main revision, using the original signed APK and existing backend deployment evidence. This is not a GitHub job rerun. It is permitted only for the tracked first-attempt terminal failure, with exact original candidate identity, failure in the physical prerequisites step, skipped receipt/check steps, no receipt artifact, and **no** physical installation intent (even unbound), installed evidence, or upgrade health receipt. A cancelled, uncertain, post-intent, or successful installation cannot use this path. The prior outer reservation and new specification are retained in `coordinator_install_history`; the new active reservation is committed before dispatch. Reusing the same recovery authorization resumes the active reservation, and an uncertain dispatch requires explicit adoption rather than a replay. The release-status dashboard continues to show the active install key; the archived predecessor remains in the ledger. All original signed artifact, signer, authenticated upgrade, named test, compatibility and full-acceptance requirements remain in force. No publication is performed by the coordinator.
+
+### Fast signed APK for owner review
+
+Use the existing coordinator with `--execute --review-only --revision REVIEWED_MAIN` for an allocated candidate. It checks the exact merged PR tree and successful pre-merge CI, build, signature and immutable artifact, then returns `signed_ready_for_owner_review` with signed artifact/run IDs and hashes. No physical install/acceptance dispatch, no device wake or credential mutation, no accepted or published evidence. The owner can download the signed GitHub Actions artifact and review it directly. Existing protected signing approvals remain required. The full physical path remains available on request. Review mode rejects physical retry/adoption arguments and refuses a candidate with an existing install reservation. The owner-review lane records review_ready independently of installed/accepted. After the owner actually reviews the exact signed artifact, dispatch the existing promotion workflow on the exact source main with confirmation PUBLISH_EXACT_OWNER_REVIEWED_APK, review_sign_run equal to its signed workflow and acceptance_run left at 0. The workflow independently reconciles the hosted evidence and signer and uses the existing exact digest/tag/draft/download checks. A separate explicit owner dispatch is required; review_ready alone does not permit publication. Historical authenticated full acceptance remains valid, and physical diagnostics remain available on request. Never fabricate an installed or accepted receipt.
+
+### Standing review-only signing authorization (proposed policy)
+
+For future exact-main review-only candidates, the coordinator can set the six
+candidate pins and enable the existing per-artifact signing switch automatically
+after successful pre-merge CI with exact merged tree and immutable build
+reconciliation. It verifies protected main, the main-only signing environment,
+absence of conflicting signing runs, exact pins and current source. The existing
+owner CLI, serialized ledger, isolated signer, reference certificate, artifact
+validation, terminal switch reset and uncertain-dispatch reconciliation remain.
+
+The standing owner setting is the nonsecret environment variable
+ANDROID_RC_AUTOMATIC_REVIEW_SIGNING=true. Missing or false retains the manual
+path. After CI, and only after the previously authorized signing run is terminal
+and reconciled, the owner may remove the per-run required-reviewer rule from
+android-release-signing while retaining its exact main-only branch policy and
+all existing secrets. This trades an independent human key-use gate for reviewed
+main, owner dispatch and immutable artifact checks; any workflow admitted to
+main that uses this environment is therefore within the signing trust boundary.
+Never modify a waiting run's approval policy to unblock it. Disable the standing
+variable and restore the reviewer rule to return to manual signing. The
+coordinator never modifies protection rules or approves deployments.
+
+Review readiness is not permission to publish. Owner-reviewed exact-APK
+promotion remains a separately authorized workflow; no installation or physical
+acceptance is dispatched. The legacy full-acceptance coordinator retains its
+manual per-artifact pin path.
+
+### Fast owner-review policy — 2026-11-30
+
+The default coordinator execution (including the existing `--review-only`
+flag) performs **no post-merge test dispatch**. It requires current protected
+main, the strict PR/CI rule, one matching merged PR, equal PR head and main
+trees, and successful CI completed before merge. Missing or ambiguous evidence
+blocks signing; it never reruns tests to manufacture evidence. The unsigned
+build runs assembleRelease only. Existing isolated signing, source/build/hash/
+certificate pins, ledger and explicit owner publication approval are unchanged.
+The v2 review receipt records pre-merge CI and build evidence, and explicitly
+marks emulator and physical acceptance not_run. v1 receipts remain verifiable.
+
+Compose is workflow_dispatch only (phone/narrow/tablet/large-text), not a PR
+gate. Existing explicit physical tools remain available. The coordinator's
+legacy combined diagnostic/acceptance lane now requires `--full-acceptance`;
+only that explicit request may dispatch the legacy hosted/physical checks.
+Do not use that lane to generate routine review APKs. No rule or credentials
+change, no fabricated acceptance, no automatic publication.
+
+
+### Compatible owner-review delivery revisions
+
+The immutable candidate source, tree, version and artifact digest never change.
+Review-only execution may use a later protected-main revision after proving
+source ancestry and an identical Android subtree. Both source and distinct
+execution revisions require exact merged-PR/premerge-CI evidence. The build
+checks out the immutable source and records its actual delivery workflow SHA;
+subsequent signing and promotion preserve that evidence. Between delivery
+stages the Android tree, complete .github tree and Android delivery modules
+must be identical. Changed Android or delivery policy, incomplete trees,
+non-ancestor revisions, mismatched run/manifest, and unresolved dispatches
+remain blocking. The physical/legacy lanes are unchanged. No new signing key,
+permissions, post-merge test dispatch or automatic publication is introduced.
+
+A compatible main advance during dispatch is admitted only when the actual
+Actions head descends from the requested delivery revision and has the same
+policy fingerprint. The manifest and ledger retain the actual workflow SHA.
+The signer independently checks that fingerprint before using the existing
+key. Unknown dispatches are not retried automatically. An explicit
+`--recover-build-request REQUEST_ID` first verifies an orphaned executor job,
+complete absence of candidate build runs, and the reviewed delivery revision;
+it archives the old intent and authorizes one recovery. The next coordinator
+invocation consumes that authorization before dispatch; a lost response stays
+blocked and must be reconciled, not replayed. No physical path is involved.
+
+
+### Bounded owner continuation and timing
+
+For an already allocated candidate, dispatch the protected main-only
+`android-release-candidate-coordinate.yml` workflow with source SHA, source
+tree and version, using `PREPARE_SIGNED_APK`. Its default `PLAN_ONLY` is
+read-only. It uses the existing gway-001 Actions runner (installation owner),
+the existing authenticated owner CLI session, and the same private ledger
+and exclusive lock. No independent service, new credential, key, permissions,
+candidate allocation, physical test, or publication is introduced. The
+coordinator has a 420-second wait budget and the workflow a ten-minute hard
+limit; it polls only the recorded run every five seconds. Unknown dispatches,
+failed runs and signing approvals remain blockers, never retries. A repeat
+explicit owner invocation reconciles existing evidence. The runner is released
+at owner-review readiness, before the existing separately authorized exact
+digest promotion workflow is dispatched. The runner must not execute PR code
+with the owner CLI session; the continuation workflow admits only owner
+dispatch, first attempt, protected main checkout and fixed candidate inputs.
+
+Immutable exact-SHA Git object reads are cached within the process. Premerge
+CI proofs are reused only inside one reconciliation tick; mutable main,
+environment/pin, release, run state, dispatch listing and protection checks
+remain fresh. Promotion starts a new independent evidence scope. The ledger
+records bounded sanitized timing events with wall-clock start, monotonic
+duration, gate call count/cache hits and outcome, and release-status reports
+the latest candidate timings. These are wrapper call counts, not raw HTTP
+request counts; nested stage times overlap. Timing failure never grants
+authority or authorizes replay. No live throughput measurement is claimed
+until a real next candidate traverses the optimized path.
+
+The continuation workflow fails explicitly when its wait budget expires or
+an operator approval is still needed; a green run is not merely a queued
+APK. A compatible main race may be re-read at most three times, only when
+the delivery fingerprint is unchanged and there is no unresolved build or
+sign dispatch. Environment pin reads are batched from a complete fresh
+listing; writes remain separate, the signing switch remains closed until
+all pins and protected main are reverified, and foreign grants are never
+retired. No publication occurs from the continuation workflow.
+
+### Phase two: independent parallel reads and exact release identities
+
+Bounded parallel GET batches run at most four requests concurrently; no mutation,
+mutable cross-tick cache or shared worker access to the ledger is introduced.
+A terminal run observation is passed within the same reconciliation call and
+its identity, attempt, conclusion, jobs and artifact still validated. Owner
+promotion hashes/verifies the local certificate once per preflight, with
+independent hash checks before upload and for draft/published downloads.
+The complete release inventory is still required to establish the version
+floor; after identifying the draft, refresh it by exact numeric release ID.
+
+### Optional split owner continuation
+
+`android-release-candidate-coordinate-split.yml` is an experimental alternative
+to the existing single-runner workflow. Its owner-only PLAN_ONLY mode is
+read-only. PREPARE_SIGNED_APK_SPLIT uses at most three local ticks with
+zero remote wait budget; between them, hosted jobs use only the existing
+read-only Actions token to observe exact recorded run IDs for at most five
+minutes each. The existing coordinator independently reconciles all terminal
+results, including failed signing runs, and remains the only source of
+mutation authority. No owner credentials are sent to hosted jobs. If a
+dispatch, wait, or approval is uncertain, stop and explicitly resume the
+same candidate; no automatic redispatch. The existing exclusive local ledger
+lock and GitHub concurrency group are retained; explicit promotion remains
+a separate workflow. Compare queue times, local runner occupancy and total
+elapsed time against the single-job path before making split mode the default.
+
+### Phase-two comparative benchmark (2026-11-30)
+
+Measured on gway-001 using the existing private 806 ledger in read-only mode,
+the existing signed/published APK, and a separate in-memory telemetry ledger.
+Both runs independently verified the original hosted evidence, certificate,
+published tag and downloaded bytes. Baseline #833 merge 2733ea3: 23.109 s,
+22 adapter calls, 8 cache hits. Phase-two implementation 053f172: 21.212 s,
+22 adapter calls, 8 cache hits (8.2% shorter; one observation per revision,
+network variation not controlled). This is historical verification, not
+a fresh release or promotion benchmark. The same adapter counts do not mean
+identical raw HTTP request count. Regression tests verify that reads execute
+with at most four concurrent workers, jobs are tied to exact attempt one,
+the owner-promotion release inventory is scanned only for version floor
+and initial draft discovery, and local ticks yield instead of polling.
+The split workflow is opt-in; its three local ticks may add queue/setup
+overhead. A full production elapsed-time comparison requires a future
+real candidate. No release was generated for benchmarking.
+
+
+### Explicit prepare-and-publish mode (#846)
+
+Both owner-only continuation workflows now offer `PREPARE_AND_PUBLISH_APK`.
+Select it at the initial dispatch to authorize publication of that exact
+allocated source/tree/version upon successful protected build and signing.
+The older preparation-only modes and PLAN_ONLY default remain unchanged.
+After review readiness, a separate local job validates the owner-dispatched
+parent, current reviewed main, immutable signing evidence and publication
+hold, reserves the exact promotion intent in the same ledger before calling
+the existing promotion workflow, then releases the local runner. A hosted
+read-only job observes the exact promotion run and verifies the latest tag
+and asset metadata; the promotion workflow itself independently checks the
+signed bytes, certificate, draft download and final public download.
+No rebuild, re-sign, hardware test, new secret or unattended publication.
+Failed or uncertain dispatches remain blocked, never silently redispatched.
+A subsequent explicitly authorized invocation reconciles the existing exact
+run, or verifies an already published candidate without another mutation.

@@ -8,11 +8,16 @@ import subprocess
 import time
 
 from .watchtower_exec_transport import pinned_transport
+from .node_exec_contract import RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS
 
 
 class ProviderTransport:
     def __init__(self, execution_transport):
         self.execution_transport = execution_transport
+
+    def supports_discovery(self, node):
+        # Project the actual transport policy, not a new permission grant.
+        return node != RELAY_ONLY_NODE or 'provider_list' in ABB_PROVIDER_READ_OPERATIONS
 
     def invoke_principal(self, node, request, *, trusted_scope, verified_principal):
         from .mcp_owner_bound_wire import make_payload
@@ -28,14 +33,23 @@ class ProviderTransport:
     def invoke(self, node, request, *, trusted_scope):
         if trusted_scope not in ("read", "execute"):
             raise PermissionError("invalid provider scope")
-        if type(request) is not dict or request.get("operation") not in ("provider_list", "provider_call", "provider_read"):
+        if type(request) is not dict or request.get("operation") not in ("provider_list", "provider_select", "provider_select_tool", "provider_call", "provider_read"):
             raise ValueError("invalid provider operation")
         operation = request["operation"]
         if set(request) != ({"operation"} if operation == "provider_list"
+                               else {"operation", "providers"} if operation == "provider_select"
+                               else {"operation", "providers", "tool"} if operation == "provider_select_tool"
                                else {"operation", "provider", "tool", "arguments"}):
             raise ValueError("invalid provider request")
         if operation in ("provider_call", "provider_read") and type(request["arguments"]) is not dict:
             raise ValueError("invalid provider arguments")
+        if operation in ("provider_select", "provider_select_tool"):
+            from .mcp_provider_selection import validate_selection, validate_tool_hint
+            validate_selection(request["providers"])
+            if operation == "provider_select_tool":
+                validate_tool_hint(request["providers"], request["tool"])
+            if trusted_scope != "read":
+                raise PermissionError("selection requires read-only admission")
         if operation == "provider_read" and trusted_scope != "read":
             raise PermissionError("read operation requires read-only admission")
         if operation == "provider_call" and trusted_scope != "execute":
@@ -48,6 +62,10 @@ class ProviderTransport:
             event("transport", rid, node=node, tool=request["tool"], scope=trusted_scope)
         if operation in ("provider_call", "provider_read"):
             payload.update({key: request[key] for key in ("provider", "tool", "arguments")})
+        if operation in ("provider_select", "provider_select_tool"):
+            payload["providers"] = request["providers"]
+            if operation == "provider_select_tool":
+                payload["tool"] = request["tool"]
         transport = pinned_transport(self.execution_transport, node)
         started = time.monotonic()
         scenario = (operation == "provider_call" and request.get("provider") == "android"

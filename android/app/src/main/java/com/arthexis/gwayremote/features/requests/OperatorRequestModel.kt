@@ -1,0 +1,95 @@
+package com.arthexis.gwayremote.features.requests
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.time.Instant
+
+internal const val REQUEST_ORIGIN = "https://remote.arthexis.com"
+internal const val REQUEST_PATH = "/api/operator-requests"
+internal const val REQUEST_PAGE = 20
+internal val requestIdPattern = Regex("[a-f0-9]{32}")
+private val choiceIdPattern = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+internal fun validRequestToken(token: String) =
+    com.arthexis.gwayremote.features.feed.validMobileFeedKey(token) && !token.startsWith("gwr_")
+
+internal fun mobileRequestToken(endpoint: String, token: String): String =
+    if (validRequestToken(token) && runCatching {
+        com.arthexis.gwayremote.features.feed.mobileFeedOrigin(endpoint.ifBlank { REQUEST_ORIGIN }) == REQUEST_ORIGIN
+    }.getOrDefault(false)) token else ""
+
+internal fun requestHash(value: String): String = MessageDigest.getInstance("SHA-256")
+    .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+
+internal data class RequestChoice(val id: String, val label: String)
+internal data class OperatorRequest(
+    val seq: Long, val id: String, val task: String, val title: String, val question: String,
+    val choices: List<RequestChoice>, val multiple: Boolean, val allowText: Boolean,
+    val expires: String, val state: String, val answerId: String? = null
+) {
+    fun canAnswer(selected: Set<String>, text: String): Boolean =
+        state == "pending" && selected.all { id -> choices.any { it.id == id } } &&
+            (multiple || selected.size <= 1) && text.length <= 2048 &&
+            text.none { it.code < 32 || it.code in 127..159 } &&
+            (allowText || text.isBlank()) && (selected.isNotEmpty() || (allowText && text.isNotBlank()))
+
+    // Identical answers use the same receipt ID across ambiguous network failures.
+    // Neither drafts nor plaintext answers are written to persistent storage.
+    fun answer(selected: Set<String>, text: String): JSONObject {
+        require(canAnswer(selected, text))
+        val keys = choices.map { it.id }.filter { it in selected }
+        val value = JSONObject().put("selected", JSONArray(keys))
+            .put("text", if (text.isBlank()) JSONObject.NULL else text)
+        val idempotency = requestHash(id + "\n" + value.toString()).take(32)
+        return value.put("id", idempotency)
+    }
+}
+
+internal fun parseOperatorRequest(row: JSONObject): OperatorRequest {
+    val request = row.getJSONObject("request")
+    val id = request.getString("id")
+    val seq = row.getLong("seq")
+    require(id.matches(requestIdPattern) && seq > 0)
+    val title = request.getString("title")
+    val question = request.getString("question")
+    val task = request.getString("task_id")
+    require(title.isNotBlank() && title.length <= 160 && question.isNotBlank() && question.length <= 2048)
+    require(task.isNotBlank() && task.length <= 256)
+    val array = request.getJSONArray("choices")
+    require(array.length() <= 8)
+    val choices = (0 until array.length()).map {
+        val choice = array.getJSONObject(it)
+        val key = choice.getString("id")
+        val label = choice.getString("label")
+        require(key.matches(choiceIdPattern) && label.isNotBlank() && label.length <= 160)
+        RequestChoice(key, label)
+    }
+    require(choices.map { it.id }.distinct().size == choices.size)
+    val multiple = request.getBoolean("multiple")
+    val allowText = request.getBoolean("allow_text")
+    require(choices.isNotEmpty() || allowText)
+    require(!multiple || choices.size >= 2)
+    val expiry = request.getString("expires_at")
+    Instant.parse(expiry)
+    val state = row.getString("state")
+    require(state in setOf("pending", "answered", "cancelled", "expired"))
+    val answerId = if (state == "answered") row.getJSONObject("answer").getString("id")
+        .also { require(it.matches(requestIdPattern)) } else null
+    return OperatorRequest(seq, id, task, title, question, choices, multiple, allowText, expiry, state, answerId)
+}
+
+internal data class RequestPage(val items: List<OperatorRequest>, val next: Long, val more: Boolean)
+
+internal fun parseRequestPage(row: JSONObject, after: Long): RequestPage {
+    val array = row.getJSONArray("items")
+    require(array.length() <= REQUEST_PAGE)
+    val items = (0 until array.length()).map { parseOperatorRequest(array.getJSONObject(it)) }
+    require(items.all { it.state == "pending" && it.seq > after })
+    require(items.zipWithNext().all { (a, b) -> a.seq < b.seq })
+    require(items.map { it.id }.distinct().size == items.size)
+    val next = row.getLong("next_cursor")
+    val more = row.getBoolean("has_more")
+    require(next == (items.lastOrNull()?.seq ?: after))
+    require(!more || items.isNotEmpty())
+    return RequestPage(items, next, more)
+}

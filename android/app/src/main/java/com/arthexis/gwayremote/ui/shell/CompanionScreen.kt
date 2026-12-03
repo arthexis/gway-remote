@@ -13,7 +13,13 @@ import com.arthexis.gwayremote.features.liturgia.AuthenticatedLiturgiaSource
 import com.arthexis.gwayremote.features.mcp.McpAccessPanel
 import com.arthexis.gwayremote.features.updates.rememberAppUpdateController
 import com.arthexis.gwayremote.features.feed.ActivityFeedPanel
+import com.arthexis.gwayremote.features.feed.FeedRefreshHost
 import com.arthexis.gwayremote.features.feed.FeedCache
+import com.arthexis.gwayremote.features.feed.PRODUCTION_PACKAGE
+import com.arthexis.gwayremote.features.requests.*
+import com.arthexis.gwayremote.ui.components.CardLinkButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 import android.content.Context
 import android.content.Intent
@@ -40,6 +46,7 @@ import kotlinx.coroutines.launch
 fun CompanionScreen(
     store: SecretStore,
     appearance: AppearanceMode = AppearanceMode.SYSTEM,
+    requestNavigation: Long = 0L,
     onAppearanceChange: (AppearanceMode) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -52,6 +59,7 @@ fun CompanionScreen(
     }
     var feedConnection by remember { mutableStateOf(store.endpoint.ifBlank { "https://remote.arthexis.com" } to store.token) }
     LaunchedEffect(store) { store.removeLegacyFeedToken() }
+    val requestToken = mobileRequestToken(feedConnection.first, feedConnection.second)
     var selectedModuleId by rememberSaveable { mutableStateOf(ModuleRegistry.HOME) }
     var feedback by remember { mutableStateOf("") }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -82,6 +90,10 @@ fun CompanionScreen(
         scope.launch { drawerState.close() }
     }
 
+    LaunchedEffect(requestNavigation) {
+        if (requestNavigation > 0) navigate("operator-requests")
+    }
+
     BackHandler(enabled = drawerState.isOpen || selectedModuleId != ModuleRegistry.HOME) {
         if (drawerState.isOpen) scope.launch { drawerState.close() }
         else navigate(ModuleRegistry.HOME)
@@ -92,11 +104,6 @@ fun CompanionScreen(
             @Suppress("DEPRECATION")
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
         }.getOrDefault("unknown")
-    }
-    val configuredHost = remember(settings.endpoint, settings.token) {
-        if (settings.token.isBlank()) "pendiente de token"
-        else runCatching { java.net.URI(settings.endpoint.trim()).host }.getOrNull()
-            ?: "pendiente de configuración"
     }
 
     ModalNavigationDrawer(
@@ -110,7 +117,7 @@ fun CompanionScreen(
         }
     ) {
         Scaffold(
-            modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+            modifier = Modifier.fillMaxSize(),
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
@@ -131,19 +138,30 @@ fun CompanionScreen(
             Box(Modifier.fillMaxSize().padding(padding)) {
                 key(selectedModuleId) {
                 when (selectedModuleId) {
-                    ModuleRegistry.HOME -> ModulePage {
+                    ModuleRegistry.HOME -> FeedRefreshHost { refreshRequest, onBusyChanged ->
+                        ModulePage {
                         ModuleHomePage(
                             installedVersion = installedVersion,
-                            configuredEndpoint = configuredHost,
                             availableUpdate = updates.available,
                             updateStatus = updates.status,
                             updating = updates.running,
                             onOpenUpdate = { navigate("app-update") },
                             updatesEnabled = updates.updatesEnabled
                         )
+                        if (context.packageName == PRODUCTION_PACKAGE && validRequestToken(requestToken)) {
+                            ElevatedCard(Modifier.fillMaxWidth()) {
+                                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Operations", modifier = Modifier.weight(1f))
+                                    CardLinkButton("Abrir Operations", onClick = { navigate("operator-requests") })
+                                }
+                            }
+                        }
                         key(feedConnection) {
                             ActivityFeedPanel(feedConnection.first, feedConnection.second,
-                                onNavigate = ::navigate)
+                                onNavigate = ::navigate, refreshRequest = refreshRequest,
+                                onBusyChanged = onBusyChanged)
+                        }
                         }
                     }
                     ModuleRegistry.SETTINGS -> ModulePage {
@@ -161,6 +179,8 @@ fun CompanionScreen(
                                     val next = store.endpoint to store.token
                                     if (feedConnection != next) FeedCache(context).clear()
                                     feedConnection = next
+                                    OperatorRequestNotifications.clear(context)
+                                    OperatorRequestNotifications.schedule(context)
                                     settings = settings.saved()
                                     feedback = "Configuración guardada"
                                 } catch (e: Exception) {
@@ -169,6 +189,10 @@ fun CompanionScreen(
                             },
                             feedback = feedback
                         )
+
+                    }
+                    "operator-requests" -> ModulePage {
+                        OperatorRequestsPanel(requestToken, requestNavigation)
                     }
                     "app-update" -> ModulePage {
                         ModuleUpdatePage(

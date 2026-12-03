@@ -115,6 +115,30 @@ all shared transport stages, AgentOps consumption of sanitized probe receipts,
 independent alternate-repair-route evidence, isolated full-chain canary and
 production rollout acceptance. The recovery policy remains disabled.
 
+### Read-only service bearer (no browser pairing)
+
+An external observer can opt into a dedicated expiring `gway:read` bearer
+without OAuth pairing. From the trusted interactive Watchtower operator
+console, issue it with `sudo gway-remote bearer issue --scope gway:read --days 30`.
+On the observer node, run `sudo gway-remote bearer install-observer` in a trusted
+interactive terminal and paste the bearer at the hidden prompt. Do not put it
+on the command line, in chat, in shell history, or in CI logs. For a newly issued
+30-day bearer, the command records 29 days by default. For a different lifetime,
+set `--days` no higher than its remaining whole days. The managed monitor must
+already be installed. The command sends the credential only through a private
+stdin pipe to the installer, which verifies that the public gateway denies
+execute scope and accepts an authenticated `node_list` before atomically
+installing a root-owned mode 0600 credential. The next scheduled check picks
+it up without restarting the timer.
+
+The protected service-bearer file opts in. An invalid, unreadable or expired
+file fails closed without attempting OAuth. Keep the old OAuth state unchanged;
+it is used only when the bearer file is absent. Issue and install a new bearer
+before expiry and revoke the replaced bearer after scheduled checks pass.
+Service bearer mode verifies the public authenticated MCP read path, not
+OAuth token issuance or refresh. It never provisions or modifies the
+separate execution probe or any operator connector.
+
 ### Renewable probe rollout (#738)
 
 After reviewed pinned deployment, a Watchtower console operator may issue a

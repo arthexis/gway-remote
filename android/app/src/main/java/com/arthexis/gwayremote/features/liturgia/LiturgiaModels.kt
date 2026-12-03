@@ -16,12 +16,13 @@ internal data class Passage(
 )
 internal data class Reading(
     val role: String, val label: String, val citation: String?, val status: String,
-    val ranges: List<Passage>, val note: String? = null, val verses: List<Verse> = emptyList()
+    val ranges: List<Passage>, val note: String? = null, val verses: List<Verse> = emptyList(),
+    val dhhPassages: List<DhhPassage> = emptyList(), val dhhNote: String? = null
 )
 internal data class DayReadings(
     val date: LocalDate, val celebration: String?, val selectedForm: String?,
     val coverage: String, val status: String, val readings: List<Reading>,
-    val sources: List<String>, val selectionSource: String? = null
+    val sources: List<String>, val selectionSource: String? = null, val color: String? = null
 )
 internal data class Verse(val bookId: String, val chapter: Int, val number: Int, val text: String?) {
     val reference: String get() = "$bookId $chapter:$number"

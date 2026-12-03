@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock
 
 from gway_remote.android_release_candidate import PACKAGE
-from gway_remote.android_rc_health import fresh_health, MENU
+from gway_remote.android_rc_health import fresh_health, MENU, CLOSE_MENU
 
 
 def row(text="", desc="", bounds="[10,20][30,40]", package=PACKAGE):
@@ -25,7 +25,7 @@ class FreshHealthTests(unittest.TestCase):
     def test_fresh_health_bounded_route(self):
         d = self.device()
         home = tree(row("Inicio"), row(desc=MENU))
-        drawer = tree(row("Inicio"), row("System", bounds="[30,40][50,60]"))
+        drawer = tree(row(desc=CLOSE_MENU, bounds="[1020,0][1080,2076]"), row("Inicio"), row("System", bounds="[30,40][50,60]"))
         system = tree(row("System"), row("Status"), row("API Health", bounds="[50,60][70,80]"))
         health = tree(row("API health"), row("status: ok"), row("api: gway-remote/v1"))
         d.ui_tree.side_effect = [home, home, drawer, drawer, home, home, drawer, drawer,
@@ -34,6 +34,37 @@ class FreshHealthTests(unittest.TestCase):
         args = [c.args for c in d.adb.call_args_list]
         self.assertEqual(args[0], ("LAB","shell","am","start","-W","-n",PACKAGE+"/.MainActivity"))
         self.assertEqual([a[-2:] for a in args[1:]], [(20,30),(20,30),(20,30),(40,50),(60,70)])
+
+    def test_scrolled_open_drawer_recovers_before_health(self):
+        d = self.device()
+        close = row(desc=CLOSE_MENU, bounds="[1020,0][1080,2076]")
+        lower = tree(close, row("Benchmark", bounds="[192,120][450,192]"),
+                     row("Liturgia", bounds="[192,1560][370,1632]"),
+                     row("Configuración", bounds="[192,1920][518,1992]"))
+        top = tree(close, row("Inicio"), row("System", bounds="[30,40][50,60]"))
+        home = tree(row("Inicio"), row(desc=MENU))
+        system = tree(row("System"), row("Status"), row("API Health", bounds="[50,60][70,80]"))
+        health = tree(row("API health"), row("status: ok"), row("api: gway-remote/v1"))
+        d.ui_tree.side_effect = [lower, lower, top, top, home, home, top, top,
+                                 system, system, health]
+        self.assertTrue(fresh_health(d, "LAB", pause=lambda _:None))
+        swipes = [c.args for c in d.adb.call_args_list if "swipe" in c.args]
+        self.assertEqual(swipes, [("LAB","shell","input","swipe",321,156,321,1956,450)])
+
+    def test_scrolled_drawer_must_move_and_be_recognized(self):
+        close = row(desc=CLOSE_MENU, bounds="[1020,0][1080,2076]")
+        lower = tree(close, row("Benchmark", bounds="[192,120][450,192]"),
+                     row("Liturgia", bounds="[192,1560][370,1632]"),
+                     row("Configuración", bounds="[192,1920][518,1992]"))
+        for invalid, reason, actions in (
+                (tree(close, row("Unknown")), "health_drawer_unrecognized", 1),
+                (tree(close, row("System"), row("System")), "health_target_ambiguous", 1),
+                (lower, "health_drawer_scroll_unconfirmed", 2)):
+            d = self.device()
+            d.ui_tree.return_value = invalid
+            with self.assertRaisesRegex(ValueError, reason):
+                fresh_health(d, "LAB", pause=lambda _:None)
+            self.assertEqual(d.adb.call_count, actions)
 
     def test_ambiguous_or_foreign_screen_has_no_input(self):
         for invalid in (tree(row(desc=MENU), row(desc=MENU)),

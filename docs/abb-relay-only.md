@@ -1,7 +1,9 @@
 # ABB direct execution (#770)
 
 Approved exception to #645: `ocpp-abb-1` only, existing `ubuntu` identity,
-standard submit/result/cancel/limits. All other RPCs are denied at both ends.
+standard submit/result/cancel/limits and periodic health. The notification-only
+exception (#844) adds the existing private feed provisioning status/install RPCs.
+All other RPCs remain denied at both ends.
 The ubuntu account already has administrative sudo; this is administrative
 execution, not a sandbox protecting production from arbitrary shell callers.
 No AgentOps, Codex, managed deployment inventory or new credentials.
@@ -37,6 +39,52 @@ No AgentOps, Codex, managed deployment inventory or new credentials.
    and unchanged OCPP services and other nodes. No charger traffic or restarts.
 
 
+## Notification-only publisher upgrade (#844)
+
+This is a separately reviewed update to the existing relay, not generic
+managed application deployment. The old relay first-install journal is
+unchanged. After protected CI passes and the exact release has converged on
+Watchtower, use the existing strict Bastion administrative route, verify ABB's
+live ED25519 key against the active attestation, capture charging-service
+health/PIDs, and stage a clean, root-owned checkout of the reviewed revision
+on ABB. Do not use the generic node deployment API or invoke administrative
+sudo through node_exec to evade its policy.
+
+From the verified local checkout, run the root-local Ansible playbook with
+only the explicit authorization and protected revision:
+
+```sh
+sudo ansible-playbook ansible/abb-notification-cli.yml -i localhost, \
+  -e gway_abb_notification_authorize=true \
+  -e gway_abb_expected_revision=REVIEWED_40_CHARACTER_SHA
+```
+
+The upgrade uses the existing immutable package installer and global CLI
+zipapp installer; it does not run the appliance role, change SSH, create
+deployment declarations, or touch OCPP services. A root-owned receipt
+binds the installed package and CLI checksum to the exact commit. Same
+revision reruns verify without reinstalling; partial receipts or unowned
+executables fail closed. A different revision after successful installation
+requires a reviewed upgrade path. Check the existing MCP execution and
+charging-service health/PIDs again; no charger commands or restarts.
+
+After both receiver and Watchtower converge, an operator at the existing
+interactive Watchtower root console may run:
+
+```sh
+gway-remote feed-provision ocpp-abb-1 --notifications
+```
+
+This is a feed-only grant, restricted to ABB's node and two exact event types
+(`feed.provisioned` and `notification.requested`), no repositories or
+execution grants. No credential is exposed to MCP. As the existing ubuntu
+installation account, use the existing `scripts/provision-activity-feed.py
+--activate` from the reviewed checkout to enable the existing user-level
+flush timer; do not install new daemon infrastructure. Verify configuration,
+send an explicitly labeled test and reconcile the delivery receipt. Do not
+treat queued output as phone delivery. Generic deployment discovery/preview
+and unrelated provider calls remain intentionally denied.
+
 ## Candidate read-only OCPP federation extension (#716, separate acceptance)
 
 The original relay-only grant remains the baseline. The proposed protocol
@@ -48,7 +96,7 @@ owned by ubuntu. The manifest must not enable execute or contain a managed
 deployment declaration. With no valid manifest, no ABB provider is exposed.
 Both endpoints reject all other provider operations; node declarations cannot
 add tools, and even an execute-scoped MCP principal uses the read RPC for ABB.
-Canonical discovery introduces no new ABB aliases. Existing generic execution,
+Canonical discovery introduces no new ABB aliases. Legacy discovery keeps ABB excluded. Neither selector optimization is advertised, so repeated reads continue to use the single admitted discovery verb. Existing generic execution,
 periodic health, pinning, keys, other nodes and deployment denials remain intact.
 
 This candidate is **not a deployment authorization or upgrade procedure**.

@@ -33,7 +33,7 @@ class FeatureRegistryTest {
 
     @Test fun stageAHomeKeepsOperationalFunctionsAndAgentOps() {
         assertEquals(
-            setOf("system", "agent-ops", "deployments", "github-health", "mcp-access", "odoo-quotations", "odoo-opportunities"),
+            setOf("system", "agent-ops", "deployments", "github-health", "mcp-access", "odoo-quotations", "odoo-opportunities", "operator-requests"),
             FeatureRegistry.home.map { it.id }.toSet()
         )
         assertEquals(
@@ -42,6 +42,12 @@ class FeatureRegistryTest {
         )
         assertEquals(FeatureGroup.SETTINGS, FeatureRegistry.get("app-update")?.group)
         assertTrue(FeatureRegistry.get("agent-ops")?.operation?.autoExecuteOnOpen == true)
+    }
+
+    @Test fun operationsScreenKeepsStableRequestIdentity() {
+        assertEquals("Operations", FeatureRegistry.get("operator-requests")?.label)
+        assertTrue(FeatureRegistry.search("operations").any { it.id == "operator-requests" })
+        assertTrue(FeatureRegistry.search("preguntas").any { it.id == "operator-requests" })
     }
 
     @Test fun secondaryToolsRemainSearchableAndOpenable() {

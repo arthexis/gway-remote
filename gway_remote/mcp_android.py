@@ -21,6 +21,7 @@ from . import android_navigation_model as navigation
 from . import android_invocation_trace as diagnostics
 from . import android_execution_contract as execution
 from . import android_operation_journal as operations
+from . import android_release_status as releases
 
 ADB = "/usr/bin/adb"
 FFMPEG = "/usr/bin/ffmpeg"
@@ -47,6 +48,7 @@ def _tool(name, description, properties=None, required=(), *, read=False):
 _COORD = {"type": "integer", "minimum": 0, "maximum": 4095}
 TOOLS = [
     _tool("status", "Read USB device, screen state, lock state and rotation; no serial returned.", read=True),
+    _tool("release_status", "Read release ledger, verified installation receipt, current GitHub release, pending Android changes and coordinator operations; never advances a release or uses USB.", read=True),
     _tool("ui_tree", "Read bounded, password-redacted visible elements and state flags.", read=True),
     _tool("navigation_model", "Recognize a reviewed screen and suggest a route; never performs actions.",
           {"destination": {"type": "string", "enum": sorted(navigation.SCREENS)}}, read=True),
@@ -553,15 +555,17 @@ def call_tool(name, arguments, *, device=None, invocation_id=None):
         # Preview and receipt reads do not interact with USB. Injected devices
         # are the hermetic unit-test seam, not reachable via MCP arguments.
         session = (_device_session() if device is None and
-                   name not in ("scenario_preview", "scenario_result", "scenario_status") else nullcontext())
+                   name not in ("scenario_preview", "scenario_result", "scenario_status", "release_status") else nullcontext())
         trace_scope = (diagnostics.invocation(invocation_id, name, scenarios._receipt_root())
-                       if device is None and name not in ("scenario_preview", "scenario_result", "scenario_status")
+                       if device is None and name not in ("scenario_preview", "scenario_result", "scenario_status", "release_status")
                        else nullcontext())
         with trace_scope as trace, session:
             if trace is not None:
                 trace.acquired()
             active_device = device or Device()
-            if name == "scenario_status":
+            if name == "release_status":
+                result = releases.release_status()
+            elif name == "scenario_status":
                 result = operations.status(scenarios._receipt_root(), arguments["operation_id"])
             elif name == "scenario_reconcile":
                 result = operations.reconcile(scenarios._receipt_root(), arguments["operation_id"],

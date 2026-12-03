@@ -297,6 +297,15 @@ def main() -> None:
     if sys.argv[1:2] == ['probe-provision']:
         from .probe_provision import main as provision_main
         raise SystemExit(provision_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["request"]:
+        from .operator_requests_cli import main as request_main
+        raise SystemExit(request_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["request-mcp"]:
+        from .operator_requests_mcp import main as request_mcp
+        raise SystemExit(request_mcp(sys.argv[2:]))
+    if sys.argv[1:2] == ["notify"]:
+        from .notify_cli import main as notify_main
+        raise SystemExit(notify_main(sys.argv[2:]))
     if sys.argv[1:2] == ["feed-provision"]:
         from .activity_feed_provision import main as provision_main
         raise SystemExit(provision_main(sys.argv[2:]))

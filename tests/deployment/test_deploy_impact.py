@@ -3,8 +3,11 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from gway_remote.deploy_impact import SAFE_PATHS, ANDROID_DELIVERY_PATHS, AEON_DELIVERY_PATHS, POLICY_PATHS, classify_paths, classify_push
+from gway_remote import deploy_impact
+
+from gway_remote.deploy_impact import SAFE_PATHS, ANDROID_DELIVERY_PATHS, AEON_DELIVERY_PATHS, ANDROID_LITURGIA_PATHS, ANDROID_RESIDUAL_UX_PATHS, POLICY_PATHS, classify_paths, classify_push
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -32,6 +35,67 @@ class PushImpactTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(classify_paths([*ANDROID_DELIVERY_PATHS, path]), "deploy")
                 self.assertEqual(classify_paths([*ANDROID_DELIVERY_PATHS, *POLICY_PATHS, path]), "deploy")
+
+    def test_android_continuation_delivery_paths_and_runtime_status(self):
+        delivery={".github/workflows/android-release-candidate-coordinate.yml",
+                  "gway_remote/android_rc_metrics.py","gway_remote/android_rc_contracts.py",
+                  "gway_remote/android_rc_compatibility.py","tests/infrastructure/test_android_rc_metrics.py"}
+        self.assertEqual(classify_paths(sorted(delivery | POLICY_PATHS)),"skip")
+        self.assertEqual(classify_paths(sorted(delivery | POLICY_PATHS | {"gway_remote/android_release_status.py"})),"deploy")
+
+    def test_exact_liturgia_client_only_and_mixed_pushes(self):
+        expected = {
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcLiturgiaContractTest.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/AuthenticatedLiturgiaSource.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/DhhLinks.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaModels.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaPanel.kt",
+            "android/app/src/test/java/com/arthexis/gwayremote/features/liturgia/DhhLinksTest.kt",
+        }
+        self.assertEqual(ANDROID_LITURGIA_PATHS, expected)
+        self.assertEqual(classify_paths(sorted(expected)), "skip")
+        self.assertEqual(classify_paths(sorted(expected | POLICY_PATHS)), "skip")
+        for p in expected:
+            self.assertEqual(classify_paths([p]), "skip")
+        for p in ("gway_remote/mobile_liturgia.py", "gway_remote/api.py",
+                  "gway_remote/mcp_http.py", "deploy.sh",
+                  "scripts/watchtower-auto-deploy.sh",
+                  "android/app/src/main/AndroidManifest.xml",
+                  "android/app/build.gradle.kts",
+                  "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/Unknown.kt",
+                  "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/DhhLinks.kt/extra"):
+            with self.subTest(path=p):
+                self.assertEqual(classify_paths(sorted(expected | {p})), "deploy")
+                self.assertEqual(classify_paths(sorted(expected | POLICY_PATHS | {p})), "deploy")
+        for p in POLICY_PATHS:
+            self.assertEqual(classify_paths(sorted(expected | {p})), "deploy")
+
+    def test_reviewed_residual_android_ux_paths(self):
+        expected = {
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/ModuleNavigationComposeTest.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/CompanionUpdateCheck.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/ui/shell/ModuleShell.kt",
+            "android/app/src/test/java/com/arthexis/gwayremote/CompanionUpdateCheckTest.kt",
+        }
+        self.assertEqual(ANDROID_RESIDUAL_UX_PATHS, expected)
+        changed = expected | {
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcLiturgiaContractTest.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaPanel.kt",
+        }
+        self.assertEqual(classify_paths(sorted(changed)), "skip")
+        self.assertEqual(classify_paths(sorted(changed | POLICY_PATHS)), "skip")
+        for path in expected:
+            self.assertEqual(classify_paths([path]), "skip")
+        for path in ("gway_remote/api.py", "gway_remote/mobile_liturgia.py",
+                     "gway_remote/mcp_http.py", "deploy.sh",
+                     "android/app/src/main/AndroidManifest.xml", "android/app/build.gradle.kts",
+                     "android/app/src/main/java/com/arthexis/gwayremote/ui/shell/Unknown.kt",
+                     "android/app/src/main/java/com/arthexis/gwayremote/ui/shell/ModuleShell.kt/extra"):
+            with self.subTest(path=path):
+                self.assertEqual(classify_paths(sorted(changed | {path})), "deploy")
+                self.assertEqual(classify_paths(sorted(changed | POLICY_PATHS | {path})), "deploy")
+        for path in POLICY_PATHS:
+            self.assertEqual(classify_paths(sorted(changed | {path})), "deploy")
 
     def test_policy_changes_require_paired_tests_and_no_runtime_paths(self):
         for path in POLICY_PATHS:
@@ -88,6 +152,77 @@ class PushImpactTests(unittest.TestCase):
             renamed = git("rev-parse", "HEAD")
             self.assertEqual(classify_push(runtime, renamed, runner=runner), "deploy")
 
+    def test_exact_hold_removal_only_does_not_deploy(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            def runner(argv, **kwargs):
+                return subprocess.run(["git","-C",d,*argv[1:]], **kwargs)
+            def git(*args):
+                return runner(["git",*args],capture_output=True,check=True).stdout.decode().strip()
+            git("init","-q")
+            git("config","user.email","test@example.invalid")
+            git("config","user.name","Hermetic test")
+            path=root/".github/workflows/android.yml"
+            path.parent.mkdir(parents=True)
+            marker="# ANDROID_PUBLICATION_HOLD_718: preserve the staged CRM rollout.\n"
+            old="name: Android APK\n"+marker+"# LEGACY_ANDROID_PUBLISHER_RETIRED\n"
+            path.write_text(old)
+            git("add",".");git("commit","-qm","base")
+            before=git("rev-parse","HEAD")
+            path.write_text(old.replace(marker,""))
+            git("commit","-qam","hold removal")
+            after=git("rev-parse","HEAD")
+            self.assertEqual(classify_push(before,after,runner=runner),"skip")
+            (root/"gway_remote").mkdir()
+            (root/"gway_remote/api.py").write_text("runtime")
+            git("add",".");git("commit","-qm","mixed")
+            self.assertEqual(classify_push(before,git("rev-parse","HEAD"),runner=runner),"deploy")
+            path.write_text(old.replace(marker,"")+"# other edit\n")
+            git("commit","-qam","other")
+            self.assertEqual(classify_push(before,git("rev-parse","HEAD"),runner=runner),"deploy")
+
+    def test_observer_node_only_requires_exact_transition_and_complete_push(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            def runner(argv, **kwargs):
+                return subprocess.run(["git", "-C", d, *argv[1:]], **kwargs)
+            def git(*args):
+                return runner(["git", *args], capture_output=True, check=True).stdout.strip()
+            def commit(message):
+                git("add", ".")
+                git("commit", "-qm", message)
+                return git("rev-parse", "HEAD").decode()
+            paths = deploy_impact._OBSERVER_CLI_PUSH_PATHS
+            cli = deploy_impact._OBSERVER_CLI_PATH
+            git("init", "-q")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "user.name", "Hermetic test")
+            for name in paths:
+                p = root / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("baseline")
+            before = commit("baseline")
+            for name in paths:
+                (root / name).write_text("reviewed")
+            after = commit("node-only review")
+            old, new = (git("rev-parse", rev + ":" + cli) for rev in (before, after))
+            self.assertEqual(classify_push(before, after, runner=runner), "deploy")
+            with patch.object(deploy_impact, "_OBSERVER_CLI_TRANSITION", (old, new)):
+                self.assertEqual(classify_push(before, after, runner=runner), "node-only")
+                (root / "deploy.sh").write_text("mixed change")
+                mixed = commit("mixed push")
+                self.assertEqual(classify_push(before, mixed, runner=runner), "deploy")
+                git("reset", "--hard", after)
+                git("update-index", "--chmod=+x", cli)
+                git("commit", "-qm", "mode changed")
+                mode = git("rev-parse", "HEAD").decode()
+                self.assertEqual(classify_push(before, mode, runner=runner), "deploy")
+                git("reset", "--hard", after)
+                (root / cli).write_text("future code")
+                changed = commit("different code")
+                self.assertEqual(classify_push(before, changed, runner=runner), "deploy")
+                self.assertEqual(classify_push(after, changed, runner=runner), "deploy")
+
     def test_admission_runs_before_any_self_hosted_job(self):
         workflow = (ROOT / ".github/workflows/deploy-backend.yml").read_text()
         self.assertIn("runs-on: ubuntu-latest", workflow)
@@ -95,7 +230,11 @@ class PushImpactTests(unittest.TestCase):
         self.assertIn("python3 -m gway_remote.deploy_impact", workflow)
         self.assertIn("needs: admission", workflow)
         self.assertIn("needs: [admission, deploy]", workflow)
-        self.assertEqual(workflow.count("needs.admission.outputs.deploy == 'true'"), 2)
+        self.assertEqual(workflow.count("needs.admission.outputs.deploy == 'true'"), 1)
+        node, watchtower = workflow.split("  watchtower:", 1)
+        self.assertIn("needs.admission.outputs.deploy == 'true'", node)
+        self.assertIn("needs.admission.outputs.watchtower_deploy == 'true'", watchtower)
+        self.assertNotIn("needs.admission.outputs.deploy == 'true'", watchtower)
         self.assertIn("needs.admission.result == 'success'", workflow)
         self.assertIn("github.event.before", workflow)
         self.assertIn("github.sha", workflow)
@@ -129,3 +268,9 @@ class AeonDeliveryImpactTests(unittest.TestCase):
         self.assertEqual(classify_paths(sorted(AEON_DELIVERY_PATHS)), "skip")
         self.assertEqual(classify_paths(sorted(AEON_DELIVERY_PATHS | POLICY_PATHS)), "skip")
         self.assertEqual(classify_paths([*AEON_DELIVERY_PATHS, "gway_remote/mcp_http.py"]), "deploy")
+
+class CoordinatorImpactTests(unittest.TestCase):
+    def test_coordinator_is_delivery_only(self):
+        paths=["gway_remote/android_rc_coordinator.py","tests/infrastructure/test_android_rc_coordinator.py"]
+        self.assertEqual(classify_paths(paths),"skip")
+        self.assertEqual(classify_paths(paths+["gway_remote/mobile_http.py"]),"deploy")
