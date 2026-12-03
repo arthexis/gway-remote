@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from xml.etree import ElementTree
 
+from gway_remote.mcp_link import ANDROID_CONNECT, ANDROID_REDIRECT
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/render-passkey-assetlinks.py"
 SPEC = importlib.util.spec_from_file_location("android_assetlinks_renderer", SCRIPT)
@@ -41,7 +43,8 @@ class AndroidOAuthDeploymentTests(unittest.TestCase):
         self.assertEqual(len(callback), 1)
         self.assertEqual(callback[0].get(ns + "scheme"), "https")
         self.assertEqual(callback[0].get(ns + "path"), "/oauth/android/callback")
-        locations = ("location = /connect/android", "location = /oauth/android/callback",
+        self.assertEqual(ANDROID_REDIRECT, "https://remote.arthexis.com/oauth/android/callback")
+        locations = (f"location = {ANDROID_CONNECT}", "location = /oauth/android/callback",
                      "location = /.well-known/assetlinks.json")
         for location in locations:
             self.assertIn(location, snippet)
