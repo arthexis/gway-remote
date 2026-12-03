@@ -294,6 +294,15 @@ def deploy_lcd_sound(sha: str) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["observer-renew"]:
+        from .observer_provision import main as observer_renew
+        raise SystemExit(observer_renew(sys.argv[2:]))
+    if sys.argv[1:2] == ["lcd-renew-prepare"]:
+        from .lcd_renew_prepare import main as lcd_renew_prepare
+        raise SystemExit(lcd_renew_prepare(sys.argv[2:]))
+    if sys.argv[1:2] == ["bearer-renewal"]:
+        from .bearer_renewal_execute import cli
+        raise SystemExit(cli(sys.argv[2:]))
     if sys.argv[1:2] == ['probe-provision']:
         from .probe_provision import main as provision_main
         raise SystemExit(provision_main(sys.argv[2:]))

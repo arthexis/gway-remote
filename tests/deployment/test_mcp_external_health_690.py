@@ -271,7 +271,7 @@ class ExecutionProjectionTests(unittest.TestCase):
             def probe(secret,*,rid,submit):
                 calls.append((rid,submit));return ('exec_infra_failure','ssh_transport',False) if submit else ('ok',None,True)
             for stamp in (1000,1100,2000):
-                health.publish_execution(path=path,token_path=token,now=lambda:stamp,get_token=lambda *a,**kw:'private',probe=probe,catalog=lambda _:None)
+                health.publish_execution(path=path,token_path=token,now=lambda:stamp,get_token=lambda *a,**kw:state['access_token'],probe=probe,catalog=lambda _:None)
             self.assertEqual(len(calls),2);self.assertEqual(calls[0][0],calls[1][0]);self.assertEqual([x[1] for x in calls],[True,False])
             self.assertFalse((root/'probe-pending.json').exists());self.assertEqual(json.loads(path.read_text())['execute'],'ok');self.assertNotIn(calls[0][0],path.read_text())
 
@@ -294,3 +294,63 @@ class ProbeInstallDeliveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'probe-oauth.json';(path.parent/'probe-pending.json').write_text('{}')
             with self.assertRaises(PermissionError):health.probe_install_status(path)
+
+class ProbeReplacementTests(unittest.TestCase):
+    def state(self, parent):
+        return {'client_id':'gway-health-probe-001', 'access_token':'gwr_'+'a'*24+'_'+'b'*43,
+                'refresh_token':'gwf_'+'a'*24+'_'+'c'*43, 'parent_id':parent,
+                'parent_expires_at':100000, 'expires_at':3000, 'refresh_state':'ready'}
+
+    def test_swap_requires_matching_idle_parent_and_preserves_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'probe-oauth.json'
+            old=self.state('d'*24); new=self.state('e'*24)
+            health._write_state(path,old)
+            pending=path.parent/'probe-pending.json'; pending.write_text('{}')
+            with self.assertRaises(PermissionError):
+                health.replace_probe_state(new,'d'*24,path,now=lambda:1000)
+            self.assertEqual(json.loads(path.read_text()),old)
+            pending.unlink()
+            with self.assertRaises(PermissionError):
+                health.replace_probe_state(new,'f'*24,path,now=lambda:1000)
+            self.assertEqual(json.loads(path.read_text()),old)
+            receipt=health.replace_probe_state(new,'d'*24,path,now=lambda:1000)
+            self.assertEqual(receipt['parent_id'],'e'*24)
+            self.assertEqual(json.loads(path.read_text()),new)
+
+    def test_uncertain_refresh_with_pending_is_never_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'probe-oauth.json'
+            old=self.state('d'*24); old['refresh_state']='uncertain'
+            health._write_state(path,old)
+            (path.parent/'probe-pending.json').write_text('{}')
+            with self.assertRaises(PermissionError):
+                health.replace_probe_state(self.state('e'*24),'d'*24,path,now=lambda:1000)
+            self.assertEqual(json.loads(path.read_text()),old)
+
+class ObserverReplacementTests(unittest.TestCase):
+    def test_replacement_rejects_changed_identity_before_http(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'service-bearer.json'
+            old={'bearer':'gwr_'+'a'*24+'_'+'b'*43,'expires_at':1000000}
+            new={'bearer':'gwr_'+'c'*24+'_'+'d'*43,'expires_at':1000000}
+            health._write_state(path,old)
+            with self.assertRaises(PermissionError):
+                health.install_read_bearer(new,path,now=lambda:1000,expected_id='e'*24,opener=lambda *args,**kwargs:self.fail('network call'))
+            self.assertEqual(health.read_service_bearer(path),old)
+
+class ProbeAdmissionRaceTests(unittest.TestCase):
+    def test_rotated_token_cannot_dispatch_under_new_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); token=root/'probe-oauth.json'; projection=root/'status.json'
+            state={'client_id':'gway-health-probe-001','access_token':'gwr_'+'a'*24+'_'+'b'*43,
+                   'refresh_token':'gwf_'+'a'*24+'_'+'c'*43,'parent_id':'d'*24,
+                   'parent_expires_at':100000,'expires_at':3000,'refresh_state':'ready'}
+            health._write_state(token,state); calls=[]
+            health.publish_execution(path=projection,token_path=token,now=lambda:1000,
+                                     get_token=lambda *a,**kw:'stale-token',
+                                     catalog=lambda token:calls.append('catalog'),
+                                     probe=lambda *a,**kw:calls.append('probe'))
+            self.assertEqual(calls,[])
+            self.assertFalse((root/'probe-pending.json').exists())
+            self.assertEqual(json.loads(projection.read_text())['execute'],'credential_unavailable')

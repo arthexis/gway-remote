@@ -399,7 +399,13 @@ def publish_execution(*, path=PROBE_STATUS, token_path=PROBE_TOKEN, now=time.tim
             info=os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077:raise ValueError('unsafe probe lock')
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            parent=_read_state(token_path,probe=True)['parent_id']
+            current=_read_state(token_path,probe=True)
+            # A rotation may have occurred between access_token() and this
+            # attempt lock. Never bind an old principal's request to a new
+            # parent's pending receipt.
+            if current['refresh_state'] != 'ready' or current['access_token'] != token:
+                raise ValueError('probe credential changed during admission')
+            parent=current['parent_id']
             try:
                 pinfo=pending.lstat()
                 if not stat.S_ISREG(pinfo.st_mode) or pinfo.st_uid!=os.geteuid() or pinfo.st_mode&0o077 or pinfo.st_size>512:raise ValueError('unsafe pending probe')
@@ -472,19 +478,33 @@ def service_bearer_check(state, *, now=None, opener=None):
     return result
 
 
-def install_read_bearer(state, path=None, *, now=time.time, opener=None):
+def install_read_bearer(state, path=None, *, now=time.time, opener=None, expected_id=None):
     path = READ_BEARER_FILE if path is None else path
     _private_parent(path)
     state = validate_read_bearer(state)
     if not int(now()) + 7 * 86400 < state['expires_at'] <= int(now()) + 90 * 86400:
         raise ValueError('invalid service bearer expiry')
-    # Check the actual gateway's execute denial before installing.
-    opener = opener or build_opener(NoRedirect()).open
-    if (not read_bearer_has_no_execute(state['bearer'], opener=opener)
-            or service_bearer_check(state, now=now, opener=opener) != 'ok'):
-        raise ValueError('service bearer check failed')
-    read_service_bearer(path)  # Reject unsafe existing paths; expiry is not checked here.
-    _write_state(path, state)
+    if expected_id is not None and (type(expected_id) is not str or not re.fullmatch('[0-9a-f]{24}',expected_id)):
+        raise ValueError('invalid expected observer identity')
+    fd=os.open(path.parent/'.observer-install.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    try:
+        info=os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077 or info.st_nlink!=1:
+            raise PermissionError('unsafe observer lock')
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        old=read_service_bearer(path)
+        if expected_id is not None and (old is None or old['bearer'].split('_',2)[1]!=expected_id):
+            raise PermissionError('observer identity changed')
+        opener = opener or build_opener(NoRedirect()).open
+        if (not read_bearer_has_no_execute(state['bearer'], opener=opener)
+                or service_bearer_check(state, now=now, opener=opener) != 'ok'):
+            raise ValueError('service bearer check failed')
+        if expected_id is not None:
+            current=read_service_bearer(path)
+            if current is None or current['bearer'].split('_',2)[1]!=expected_id:
+                raise PermissionError('observer identity changed')
+        _write_state(path, state)
+    finally:os.close(fd)
 
 
 def main(extended=False):
@@ -542,14 +562,72 @@ def install_probe_state(state, path=PROBE_TOKEN):
     finally:os.close(fd)
 
 
+def replace_probe_state(state, expected_parent, path=PROBE_TOKEN, *, now=time.time):
+    """Replace only a known idle identity; never discard an uncertain receipt."""
+    _private_parent(path)
+    state = validate_state(state, probe=True)
+    stamp = int(now())
+    if (type(expected_parent) is not str or not re.fullmatch('[0-9a-f]{24}', expected_parent)
+            or state['parent_id'] == expected_parent or state['refresh_state'] != 'ready'
+            or not stamp < state['expires_at'] <= min(stamp + 3600, state['parent_expires_at'])
+            or state['parent_expires_at'] > stamp + 30 * 86400):
+        raise ValueError('invalid replacement probe')
+    locks = []
+    try:
+        # The execution helper may already hold an access token. Hold its
+        # attempt lock while checking the durable pending claim and swapping.
+        for name in ('.probe-attempt.lock', '.probe-oauth.lock'):
+            fd = os.open(path.parent/name, os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK, 0o600)
+            locks.append(fd)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+                raise PermissionError('unsafe probe lock')
+            fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB)
+        old = _read_state(path, probe=True)
+        if old['parent_id'] != expected_parent or old['refresh_state'] not in ('ready','uncertain'):
+            raise PermissionError('existing probe identity requires reconciliation')
+        pending = path.parent/'probe-pending.json'
+        if pending.exists() or pending.is_symlink():
+            raise PermissionError('pending probe requires reconciliation')
+        _write_state(path, state)
+        return probe_install_status(path)
+    finally:
+        for fd in reversed(locks): os.close(fd)
+
+
 def private_provision(action):
     import socket
     if os.geteuid()!=0 or socket.gethostname()!='gway-001':raise PermissionError('root observer required')
     if action=='--probe-provision-status':return probe_install_status()
+    if action=='--probe-renewal-status':
+        value=probe_install_status()
+        pending=PROBE_TOKEN.parent/'probe-pending.json'
+        return {**value,'pending':pending.exists() or pending.is_symlink()}
+    if action=='--observer-provision-status':
+        state=read_service_bearer(READ_BEARER_FILE)
+        if state is None:return {'configured':False}
+        return {'configured':True,'credential_id':state['bearer'].split('_',2)[1],
+                'expires_at':state['expires_at']}
+    if action=='--observer-provision-install':
+        raw=sys.stdin.buffer.read(1025)
+        if len(raw)>1024:raise ValueError('oversized credential state')
+        data=json.loads(raw)
+        if type(data) is not dict or set(data)!={'state','expected_id'}:raise ValueError('invalid observer replacement')
+        install_read_bearer(data['state'],expected_id=data['expected_id'])
+        state=read_service_bearer(READ_BEARER_FILE)
+        return {'configured':True,'credential_id':state['bearer'].split('_',2)[1],
+                'expires_at':state['expires_at']}
     if action=='--probe-provision-install':
         raw=sys.stdin.buffer.read(4097)
         if len(raw)>4096:raise ValueError('oversized credential state')
         return install_probe_state(json.loads(raw))
+    if action=='--probe-provision-replace':
+        raw=sys.stdin.buffer.read(4097)
+        if len(raw)>4096:raise ValueError('oversized credential state')
+        data=json.loads(raw)
+        if type(data) is not dict or set(data)!={'credential','expected_parent'}:
+            raise ValueError('invalid replacement request')
+        return replace_probe_state(data['credential'],data['expected_parent'])
     raise ValueError('invalid private operation')
 
 
@@ -578,7 +656,7 @@ if __name__ == '__main__':
             sys.exit(1)
         print('Read-only service bearer installed')
         sys.exit(0)
-    if len(sys.argv)==2 and sys.argv[1] in ('--probe-provision-status','--probe-provision-install'):
+    if len(sys.argv)==2 and sys.argv[1] in ('--probe-provision-status','--probe-renewal-status','--probe-provision-install','--probe-provision-replace','--observer-provision-status','--observer-provision-install'):
         try:print(json.dumps(private_provision(sys.argv[1]),sort_keys=True))
         except (OSError,ValueError,TypeError,PermissionError,KeyError):sys.exit(1)
         sys.exit(0)

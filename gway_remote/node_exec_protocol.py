@@ -22,7 +22,11 @@ OPERATIONS = {
     "periodic_health_submit": frozenset({"operation", "node", "request_id"}),
     "periodic_health_result": frozenset({"operation", "node", "request_id"}),
     "probe_provision_status": frozenset({"operation","node","request_id"}),
+    "probe_renewal_status": frozenset({"operation","node","request_id"}),
     "probe_provision_install": frozenset({"operation","node","request_id","credential"}),
+    "probe_provision_replace": frozenset({"operation","node","request_id","credential","expected_parent"}),
+    "observer_provision_status": frozenset({"operation","node","request_id"}),
+    "observer_provision_install": frozenset({"operation","node","request_id","credential"}),
     "feed_provision_status": frozenset({"operation","node","request_id"}),
     "feed_provision_install": frozenset({"operation","node","request_id","principal","credential"}),
     "lcd_sound_event": frozenset({"operation", "node", "request_id", "event"}),
@@ -80,11 +84,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         from .periodic_health_contract import slot_for
         if slot_for(host, rid) is not None:
             raise PermissionError("periodic probe identity reserved")
-    if op in ('probe_provision_status','probe_provision_install'):
+    if op in ('probe_provision_status','probe_renewal_status','probe_provision_install','probe_provision_replace','observer_provision_status','observer_provision_install'):
         from .node_exec_identity import selected_user
         if host!='gway-001' or selected_user()!='arthe':raise PermissionError('probe provision target or owner denied')
         from .probe_provision_node import deliver
-        result=deliver(op,req.get('credential'))
+        result=deliver(op,req.get('credential'),req.get('expected_parent'))
         return {'node':host,'request_id':rid,'result':result}
     if op in ("feed_provision_status", "feed_provision_install"):
         from .activity_feed_provision_node import status, install

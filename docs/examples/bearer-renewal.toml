@@ -1,0 +1,39 @@
+# Copy to ~/.config/gway-remote/bearer-renewal.toml with mode 0600.
+# Include only identities whose existing binding and policy you have verified.
+# Never put bearer values or private keys in this file.
+[execute]
+recipient = "operator@example.invalid"
+lead_days = 3
+
+[observer]
+days = 30
+lead_days = 10
+
+[probe]
+node = "gway-001"
+days = 30
+lead_days = 5
+
+[[feed]]
+node = "gway-001"
+repositories = ["arthexis/gway-agent-ops", "arthexis/gway-remote"]
+notifications = true
+days = 30
+lead_days = 5
+
+[[feed]]
+node = "ocpp-abb-1"
+repositories = []
+notifications = true
+days = 30
+lead_days = 5
+
+[[lcd]]
+origin = "ocpp-abb-1"
+days = 30
+lead_days = 5
+
+[[lcd]]
+origin = "gelectriic.com"
+days = 30
+lead_days = 5

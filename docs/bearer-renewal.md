@@ -1,0 +1,56 @@
+# Bastion-gated bearer renewal
+
+`gway-remote bearer-renewal run` checks the identities listed in the private
+`~/.config/gway-remote/bearer-renewal.toml` file. Use the example in
+`docs/examples/bearer-renewal.toml` as a template and set mode 0600. Omit an
+identity's table to leave it unmanaged. The file contains policy, never tokens.
+The execute recipient must match the configured primary notification recipient.
+
+The existing `gway-bearer-renewal.service` and timer can use the unit files in
+`deploy/systemd/user/`. The timer checks every 15 minutes. A missing Bastion key
+is a deferred success, not an error. The check must see the verified key and
+then establish the existing pinned SSH route; key presence alone is not SSH
+success. `gway-remote bearer-renewal run --config PATH` triggers the same check
+manually. By default, identities rotate only inside their configured renewal
+windows. To renew a single configured identity immediately, use for example
+`gway-remote bearer-renewal run --identity probe --force`; other names are
+`execute`, `observer`, `feed:NODE` and `lcd:ORIGIN`. Force never bypasses an
+uncertain receipt or identity-binding checks. Each configured identity is
+checked independently; a blocked identity does not prevent other checks.
+
+* Execute preserves the old service's private state and waiting-for-reconnect
+  behavior. It sends the replacement using the already configured secure mail
+  route. The operator must reconnect the ChatGPT application; issuance and SMTP
+  acceptance do not prove reconnection.
+* Observer issuance occurs under the Watchtower auth identity, with private
+  pinned delivery to the node. Its installer checks execution-scope denial and
+  authenticated read before atomically changing the local file.
+* Probe renewal compares the current parent, accepts a ready or uncertain refresh state but requires no pending claim, and preserves the former parent. The new observer
+  result must be checked separately: a verified installation is not a live
+  execution receipt. Its previous parent is retained until expiry.
+* Feed renewal preserves the exact source policy and principal. It extends an
+  active producer parent if needed, delivers a verified new child, and revokes
+  the previous child only after a correlated delivery acknowledgement.
+* LCD/Sound preserves each origin's exact policy, adds a distinct replacement
+  principal, verifies an authenticated status request from that origin, and
+  atomically replaces that source's private file. The previous principal and
+  grant are retained until expiry; monitor grant capacity and retire expired
+  grants separately after reviewing their source history.
+
+The coordinator stores a private state file before each remote operation. If an
+issuance or delivery becomes uncertain, that identity remains blocked on future
+runs; do not delete the state file or reissue blindly. Reconcile both the
+Watchtower registry/grant and the node's current identity and receipts, then
+archive the state privately under an operator-reviewed recovery procedure.
+The markers never contain credentials. Existing execute states (`issuing`,
+`sending`, `waiting`) retain their existing semantics.
+
+Rollout requires reviewed, matching gway-remote code on Watchtower and gway-001,
+including the installed root-owned `/usr/local/libexec/gway-mcp-external-health`
+from the same revision. Check the target source route and grant before enabling
+its TOML entry; no unrelated accounts or scopes should be added. Stage and
+validate the configuration before replacing the existing user units. Retain
+copies of the previous units and preserve the existing execute state directory.
+A successful scheduler run or deployment is not proof of a live renewal: report
+individual correlated receipts, the monitor's next sampled result, and physical
+LCD/audio acceptance separately where applicable.

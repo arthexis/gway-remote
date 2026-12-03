@@ -66,3 +66,41 @@ class ProvisionTests(unittest.TestCase):
             deliver.assert_not_called()
         with patch.object(protocol,'require_account'),patch('gway_remote.node_exec_identity.selected_user',return_value='arthe'),patch('gway_remote.probe_provision_node.deliver',return_value={'configured':False}):
             self.assertEqual(protocol.serve_one(raw,hostname='gway-001')['result'],{'configured':False})
+
+class ProbeRenewalTests(unittest.TestCase):
+    def setUp(self):
+        self.old={'configured':True,'parent_id':'a'*24,'parent_expires_at':2000,'refresh_state':'ready'}
+        self.new={'parent_id':'b'*24,'parent_expires_at':90000,'access_token':'synthetic','refresh_token':'synthetic'}
+        self.calls=[]
+    def invoke(self, account, action, payload):
+        self.calls.append(action)
+        if action=='renewal-status': return {**self.old,'pending':False}
+        if action=='issue': return self.new
+        if action=='replace': return {'configured':True,'parent_id':'b'*24,'parent_expires_at':90000,'refresh_state':'ready'}
+        if action=='inspect': return {'unrevoked':True,'parent_expires_at':2000}
+        if action=='verify': return {'valid':True,'parent_expires_at':90000}
+        raise AssertionError(action)
+    def test_rotation_keeps_old_identity_until_live_validation(self):
+        result=p.renew_existing(30,5,invoke=self.invoke,now=lambda:1000)
+        self.assertEqual(result['renewal'],'rotated')
+        self.assertEqual(result['previous_parent'],'retained')
+        self.assertEqual(self.calls,['renewal-status','inspect','issue','replace','verify'])
+        self.assertNotIn('synthetic',str(result))
+    def test_uncertain_refresh_requests_guarded_replacement(self):
+        self.old['refresh_state']='uncertain'
+        self.assertEqual(p.renew_existing(30,5,invoke=self.invoke,now=lambda:1000)['renewal'],'rotated')
+        self.assertEqual(self.calls,['renewal-status','inspect','issue','replace','verify'])
+    def test_lost_replace_ack_never_revokes(self):
+        def lost(account,action,payload):
+            if action=='replace': self.calls.append(action); raise TimeoutError()
+            return self.invoke(account,action,payload)
+        with self.assertRaises(TimeoutError): p.renew_existing(30,5,invoke=lost,now=lambda:1000)
+        self.assertNotIn('revoke',self.calls)
+
+    def test_force_rotates_before_deadline(self):
+        self.old['parent_expires_at']=1000+20*86400
+        def invoke(account,action,payload):
+            if action=='inspect':self.calls.append(action);return {'unrevoked':True,'parent_expires_at':self.old['parent_expires_at']}
+            return self.invoke(account,action,payload)
+        self.assertEqual(p.renew_existing(30,5,invoke=invoke,now=lambda:1000,force=True)['renewal'],'rotated')
+        self.assertIn('replace',self.calls)
