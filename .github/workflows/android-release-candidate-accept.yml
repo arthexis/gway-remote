@@ -1,11 +1,12 @@
 name: Android release candidate (authenticated acceptance)
+run-name: Android physical ${{ inputs.scope }} ${{ inputs.version_code }} ${{ inputs.source_sha }}
 on:
   workflow_dispatch:
     inputs:
       scope:
         required: true
         type: choice
-        options: [smoke, full, published]
+        options: [smoke, full, published, published-install]
         default: smoke
       ci_run:
         required: false
@@ -40,7 +41,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   physical:
-    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis'
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 20
     steps:
@@ -48,7 +49,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Check exact installed candidate using reviewed read-only UI probes
+      - name: Verify exact candidate and run the requested physical scope
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -73,9 +74,14 @@ jobs:
               [[ -z "$CI_RUN" && -z "$COMPOSE_RUN" ]]
               args=(execute)
               ;;
-            published)
+            published|published-install)
               [[ -z "$CI_RUN" && -z "$COMPOSE_RUN" ]]
-              args=(execute-published)
+              args=(--revision "$GITHUB_SHA")
+              if [[ "$SCOPE" == published-install ]]; then
+                args+=(install-published)
+              else
+                args+=(execute-published)
+              fi
               ;;
             full)
               [[ "$CI_RUN" =~ ^[1-9][0-9]{0,19}$ && "$COMPOSE_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
@@ -86,7 +92,7 @@ jobs:
           if [[ -n "$REVISION_CI_RUN" || -n "$BACKEND_RUN" ]]; then
             [[ "$SCOPE" == full && "$REVISION_CI_RUN" =~ ^[1-9][0-9]{0,19}$ && "$BACKEND_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
             args=(--revision "$GITHUB_SHA" --revision-ci-run "$REVISION_CI_RUN" --backend-run "$BACKEND_RUN" "${args[@]}")
-          else
+          elif [[ "$SCOPE" != published && "$SCOPE" != published-install ]]; then
             [[ "$SOURCE_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD^{tree})" == "$SOURCE_TREE" ]]
           fi
           mkdir -m 700 "$RUNNER_TEMP/rc-accept-$GITHUB_RUN_ID"

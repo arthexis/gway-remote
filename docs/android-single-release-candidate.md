@@ -317,3 +317,17 @@ No rebuild, re-sign, hardware test, new secret or unattended publication.
 Failed or uncertain dispatches remain blocked, never silently redispatched.
 A subsequent explicitly authorized invocation reconciles the existing exact
 run, or verifies an already published candidate without another mutation.
+
+### Physical acceptance after publication
+
+On protected main, the owner can dispatch
+`android-release-candidate-accept.yml` with `scope=published-install` and the
+published source SHA, source tree and version. This uses only the owner-reviewed
+public candidate and only the already installed stable app on the authorized
+USB phone at gway-001. The current latest GitHub release, exact bytes, signer,
+same Android source tree and unlocked phone must all agree. It never
+first-installs, downgrades, clears app data, changes the canary, or reopens
+publication. The already-installed exact APK is a no-op. If an attempted
+upgrade cannot be confirmed, the intent prevents a blind retry. On success
+the existing published navigation runs and restores the display state.
+For a manual installation, `scope=published` remains read-only.
