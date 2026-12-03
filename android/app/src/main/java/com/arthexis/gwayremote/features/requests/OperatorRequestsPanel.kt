@@ -1,6 +1,12 @@
 package com.arthexis.gwayremote.features.requests
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
+import com.arthexis.gwayremote.features.feed.PRODUCTION_PACKAGE
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -13,6 +19,10 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun OperatorRequestsPanel(token: String) {
+    if (LocalContext.current.packageName != PRODUCTION_PACKAGE) {
+        Text("Solicitudes de operador no disponibles en esta instalación de pruebas.")
+        return
+    }
     if (!validRequestToken(token)) {
         Text("Configura la credencial de respuestas en Configuración.")
         return
@@ -113,22 +123,22 @@ internal fun OperatorRequestCard(
             Text(request.question)
             Text("Vence: " + request.expires, style = MaterialTheme.typography.labelSmall)
             request.choices.forEach { choice ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (request.multiple) {
-                        Checkbox(checked = choice.id in selected, enabled = !busy, onCheckedChange = { checked ->
-                            selected = if (checked) selected + choice.id else selected - choice.id
-                        })
-                    } else {
-                        RadioButton(selected = choice.id in selected, enabled = !busy, onClick = {
-                            selected = if (choice.id in selected) emptySet() else setOf(choice.id)
-                        })
-                    }
-                    Text(choice.label)
+                val checked = choice.id in selected
+                val control = if (request.multiple) Modifier.toggleable(checked, enabled = !busy, role = Role.Checkbox) {
+                    selected = if (it) selected + choice.id else selected - choice.id
+                } else Modifier.selectable(checked, enabled = !busy, role = Role.RadioButton) {
+                    selected = if (checked) emptySet() else setOf(choice.id)
+                }
+                Row(Modifier.fillMaxWidth().testTag("request-choice-" + choice.id).then(control)
+                    .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (request.multiple) Checkbox(checked, onCheckedChange = null, enabled = !busy)
+                    else RadioButton(checked, onClick = null, enabled = !busy)
+                    Text(choice.label, Modifier.padding(start = 12.dp))
                 }
             }
             if (request.allowText) {
                 OutlinedTextField(text, { if (it.length <= 2048) text = it },
-                    label = { Text("Respuesta adicional o alternativa") }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Respuesta adicional o alternativa") }, modifier = Modifier.fillMaxWidth().testTag("request-text"),
                     enabled = !busy, singleLine = true)
             }
             Button(onClick = { confirm = true }, enabled = !busy && request.canAnswer(selected, text)) {
