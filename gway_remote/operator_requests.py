@@ -231,6 +231,10 @@ class OperatorRequestStore:
             row = self._row(db, identity, responder, "responder")
             now = self._clock_stamp(db)
             current = self._record(row, now)
+            if current["state"] == "expired":
+                # Preserve the observed clock floor even on a rejected late action.
+                db.commit()
+                raise RequestClosed("request is closed")
             answer = validate_answer(value, current["request"])
             payload = _canonical(answer)
             if current["state"] == "answered" and row["answer"] == payload:
@@ -247,6 +251,10 @@ class OperatorRequestStore:
             row = self._row(db, identity, producer, "producer")
             now = self._clock_stamp(db)
             current = self._record(row, now)
+            if current["state"] == "expired":
+                # Preserve the observed clock floor even on a rejected late action.
+                db.commit()
+                raise RequestClosed("request is closed")
             if current["state"] == "cancelled":
                 return current, False
             if current["state"] != "pending":
