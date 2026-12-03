@@ -11,7 +11,12 @@ internal const val REQUEST_PAGE = 20
 internal val requestIdPattern = Regex("[a-f0-9]{32}")
 private val choiceIdPattern = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 internal fun validRequestToken(token: String) =
-    token.matches(Regex("gwr_[a-f0-9]{24}_[A-Za-z0-9_-]{1,128}"))
+    com.arthexis.gwayremote.features.feed.validMobileFeedKey(token) && !token.startsWith("gwr_")
+
+internal fun mobileRequestToken(endpoint: String, token: String): String =
+    if (validRequestToken(token) && runCatching {
+        com.arthexis.gwayremote.features.feed.mobileFeedOrigin(endpoint.ifBlank { REQUEST_ORIGIN }) == REQUEST_ORIGIN
+    }.getOrDefault(false)) token else ""
 
 internal fun requestHash(value: String): String = MessageDigest.getInstance("SHA-256")
     .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
