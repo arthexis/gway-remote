@@ -86,13 +86,88 @@ class ExternalHealthTests(unittest.TestCase):
             self.assertEqual(json.loads(credential.read_text())['refresh_state'], 'uncertain')
 
     def test_expiring_parent_never_reports_healthy(self):
-        with patch.object(health, 'access_token', return_value='private'), \
+        with patch.object(health, 'read_service_bearer', return_value=None), \
+             patch.object(health, 'access_token', return_value='private'), \
              patch.object(health, 'probe', return_value='ok'), \
              patch.object(health, '_read_state', return_value={'parent_expires_at': 1001}), \
              patch.object(health.time, 'time', return_value=1000), \
              patch('builtins.print') as report:
             self.assertEqual(health.main(), 1)
             self.assertEqual(json.loads(report.call_args.args[0])['status'], 'credential_expiring')
+
+    def read_bearer_state(self):
+        return {'bearer': 'gwr_' + '0' * 24 + '_' + 'a' * 43,
+                'expires_at': 1000 + 30 * 86400}
+
+    def test_bearer_persists_only_after_scope_denial_and_read_probe(self):
+        fake = self.read_bearer_state()
+        seen = []
+        def opener(request, timeout):
+            payload = json.loads(request.data)
+            seen.append(payload['params']['name'])
+            self.assertEqual(request.get_header('Authorization'), 'Bearer ' + fake['bearer'])
+            if payload['params']['name'] == 'node_exec_diagnostic':
+                self.assertEqual(payload['params']['arguments'], {})
+                result = {'isError': True, 'content': [{'type': 'text',
+                    'text': 'Execution requires gway:execute authorization.'}],
+                    '_meta': {'mcp/www_authenticate': ['Bearer scope="gway:execute"']}}
+            else:
+                self.assertEqual(payload['params']['name'], 'node_list')
+                result = {'content': [{'type': 'text', 'text': json.dumps({
+                    'schema': 1, 'nodes': [], 'watchtower_monitor': {'status': 'ok'}})}]}
+            return Response(json.dumps({'id': 1, 'result': result}).encode())
+        with tempfile.TemporaryDirectory() as tmp:
+            credential = Path(tmp) / 'service-bearer.json'
+            self.assertIsNone(health.read_service_bearer(credential))
+            health.install_read_bearer(fake, credential, now=lambda: 1000, opener=opener)
+            self.assertEqual(health.read_service_bearer(credential), fake)
+            self.assertEqual(credential.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(seen, ['node_exec_diagnostic', 'node_list'])
+            link = Path(tmp) / 'link'
+            link.symlink_to(credential)
+            with self.assertRaises(OSError):
+                health.read_service_bearer(link)
+            link.unlink()
+            link.hardlink_to(credential)
+            with self.assertRaises(ValueError):
+                health.read_service_bearer(credential)
+            link.unlink()
+            credential.chmod(0o644)
+            with self.assertRaises(ValueError):
+                health.read_service_bearer(credential)
+
+    def test_missing_execute_scope_challenge_refuses_installation(self):
+        fake = self.read_bearer_state()
+        reply = Response(b'{"id":1,"result":{"isError":true,"content":[{"type":"text","text":"Execution request rejected"}]}}')
+        with tempfile.TemporaryDirectory() as tmp:
+            credential = Path(tmp) / 'service-bearer.json'
+            with self.assertRaisesRegex(ValueError, 'check failed'):
+                health.install_read_bearer(fake, credential, now=lambda: 1000,
+                                          opener=lambda *a, **kw: reply)
+            self.assertFalse(credential.exists())
+
+    def test_service_mode_never_refreshes_or_falls_back(self):
+        fake = self.read_bearer_state()
+        for outcome in ('ok', 'credential_unavailable', 'authentication_failed'):
+            with self.subTest(outcome=outcome), \
+                 patch.object(health, 'read_service_bearer', return_value=fake), \
+                 patch.object(health, 'service_bearer_check', return_value=outcome), \
+                 patch.object(health, 'access_token') as oauth, \
+                 patch('builtins.print') as report:
+                self.assertEqual(health.main(), int(outcome != 'ok'))
+                oauth.assert_not_called()
+                self.assertEqual(json.loads(report.call_args.args[0]), {'status': outcome})
+        with patch.object(health, 'read_service_bearer', side_effect=ValueError), \
+             patch.object(health, 'access_token') as oauth, patch('builtins.print'):
+            self.assertEqual(health.main(), 1)
+            oauth.assert_not_called()
+
+    def test_expired_service_bearer_is_not_sent(self):
+        fake = self.read_bearer_state()
+        with patch.object(health, 'probe') as probe:
+            self.assertEqual(health.service_bearer_check(fake, now=lambda: fake['expires_at']),
+                             'credential_unavailable')
+            probe.assert_not_called()
 
     def test_authenticated_node_list(self):
         seen = []
