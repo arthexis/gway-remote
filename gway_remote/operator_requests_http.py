@@ -83,7 +83,8 @@ class OperatorRequestAPI:
             grant = grants.get(actor, {})
             feed = self.feed_grants().get(actor, {})
             if (actor == MOBILE_OPERATOR or grant.get("enabled") is not True
-                    or grant.get("role") != "producer" or feed.get("enabled") is not True):
+                    or grant.get("role") != "producer" or feed.get("enabled") is not True
+                    or feed.get("source") != "/nodes/gway-001" or "gway-001" not in feed.get("nodes", [])):
                 raise PermissionError("request publisher not permitted")
             return actor, "producer", grants
         # Never reinterpret an MCP-format bearer as a mobile credential.
