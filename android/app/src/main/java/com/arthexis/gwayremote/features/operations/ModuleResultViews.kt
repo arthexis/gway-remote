@@ -5,6 +5,7 @@ import com.arthexis.gwayremote.ui.components.ModulePage
 import com.arthexis.gwayremote.ui.components.ModuleHeader
 import com.arthexis.gwayremote.ui.components.ModuleLoading
 import com.arthexis.gwayremote.ui.components.ModuleNotice
+import com.arthexis.gwayremote.ui.components.ModuleActions
 import com.arthexis.gwayremote.ui.components.ModuleSectionTitle
 
 import android.content.ClipData
@@ -67,6 +68,7 @@ internal fun AgentOpsPanel(
     onSend: (String, String) -> Unit,
     onCopyPrompt: (String) -> Unit,
     observing: Boolean,
+    observedExecution: Pair<String, String>?,
     observation: String?,
     observationError: String?,
     onObserve: (String, String) -> Unit
@@ -89,20 +91,20 @@ internal fun AgentOpsPanel(
     }
     val attempted = if (attemptedRef.isNotBlank() && attemptedAt.isNotBlank()) attemptedRef to attemptedAt else null
     val referencePattern = remember { Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}#[1-9][0-9]*") }
-    var confirmRef by remember { mutableStateOf<String?>(null) }
-    confirmRef?.let { ref ->
-        AlertDialog(onDismissRequest = { confirmRef = null },
-            title = { Text("Send to Agent?") },
-            text = { Text("Request execution of $ref? This does not confirm completion.") },
+    var confirmation by remember { mutableStateOf<Pair<String, String>?>(null) }
+    confirmation?.let { (ref, label) ->
+        AlertDialog(onDismissRequest = { confirmation = null },
+            title = { Text(label + "?") },
+            text = { Text("¿Solicitar la ejecución de $ref? Esto no confirma que termine.") },
             confirmButton = { TextButton(onClick = {
-                confirmRef = null
+                confirmation = null
                 val at = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()
                 attemptedRef = ref
                 attemptedAt = at
                 prefs.edit().putString("ref", ref).putString("at", at).apply()
                 onSend(ref, at)
-            }) { Text("Send to Agent") } },
-            dismissButton = { TextButton(onClick = { confirmRef = null }) { Text("Cancel") } })
+            }, enabled = !sending) { Text(label) } },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancelar") } })
     }
     if (sending) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (sendError != null) {
@@ -117,7 +119,7 @@ internal fun AgentOpsPanel(
         }
     }
     if (attempted != null) {
-        val status = observation?.let(AgentSubmissionStatus::parse)
+        val status = observation?.takeIf { sameAgentExecution(observedExecution, attempted) }?.let(AgentSubmissionStatus::parse)
         val statusLabel = when {
             observing -> "Checking status…"
             status != null -> status.label
@@ -172,7 +174,7 @@ internal fun AgentOpsPanel(
         Text("Agent Ops response unavailable", color = MaterialTheme.colorScheme.error)
         return
     }
-    ModuleSectionTitle("Issues")
+    ModuleSectionTitle("Issues abiertos en GitHub")
     if (data.has("issues_error")) {
         Text("Unavailable: ${data.optString("issues_error")}", color = MaterialTheme.colorScheme.error)
     } else {
@@ -241,7 +243,7 @@ internal fun AgentOpsPanel(
                         val instanceMatch = agentIssueMatchesInstance(row, instanceFilter)
                         instanceMatch && (categoryFilter.isBlank() || categoryFilter in names)
                     }
-                    Text("${visible.size} of ${rows.size} issues",
+                    Text("${visible.size} de ${rows.size} issues abiertos",
                          style = MaterialTheme.typography.bodySmall)
                     for (issue in visible) {
                     val issueRef = "${issue.optString("repository")}#${issue.optInt("number")}"
@@ -251,7 +253,15 @@ internal fun AgentOpsPanel(
                     val validUrl = expectedUrl.isNotEmpty() && issueUrl == expectedUrl
                     // A cached projection is advisory; Agent Ops independently
                     // rechecks trusted issue eligibility before submission and execution.
-                    val eligible = agentIssueEligible(issue)
+                    val sentAt = issue.optString("sent_at").takeIf {
+                        runCatching { java.time.Instant.parse(it) }.isSuccess
+                    }
+                    val lastExecution = if (sentAt == null) null else issueRef to sentAt
+                    val outcome = observation?.takeIf { sameAgentExecution(observedExecution, lastExecution) }
+                        ?.let(AgentSubmissionStatus::parse)
+                    val submissionLabel = assignmentSubmissionLabel(issue, outcome)
+                    val unverifiedLocalAttempt = attempted?.first.equals(issueRef, ignoreCase = true) &&
+                        (!sameAgentExecution(attempted, lastExecution) || outcome?.terminal != true)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(enabled = validUrl, onClick = {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(issueUrl))) }
@@ -263,16 +273,25 @@ internal fun AgentOpsPanel(
                             clipboard.setPrimaryClip(ClipData.newPlainText("GitHub issue", issueUrl))
                         }) { Text("⧉") }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = validUrl && eligible && !sending, onClick = { confirmRef = issueRef }) { Text("Send to Agent") }
-                        OutlinedButton(enabled = validUrl, onClick = { onCopyPrompt(issueRef) }) { Text("Copy Prompt") }
+                    ModuleActions {
+                        if (submissionLabel != null) Button(
+                            enabled = validUrl && !sending && !observing && !unverifiedLocalAttempt,
+                            onClick = { confirmation = issueRef to submissionLabel }
+                        ) { Text(submissionLabel) }
+                        if (lastExecution != null) TextButton(
+                            enabled = validUrl && !observing && !sending,
+                            onClick = { onObserve(lastExecution.first, lastExecution.second) }
+                        ) { Text("Consultar última ejecución") }
+                        OutlinedButton(enabled = validUrl, onClick = { onCopyPrompt(issueRef) }) { Text("Copiar prompt") }
                     }
-                    if (!eligible) {
-                        Text("Not eligible for manual execution; check the issue state and AgentOps eligibility.",
+                    if (!agentIssueEligible(issue)) {
+                        Text("No elegible para ejecución manual. Revisa las reglas de Agent Ops.",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("${issue.optString("repository", "")} · ${agentIssueState(issue)} · ${issue.optInt("comments", 0)} comments",
+                    Text("${issue.optString("repository", "")} · GitHub: ${assignmentGitHubState(issue)}",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("Agente: ${assignmentAgentState(issue, outcome)} · ${issue.optInt("comments", 0)} comentarios",
                         style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -296,28 +315,6 @@ internal fun AgentOpsPanel(
             }
             if (expanded) Text(status.toString(2), style = MaterialTheme.typography.bodySmall)
         }
-    }
-}
-
-private fun agentIssueState(issue: JSONObject): String {
-    return when (issue.optString("state", "").lowercase()) {
-        "open" -> "Open"
-        "attended" -> "Attended"
-        "sent" -> {
-            val sent = issue.optString("sent_at")
-            val elapsed = runCatching {
-                java.time.Duration.between(java.time.Instant.parse(sent), java.time.Instant.now()).seconds
-            }.getOrNull()
-            val age = when {
-                elapsed == null || elapsed < 0 -> null
-                elapsed < 60 -> "${elapsed}s"
-                elapsed < 3600 -> "${elapsed / 60}m"
-                elapsed < 86400 -> "${elapsed / 3600}h"
-                else -> "${elapsed / 86400}d"
-            }
-            if (age == null) "Sent" else "Sent $age"
-        }
-        else -> "Unknown"
     }
 }
 

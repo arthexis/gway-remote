@@ -106,31 +106,14 @@ internal fun AgentAssignmentsSection(
     Text("${visibleIssues.size} of ${issues.size} issues", style = MaterialTheme.typography.bodySmall)
     visibleIssues.forEach { issue ->
         val url = issue.optString("url")
-        val state = issue.optString("state", "queued")
-        val sent = issue.optString("sent_at")
-        val status = when (state) {
-            "sent" -> {
-                val elapsed = try {
-                    val start = java.time.OffsetDateTime.parse(sent).toInstant()
-                    java.time.Duration.between(start, java.time.Instant.now()).seconds.coerceAtLeast(0)
-                } catch (_: Exception) { 0L }
-                "Sent " + when {
-                    elapsed < 60 -> "${elapsed}s"
-                    elapsed < 3600 -> "${elapsed / 60}m"
-                    elapsed < 86400 -> "${elapsed / 3600}h"
-                    else -> "${elapsed / 86400}d"
-                }
-            }
-            "attended" -> "Attended"
-            else -> "Queued"
-        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
                 TextButton(onClick = {
                     try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                     catch (_: Exception) { onError("Unable to open GitHub") }
                 }) { Text("#${issue.optInt("number")} ${issue.optString("title")}") }
-                Text("${issue.optString("repository")} · $status", style = MaterialTheme.typography.bodySmall)
+                Text("${issue.optString("repository")} · GitHub: ${assignmentGitHubState(issue)}", style = MaterialTheme.typography.bodySmall)
+                Text("Agente: ${assignmentAgentState(issue, null)}", style = MaterialTheme.typography.bodySmall)
             }
             Text("☏ ${issue.optInt("comments")}", modifier = Modifier.padding(top = 12.dp))
             IconButton(onClick = {

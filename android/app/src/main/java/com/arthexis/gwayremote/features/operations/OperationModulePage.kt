@@ -113,6 +113,7 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
                             }
                         },
                         observing = agent.observeLoading,
+                        observedExecution = agent.observedExecution,
                         observation = agent.observeResult,
                         observationError = agent.observeError,
                         onObserve = agent::observe
