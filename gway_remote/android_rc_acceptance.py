@@ -343,7 +343,8 @@ def smoke_receipt(artifact, run_id, checks):
             "screen_restored":True, "publication_admission":False}
 
 
-def execute_smoke(ledger, candidate, run_id, gate, *, revision=None, published=False):
+def execute_smoke(ledger, candidate, run_id, gate, *, revision=None, published=False,
+                  published_installer=None):
     import socket
     from gway_remote.android_canary_certificate import installed_evidence
     from gway_remote.android_canary_install import CANARY
@@ -353,16 +354,21 @@ def execute_smoke(ledger, candidate, run_id, gate, *, revision=None, published=F
     require(socket.gethostname().split(".")[0] == "gway-001", "wrong_device")
     validate_run(candidate, run_id, gate, completed=False, revision=revision)
     artifact = published_identity(ledger, candidate, gate) if published else identity(ledger, candidate)
+    require(published_installer is None or published, "published_install_scope_required")
     with _device_session():
         device = Device()
         serial = device.serial()
         initial = device.screen_state(serial)
         require(initial.get("locked") is False and type(initial.get("screen_on")) is bool,
                 "screen_not_safe")
-        before = installed_evidence(PACKAGE)
-        verify_installed(artifact, before)
         canary = installed_evidence(CANARY)
+        operation = None
         try:
+            if published_installer is not None:
+                operation = published_installer(artifact, device, serial, run_id)
+                require(installed_evidence(CANARY) == canary, "canary_identity_changed")
+            before = installed_evidence(PACKAGE)
+            verify_installed(artifact, before)
             with budget(seconds=570):
                 device.wake_if_needed(serial=serial)
                 checks = PhysicalSmoke(device, serial).run(candidate, require_current=published)
@@ -378,6 +384,7 @@ def execute_smoke(ledger, candidate, run_id, gate, *, revision=None, published=F
         if published:
             return {**receipt, "scope": "published_navigation_v1", "status": "passed",
                     "release_tag": f"android-v{candidate.version_name}",
+                    **({"installation": operation} if operation is not None else {}),
                     "screens": ["home", "app-update", "benchmark", *SCREEN_ROUTES, "node-notification-form"]}
         return receipt
 
@@ -473,7 +480,8 @@ def main():
     p.add_argument("--revision")
     p.add_argument("--revision-ci-run", type=int)
     p.add_argument("--backend-run", type=int)
-    p.add_argument("mode", choices=("execute", "reconcile", "execute-full", "execute-published"))
+    p.add_argument("mode", choices=("execute", "reconcile", "execute-full", "execute-published",
+                                  "install-published"))
     a = p.parse_args()
     require(a.ledger.is_absolute() and a.ledger.is_file() and not a.ledger.is_symlink()
             and a.ledger.stat().st_uid == os.getuid() and a.ledger.stat().st_mode & 0o077 == 0,
@@ -484,11 +492,26 @@ def main():
         if a.mode == "execute-full":
             result = execute_full(ledger, candidate, a.run_id, gate, ci_run=a.ci_run, compose_run=a.compose_run,
                                   revision=a.revision, revision_ci_run=a.revision_ci_run, backend_run=a.backend_run)
+        elif a.mode in ("execute-published", "install-published"):
+            from gway_remote.android_rc_published_lab import validate_revision, installer
+            require(all(v is None for v in (a.ci_run, a.compose_run, a.revision_ci_run, a.backend_run)),
+                    "unexpected_hosted_evidence")
+            revision = a.revision or candidate.source_sha
+            validate_revision(candidate, revision, gate)
+            upgrade = None
+            if a.mode == "install-published":
+                run = gate.api(f"actions/runs/{a.run_id}")
+                require(run.get("display_title") ==
+                        f"Android physical published-install {a.version} {a.sha}",
+                        "published_install_authorization_mismatch")
+                upgrade = installer(a.ledger.parent, revision, gate)
+            result = execute_smoke(ledger, candidate, a.run_id, gate, revision=revision,
+                                   published=True, published_installer=upgrade)
         else:
             require(all(v is None for v in (a.ci_run, a.compose_run, a.revision, a.revision_ci_run, a.backend_run)),
                     "unexpected_hosted_evidence")
-            if a.mode in ("execute", "execute-published"):
-                result = execute_smoke(ledger, candidate, a.run_id, gate, published=a.mode == "execute-published")
+            if a.mode == "execute":
+                result = execute_smoke(ledger, candidate, a.run_id, gate)
             else:
                 result = reconcile_smoke(ledger, candidate, a.run_id, gate)
         print(json.dumps(result, sort_keys=True))
