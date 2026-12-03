@@ -17,12 +17,26 @@
       register: mcp_observer_directory
       no_log: true
 
+    - name: Inspect optional observer service bearer metadata
+      become: true
+      ansible.builtin.stat:
+        path: /etc/gway-mcp-monitor/service-bearer.json
+        follow: false
+      register: mcp_observer_service_bearer
+      no_log: true
+
     - name: Inspect pre-provisioned observer OAuth credential metadata
       become: true
       ansible.builtin.stat:
         path: /etc/gway-mcp-monitor/oauth.json
         follow: false
-      register: mcp_observer_credential
+      register: mcp_observer_oauth
+      when: not (mcp_observer_service_bearer.stat.exists | default(false))
+      no_log: true
+
+    - name: Select active observer credential metadata
+      ansible.builtin.set_fact:
+        mcp_observer_credential: "{{ mcp_observer_service_bearer if mcp_observer_service_bearer.stat.exists else mcp_observer_oauth }}"
       no_log: true
 
     - name: Require a protected operator-provisioned observer credential
@@ -36,7 +50,7 @@
           - not (mcp_observer_credential.stat.islnk | default(false))
           - mcp_observer_credential.stat.uid == 0
           - mcp_observer_credential.stat.mode == '0600'
-        fail_msg: A root-owned mode 0600 observer OAuth credential is required before enabling the timer.
+        fail_msg: A root-owned mode 0600 observer credential is required before enabling the timer.
       no_log: true
 
     - name: Inspect observer system libexec directory
