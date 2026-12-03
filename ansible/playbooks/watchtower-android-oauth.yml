@@ -160,7 +160,12 @@
             use_proxy: false
             timeout: 8
           register: live_asset
-          failed_when: (live_asset.content | from_json) != (asset.stdout | from_json)
+          # nginx reload acknowledges the signal before new workers accept TLS.
+          # Require both the status and the exact JSON; old-worker HTML is never parsed.
+          until: live_asset.status | default(0) == 200 and (live_asset.json | default([])) == (asset.stdout | from_json)
+          retries: 5
+          delay: 2
+          no_log: true
         - name: Verify callback is only a no-store fallback
           become: false
           ansible.builtin.uri:
@@ -169,7 +174,9 @@
             use_proxy: false
             timeout: 8
           register: live_callback
-          failed_when: "'no-store' not in (live_callback.cache_control | default(''))"
+          until: live_callback.status | default(0) == 200 and 'no-store' in (live_callback.cache_control | default(''))
+          retries: 4
+          delay: 2
         - name: Verify legacy OAuth metadata and PKCE still respond
           become: false
           ansible.builtin.uri:
@@ -180,6 +187,33 @@
           register: original_oauth
           failed_when: original_oauth.json.issuer != issuer or 'S256' not in original_oauth.json.code_challenge_methods_supported
       rescue:
+        - name: Diagnose the local TLS vhost without exposing response bodies
+          become: false
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/curl
+              - --noproxy
+              - '*'
+              - --silent
+              - --show-error
+              - --max-time
+              - '4'
+              - --resolve
+              - remote.arthexis.com:443:127.0.0.1
+              - --output
+              - /dev/null
+              - --write-out
+              - '%{http_code}'
+              - "{{ issuer }}/.well-known/assetlinks.json"
+          register: origin_status
+          changed_when: false
+          failed_when: false
+        - name: Report only bounded activation diagnostics
+          ansible.builtin.debug:
+            msg:
+              asset_status: "{{ (live_asset | default({})).status | default('unavailable') }}"
+              callback_status: "{{ (live_callback | default({})).status | default('unavailable') }}"
+              origin_asset_status: "{{ origin_status.stdout | default('unavailable') }}"
         - name: Restore exact existing proxy snippet
           ansible.builtin.copy:
             dest: "{{ snippet }}"
