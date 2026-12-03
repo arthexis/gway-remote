@@ -15,7 +15,8 @@ def register(subparsers, names):
         bearer_issue.add_argument("--scope", choices=("gway:read", "gway:execute", *sorted(REQUEST_SCOPES)), default="gway:read")
         bind = bearer_ops.add_parser("bind-requests", help="Bind existing request producer and responder principals")
         bind.add_argument("producer_id")
-        bind.add_argument("responder_id")
+        bind.add_argument("responder_id", help="Dedicated public ID or mobile for existing mobile inbox")
+        bind.add_argument("--allow-local-reply", action="store_true", help="Permit the enrolled producer to answer its own questions via LCD")
         probe = bearer_ops.add_parser("issue-health-probe", help="Issue isolated renewable probe identity at Watchtower console")
         probe.add_argument("--days", type=int, default=30)
         bearer_revoke = bearer_ops.add_parser("revoke", help="Revoke an issued bearer by public ID")
@@ -145,7 +146,7 @@ def dispatch(args, parser):
             if input("Type bind-requests to authorize this producer/responder binding: ") != "bind-requests":
                 parser.exit(1, "request binding cancelled\n")
             try:
-                changed = bind_requests(args.producer_id, args.responder_id)
+                changed = bind_requests(args.producer_id, args.responder_id, local_reply=args.allow_local_reply)
             except (OSError, ValueError, RuntimeError, PermissionError, __import__("sqlite3").Error):
                 parser.exit(1, "gway-remote: request binding unavailable or denied\n")
             print(json.dumps({"bound": True, "changed": changed}))
