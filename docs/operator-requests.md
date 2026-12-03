@@ -164,3 +164,39 @@ There is intentionally no long-running MCP wait tool: use durable task
 continuations in P3 rather than consuming repeated model calls. The
 native Codex question adapter (P4) and Android notification delivery
 (P2) are not implemented by P1.
+
+
+## P2 — Android operator requests
+
+The production Android app has a dedicated "Solicitudes de operador" module,
+a shortcut on Home when configured, and a separate password-masked responder
+token setting. This token is stored encrypted using Android Keystore and
+is sent only to the fixed first-party HTTPS origin `remote.arthexis.com`
+and `/api/operator-requests`. It is not the mobile API or feed token; it
+cannot be sent to a custom mobile API endpoint. No request connection or
+responder-token setting is enabled in the isolated canary package.
+
+The panel reads authenticated pending pages, supports radio and multiple
+selection plus an optional text answer, and requires explicit confirmation.
+Answer receipt IDs are stable for the same request and canonical answer;
+ambiguous POST failures are reconciled with a fresh authenticated GET.
+The panel reports pending, expired, cancelled and already answered states
+without claiming success before the server confirms the receipt. Drafts
+are held in memory, not persisted, and no question/answer is put into the
+global Activity Feed. If the app restarts, pending questions are rediscovered
+from the server. There is no offline send queue.
+
+A separate opt-in WorkManager worker checks the private pending list on
+app launch/resume and approximately every 15 minutes (OS scheduling applies).
+It shows a generic private native notification with a "Responder" action
+that opens the request module, without exposing the question body, choices,
+answer, task identifier or credential in notification content. A stable
+summary notification is refreshed while questions remain pending and cleared
+on an empty list or denied/unavailable route. Dismissal does not answer
+or cancel a request; the summary may return on a later check. Direct lock
+screen replies and push delivery are intentionally not implemented.
+Notification permission remains subject to Android settings.
+
+The public HTTPS route, production grants, deployment and owner-reviewed APK
+publication still need separate activation. Unit and Compose tests exercise
+synthetic requests; no actual operator answer or production task is executed.
