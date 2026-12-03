@@ -1,6 +1,7 @@
 # Stage only after host review and successful OAuth-flow acceptance tests.
 # Add within existing remote.arthexis.com HTTPS vhost only.
 location = /oauth/authorize {
+    access_log off;
     proxy_pass http://127.0.0.1:19012;
     proxy_set_header Host $host;
     client_max_body_size 8k;
@@ -19,3 +20,17 @@ location = /.well-known/oauth-authorization-server {
 location = /.well-known/oauth-protected-resource/mcp {
     proxy_pass http://127.0.0.1:19012;
 }
+
+# Enable only with the verified Android App Link association and app client.
+location = /connect/android {
+    access_log off;
+    proxy_pass http://127.0.0.1:19012;
+    client_max_body_size 8k;
+}
+location = /oauth/android/callback {
+    access_log off;
+    proxy_pass http://127.0.0.1:19012;
+}
+# Serve a deployment-reviewed static assetlinks document on this origin,
+# binding only com.arthexis.gwayremote with the production signing certificate.
+# Do not publish the debug or USB canary signer.

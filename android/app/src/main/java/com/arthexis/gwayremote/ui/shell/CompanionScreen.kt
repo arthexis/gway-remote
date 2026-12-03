@@ -3,6 +3,9 @@ package com.arthexis.gwayremote.ui.shell
 import com.arthexis.gwayremote.*
 import com.arthexis.gwayremote.ui.components.ModulePage
 import com.arthexis.gwayremote.features.operations.OperationModulePage
+import com.arthexis.gwayremote.features.watchtower.WatchtowerSession
+import com.arthexis.gwayremote.features.watchtower.WatchtowerConnectionSettings
+import com.arthexis.gwayremote.features.watchtower.WatchtowerNodes
 import com.arthexis.gwayremote.features.benchmark.BenchmarkModule
 import com.arthexis.gwayremote.features.deployments.DeploymentsPanel
 import com.arthexis.gwayremote.features.odoo.OdooQuotationsPanel
@@ -41,10 +44,11 @@ import kotlinx.coroutines.launch
 /** Shell owns navigation only. A module owns its own controls, state and output. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
-fun CompanionScreen(
+internal fun CompanionScreen(
     store: SecretStore,
     appearance: AppearanceMode = AppearanceMode.SYSTEM,
     requestNavigation: Long = 0L,
+    watchtower: WatchtowerSession? = null,
     onAppearanceChange: (AppearanceMode) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -184,7 +188,7 @@ fun CompanionScreen(
                             onOpenBenchmark = { navigate("benchmark") },
                             savedConnection = feedConnection
                         )
-
+                        if (watchtower != null) WatchtowerConnectionSettings(watchtower)
                     }
                     "app-update" -> ModulePage {
                         ModuleUpdatePage(
@@ -207,7 +211,10 @@ fun CompanionScreen(
                     "liturgia" -> LiturgiaPanel(remember(settings.endpoint, settings.token) { AuthenticatedLiturgiaSource(settings.endpoint, settings.token) })
                     "odoo-quotations" -> OdooQuotationsPanel(settings.endpoint, settings.token)
                     "deployments" -> DeploymentsPanel(settings.endpoint, settings.token)
-                    "system", "csms", "agent-ops" ->
+                    "system" -> if (watchtower == null) {
+                        OperationModulePage(selectedModuleId, feedConnection.first, feedConnection.second)
+                    } else WatchtowerNodes(watchtower, feedConnection.first, feedConnection.second)
+                    "csms", "agent-ops" ->
                         OperationModulePage(selectedModuleId, settings.endpoint, settings.token)
                     else -> ModulePage {
                         Text("Módulo no disponible", color = MaterialTheme.colorScheme.error)

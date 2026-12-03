@@ -61,6 +61,44 @@ class OAuthInteropTests(unittest.TestCase):
         return self.request('POST', '/oauth/token', urlencode(values),
                             {'Content-Type': 'application/x-www-form-urlencoded'})
 
+    def test_android_link_is_opt_in_and_codes_are_bound_to_each_client(self):
+        from gway_remote.mcp_link import ANDROID_CLIENT, ANDROID_REDIRECT, ANDROID_CONNECT
+        params = dict(self.params, client_id=ANDROID_CLIENT, redirect_uri=ANDROID_REDIRECT)
+        denied, _, _ = self.authorize(params)
+        self.assertEqual(denied, 400)
+        self.server.android_link = LinkFlow(self.registry, client_id=ANDROID_CLIENT, redirect_uri=ANDROID_REDIRECT)
+        status, headers, page = self.authorize(params)
+        self.assertEqual(status, 200)
+        self.assertIn(b"action='/connect/android'", page)
+        self.assertIn("Path=/connect/android;", headers["Set-Cookie"])
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        session = cookie.split("=", 1)[1]
+        csrf = self.server.android_link.pending[session][0]
+        payload = urlencode({"csrf": csrf, "bearer": self.registry.issue()})
+        form = {"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie}
+        wrong, _, _ = self.request("POST", "/connect", payload, form)
+        self.assertEqual(wrong, 403)
+        status, _, page = self.request("POST", ANDROID_CONNECT, payload, form)
+        self.assertEqual(status, 200)
+        import html
+        import re
+        destination = html.unescape(re.search(rb"content='0;url=([^']+)'", page)[1].decode())
+        code = parse_qs(urlsplit(destination).query)["code"][0]
+        exchange = dict(client_id=CLIENT, redirect_uri=CALLBACK, resource=RESOURCE,
+                        grant_type="authorization_code", code=code, code_verifier=self.verifier)
+        token_form = {"Content-Type": "application/x-www-form-urlencoded"}
+        wrong, _, _ = self.request("POST", "/oauth/token", urlencode(exchange), token_form)
+        self.assertEqual(wrong, 400)
+        exchange.update(client_id=ANDROID_CLIENT, redirect_uri=ANDROID_REDIRECT)
+        good, _, response = self.request("POST", "/oauth/token", urlencode(exchange), token_form)
+        self.assertEqual(good, 200)
+        self.assertEqual(json.loads(response)["scope"], "gway:read")
+        repeat, _, _ = self.request("POST", "/oauth/token", urlencode(exchange), token_form)
+        self.assertEqual(repeat, 400)
+        status, _, response = self.request("GET", "/oauth/android/callback?" + urlencode({"code": code}))
+        self.assertEqual(status, 200)
+        self.assertNotIn(code.encode(), response)
+
     def test_authorization_ignores_extension_and_empty_parameters(self):
         for extra in ({'prompt': 'consent', 'login_hint': 'opaque-private@example.invalid'},
                       {'client_secret': '', 'extension': ''}):

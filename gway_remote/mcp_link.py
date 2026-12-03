@@ -21,6 +21,9 @@ MAX_PENDING = 1024
 
 RESOURCE = "https://remote.arthexis.com/mcp"
 ISSUER = "https://remote.arthexis.com"
+ANDROID_CLIENT = "gway-remote-android"
+ANDROID_REDIRECT = ISSUER + "/oauth/android/callback"
+ANDROID_CONNECT = "/connect/android"
 
 
 def _challenge(verifier):
@@ -62,8 +65,10 @@ OAUTH_PAGE_STYLE = ("<style>body{font:1rem system-ui;background:#111827;color:#f
             "border:0;border-radius:.5rem;cursor:pointer}</style>")
 
 
-def _html(form_token, *, requested_scope="gway:read", selectable=False):
+def _html(form_token, *, requested_scope="gway:read", selectable=False, connect_path="/connect"):
     """Show the requested scope. Only missing client scope permits user selection."""
+    if connect_path not in ("/connect", ANDROID_CONNECT):
+        raise ValueError("invalid_connect_path")
     scope_text = escape(requested_scope, quote=True)
     scope_choice = (
         "<p>Client requested: <strong>" + scope_text + "</strong>.</p>"
@@ -84,7 +89,7 @@ def _html(form_token, *, requested_scope="gway:read", selectable=False):
             "<main><h1>Connect GWA Remote</h1><p>Enter a GWay Remote bearer "
             "issued on Watchtower for the permission shown below. The proof is "
             "not stored in the browser session.</p>"
-            "<form method='post' action='/connect'>"
+            + "<form method='post' action='" + connect_path + "'>"
             + scope_choice
             + "<input type='hidden' name='csrf' value='" + escape(form_token, quote=True) + "'>"
             "<label for='bearer'>GWay Remote bearer token</label>"
@@ -127,6 +132,9 @@ class LinkFlow:
         self.callback_origin = _callback_origin(redirect_uri)
         self.registry = registry
         self.client_id = client_id
+        if client_id == ANDROID_CLIENT and redirect_uri != ANDROID_REDIRECT:
+            raise ValueError("android_redirect_mismatch")
+        self.connect_path = ANDROID_CONNECT if client_id == ANDROID_CLIENT else "/connect"
         self.redirect_uri = redirect_uri
         self.resource = resource
         self._lock = threading.RLock()
@@ -166,7 +174,8 @@ class LinkFlow:
         requested_scope = "gway:read" if combined_request else scope or "gway:read"
         self.pending[session] = (csrf, code_challenge, state, time.monotonic() + 300,
                                  requested_scope, selectable)
-        return session, _html(csrf, requested_scope=scope or "gway:read", selectable=selectable)
+        return session, _html(csrf, requested_scope=scope or "gway:read", selectable=selectable,
+                              connect_path=self.connect_path)
 
     @_serialized
     def connect(self, session, csrf, bearer, *, selected_scope=None):

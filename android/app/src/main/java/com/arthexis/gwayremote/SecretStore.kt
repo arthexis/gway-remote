@@ -44,8 +44,17 @@ class SecretStore(context: Context) {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key())
             val raw = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-            prefs.edit().putString(name, Base64.encodeToString(raw, Base64.NO_WRAP)).apply()
+            val edit = prefs.edit().putString(name, Base64.encodeToString(raw, Base64.NO_WRAP))
+        if (durable) check(edit.commit()) else edit.apply()
     }
+
+    internal var watchtowerPending: String
+        get() = readToken("watchtower_pkce")
+        set(value) = writeToken("watchtower_pkce", value, durable = true)
+
+    internal var watchtowerTokens: String
+        get() = readToken("watchtower_oauth")
+        set(value) = writeToken("watchtower_oauth", value, durable = true)
 
     var token: String
         get() = readToken("token")
