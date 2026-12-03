@@ -311,3 +311,50 @@ test question from the producer CLI and answer it on Android. Verify
 the exact receipt with `gway-remote request get REQUEST_ID` before
 enabling the optional AgentOps flags. The request panel can refresh
 immediately; background notifications are scheduled, not push.
+
+
+## Existing identities (preferred)
+
+Operator questions communicate uncertainty and guidance; they are not hard
+execution approvals. Keep sandbox/approval policies separate. No additional
+token issuance is required for the enrolled gway-001 + production Android
+path. The old dedicated scopes remain optional for other producers.
+
+Watchtower binds the existing enabled gway-001 Feed root principal to the
+logical mobile operator inbox. Retrieve only its public ID from the node
+owner's private Feed config, not its token:
+
+```sh
+python3 -c 'import json,pathlib; print(json.load(open(pathlib.Path.home()/".config/gway-remote/feed.json"))["principal"])'
+```
+
+In an interactive trusted Watchtower console:
+
+```sh
+sudo python3 -I /opt/gway-mcp/current/run.py bearer bind-requests PRODUCER_ID mobile
+```
+
+Type the requested confirmation. Add `--allow-local-reply` on initial
+binding if the operator also wants physical LCD replies. This permission
+intentionally allows the same node identity to list and answer **its own**
+questions; it is not proof of human presence. It cannot access questions
+from another producer. Existing bindings are not silently changed. This
+is a routing/communication policy, not an execution approval.
+
+All existing authenticated mobile devices share the mobile inbox, like
+the existing mobile Feed trust domain; a read-authorized mobile key can
+reply to questions but cannot gain execution permissions by doing so.
+The gateway verifies the mobile credential through the existing pinned
+WireGuard health endpoint, never interprets MCP bearer credentials as
+mobile credentials, and requires the explicit mobile inbox binding.
+The Android module automatically uses the existing normal connection
+only when its origin is the canonical Watchtower HTTPS origin. There is
+no additional token entry. Other origins are not sent to Watchtower.
+
+Without a separate request configuration, CLI/AgentOps uses the existing
+owner-private Feed configuration and token file in place. For a local LCD
+reply use the companion client or `gway-remote request --local-reply
+pending`; the local reply option does not create questions. Dedicated
+explicit configs still work. Do not issue new credentials for this flow.
+No automatic enrollment, grant changes, or enabling AgentOps execution
+flags is performed by these source changes.
