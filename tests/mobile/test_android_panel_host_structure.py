@@ -56,7 +56,7 @@ class ModuleArchitectureTests(unittest.TestCase):
         self.assertIn("DisposableEffect(id, endpoint, token)", source)
         for legacy in ("OperationPalette(", "OperationPanelHost(", "PanelChrome(", "StandardPanel(", "LocalPanelHost("):
             self.assertNotIn(legacy, source)
-        self.assertIn("operations::executeNotification", source)
+        self.assertIn("NodeNotificationAction(endpoint, token, node)", source)
         self.assertIn("ModuleOperationViewModel = viewModel()", source)
 
     def test_ui_and_feature_packages_use_shared_visual_contract(self):

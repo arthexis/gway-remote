@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import os
+import platform
 import json
 import tempfile
 import subprocess
@@ -122,6 +123,10 @@ def commands():
                 "view": {"type": "choice", "choices": list(CSMS_VIEWS), "required": True},
                  "format": {"type": "choice", "choices": ["text", "cards"], "required": False}}}]
             + [               {"name": "sound-motifs", "read_only": True, "arguments": {}},
+               {"name": "node-notification", "read_only": False, "arguments": {
+                 "node": {"type": "string", "required": True},
+                 "lcd": {"type": "object", "required": False},
+                 "sound": {"type": "choice", "choices": list(SOUNDS), "required": False}}},
                {"name": "sound-play", "read_only": False, "arguments": {
                 "sound": {"type": "choice", "choices": list(SOUNDS), "required": True},
                 "motif": {"type": "string", "required": False}}},
@@ -131,7 +136,7 @@ def commands():
                 "duration_seconds": {"type": "integer", "min": 30, "max": 300, "required": False}}}])
 
 
-def lcd_message(arguments):
+def _lcd_args(arguments):
     if not isinstance(arguments, dict) or not {"line1", "line2"} <= set(arguments) or set(arguments) - {"line1", "line2", "duration_seconds"}:
         raise ValueError("invalid_arguments")
     duration = arguments.get("duration_seconds", 30)
@@ -143,6 +148,11 @@ def lcd_message(arguments):
         raise ValueError("lcd_lines_must_be_16_printable_ascii_characters_or_less")
     if not any(lines):
         raise ValueError("lcd_message_empty")
+    return lines, duration
+
+
+def lcd_message(arguments):
+    lines, duration = _lcd_args(arguments)
     # The existing gway-lcd-sound runner consumes event lockfiles and
     # resumes its normal rotation when this timestamp expires.
     LCD_DIR.mkdir(parents=True, exist_ok=True)
@@ -193,6 +203,36 @@ def sound_play(arguments):
     result = {"played": arguments["sound"]}
     if motif:
         result["motif"] = motif
+    return result
+
+
+def node_notification(arguments, *, node_identity=platform.node, queue_lcd=lcd_message, play_sound=sound_play):
+    """One explicit mobile request, bound to the local node, never forwarded."""
+    if type(arguments) is not dict or set(arguments) - {"node", "lcd", "sound"}:
+        raise ValueError("invalid_notification_request")
+    node = arguments.get("node")
+    if type(node) is not str or not node or node != node_identity():
+        raise ValueError("notification_destination_not_available")
+    # Validate all requested actions before starting either one.
+    if "lcd" not in arguments and "sound" not in arguments:
+        raise ValueError("notification_empty")
+    if "lcd" in arguments:
+        _lcd_args(arguments["lcd"])
+    if "sound" in arguments and arguments["sound"] not in SOUNDS:
+        raise ValueError("invalid_sound")
+    result = {"origin": node, "destination": node, "lcd": "not_requested", "sound": "not_requested"}
+    if "lcd" in arguments:
+        try:
+            queue_lcd(arguments["lcd"])
+            result["lcd"] = "queued"
+        except Exception:
+            result["lcd"] = "failed"
+    if "sound" in arguments:
+        try:
+            play_sound({"sound": arguments["sound"]})
+            result["sound"] = "played"
+        except Exception:
+            result["sound"] = "failed"
     return result
 
 
@@ -249,6 +289,8 @@ def execute(name, arguments):
         return csms_view(arguments)
     if name == "sound-motifs":
         return sound_motifs(arguments)
+    if name == "node-notification":
+        return node_notification(arguments)
     if name == "sound-play":
         return sound_play(arguments)
     if name == "lcd-message":

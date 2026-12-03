@@ -32,7 +32,7 @@ import org.json.JSONObject
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun OperationModulePage(id: String, endpoint: String, token: String) {
-    require(id in setOf("system", "csms", "notifications", "agent-ops"))
+    require(id in setOf("system", "csms", "agent-ops"))
     val context = LocalContext.current
     val operations: ModuleOperationViewModel = viewModel()
     val agent: AgentOpsViewModel = viewModel()
@@ -40,7 +40,6 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
     agent.bindCredentials { endpoint to token }
 
     var agentAssignmentsExpanded by remember { mutableStateOf(false) }
-    var soundMotifs by remember { mutableStateOf(CompanionSoundMotifsState()) }
 
     LaunchedEffect(id, endpoint, token) {
         // Opening performs only the existing AUTO_READ operation; never writes.
@@ -49,20 +48,6 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
     DisposableEffect(id, endpoint, token) {
         onDispose { operations.close() }
     }
-    LaunchedEffect(id, endpoint, token) {
-        if (id == "notifications" && endpoint.isNotBlank() && token.isNotBlank()) {
-            try {
-                val response = withContext(Dispatchers.IO) {
-                    ApiClient(endpoint.trim(), token).request(
-                        "/api/v1/execute", "sound-motifs", JSONObject())
-                }
-                soundMotifs = soundMotifs.loaded(response)
-            } catch (_: Exception) {
-                soundMotifs = soundMotifs.failed()
-            }
-        }
-    }
-
     val panel = operations.current?.takeIf { it.id == id }
     fun refresh() {
         when (id) {
@@ -87,15 +72,10 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
             ModuleLoading(panel.loading)
             ModuleNotice(panel.error, isError = true)
             when (id) {
-                "system" -> ModuleNodeContent(operations.systemStatus)
+                "system" -> ModuleNodeContent(operations.systemStatus, endpoint, token)
                 "csms" -> CsmsUnifiedPanel(
                     panel, operations::refresh, operations::inspectCsms,
                     operations.csmsView, operations::selectCsmsView
-                )
-                "notifications" -> ModuleNotificationsContent(
-                    operations.lcdNotification, operations.soundNotification,
-                    soundMotifs.available, operations::notificationInput,
-                    operations::executeNotification
                 )
                 "agent-ops" -> {
                     AgentOpsPanel(
@@ -130,20 +110,16 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
             }
         }
     }
-    if (id == "notifications") {
-        content()
-    } else {
-        PullToRefreshBox(
-            isRefreshing = refreshing, onRefresh = { refresh() },
-            modifier = Modifier.fillMaxSize()
-        ) { content() }
-    }
+    PullToRefreshBox(
+        isRefreshing = refreshing, onRefresh = { refresh() },
+        modifier = Modifier.fillMaxSize()
+    ) { content() }
 }
 
 /** Status-quick describes only the node serving the mobile endpoint.
  * Never infer other nodes or access from the returned host name. */
 @Composable
-internal fun ModuleNodeContent(status: ModuleOperationViewModel.SystemCheck) {
+internal fun ModuleNodeContent(status: ModuleOperationViewModel.SystemCheck, endpoint: String = "", token: String = "") {
     val result = remember(status.output) {
         status.output?.let { runCatching { JSONObject(it).optJSONObject("result") }.getOrNull() }
     }
@@ -163,6 +139,9 @@ internal fun ModuleNodeContent(status: ModuleOperationViewModel.SystemCheck) {
             else -> "Sin datos"
         }
         Text("Permisos en la API móvil: " + access, style = MaterialTheme.typography.bodySmall)
+        if (result.optString("mobile_access") == "execute" && endpoint.isNotBlank() && token.isNotBlank()) {
+            key(endpoint, token, node) { NodeNotificationAction(endpoint, token, node) }
+        }
         GenericResultRenderer(result.toString(2))
     }
 }

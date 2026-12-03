@@ -64,7 +64,7 @@ class NotificationsConsolidationTest {
     }
 
     @Test fun hiddenOperationsRetainBackendContracts() {
-        assertEquals(OperationVisibility.PALETTE, OperationRegistry.get("notifications")?.visibility)
+        assertEquals(OperationVisibility.INTERNAL, OperationRegistry.get("notifications")?.visibility)
         for (kind in listOf("lcd", "sound")) {
             assertEquals(OperationVisibility.INTERNAL, OperationRegistry.get(kind)?.visibility)
             assertNull(FeatureRegistry.get(kind))

@@ -50,7 +50,7 @@ object OperationRegistry {
             ExecutionPolicy.EXPLICIT_INPUT),
         OperationSpec("notifications", "Notifications", "volume-2",
             setOf("lcd", "message", "display", "sound", "audio", "motif", "alert"),
-            ExecutionPolicy.EXPLICIT_INPUT),
+            ExecutionPolicy.EXPLICIT_INPUT, visibility = OperationVisibility.INTERNAL),
         OperationSpec("lcd", "LCD message", "monitor", setOf("display", "text", "duration"),
             ExecutionPolicy.EXPLICIT_INPUT, "lcd-message", visibility = OperationVisibility.INTERNAL),
         OperationSpec("sound", "Sound", "volume-2", setOf("play", "audio", "alert"),

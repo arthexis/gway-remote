@@ -27,7 +27,7 @@ class FeatureRegistryTest {
 
     @Test fun searchIncludesLocalFeatureAndOperationKeywords() {
         assertNull(FeatureRegistry.get("github-health"))
-        assertEquals("notifications", FeatureRegistry.search("audio").single().id)
+        assertNull(FeatureRegistry.get("notifications"))
         assertEquals(FeatureRegistry.features.size, FeatureRegistry.search(" ").size)
     }
 
@@ -37,7 +37,7 @@ class FeatureRegistryTest {
             FeatureRegistry.home.map { it.id }.toSet()
         )
         assertEquals(
-            setOf("csms", "benchmark", "notifications", "app-update", "liturgia"),
+            setOf("csms", "benchmark", "app-update", "liturgia"),
             FeatureRegistry.secondary.map { it.id }.toSet()
         )
         assertEquals(FeatureGroup.SETTINGS, FeatureRegistry.get("app-update")?.group)
@@ -54,7 +54,6 @@ class FeatureRegistryTest {
         assertEquals(secondary, FeatureRegistry.visible("", true).map { it.id }.toSet() -
             FeatureRegistry.home.map { it.id }.toSet())
         assertEquals(FeatureRegistry.home.map { it.id }, FeatureRegistry.visible("", false).map { it.id })
-        assertEquals("notifications", FeatureRegistry.visible("audio", false).single().id)
         assertEquals("app-update", FeatureRegistry.visible("upgrade", false).single().id)
         for (id in secondary) {
             assertNotNull("Secondary feature must remain addressable: $id", FeatureRegistry.get(id))

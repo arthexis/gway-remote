@@ -36,9 +36,8 @@ class ModuleRegistryTest {
         assertEquals("csms", selected.selectedId)
         assertEquals("csms", selected.select("not-an-installed-module").selectedId)
         assertEquals(ModuleRegistry.HOME, selected.select(ModuleRegistry.HOME).selectedId)
-        assertEquals("notifications", selected.select("notifications").selectedId)
-        assertEquals(ExecutionPolicy.EXPLICIT_INPUT,
-            FeatureRegistry.get("notifications")!!.operation!!.policy)
+        assertNull(ModuleRegistry.get("notifications"))
+        assertEquals(selected, selected.select("notifications"))
         assertEquals(ExecutionPolicy.AUTO_READ,
             FeatureRegistry.get("csms")!!.operation!!.policy)
     }

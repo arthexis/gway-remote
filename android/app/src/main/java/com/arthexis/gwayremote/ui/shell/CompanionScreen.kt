@@ -203,7 +203,7 @@ fun CompanionScreen(
                     "deployments" -> ModulePage {
                         DeploymentsPanel(settings.endpoint, settings.token)
                     }
-                    "system", "csms", "notifications", "agent-ops" ->
+                    "system", "csms", "agent-ops" ->
                         OperationModulePage(selectedModuleId, settings.endpoint, settings.token)
                     else -> ModulePage {
                         Text("Módulo no disponible", color = MaterialTheme.colorScheme.error)
