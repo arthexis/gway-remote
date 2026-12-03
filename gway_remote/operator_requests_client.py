@@ -29,16 +29,19 @@ class RequestClientError(RuntimeError):
         super().__init__(f"operator request HTTP {status}")
 
 
+def existing_feed_config(*, role="producer"):
+    from .activity_feed_cli import load_config as load_feed_config
+    feed = load_feed_config()
+    if feed["endpoint"] != "https://remote.arthexis.com/api/feed/events":
+        raise ValueError("trusted Feed origin required")
+    return {"endpoint": "https://remote.arthexis.com" + PATH,
+            "token_file": feed["token_file"], "role": role}
+
+
 def load_config(path=CONFIG):
     path = Path(path)
     if path == CONFIG and not path.exists() and not path.is_symlink():
-        # Reuse the already provisioned Feed publisher without copying its key.
-        from .activity_feed_cli import load_config as load_feed_config
-        feed = load_feed_config()
-        if feed["endpoint"] != "https://remote.arthexis.com/api/feed/events":
-            raise ValueError("trusted Feed origin required")
-        return {"endpoint": "https://remote.arthexis.com" + PATH,
-                "token_file": feed["token_file"], "role": "producer"}
+        return existing_feed_config()
     config = parse_body(read_private(path, 4096))
     if type(config) is not dict or set(config) != {"endpoint", "token_file", "role"}:
         raise ValueError("invalid operator request configuration")
