@@ -153,6 +153,12 @@ inventory, or job rows. A separate root-owned transaction receipt is retained.
 On a failed check the prior pointer is restored when possible; a pending
 receipt blocks further automatic applies and requires reconciliation.
 
+The same owner-only action is available through **Manage ABB CSMS read
+receiver**, using the existing pinned Bastion route and approved main
+revision. Dispatch `plan` before `apply`. Its GitHub entry point requires the
+exact current main SHA. If main has advanced and rollback is needed, use the
+same original reviewed source from the local administrator path above.
+
 Keep centralized ABB discovery disabled until the exact new receiver and
 CSMS read registration pass live checks. For rollback, disable centralized
 ABB discovery first. Then use the same checkout and reviewed inputs with

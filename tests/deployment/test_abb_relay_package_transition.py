@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -85,3 +86,19 @@ class TransitionTests(unittest.TestCase):
             with sqlite3.connect(ledger, timeout=0) as other:
                 with self.assertRaises(sqlite3.OperationalError):
                     other.execute("INSERT INTO jobs VALUES ('queued')")
+
+    def test_owner_workflow_only_accepts_protected_main_and_pinned_existing_route(self):
+        repo = SCRIPT.parents[1]
+        entry = repo / "scripts/abb-csms-relay-owner-workflow.sh"
+        workflow = (repo / ".github/workflows/ocpp-abb-csms-relay.yml").read_text()
+        subprocess.run(["bash", "-n", str(entry)], check=True)
+        shell = entry.read_text()
+        self.assertIn("github.actor == 'arthexis'", workflow)
+        self.assertIn('test "$REQUESTED_REVISION" = "$GITHUB_SHA"', workflow)
+        self.assertIn("group: ocpp-abb-1-deployment", workflow)
+        self.assertIn("env -u GH_TOKEN", workflow)
+        self.assertIn("StrictHostKeyChecking=yes", shell)
+        self.assertIn('$(id -un)" == ubuntu', shell)
+        self.assertIn("--previous-package-sha256", shell)
+        self.assertNotIn("systemctl restart", shell)
+        self.assertNotIn("sudoers", shell)
