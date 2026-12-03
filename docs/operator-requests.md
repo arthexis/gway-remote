@@ -200,3 +200,17 @@ Notification permission remains subject to Android settings.
 The public HTTPS route, production grants, deployment and owner-reviewed APK
 publication still need separate activation. Unit and Compose tests exercise
 synthetic requests; no actual operator answer or production task is executed.
+
+## P5 — local LCD integration
+
+The request CLI accepts a private role-specific config before its subcommand:
+`gway-remote request --config /absolute/private/responder.json pending`.
+This does not alter the default producer config or provision any authority.
+The optional local LCD client in arthexis/gway-lcd-sound#95 can display a
+private generic pending alert and confirm a supported single-choice answer
+through the existing physical-button modal. It needs an explicitly
+provisioned responder credential belonging to the designated root principal,
+never a producer token. Only a trusted operator console may be configured;
+do not provision responder authority on an unattended agent host. Android
+remains the full text/multiple-choice client. No LCD hardware or credentials
+are enabled by this PR.
