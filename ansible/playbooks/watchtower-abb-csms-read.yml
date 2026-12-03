@@ -1,0 +1,149 @@
+---
+# Opt in one already enrolled node only after its exact read catalog is live.
+- name: Activate only existing ABB CSMS evidence reads
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    gateway_unit: gway-mcp-gateway.service
+    gateway_drop: /etc/systemd/system/gway-mcp-gateway.service.d
+    gateway_override: /etc/systemd/system/gway-mcp-gateway.service.d/75-abb-csms-read.conf
+    gateway_flag: GWAY_MCP_ABB_CSMS_READ_ENABLED=1
+    expected_config: "[Service]\nEnvironment=GWAY_MCP_ABB_CSMS_READ_ENABLED=1\n"
+    abb_probe: |
+      import json, sys
+      sys.path.insert(0, '/opt/gway-mcp/current')
+      from gway_remote.watchtower_exec_service import load_service
+      from gway_remote.mcp_provider_transport import ProviderTransport
+      from gway_remote.node_exec_contract import abb_ocpp_catalog_allowed
+      relay = ProviderTransport(load_service().relay.transport, abb_read_enabled=True)
+      node = 'ocpp-abb-1'
+      providers = relay.invoke(node, {'operation': 'provider_list'}, trusted_scope='read')['providers']
+      if len(providers) != 1 or not abb_ocpp_catalog_allowed(providers[0]):
+          raise SystemExit('ABB read catalog prerequisite failed')
+      result = relay.invoke(node, {'operation': 'provider_read', 'provider': 'ocpp',
+                                   'tool': 'charger_list', 'arguments': {}}, trusted_scope='read')
+      if type(result) is not dict or result.get('isError') is True:
+          raise SystemExit('ABB read-only probe failed')
+      value = result.get('structuredContent')
+      if value is None and 'content' in result:
+          value = json.loads(result['content'][0]['text'])
+      if value is None:
+          value = result
+      if type(value) is not dict or type(value.get('chargers')) is not list:
+          raise SystemExit('ABB stored evidence not available')
+      print(json.dumps({'node': node, 'scope': 'read', 'approved_tools': 5, 'result': 'ok'}))
+  tasks:
+    - name: Require an existing gateway configured for canonical node routing
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, "{{ playbook_dir }}/../../scripts/watchtower-routing-probe.py"]
+      register: abb_before
+      changed_when: false
+      failed_when: abb_before.rc != 0 or abb_before.stdout not in ['canonical', 'canonical-with-aliases']
+    - name: Read only metadata of the dedicated systemd paths
+      become: true
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop: ["{{ gateway_drop }}", "{{ gateway_override }}"]
+      register: abb_paths
+    - name: Require root-owned managed paths if already present
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists or (item.stat.uid == 0 and not item.stat.islnk and not item.stat.wgrp and not item.stat.woth)
+          - not item.stat.exists or ((item.item == gateway_drop and item.stat.isdir) or (item.item == gateway_override and item.stat.isreg))
+      loop: "{{ abb_paths.results }}"
+      no_log: true
+    - name: Verify existing opt-in file rather than overwrite it
+      become: true
+      ansible.builtin.slurp:
+        src: "{{ gateway_override }}"
+      when: abb_paths.results[1].stat.exists
+      register: current_optin
+      no_log: true
+    - name: Reject foreign settings
+      ansible.builtin.assert:
+        that: not abb_paths.results[1].stat.exists or (current_optin.content | b64decode) == expected_config
+      no_log: true
+    - name: Confirm existing read-only manifest and pinned receiver before opt-in
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/sbin/runuser, -u, gway-mcp-gateway, --, /usr/bin/python3, -I, -c, "{{ abb_probe }}"]
+      register: abb_preflight
+      changed_when: false
+      no_log: true
+      when: not abb_paths.results[1].stat.exists
+    - name: Activate the exact read-only switch after prerequisites pass
+      block:
+        - name: Create dedicated systemd directory when absent
+          become: true
+          ansible.builtin.file:
+            path: "{{ gateway_drop }}"
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+          when: not abb_paths.results[0].stat.exists
+        - name: Write only the ABB read switch
+          become: true
+          ansible.builtin.copy:
+            dest: "{{ gateway_override }}"
+            owner: root
+            group: root
+            mode: '0644'
+            content: "{{ expected_config }}"
+          when: not abb_paths.results[1].stat.exists
+          register: abb_change
+        - name: Restart only the MCP HTTP gateway if its flag changed
+          become: true
+          ansible.builtin.systemd:
+            name: "{{ gateway_unit }}"
+            daemon_reload: true
+            state: restarted
+          when: abb_change.changed | default(false)
+        - name: Wait for existing MCP endpoint without a credential
+          ansible.builtin.uri:
+            url: http://127.0.0.1:19010/mcp
+            status_code: 405
+            timeout: 4
+            use_proxy: false
+          register: abb_gateway_health
+          until: abb_gateway_health.status | default(0) == 405
+          retries: 5
+          delay: 1
+        - name: Confirm actual gateway process has the read-only switch
+          become: true
+          ansible.builtin.shell: |
+            set -eu
+            pid="$(systemctl show gway-mcp-gateway.service -p MainPID --value)"
+            test "$pid" -gt 1
+            tr '\000' '\n' < "/proc/$pid/environ" | grep -Fxq -- '{{ gateway_flag }}'
+          args:
+            executable: /bin/bash
+          changed_when: false
+          no_log: true
+        - name: Repeat only the pinned read evidence probe after activation
+          when: abb_change.changed | default(false)
+          become: true
+          ansible.builtin.command:
+            argv: [/usr/sbin/runuser, -u, gway-mcp-gateway, --, /usr/bin/python3, -I, -c, "{{ abb_probe }}"]
+          changed_when: false
+          no_log: true
+      rescue:
+        - name: Remove only the switch created in this attempt
+          become: true
+          ansible.builtin.file:
+            path: "{{ gateway_override }}"
+            state: absent
+          when: not abb_paths.results[1].stat.exists
+        - name: Restart only the previously configured MCP gateway
+          become: true
+          ansible.builtin.systemd:
+            name: "{{ gateway_unit }}"
+            daemon_reload: true
+            state: restarted
+          when: abb_change.changed | default(false)
+        - name: Report failed opt-in without disclosing credentials or evidence
+          ansible.builtin.fail:
+            msg: ABB read activation did not converge; new switch rolled back.
