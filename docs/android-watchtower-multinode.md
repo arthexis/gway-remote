@@ -74,3 +74,35 @@ Use a reviewed authorized Watchtower principal and only fixed reads:
    the built-in updater; use scope `published` in the acceptance workflow to
    verify the installed digest, signer, version and the read-only screen walk.
    Do not change device security settings or acceptance gates to force a pass.
+
+
+## Diagnostics Android — P4.4a (read-only, staged)
+
+Diagnostics is available in the CSMS charger detail. It discovers only
+canonical ocpp_controller__diagnostic_targets, ocpp_controller__diagnostic_history
+and ocpp_controller__diagnostic_analysis, from provider ocpp_controller,
+with explicit node advertisement, gway:read and no legacy alias.
+If any route is missing, no diagnostic provider call is made.
+
+Proposed companion provider contract:
+- targets: node and charger_id; reply has schema
+  ocpp-controller/diagnostic-targets/v1, node, charger_id, source_ids.
+- history: node, source_id, charger_id, page, event_page; returns the
+  Reports history envelope with an additional authenticated node field.
+- analysis: node, source_id, charger_id, sha256; returns the Reports
+  analysis envelope with an additional authenticated node field.
+
+The provider must own admitted node/source/charger bindings. Android never
+infers a source from a node. Multiple sources require explicit selection.
+Only validated bounded evidence is rendered; no raw logs, paths, URLs,
+capabilities or credentials. Changing selection discards previous results.
+No writes, polling, SSH or fallback. This is a staged client contract,
+not an installed provider. The companion provider must integrate existing
+Watchtower principal admission and reviewed service bindings before activation.
+ABB relay policy remains unchanged. A later increment adds preview,
+explicit confirmation and persistent request identity recovery.
+
+Field acceptance, after separate authorization: lab evidence on 001;
+missing/denied catalog leaves diagnostics unavailable; switch node/source
+during a read; compare history and findings with Reports; verify no OCPP
+wire command is sent. No device security changes.

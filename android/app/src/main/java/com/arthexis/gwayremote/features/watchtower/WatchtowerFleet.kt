@@ -132,6 +132,26 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
         }
     }
 
+    suspend fun diagnosticTargets(node: String, charger: String): List<DiagnosticTarget> {
+        require(fleetNodeId.matches(node) && diagnosticChargerId.matches(charger))
+        val catalog = read("mcp_catalog_inspect", JSONObject())
+        if (node !in diagnosticReadNodes(catalog)) return emptyList()
+        return parseDiagnosticTargets(read("ocpp_controller__diagnostic_targets",
+            JSONObject().put("node", node).put("charger_id", charger)), node, charger)
+    }
+
+    suspend fun diagnosticHistory(target: DiagnosticTarget, page: Int, eventPage: Int): DiagnosticHistory {
+        require(page in 1..1000 && eventPage in 1..1000)
+        return parseDiagnosticHistory(read("ocpp_controller__diagnostic_history",
+            target.arguments().put("page", page).put("event_page", eventPage)), target, page, eventPage)
+    }
+
+    suspend fun diagnosticAnalysis(target: DiagnosticTarget, digest: String): DiagnosticAnalysis {
+        require(diagnosticDigest.matches(digest))
+        return parseDiagnosticAnalysis(read("ocpp_controller__diagnostic_analysis",
+            target.arguments().put("sha256", digest)), target, digest)
+    }
+
     suspend fun deploymentTargets(repository: String): WatchtowerDeploymentCatalogue {
         require(repository.matches(Regex("[a-z0-9-]{1,64}")))
         val nodes = nodes().filter { it.id != "gway-001" }
