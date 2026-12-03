@@ -1193,7 +1193,10 @@ def main():
                 if activity_feed is None:
                     raise RuntimeError("existing private feed volume not ready")
             load_request_grants()
-            operator_requests = OperatorRequestAPI(OperatorRequestStore(request_path), verifier)
+            from .mobile_feed_read import verify_mobile_key
+            from .activity_feed_http import load_feed_grants
+            operator_requests = OperatorRequestAPI(OperatorRequestStore(request_path), verifier,
+                mobile_verify=verify_mobile_key, feed_grants=load_feed_grants)
         except (OSError, ValueError, RuntimeError, __import__("sqlite3").Error):
             print("operator_requests_unavailable", file=sys.stderr, flush=True)
     artifact_api = None
