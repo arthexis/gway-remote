@@ -11,7 +11,7 @@
   },
   "bearer --help": {
     "code": 0,
-    "stdout_sha256": "23ce1cee1dd215e6c7ab427d90722f67171e5e92061abd3eae7e97854a4c6209",
+    "stdout_sha256": "affb72e507699b04a9be3ea2c569226398e7c3e6b54b9b78f9960b37b76f5c9a",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "exec --help": {
@@ -166,7 +166,7 @@
   },
   "bearer issue --help": {
     "code": 0,
-    "stdout_sha256": "7574ed94302227352419f8452d52e1779f363ebebcbf94e72947f1eae49e564b",
+    "stdout_sha256": "4ac67498604fa8c5a01d810a646c828b222711fd724799c8c06ac78e64945a5b",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "watchtower adopt --help": {
