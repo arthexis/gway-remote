@@ -13,13 +13,30 @@ enforces its existing grants and live node declarations.
 - Install a reviewed backend including the optional Android OAuth client.
   Activate it only with `GWAY_MCP_ANDROID_OAUTH_ENABLED=1` in the existing
   reviewed Watchtower link service configuration, not in the mobile API.
-- Route the two fixed Android paths in `deploy/mcp-bearer/nginx-link-locations.example`.
-  Do not log authorization query strings, callbacks, proof or token bodies.
-- Serve a reviewed Digital Asset Links document at
-  `https://remote.arthexis.com/.well-known/assetlinks.json` for
-  `com.arthexis.gwayremote` and the independently verified **production** APK
-  signer. Do not include debug or lab-canary signing identities or change any
-  other App Link association. Prove the link resolves to the exact app.
+- Review the three exact paths in
+  `deploy/mcp-bearer/nginx-android-oauth.conf.disabled`. Only include this
+  fragment in the existing HTTPS vhost after the operator verifies the
+  installed link-service revision. Do not log query strings or token bodies.
+- Independently check the published production APK's asset digest and use
+  `apksigner verify --verbose --print-certs` on those bytes. Compare the
+  single certificate against the release signing evidence, not a debug or
+  USB canary build. Offline, render a new staged file using
+  `python3 scripts/render-passkey-assetlinks.py --app-links-only --signing-cert-sha256 VERIFIED_CERT --output STAGED_FILE`.
+  This mode grants no passkey relation. It binds only
+  `com.arthexis.gwayremote`; the app manifest still limits the claimed URL
+  to the exact HTTPS callback. Validate JSON, mode, the existing TLS vhost,
+  and the one expected certificate before activating.
+- There must be exactly one owner of
+  `https://remote.arthexis.com/.well-known/assetlinks.json`. If an existing
+  association has statements, do not overwrite it or enable duplicate Nginx
+  locations. Review how to preserve those statements first. Snapshot and
+  restore only the newly managed Android routes, static file and link-service
+  opt-in on failure; never reset the existing OAuth registry. Verify Nginx
+  syntax before reloading. A successful safe preflight serves the static JSON
+  and a no-store fallback on a GET of the fixed callback without parameters.
+  `/connect/android` is POST-only; its GET intentionally returns 404 and is
+  not an activation signal. An unauthenticated request must not mint anything.
+  Prove the App Link resolves to the signed app.
 - Verify the original registered client still links and refreshes. No mobile
   identity may be synthesized from the mobile API key.
 - Android stores the rotating child separately. If a response is uncertain it
