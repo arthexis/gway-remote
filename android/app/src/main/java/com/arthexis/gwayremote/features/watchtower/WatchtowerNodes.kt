@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import com.arthexis.gwayremote.ApiClient
 import com.arthexis.gwayremote.GenericResultRenderer
 import com.arthexis.gwayremote.features.operations.ModuleNodeContent
+import com.arthexis.gwayremote.features.operations.NodeNotificationAction
 import com.arthexis.gwayremote.features.operations.ModuleOperationViewModel
 import com.arthexis.gwayremote.features.operations.OperationModulePage
 import com.arthexis.gwayremote.ui.components.ModuleActions
@@ -34,6 +35,7 @@ internal fun WatchtowerNodes(session: WatchtowerSession, localEndpoint: String, 
     var refresh by remember { mutableIntStateOf(0) }
     var listBusy by remember { mutableStateOf(true) }
     var listError by remember(session, account) { mutableStateOf<String?>(null) }
+    var notificationNodes by remember(account) { mutableStateOf(emptySet<String>()) }
     val selected = nodes.firstOrNull { it.id == picked } ?: nodes.firstOrNull()
     var detail by remember(session, account, selected?.id) { mutableStateOf<JSONObject?>(null) }
     var detailError by remember(session, account, selected?.id) { mutableStateOf<String?>(null) }
@@ -53,6 +55,13 @@ internal fun WatchtowerNodes(session: WatchtowerSession, localEndpoint: String, 
                 "Sin permiso para consultar los nodos de Watchtower."
             } else "No se pudo verificar la lista de Watchtower."
         } finally { listBusy = false }
+    }
+    LaunchedEffect(session, account, refresh) {
+        if ("gway:execute" in account.scopes) {
+            try { notificationNodes = fleet.notificationNodes() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { notificationNodes = emptySet() }
+        }
     }
     LaunchedEffect(session, account, selected?.id, refresh, localEndpoint, localToken) {
         val id = selected?.id ?: return@LaunchedEffect
@@ -102,6 +111,13 @@ internal fun WatchtowerNodes(session: WatchtowerSession, localEndpoint: String, 
                 ModuleNotice(detailError, isError = true)
                 detail?.let { GenericResultRenderer(it.toString(2)) }
                 local?.let { ModuleNodeContent(ModuleOperationViewModel.SystemCheck(output = it), localEndpoint, localToken) }
+                if (local == null && node.id in notificationNodes && "gway:execute" in account.scopes) {
+                    key(account, node.id) {
+                        NodeNotificationAction("", "", node.id, origin = "Watchtower") { args ->
+                            fleet.notifyNode(node.id, args)
+                        }
+                    }
+                }
                 if (local == null && !detailBusy) ModuleNotice("Sin datos de hardware o watchdogs para este nodo.")
             }
         }

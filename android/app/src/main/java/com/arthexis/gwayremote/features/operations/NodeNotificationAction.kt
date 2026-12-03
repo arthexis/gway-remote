@@ -17,7 +17,10 @@ private val sounds = linkedMapOf("ok" to "Bien", "notice" to "Aviso", "attention
     "warning" to "Advertencia", "error" to "Error", "busy" to "Ocupado", "critical" to "Crítico")
 
 @Composable
-internal fun NodeNotificationAction(endpoint: String, token: String, node: String) {
+internal fun NodeNotificationAction(
+    endpoint: String, token: String, node: String, origin: String = node,
+    forward: (suspend (JSONObject) -> JSONObject)? = null
+) {
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var first by remember { mutableStateOf("") }
@@ -37,8 +40,8 @@ internal fun NodeNotificationAction(endpoint: String, token: String, node: Strin
         title = { Text("Enviar notificación") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Origen: " + node)
-                Text("Destino: " + node + " (local)")
+                Text("Origen: " + origin)
+                Text("Destino: " + node + if (forward == null) " (local)" else " (vía Watchtower)")
                 OutlinedTextField(first, { if (it.length <= 16) first = it }, singleLine = true,
                     enabled = !busy, label = { Text("LCD · Línea 1") })
                 OutlinedTextField(second, { if (it.length <= 16) second = it }, singleLine = true,
@@ -68,21 +71,24 @@ internal fun NodeNotificationAction(endpoint: String, token: String, node: Strin
                     busy = true
                     scope.launch {
                         try {
-                            val delivered = withContext(Dispatchers.IO) {
+                            val delivered = forward?.invoke(args) ?: withContext(Dispatchers.IO) {
                                 ApiClient(endpoint.trim(), token).request("/api/v1/execute", "node-notification", args)
                                     .getJSONObject("result")
                             }
-                            if (delivered.optString("origin") != node || delivered.optString("destination") != node) {
+                            if (delivered.optString("origin") != origin || delivered.optString("destination") != node) {
                                 status = "No se pudo verificar el destino de la respuesta."
                             } else {
                                 status = listOfNotNull(
                                     when (delivered.optString("lcd")) {
                                         "queued" -> "LCD: en cola (no confirma que se mostró)."
+                                        "accepted" -> "LCD: solicitud aceptada por Watchtower."
                                         "failed" -> "LCD: falló el envío."
                                         else -> null
                                     },
                                     when (delivered.optString("sound")) {
                                         "played" -> "Sonido: reproducido."
+                                        "accepted" -> "Sonido: solicitud aceptada por Watchtower."
+                                        "unconfirmed" -> "Sonido: sin confirmación. No se reintentó."
                                         "failed" -> "Sonido: falló la reproducción."
                                         else -> null
                                     }

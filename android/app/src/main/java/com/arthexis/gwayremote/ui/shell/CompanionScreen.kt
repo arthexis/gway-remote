@@ -211,7 +211,7 @@ internal fun CompanionScreen(
                     "odoo-opportunities" -> OdooOpportunitiesPanel(settings.endpoint, settings.token)
                     "liturgia" -> LiturgiaPanel(remember(settings.endpoint, settings.token) { AuthenticatedLiturgiaSource(settings.endpoint, settings.token) })
                     "odoo-quotations" -> OdooQuotationsPanel(settings.endpoint, settings.token)
-                    "deployments" -> DeploymentsPanel(settings.endpoint, settings.token)
+                    "deployments" -> DeploymentsPanel(feedConnection.first, feedConnection.second, watchtower)
                     "system" -> if (watchtower == null) {
                         OperationModulePage(selectedModuleId, feedConnection.first, feedConnection.second)
                     } else WatchtowerNodes(watchtower, feedConnection.first, feedConnection.second)

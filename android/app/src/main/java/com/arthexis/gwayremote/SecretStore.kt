@@ -60,6 +60,10 @@ class SecretStore(context: Context) {
         get() = readToken("watchtower_oauth")
         set(value) = writeToken("watchtower_oauth", value, durable = true)
 
+    internal var watchtowerDeploymentJobs: String
+        get() = readToken("watchtower_deployment_jobs")
+        set(value) = writeToken("watchtower_deployment_jobs", value, durable = true)
+
     var token: String
         get() = readToken("token")
         set(value) = writeToken("token", value)

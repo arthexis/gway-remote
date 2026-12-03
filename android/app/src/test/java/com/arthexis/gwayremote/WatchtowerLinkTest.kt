@@ -45,4 +45,17 @@ class WatchtowerLinkTest {
         ]}""")
         assertEquals(setOf("gway-001", "gway-005"), watchtowerCsmsNodes(catalog))
     }
+    @Test fun deploymentRequiresExactRepositoryAliasAndBoundNode() {
+        val manifest = JSONObject("""{"node":"gway-005","applications":[
+          {"application":"agentops","alias":"gway-agent-ops","revision":"${"a".repeat(40)}","status":"declared"},
+          {"application":"ocpp","alias":null,"revision":"${"b".repeat(40)}","status":"declared"},
+          {"application":"lcd_sound","alias":"gway-lcd-sound","revision":null,"status":"not_enabled"}
+        ]}""")
+        assertEquals("agentops", watchtowerDeploymentTarget(manifest, "gway-005", "gway-agent-ops")?.app)
+        assertNull(watchtowerDeploymentTarget(manifest, "gway-005", "ocpp-csms"))
+        assertNull(watchtowerDeploymentTarget(manifest, "gway-005", "gway-lcd-sound"))
+        assertThrows(IllegalArgumentException::class.java) {
+            watchtowerDeploymentTarget(manifest, "gway-002", "gway-agent-ops")
+        }
+    }
 }

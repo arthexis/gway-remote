@@ -1,6 +1,8 @@
 package com.arthexis.gwayremote.features.deployments
 
 import com.arthexis.gwayremote.*
+import com.arthexis.gwayremote.features.watchtower.WatchtowerSession
+import com.arthexis.gwayremote.features.watchtower.WatchtowerDeploymentSection
 import com.arthexis.gwayremote.ui.components.ModuleHeader
 import com.arthexis.gwayremote.ui.components.ModuleLoading
 import com.arthexis.gwayremote.ui.components.ModuleNotice
@@ -48,7 +50,7 @@ internal fun readMobileDeploymentDestinations(response: JSONObject): List<Mobile
 /** Selection never dispatches. The admitted appliance checks exact scope again. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
-fun DeploymentsPanel(endpoint: String, token: String) {
+internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: WatchtowerSession? = null) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("deployment-follow", 0) }
     val model: DeploymentsViewModel = viewModel()
@@ -188,6 +190,9 @@ fun DeploymentsPanel(endpoint: String, token: String) {
                 }
             }, enabled = allowed, modifier = Modifier.fillMaxWidth().testTag("rc-deploy-submit")
                 .semantics { testTagsAsResourceId = true }) { Text("Desplegar (${choices.size})") }
+            if (watchtower != null && target != null) {
+                key(target) { WatchtowerDeploymentSection(watchtower, target, refresh) }
+            }
             if (model.follow?.optString("state") == "completed") {
                 TextButton(onClick = { model.clear { prefs.edit().remove("request_id").apply() } }) {
                     Text("Cerrar seguimiento")
