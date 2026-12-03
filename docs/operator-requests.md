@@ -86,3 +86,81 @@ Android notification projection and reconciliation are subsequent work. The
 request ledger is not a generic command approval API.
 
 Validate the real gateway using `python3 -m unittest tests.core.test_operator_requests tests.core.test_operator_requests_http -v`.
+
+
+## P1 — client CLI and local MCP adapter
+
+Provision a private, owner-only (0600) `~/.config/gway-remote/operator-requests.json`
+and a separate 0600 token file for the intended role. This is not the existing
+Activity Feed token. Example configuration (synthetic endpoint and path):
+
+```json
+{"endpoint":"https://remote.arthexis.com/api/operator-requests","token_file":"/home/operator/.config/gway-remote/request.token","role":"producer"}
+```
+
+Use the console-issued request publisher scope for producer clients; the
+responder credential must remain exclusively with the authorized operator.
+The client requires HTTPS, rejects redirects and proxies, and never accepts
+credentials through CLI or MCP arguments. These examples require the reviewed
+Watchtower HTTPS route and grants to be provisioned first; this PR does not
+activate them.
+
+```sh
+gway-remote notify "Deployment decision" --request \
+  --message "Which target?" --task-id codex-thread-123 \
+  --choice "canary:Deploy to canary" --choice "hold:Hold deployment" \
+  --allow-text --expires 1h
+
+gway-remote request get REQUEST_ID
+gway-remote request wait REQUEST_ID --seconds 300
+gway-remote request cancel REQUEST_ID
+```
+
+`request create` accepts the same interactive options (without `--request`).
+Single selection is the default; `--multiple` enables multiple choices.
+Use `--allow-text` without choices for a text-only question. Existing
+noninteractive `notify` commands still enqueue ordinary feed events.
+
+The create command emits the generated request ID and absolute expiration
+to stderr **before submission**, then emits the authenticated server record
+as JSON on stdout. For durable automation, generate and persist a stable
+32-hex ID and absolute RFC3339 expiry before calling create; use `--id`
+and `--expires-at` on every retry with the identical question. A lost HTTP
+reply must be reconciled via get or identical replay, never by creating
+a fresh request ID. The request client does not automatically retry writes.
+
+Use `--wait [SECONDS]` with create/notify or `request wait` for bounded
+local polling (1–3600 seconds, default 300, nominal five-second interval;
+each HTTP call has its own four-second socket timeout). Waiting returns
+exit 0 for answered, 2 for still pending, 3 for expired/cancelled, and 1
+for failures. Ordinary create/get operations return 0 when a receipt is
+retrieved, irrespective of its state. Local wait is not an AgentOps
+suspension or automatic continuation.
+
+With a separate responder configuration, the operator can use
+`gway-remote request pending` and
+`gway-remote request answer REQUEST_ID --id ANSWER_ID --select canary`.
+Use `--select` repeatedly for multiple choices or `--text` for text.
+Answer IDs are caller-generated stable 32-hex IDs.
+
+### Codex MCP
+
+Register the local stdio adapter in the producer's Codex MCP configuration:
+
+```toml
+[mcp_servers.gway_operator_requests]
+command = "gway-remote"
+args = ["request-mcp"]
+```
+
+An optional `--config` argument selects a separately provisioned private
+configuration. The producer tool catalog contains `request_create`,
+`request_get`, and `request_cancel`. The responder catalog contains
+`request_pending`, `request_get`, and `request_answer`. Both catalogs
+use the same HTTPS client and server-side role enforcement; neither is
+exposed through the general Watchtower execute OAuth gateway. Creation
+requires a stable ID and absolute expiration supplied by the caller.
+There is intentionally no long-running MCP wait tool: use durable task
+continuations in P3 rather than consuming repeated model calls. The
+native Codex question adapter (P4) and Android notification delivery
+(P2) are not implemented by P1.
