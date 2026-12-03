@@ -152,6 +152,13 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
             target.arguments().put("sha256", digest)), target, digest)
     }
 
+    suspend fun diagnosticProgress(target: DiagnosticTarget,id: String): DiagnosticProgress {
+        val catalog=read("mcp_catalog_inspect",JSONObject())
+        require(target.node in diagnosticStatusNodes(catalog))
+        val args=diagnosticSubmissionArgs(target,id).apply { remove("limit") }
+        return parseDiagnosticProgress(read("ocpp_controller__diagnostic_status",args),target,id)
+    }
+
     suspend fun diagnosticCanSubmit(target: DiagnosticTarget): Boolean {
         if ("gway:execute" !in session.status.value.scopes) return false
         return target.node in diagnosticWriteNodes(read("mcp_catalog_inspect", JSONObject()))

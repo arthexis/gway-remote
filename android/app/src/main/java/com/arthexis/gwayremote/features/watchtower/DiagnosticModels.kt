@@ -153,8 +153,11 @@ internal fun parseDiagnosticAnalysis(json: JSONObject, target: DiagnosticTarget,
 
 internal const val DIAGNOSTIC_LIMIT = 20
 
+internal fun diagnosticStatusNodes(catalog: JSONObject): Set<String> =
+    advertisedWatchtowerNodes(catalog,"ocpp_controller__diagnostic_status","ocpp_controller","gway:read")
+
 internal fun diagnosticWriteNodes(catalog: JSONObject): Set<String> =
-    diagnosticReadNodes(catalog).intersect(
+    diagnosticReadNodes(catalog).intersect(diagnosticStatusNodes(catalog)).intersect(
         advertisedWatchtowerNodes(catalog,"ocpp_controller__diagnostic_preview","ocpp_controller","gway:execute"))
         .intersect(advertisedWatchtowerNodes(catalog,"ocpp_controller__diagnostic_submit","ocpp_controller","gway:execute"))
 
@@ -187,4 +190,50 @@ internal fun parseDiagnosticSubmission(json: JSONObject,target: DiagnosticTarget
     json.submissionBound(target,id,"ocpp-controller/diagnostic-submission/v1")
     json.timestamp("created_at"); json.timestamp("updated_at")
     return json.string("state").also { require(it in setOf("accepted","rejected","uncertain")) }
+}
+
+
+internal data class DiagnosticProgress(
+    val id: String, val submission: String, val csms: String?, val collector: String?,
+    val digest: String?, val size: Long?, val check: String,
+    val checkedAt: String?, val verifiedAt: String?
+) {
+    val mayClose: Boolean get() =
+        (check == "verified" && collector in setOf("received","expired","revoked")) ||
+        (submission == "rejected" && csms in setOf(null,"rejected","uncertain") &&
+            collector != "received" && check !in setOf("conflict","stale"))
+}
+
+internal fun parseDiagnosticProgress(json: JSONObject,target: DiagnosticTarget,id: String): DiagnosticProgress {
+    json.exact("schema","node","source_id","charger_id","request_id","submission","progress")
+    json.bound(target,"ocpp-controller/diagnostic-progress/v1")
+    require(diagnosticRequestId.matches(id) && json.string("request_id")==id)
+    val submission=json.getJSONObject("submission")
+    submission.exact("node","source_id","charger_id","request_id","limit","service","operation",
+        "state","created_at","updated_at")
+    require(submission.string("node")==target.node && submission.string("source_id")==target.source &&
+        submission.string("charger_id")==target.charger && submission.string("request_id")==id &&
+        submission.string("service")=="csms" && submission.string("operation")=="diagnostic_submit" &&
+        submission.number("limit",30,1)==DIAGNOSTIC_LIMIT.toLong())
+    submission.timestamp("created_at"); submission.timestamp("updated_at")
+    val states=setOf("accepted","rejected","uncertain")
+    val state=submission.string("state").also { require(it in states) }
+    val progress=json.getJSONObject("progress")
+    progress.exact("csms_state","collector_state","sha256","bytes","check_state","checked_at","last_verified_at")
+    val csms=progress.optionalString("csms_state")
+    val collector=progress.optionalString("collector_state")
+    val check=progress.string("check_state")
+    require(csms==null || csms in states)
+    require(collector in setOf(null,"pending","received","expired","revoked"))
+    require(check in setOf("not_checked","verified","unavailable","stale","conflict"))
+    val checked=if(progress.isNull("checked_at")) null else progress.timestamp("checked_at")
+    val verified=if(progress.isNull("last_verified_at")) null else progress.timestamp("last_verified_at")
+    require((check=="not_checked")== (checked==null))
+    require((collector!=null)==(verified!=null))
+    require(check!="verified" || (checked!=null && collector!=null && verified==checked))
+    val digest=progress.optionalString("sha256")
+    val size=if(progress.isNull("bytes")) null else progress.number("bytes",104857600,1)
+    if(collector=="received") require(digest!=null && diagnosticDigest.matches(digest) && size!=null)
+    else require(digest==null && size==null)
+    return DiagnosticProgress(id,state,csms,collector,digest,size,check,checked,verified)
 }

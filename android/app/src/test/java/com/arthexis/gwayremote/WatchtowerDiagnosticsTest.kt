@@ -74,7 +74,7 @@ class DiagnosticSubmissionContractTest {
 
     @Test fun writeDiscoveryRequiresExactExecuteDeclarationsAndReadRoutes() {
         fun row(tool:String,scope:String) = """{"name":"ocpp_controller__$tool","source":"ocpp_controller","required_scope":"$scope","nodes":["gway-001"]}"""
-        val reads=listOf("diagnostic_targets","diagnostic_history","diagnostic_analysis").map { row(it,"gway:read") }
+        val reads=listOf("diagnostic_targets","diagnostic_history","diagnostic_analysis","diagnostic_status").map { row(it,"gway:read") }
         val writes=listOf("diagnostic_preview","diagnostic_submit").map { row(it,"gway:execute") }
         fun catalog(rows:List<String>)=JSONObject("{\"tools\":[" + rows.joinToString(",") + "]}")
         assertEquals(setOf("gway-001"),diagnosticWriteNodes(catalog(reads+writes)))
@@ -100,5 +100,51 @@ class DiagnosticSubmissionContractTest {
         assertEquals("accepted",parseDiagnosticSubmission(receipt,target,id))
         assertTrue(runCatching { parseDiagnosticSubmission(receipt.put("state","received"),target,id) }.isFailure)
         assertEquals(id,diagnosticSubmissionArgs(target,id).getString("request_id"))
+    }
+}
+
+
+class DiagnosticProgressContractTest {
+    private val target=DiagnosticTarget("gway-001","site-a","CP1")
+    private val id="d".repeat(32)
+    private val digest="b".repeat(64)
+    private val time="2026-12-03T12:00:00+00:00"
+    private fun received()=JSONObject("""{"schema":"ocpp-controller/diagnostic-progress/v1","node":"gway-001",
+        "source_id":"site-a","charger_id":"CP1","request_id":"$id",
+        "submission":{"node":"gway-001","source_id":"site-a","charger_id":"CP1","request_id":"$id",
+        "limit":20,"service":"csms","operation":"diagnostic_submit","state":"uncertain","created_at":"$time","updated_at":"$time"},
+        "progress":{"csms_state":"uncertain","collector_state":"received","sha256":"$digest","bytes":35,
+        "check_state":"verified","checked_at":"$time","last_verified_at":"$time"}}""")
+
+    @Test fun verifiedReceiptCanCloseButUnconfirmedOrConflictingCannot() {
+        val progress=parseDiagnosticProgress(received(),target,id)
+        assertTrue(progress.mayClose)
+        assertEquals(digest,progress.digest)
+        for (state in listOf("unavailable","stale","conflict")) {
+            val reply=received()
+            reply.getJSONObject("progress").put("check_state",state)
+            val value=parseDiagnosticProgress(reply,target,id)
+            assertFalse(value.mayClose)
+            assertEquals(digest,value.digest)
+        }
+        val pending=received()
+        pending.getJSONObject("progress").put("collector_state","pending")
+            .put("sha256",JSONObject.NULL).put("bytes",JSONObject.NULL)
+        assertFalse(parseDiagnosticProgress(pending,target,id).mayClose)
+        pending.getJSONObject("submission").put("state","rejected")
+        assertTrue(parseDiagnosticProgress(pending,target,id).mayClose)
+    }
+
+    @Test fun exactIdentityAndEvidenceShapeAreRequired() {
+        val badId=received().put("request_id","e".repeat(32))
+        val badNode=received()
+        badNode.getJSONObject("submission").put("node","gway-005")
+        val badSize=received()
+        badSize.getJSONObject("progress").put("bytes",true)
+        val badDigest=received()
+        badDigest.getJSONObject("progress").put("sha256","private")
+        for(bad in listOf(badId,badNode,badSize,badDigest)) {
+            assertTrue(runCatching { parseDiagnosticProgress(bad,target,id) }.isFailure)
+        }
     }
 }

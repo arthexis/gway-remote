@@ -134,3 +134,20 @@ Accepted means direct acknowledgement, not Collector receipt.
 Provider #2 advertises write tools only with an explicit host submitter;
 read-only hosts expose neither. No production grant, installation,
 long-running worker or new credential is added.
+
+
+### P4.4d — Recovery and terminal closure
+
+New submission now additionally requires exact diagnostic_status read
+advertisement. The private per-target ledger recovers the saved ID when
+reopening the screen or restarting Android. It performs one read after
+submission/re-entry and on explicit Consultar progreso; no repeating
+worker or automatic submit is used. The server checks receipt ownership
+before accessing CSMS. Missing claims, revoked access and failures retain
+the local block. Exact verified Collector terminal states or a durable
+confirmed pre-dispatch rejection without contradictory evidence allow
+explicit closure; closure compares the saved ID again before deleting it.
+A received digest links to the existing bounded findings viewer.
+If a send never reached Controller, absence is not proof of rejection:
+operator reconciliation is required; there is intentionally no force-clear.
+No production activation or physical device test is implied.

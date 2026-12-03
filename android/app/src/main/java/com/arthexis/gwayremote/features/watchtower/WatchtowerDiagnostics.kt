@@ -113,7 +113,7 @@ private fun DiagnosticEvidence(fleet: WatchtowerFleet, target: DiagnosticTarget)
 }
 
 @Composable
-private fun DiagnosticFindings(fleet: WatchtowerFleet,target: DiagnosticTarget,digest: String) {
+internal fun DiagnosticFindings(fleet: WatchtowerFleet,target: DiagnosticTarget,digest: String) {
     var result by remember { mutableStateOf<DiagnosticAnalysis?>(null) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(fleet,target,digest) {
