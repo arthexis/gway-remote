@@ -8,7 +8,7 @@ import javax.net.ssl.HttpsURLConnection
 
 internal class RequestHttpError(val status: Int) : Exception("Request HTTP $status")
 
-/** Separate fixed origin and credential; never send it to the configured mobile API. */
+/** Reuse the existing mobile identity only at the trusted Watchtower origin. */
 internal class OperatorRequestTransport(private val token: String) {
     init { require(validRequestToken(token)) }
 
