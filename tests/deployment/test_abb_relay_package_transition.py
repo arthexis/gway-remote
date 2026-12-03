@@ -1,0 +1,87 @@
+"""Offline verification of explicit ABB receiver package transitions."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/abb-relay-package-transition.py"
+SPEC = importlib.util.spec_from_file_location("abb_relay_transition", SCRIPT)
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+
+
+class TransitionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.marker = self.root / "transition.json"
+        self.before = MODULE.OLD_LAYOUT.format("a" * 64)
+        self.after = MODULE.OLD_LAYOUT.format("b" * 64)
+        for rel in (self.before, self.after):
+            (self.root / rel).mkdir(parents=True)
+        (self.root / "gway_remote").symlink_to(self.before)
+        self.record = {"previous": self.before, "target": self.after, "revision": "c" * 40}
+        # The CLI separately requires root; simulate owner metadata for path tests.
+        original = MODULE.require_root_path
+        patcher = patch.object(MODULE, "require_root_path",
+                              side_effect=lambda p, k, m=None: original(p, k, m, uid=os.geteuid()))
+        self.addCleanup(patcher.stop)
+        patcher.start()
+        self.real_readlink = os.readlink
+        if os.geteuid() != 0:
+            # The pointer's uid guard is exercised by the field CLI and immutable installer.
+            patcher = patch.object(MODULE, "read_pointer",
+                                  side_effect=lambda root: self.real_readlink(root / "gway_remote"))
+            self.addCleanup(patcher.stop)
+            patcher.start()
+
+    def invoke(self, *, apply=False, rollback=False, postcheck=lambda _: None):
+        return MODULE.reconcile(self.root, self.marker, self.record, apply=apply,
+                                rollback=rollback,
+                                installer=lambda: MODULE.replace_pointer(self.root, self.before, self.after),
+                                postcheck=postcheck)
+
+    def test_plan_has_no_writes_and_apply_repeat_and_rollback_are_bound(self):
+        self.assertEqual(self.invoke(), "planned")
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.invoke(apply=True), "applied")
+        self.assertEqual(self.invoke(apply=True), "verified")
+        self.assertEqual(self.real_readlink(self.root / "gway_remote"), self.after)
+        self.assertEqual(self.invoke(rollback=True), "rolled_back")
+        self.assertEqual(self.real_readlink(self.root / "gway_remote"), self.before)
+
+    def test_failed_health_check_restores_pointer_and_retains_pending_marker(self):
+        def bad(_):
+            raise ValueError("writer drift")
+        with self.assertRaisesRegex(ValueError, "writer drift"):
+            self.invoke(apply=True, postcheck=bad)
+        self.assertEqual(self.real_readlink(self.root / "gway_remote"), self.before)
+        self.assertEqual(json.loads(self.marker.read_text())["state"], "pending")
+        with self.assertRaisesRegex(ValueError, "unfinished"):
+            self.invoke(apply=True)
+
+    def test_no_substitute_for_wrong_rollback_revision(self):
+        self.invoke(apply=True)
+        self.record["revision"] = "d" * 40
+        with self.assertRaisesRegex(ValueError, "unexpected transition"):
+            self.invoke(rollback=True)
+
+    def test_busy_ledger_blocks_and_idle_ledger_reserves_write(self):
+        ledger = self.root / "jobs.sqlite3"
+        with sqlite3.connect(ledger) as writer:
+            writer.execute("CREATE TABLE jobs (status)")
+            writer.execute("INSERT INTO jobs VALUES ('queued')")
+        with self.assertRaisesRegex(ValueError, "queued or running"):
+            with MODULE.idle_ledger(ledger, os.geteuid(), exclusive=True):
+                self.fail("busy ledger admitted")
+        with sqlite3.connect(ledger) as writer:
+            writer.execute("UPDATE jobs SET status='succeeded'")
+        with MODULE.idle_ledger(ledger, os.geteuid(), exclusive=True):
+            with sqlite3.connect(ledger, timeout=0) as other:
+                with self.assertRaises(sqlite3.OperationalError):
+                    other.execute("INSERT INTO jobs VALUES ('queued')")

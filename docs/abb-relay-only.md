@@ -129,4 +129,35 @@ deleted or bypassed to install a new receiver. Before rollout:
    catalogs and periodic execution health. Keep #716 open until native
    and externally authenticated acceptance are independently attested.
 
+### Owner-local package transition
+
+After the preceding approval and field gates, stage the **protected merged
+revision** in a clean root-owned checkout under a root-only path on ABB.
+Record the exact prior receiver package digest from both the official previous
+archive and the notification-install receipt. Verify the existing Bastion
+host-key attestation independently. Start with a plan as local root:
+
+```sh
+python3 -B scripts/abb-relay-package-transition.py \
+  --expected-revision REVIEWED_MERGED_REVISION \
+  --previous-package-sha256 PREVIOUS_VERIFIED_ARCHIVE_SHA256
+```
+
+The plan does not switch the package. Only explicitly scoped maintenance may
+repeat that exact command with `--apply`. The transition refuses queued or
+running relay jobs and reserves the existing job database against new writes
+during the atomic switch. It verifies the prior notification install and the
+new receiver import and checks that the CSMS writer did not restart.
+It does not rewrite the original receipt, CLI, grants, key, CSMS, deployment
+inventory, or job rows. A separate root-owned transaction receipt is retained.
+On a failed check the prior pointer is restored when possible; a pending
+receipt blocks further automatic applies and requires reconciliation.
+
+Keep centralized ABB discovery disabled until the exact new receiver and
+CSMS read registration pass live checks. For rollback, disable centralized
+ABB discovery first. Then use the same checkout and reviewed inputs with
+`--rollback`; this accepts only a completed, matching transaction. Never
+manually repoint on a guessed digest or use generic node shell for this root
+action.
+
 No production authorization or rollout is implied by this document.
