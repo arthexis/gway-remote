@@ -214,3 +214,58 @@ never a producer token. Only a trusted operator console may be configured;
 do not provision responder authority on an unattended agent host. Android
 remains the full text/multiple-choice client. No LCD hardware or credentials
 are enabled by this PR.
+
+
+## Controlled Watchtower activation
+
+After protected CI and deployment of the exact activation revision, run on
+the existing Watchtower operator console from a clean reviewed checkout:
+
+```sh
+sudo ansible-playbook -i localhost, -c local \
+  ansible/playbooks/watchtower-operator-requests.yml \
+  -e operator_requests_authorize=true \
+  -e operator_requests_revision=FULL_INSTALLED_REVISION
+```
+
+The dedicated request DB lives in a private subdirectory of the already
+capacity-bounded 512 MiB Feed volume, separate from the feed and auth DBs.
+The gateway verifies mount ownership, capacity and directory identity
+before activation. The request budget (64 MiB DB, 8 MiB WAL admission)
+and feed budget (256 MiB DB, 32 MiB WAL admission) fit the shared
+filesystem; the volume remains the final hard bound. No formatting,
+resizing, new listener or credential issuance. The playbook initializes
+an empty root-owned grants file only if absent, verifies existing MCP and
+Feed endpoints, and installs only the exact HTTPS locations with no
+caching or access logging. Anonymous requests must return 401. A failure
+restores prior proxy bytes and the activation setting; private data and
+existing grants are preserved.
+
+### Initial canary retention and recovery
+
+Keep the 4096-request hard cap and all immutable IDs and terminal receipts.
+No automatic deletion, reset, or replay from an old backup. Review capacity
+before enrolling further producers. Keep question text free of secrets and
+customer data. For a consistent backup, the Watchtower operator must use
+SQLite's online backup API as the gateway owner to a separately provisioned
+private backup destination with restricted access and bounded capacity;
+verify integrity and preserve the request clock floor. Never copy only the
+live database file while WAL is active. Do not automatically restore a stale
+snapshot: it may resurrect answered IDs or lose replay evidence. If recovery
+is required, first disable the route, revoke affected credentials and
+reconcile all originating tasks; explicitly review any restored ledger
+before reactivation. Automatic archival and rotation are not implemented.
+
+### Credential enrollment and acceptance
+
+The empty grant policy permits no producer or responder. Enrollment remains
+an owner-console operation: issue dedicated producer and responder scopes
+using the existing trusted bearer issuer, store credentials only in
+owner-private files or the Android encrypted token setting, and configure
+the root-owned policy with the exact principal IDs. Never print tokens to
+automation output, chat or issue comments. Grant only the intended producer
+and operator. A separately scoped responder credential must not be installed
+in the same OS UID as an unattended agent producer. In particular, do not
+enable physical answering on a shared agent host merely because it has an
+LCD; use Android unless a separately trusted operator console is available.
+Do not enable AgentOps flags before authenticated end-to-end canary testing.
