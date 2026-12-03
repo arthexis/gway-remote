@@ -11,13 +11,15 @@ on:
           - ocpp-csms
           - ocpp-reports
       mode:
-        description: Preview is read-only; deploy updates and activates main
+        description: CSMS read modes only register the running CSMS; deploy updates main
         required: true
         type: choice
         default: preview
         options:
           - preview
           - deploy
+          - csms-read-plan
+          - csms-read-apply
 permissions:
   contents: read
 concurrency:
