@@ -20,6 +20,16 @@ MAX_PDF = 20 * 1024 * 1024
 MAX_RESULTS = 30
 MAX_PAGE = 1000
 QUERY_LIMIT = 80
+ORDER_FIELDS = "id,name,state,partner_id,date_order,amount_total,currency_id,sale_order_template_id"
+BRAND_FIELD = "gelectriic_vehicle_brand"
+_OPTIONAL_FIELD_QUERY_ERRORS = frozenset({
+    "odoo-domain: rpc_unavailable",
+    "odoo-domain: access_denied",
+})
+
+
+class _OptionalBrandQueryFailed(RuntimeError):
+    """The read including optional brand could not be completed."""
 
 
 def _run(executable, args, timeout=30):
@@ -33,7 +43,12 @@ def _run(executable, args, timeout=30):
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError("odoo_cli_unavailable") from exc
     if done.returncode:
-        # Never propagate CLI stdout/stderr: Odoo may embed customer or auth data.
+        # Accept only sanitized CLI markers, never return upstream output.
+        if (executable == "odoo-domain" and done.returncode == 2
+                and "--fields" in args
+                and BRAND_FIELD in args[args.index("--fields") + 1].split(",")
+                and done.stderr.strip() in _OPTIONAL_FIELD_QUERY_ERRORS):
+            raise _OptionalBrandQueryFailed("odoo_optional_brand_unavailable")
         raise RuntimeError("odoo_operation_failed")
     return done.stdout
 
@@ -90,70 +105,11 @@ def quotation_record_url(order_id, origin):
     return f"https://{parsed.netloc}/web#id={order_id}&model=sale.order&view_type=form"
 
 
-def _vehicle_brands(orders, until):
-    """Use only exact Odoo order → opportunity → (partner,ticket) evidence."""
-    from .mobile_odoo_opportunities import _porsche_ticket, _rel, _text
-
-    def query(model, domain, fields, limit):
-        remaining = min(4, until - time.monotonic())
-        if remaining < 0.1:
-            raise RuntimeError("odoo_metadata_deadline")
-        raw = _run("odoo-domain", ["--model", model, "--domain", json.dumps(domain),
-                   "--fields", fields, "--limit", str(limit)], timeout=remaining)
-        rows = json.loads(raw)
-        if type(rows) is not list or len(rows) > limit or any(type(row) is not dict for row in rows):
-            raise RuntimeError("odoo_response_invalid")
-        return rows
-
-    ids = {row["id"]: _rel(row, "partner_id") for row in orders if row.get("state") in ("draft", "sent")}
-    if not ids:
-        return {}
-    links = query("sale.order", [["id", "in", sorted(ids)]], "id,partner_id,opportunity_id", len(ids))
-    candidates = {}
-    for link in links:
-        order_id, partner, lead = link.get("id"), _rel(link, "partner_id"), _rel(link, "opportunity_id")
-        if type(order_id) is not int or order_id not in ids or order_id in candidates:
-            return {}
-        candidates[order_id] = (partner, lead) if partner == ids[order_id] and partner and lead else None
-    lead_ids = sorted({item[1] for item in candidates.values() if item is not None})
-    if not lead_ids:
-        return {}
-    leads = query("crm.lead", [["id", "in", lead_ids]], "id,partner_id,name,description", len(lead_ids))
-    by_lead = {}
-    for lead in leads:
-        ident = lead.get("id")
-        if type(ident) is not int or ident not in lead_ids or ident in by_lead:
-            return {}
-        by_lead[ident] = (_rel(lead, "partner_id"), _porsche_ticket(lead))
-    order_pairs = {}
-    for order_id, candidate in candidates.items():
-        if candidate is None:
-            continue
-        partner, lead = candidate
-        pair = by_lead.get(lead)
-        if pair and pair[0] == partner and pair[1]:
-            order_pairs[order_id] = pair
-    pairs = set(order_pairs.values())
-    if not pairs:
-        return {}
-    domain = ["|"] * (len(pairs) - 1)
-    for partner, ticket in sorted(pairs):
-        domain.extend(["&", ["partner_id", "=", partner], ["porsche_ticket", "=", ticket]])
-    limit = 2 * len(pairs) + 1
-    vehicles = query("gelectriic.customer.vehicle", domain, "id,partner_id,porsche_ticket,brand", limit)
-    if len(vehicles) >= limit:
-        return {}
-    matched = {}
-    for vehicle in vehicles:
-        pair = (_rel(vehicle, "partner_id"), _text(vehicle, "porsche_ticket"))
-        if pair not in pairs:
-            return {}
-        brand = _text(vehicle, "brand")
-        if not (0 < len(brand) <= 64 and all(ch.isprintable() for ch in brand)):
-            brand = None
-        matched.setdefault(pair, []).append(brand)
-    return {order_id: matched[pair][0] for order_id, pair in order_pairs.items()
-            if len(matched.get(pair, ())) == 1 and matched[pair][0]}
+def _quotation_brand(value):
+    if not isinstance(value, str):
+        return None
+    brand = value.strip()
+    return brand if 0 < len(brand) <= 64 and brand.isprintable() else None
 
 
 def search(arguments):
@@ -162,7 +118,6 @@ def search(arguments):
     details = arguments.get("details", False)
     if type(details) is not bool:
         raise ValueError("invalid_quotation_details")
-    until = time.monotonic() + 26
     query = arguments.get("query", "")
     limit = arguments.get("limit", 10)
     page = arguments.get("page", 1)
@@ -177,11 +132,26 @@ def search(arguments):
     quote_states = ["state", "in", ["draft", "sent"]]
     domain = ["&", quote_states, "|", ["name", "ilike", query],
               ["partner_id", "ilike", query]] if query else [quote_states]
-    raw = _run("odoo-domain", [
-        "--model", "sale.order", "--domain", json.dumps(domain),
-        "--fields", "id,name,state,partner_id,date_order,amount_total,currency_id,sale_order_template_id",
-        "--order", "date_order desc,id desc", "--limit", str(limit + 1),
-        "--offset", str((page - 1) * limit)], timeout=20 if details else 30)
+    def query_orders(fields, timeout):
+        return _run("odoo-domain", [
+            "--model", "sale.order", "--domain", json.dumps(domain),
+            "--fields", fields, "--order", "date_order desc,id desc",
+            "--limit", str(limit + 1), "--offset", str((page - 1) * limit),
+        ], timeout=timeout)
+
+    if details:
+        deadline = time.monotonic() + 26
+        try:
+            raw = query_orders(f"{ORDER_FIELDS},{BRAND_FIELD}", 20)
+        except _OptionalBrandQueryFailed:
+            # Older/field-restricted Odoo installations can still list quotes.
+            # Retry the identical scope once, with only the optional field removed.
+            remaining = deadline - time.monotonic()
+            if remaining < 0.1:
+                raise
+            raw = query_orders(ORDER_FIELDS, remaining)
+    else:
+        raw = query_orders(ORDER_FIELDS, 30)
     try:
         records = json.loads(raw)
         if type(records) is not list or len(records) > limit + 1:
@@ -189,12 +159,6 @@ def search(arguments):
         result = []
         if any(type(row) is not dict or type(row.get("id")) is not int for row in records[:limit]):
             raise ValueError("unexpected Odoo row")
-        brands = {}
-        if details:
-            try:
-                brands = _vehicle_brands(records[:limit], until)
-            except (RuntimeError, ValueError, TypeError, KeyError):
-                pass  # optional evidence cannot make an otherwise valid quotation unavailable
         origin = os.getenv("GWAY_REMOTE_ODOO_ORIGIN", "") if details else ""
         for row in records[:limit]:
             if type(row) is not dict or type(row.get("id")) is not int:
@@ -209,7 +173,7 @@ def search(arguments):
                 "currency": row.get("currency_id", ["", ""])[1],
                 "state": row["state"],
                 "suggested_pdf_filename": suggested_pdf_filename(row),
-                **({"vehicle_brand": brands.get(row["id"]),
+                **({"vehicle_brand": _quotation_brand(row.get(BRAND_FIELD)),
                     "odoo_record_url": quotation_record_url(row["id"], origin)} if details else {}),
             })
     except (ValueError, KeyError, TypeError, IndexError) as exc:

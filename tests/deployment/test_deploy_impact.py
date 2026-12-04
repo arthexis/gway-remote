@@ -392,3 +392,6 @@ class OdooReadNodeOnlyTests(unittest.TestCase):
 
     def test_opportunities_exact_push_on_001(self):
         self.check_exact_push("_OPPORTUNITIES_NODE")
+
+    def test_quotations_exact_push_on_001(self):
+        self.check_exact_push("_QUOTATIONS_NODE")

@@ -236,6 +236,17 @@ def _matches_odooread_transition(git, before, after, transition):
     return actual == expected
 
 
+# Exact reviewed Mobile API push for quotations; Watchtower is only its relay.
+_QUOTATIONS_NODE_PATHS = POLICY_PATHS | frozenset({
+    'gway_remote/mobile_odoo_quotations.py',
+    'tests/mobile/test_mobile_odoo_quotations.py',
+})
+_QUOTATIONS_NODE_BLOB = (
+    'gway_remote/mobile_odoo_quotations.py',
+    b"ba9ed45923a57024934ad563509831de3206f302",
+    b"f9a02c92b1081cff025e079e117fff2aa3ed2474",
+)
+
 def classify_paths(paths):
     """Skip only explicitly reviewed non-runtime paths, never a directory prefix."""
     if not isinstance(paths, (tuple, list)) or not paths:
@@ -310,6 +321,9 @@ def classify_push(before, after, *, runner=subprocess.run):
             return "skip"
     if (frozenset(paths) == _OPPORTUNITIES_NODE_PATHS
             and _matches_odooread_transition(git, before, after, _OPPORTUNITIES_NODE_BLOB)):
+        return "node-only"
+    if (frozenset(paths) == _QUOTATIONS_NODE_PATHS
+            and _matches_odooread_transition(git, before, after, _QUOTATIONS_NODE_BLOB)):
         return "node-only"
     # The only safe change to the legacy APK workflow is removal of the
     # exact publication hold comment; other edits still require deployment.
