@@ -77,10 +77,44 @@ internal fun dhhUrl(passages: List<DhhPassage>): String? {
     return "https://www.biblegateway.com/passage/?search=$query&version=DHH"
 }
 
+private val requiredDailyRoles = linkedMapOf(
+    "first" to "Primera lectura",
+    "psalm" to "Salmo responsorial",
+    "gospel" to "Evangelio",
+)
+
+private fun dailyDhhAllowed(day: DayReadings): Boolean =
+    day.status !in setOf("stale", "calendar_only", "cache_unavailable", "form_unavailable") &&
+        day.selectedForm in setOf("ordinary", "proper")
+
 internal fun allDailyDhhUrl(day: DayReadings): String? {
-    if (day.status in setOf("stale", "calendar_only", "cache_unavailable", "form_unavailable") ||
-        day.selectedForm !in setOf("ordinary", "proper")) return null
-    if (!day.readings.map { it.role }.containsAll(listOf("first", "psalm", "gospel")) ||
+    if (!dailyDhhAllowed(day)) return null
+    if (!day.readings.map { it.role }.containsAll(requiredDailyRoles.keys) ||
         day.readings.any { it.dhhPassages.isEmpty() }) return null
     return dhhUrl(day.readings.flatMap { it.dhhPassages })
+}
+
+internal data class DailyDhhLink(val url: String, val omitted: List<String> = emptyList())
+
+/** Open only verified whole readings. Never construct a range from the source citation. */
+internal fun dailyDhhLink(day: DayReadings): DailyDhhLink? {
+    if (!dailyDhhAllowed(day)) return null
+    allDailyDhhUrl(day)?.let { return DailyDhhLink(it) }
+
+    val omitted = requiredDailyRoles.filterKeys { role ->
+        day.readings.none { it.role == role }
+    }.values.toMutableList()
+    val passages = mutableListOf<DhhPassage>()
+    for (reading in day.readings) {
+        val refs = reading.dhhPassages.distinct()
+        val combined = (passages + refs).distinct()
+        if (refs.isEmpty() || refs.any { formatDhh(it) == null } || combined.size > 40) {
+            omitted.add(requiredDailyRoles[reading.role] ?: reading.label.ifBlank { "Otra lectura" })
+        } else {
+            passages.clear()
+            passages.addAll(combined)
+        }
+    }
+    val url = dhhUrl(passages) ?: return null
+    return DailyDhhLink(url, omitted.distinct())
 }

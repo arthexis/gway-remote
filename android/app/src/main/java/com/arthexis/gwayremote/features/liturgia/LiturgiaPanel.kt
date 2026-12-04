@@ -249,10 +249,38 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                             }
                         }
                     }
+                    val loadedDay = dayData.value
+                    val link = loadedDay?.let(::dailyDhhLink)
+                    val omitted = link?.omitted.orEmpty()
+                    val linkTag = when {
+                        link == null -> "rc-liturgia-dhh-disabled"
+                        omitted.isNotEmpty() -> "rc-liturgia-dhh-partial"
+                        else -> "rc-liturgia-dhh-complete"
+                    }
+                    Button(onClick = { link?.let { openDhh(it.url) } }, enabled = link != null,
+                        modifier = Modifier.fillMaxWidth().testTag(linkTag)) {
+                        Text("Leer en DHH")
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                    if (omitted.isNotEmpty()) {
+                        Text("Se omiten lecturas sin referencias DHH verificadas: " +
+                            omitted.joinToString(", ") + ".",
+                            modifier = Modifier.testTag("rc-liturgia-dhh-omitted"),
+                            style = MaterialTheme.typography.bodySmall)
+                    } else if (link == null && !dayData.loading) {
+                        val reason = when (loadedDay?.status) {
+                            "stale" -> "Las referencias están desactualizadas. Actualiza para consultar."
+                            "cache_unavailable", "calendar_only" -> "Las lecturas de este día no están disponibles."
+                            "form_unavailable" -> "El formulario seleccionado no está disponible."
+                            else -> "No hay referencias DHH verificadas para abrir."
+                        }
+                        Text(reason, modifier = Modifier.testTag("rc-liturgia-dhh-unavailable"),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     ModuleLoading(dayData.loading)
                     ModuleNotice(if (dayData.error) "Lecturas no disponibles." else null, dayData.error)
-                    dayData.value?.let { result ->
-                        val all = allDailyDhhUrl(result)
+                    loadedDay?.let { result ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             liturgicalColor(result.color)?.let { color ->
                                 Box(Modifier.size(12.dp).background(color, CircleShape)
@@ -296,20 +324,6 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 if (index != result.readings.lastIndex) HorizontalDivider()
-                            }
-                            if (all != null) {
-                                Button(onClick = { openDhh(all) }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Leer en DHH")
-                                    Spacer(Modifier.width(8.dp))
-                                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                                }
-                            } else {
-                                ModuleNotice(when (result.status) {
-                                    "stale" -> "Las referencias están desactualizadas. Actualiza para consultar."
-                                    "cache_unavailable", "calendar_only" -> "Las lecturas de este día no están disponibles."
-                                    "form_unavailable" -> "El formulario seleccionado no está disponible."
-                                    else -> "El enlace completo no está disponible: faltan referencias verificadas."
-                                })
                             }
                         }
 

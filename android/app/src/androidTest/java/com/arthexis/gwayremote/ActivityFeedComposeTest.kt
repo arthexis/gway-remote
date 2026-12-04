@@ -69,13 +69,16 @@ class ActivityFeedComposeTest {
         rule.onNodeWithText("deployment", substring = false).performClick()
         rule.onNodeWithText("Deploy completed").assertExists()
         rule.onNodeWithText("Node connected").assertDoesNotExist()
+        rule.onNodeWithText("fleet", substring = false).assertExists()
         rule.onNodeWithText("Marcar leído").assertDoesNotExist()
         rule.onNodeWithTag("feed-item-2").performScrollTo().performTouchInput { swipeLeft() }
         rule.waitUntil(5_000) { state.visible(category).none { it.seq == 2L } }
         rule.onNodeWithText("Sin leer").assertDoesNotExist()
         rule.onNodeWithTag("feed-item-2").assertDoesNotExist()
         rule.onNodeWithText("Deploy completed").assertDoesNotExist()
-        rule.onNodeWithText("Todos").performClick()
+        rule.onNodeWithText("deployment", substring = false).assertDoesNotExist()
+        rule.onNodeWithText("Todos").assertIsSelected()
+        rule.runOnIdle { assertEquals(null, category) }
         rule.onNodeWithText("Node connected").assertExists()
         rule.onNodeWithContentDescription("Abrir módulo").assertExists()
         rule.onNodeWithText("Abrir módulo").assertDoesNotExist()
@@ -84,4 +87,25 @@ class ActivityFeedComposeTest {
         rule.onNodeWithContentDescription("Abrir módulo").performScrollTo().performClick()
         rule.runOnIdle { assertEquals("system", opened) }
     }
+    @Test fun emptyFeedOmitsDecorativeHintAndFiltersButKeepsRequestStatus() {
+        rule.setContent {
+            MaterialTheme {
+                ModulePage {
+                    FeedContent(FeedState(), null, false, false, null, {}, {}, {}, {},
+                        privateRequests = { show ->
+                            if (show) androidx.compose.material3.Text("No hay solicitudes pendientes.")
+                        },
+                        githubAlerts = {})
+                }
+            }
+        }
+        rule.onNodeWithTag("rc-feed-ready").assertExists()
+        rule.onNodeWithText("Actividad reciente").assertExists()
+        rule.onNodeWithText("desliza hacia abajo", substring = true, ignoreCase = true).assertDoesNotExist()
+        rule.onNodeWithText("No hay solicitudes pendientes.").assertExists()
+        rule.onNodeWithText("Todos").assertDoesNotExist()
+        rule.onNodeWithText("Operaciones").assertDoesNotExist()
+        rule.onNodeWithText("github").assertDoesNotExist()
+    }
+
 }
