@@ -370,7 +370,8 @@ def published_identity(ledger, candidate, gate):
             and gate.api("commits/" + tag).get("sha") == candidate.source_sha,
             "published_release_identity_mismatch")
     verify_release_asset(artifact, release, draft=False, acceptance_run=None,
-                         review_sign_run=artifact.signing_run_id)
+                         review_sign_run=artifact.signing_run_id,
+                         **({"lab_install_run": published["lab_install_run"]} if "lab_install_run" in published else {}))
     return artifact
 
 

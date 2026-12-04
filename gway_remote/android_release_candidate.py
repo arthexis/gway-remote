@@ -5,6 +5,7 @@ import json
 import re
 
 PACKAGE = "com.arthexis.gwayremote"
+LAB_REVIEW_SCOPE = "owner_review_after_lab_v1"
 STAGES = ("allocated", "built", "signed", "installed", "accepted", "approved", "published")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -157,24 +158,36 @@ class CandidateLedger:
                 return False
             state = self.read(candidate_id)
             if stage == "review_ready":
-                require(set(state) == {"allocated", "built", "signed"}
-                        and evidence.get("scope") in ("owner_review_ready_v1", "owner_review_ready_v2")
+                scope = evidence.get("scope")
+                after_lab = scope == LAB_REVIEW_SCOPE
+                expected = {"allocated", "built", "signed"} | ({"installed"} if after_lab else set())
+                require(set(state) == expected
+                        and scope in ("owner_review_ready_v1", "owner_review_ready_v2", LAB_REVIEW_SCOPE)
                         and evidence.get("candidate_id") == candidate_id
                         and evidence.get("artifact_id") == state["signed"].get("artifact_id")
                         and evidence.get("apk_sha256") == state["signed"].get("apk_sha256")
                         and evidence.get("signing_run_id") == state["signed"].get("run_id"),
                         "review_ready_evidence_invalid")
-                require(self.db.execute("SELECT 1 FROM dispatch_intent WHERE candidate_id=? AND stage='installed'",(candidate_id,)).fetchone() is None,
-                        "physical_install_already_reserved")
-                if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_run'").fetchone():
-                    require(self.db.execute("SELECT 1 FROM coordinator_run WHERE candidate_id=? AND stage='install'",(candidate_id,)).fetchone() is None,
+                if after_lab:
+                    run_id = evidence.get("lab_install_run")
+                    health = self.read_upgrade_health(candidate_id)
+                    require(type(run_id) is int and run_id > 0 and health is not None
+                            and run_id == state["installed"].get("install_run_id") == health.get("run_id")
+                            and evidence.get("apk_sha256") == health.get("to_sha256"),
+                            "lab_review_installation_unverified")
+                else:
+                    require(self.db.execute("SELECT 1 FROM dispatch_intent WHERE candidate_id=? AND stage='installed'",(candidate_id,)).fetchone() is None,
                             "physical_install_already_reserved")
-                predecessor = "signed"
+                    if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordinator_run'").fetchone():
+                        require(self.db.execute("SELECT 1 FROM coordinator_run WHERE candidate_id=? AND stage='install'",(candidate_id,)).fetchone() is None,
+                                "physical_install_already_reserved")
+                predecessor = "installed" if after_lab else "signed"
             elif stage == "approved" and "review_ready" in state:
                 require(evidence.get("review_mode") == "owner_review_v1"
                         and evidence.get("candidate_id") == candidate_id
                         and evidence.get("apk_sha256") == state["review_ready"].get("apk_sha256")
                         and evidence.get("review_sign_run") == state["review_ready"].get("signing_run_id")
+                        and evidence.get("lab_install_run") == state["review_ready"].get("lab_install_run")
                         and type(evidence.get("approval_run")) is int and evidence["approval_run"] > 0,
                         "owner_approval_evidence_invalid")
                 predecessor = "review_ready"
@@ -185,6 +198,7 @@ class CandidateLedger:
             if stage == "published" and "review_ready" in state:
                 require(evidence.get("review_mode") == "owner_review_v1"
                         and evidence.get("review_sign_run") == state["review_ready"].get("signing_run_id")
+                        and evidence.get("lab_install_run") == state["review_ready"].get("lab_install_run")
                         and evidence.get("apk_sha256") == state["review_ready"].get("apk_sha256")
                         and evidence.get("approval_run") == state.get("approved", {}).get("approval_run"),
                         "owner_publication_evidence_invalid")

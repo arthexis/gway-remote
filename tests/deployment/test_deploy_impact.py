@@ -324,11 +324,18 @@ class AndroidFleetDestinationImpactTests(unittest.TestCase):
 
 class AssignmentNodeOnlyImpactTests(unittest.TestCase):
     def test_scope_is_pinned_to_both_runtime_blobs_and_all_paths(self):
+        self.assert_pinned_transition(deploy_impact._ASSIGNMENTS_NODE_PUSH_PATHS,
+                                      deploy_impact._ASSIGNMENTS_NODE_TRANSITION)
+
+    def test_lab_review_status_changes_only_001(self):
+        self.assert_pinned_transition(deploy_impact._LAB_REVIEW_PATHS,
+                                      deploy_impact._LAB_REVIEW_TRANSITION)
+
+    def assert_pinned_transition(self, paths, transition):
         from types import SimpleNamespace
-        from gway_remote.deploy_impact import _ASSIGNMENTS_NODE_PUSH_PATHS, _ASSIGNMENTS_NODE_TRANSITION
         before, after = "1"*40, "2"*40
-        paths = sorted(_ASSIGNMENTS_NODE_PUSH_PATHS)
-        blobs = {path: {before: old, after: new} for path, old, new in _ASSIGNMENTS_NODE_TRANSITION}
+        paths = sorted(paths)
+        blobs = {path: {before: old, after: new} for path, old, new in transition}
 
         def classify(changed, runtime):
             def run(command, **kwargs):

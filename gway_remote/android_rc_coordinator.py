@@ -469,20 +469,24 @@ def local_artifact(ledger,candidate,artifact_dir):
 def historical(ledger,candidate,gate,artifact_dir):
     state=ledger.read(candidate.candidate_id)
     if "review_ready" in state:
-        from gway_remote.android_rc_promotion import _verify_owner_ready
-        ready,a=_verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=state["signed"]["run_id"])
+        from gway_remote.android_rc_promotion import _verify_owner_ready, verify_lab_review
+        lab_run = state["review_ready"].get("lab_install_run")
+        extra = {"lab_install_run": lab_run} if lab_run is not None else {}
+        verify = verify_lab_review if lab_run is not None else _verify_owner_ready
+        ready,a=verify(ledger,candidate,gate,artifact_dir,review_sign_run=state["signed"]["run_id"], **extra)
         if "published" not in state:
             return outcome("signed_ready_for_owner_review",version_code=candidate.version_code,
                            artifact_id=a.artifact_id,sign_run=a.signing_run_id,apk_sha256=a.apk_sha256,
-                           certificate_sha256=a.certificate_sha256,physical_acceptance="not_run")
+                           certificate_sha256=a.certificate_sha256,
+                           physical_acceptance="owner_tested" if extra else "not_run")
         published=state["published"]; tag=f"android-v{candidate.version_name}"
         release=gate.api("releases/tags/"+tag)
-        verify_release_asset(a,release,draft=False,acceptance_run=None,review_sign_run=a.signing_run_id)
+        verify_release_asset(a,release,draft=False,acceptance_run=None,review_sign_run=a.signing_run_id, **extra)
         require(gate.api("commits/"+tag)["sha"]==candidate.source_sha,"published_tag_mismatch")
         require(published=={"tag":tag,"source_sha":candidate.source_sha,"apk_sha256":a.apk_sha256,
                            "certificate_sha256":a.certificate_sha256,"review_sign_run":a.signing_run_id,
                            "review_mode":"owner_review_v1","approval_run":state["approved"]["approval_run"],
-                           "release_id":release["id"]},"published_ledger_mismatch")
+                           **extra, "release_id":release["id"]},"published_ledger_mismatch")
         import tempfile
         from gway_remote.android_canary_certificate import certificate_sha256
         with tempfile.TemporaryDirectory() as tmp:

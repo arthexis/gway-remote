@@ -183,6 +183,22 @@ _ASSIGNMENTS_NODE_TRANSITION = (
     ("gway_remote/mobile.py", b"14e59f6d93f7d8e0ad0935e8200f82133ee9937f", b"2feb9f7e225d555ee8854e591a40b35656055aee"),
 )
 
+# The exact tested-APK change updates release status on gway-001 only.
+# Preserve the ordinary deployment decision for any unreviewed runtime change.
+_LAB_REVIEW_TRANSITION = (
+    ("gway_remote/android_rc_acceptance.py", b"cf5ebddc10e1bc2fdbb89fb624700a826a271a3b", b"aab8629d7c83e68ae7a63151779cbfd5b90a0abd"),
+    ("gway_remote/android_rc_coordinator.py", b"63d82b973d49ad5df524fd7b49fe259b1d1a03c8", b"6919b8aa0a8120f7f5ec9a90fdc12d124fbce35b"),
+    ("gway_remote/android_rc_promotion.py", b"400b351f15e96b0c86e2e343843413c7dad5ce08", b"f267ad5eec8b3d89bbce409c63af2ba7252c5c47"),
+    ("gway_remote/android_release_candidate.py", b"1c59ceba09281f156ad38750ca51a056c2d21a0d", b"7cb8f018379c1ecaf92df2e7cb9a6e2a70496769"),
+    ("gway_remote/android_release_status.py", b"fb6e9f772fcf06ddf4d9164e01a7c82a6590e7dd", b"c6cc8467f408ee3cb78014c08c31c347bcab4d88"),
+)
+_LAB_REVIEW_PATHS = POLICY_PATHS | frozenset(path for path, _, _ in _LAB_REVIEW_TRANSITION) | {
+    ".github/workflows/android-release-candidate-promote.yml",
+    "docs/android-single-release-candidate.md",
+    "tests/infrastructure/test_android_rc_promotion.py",
+}
+
+
 def classify_paths(paths):
     """Skip only explicitly reviewed non-runtime paths, never a directory prefix."""
     if not isinstance(paths, (tuple, list)) or not paths:
@@ -227,6 +243,16 @@ def classify_push(before, after, *, runner=subprocess.run):
             return "node-only"
     if frozenset(paths) == _ASSIGNMENTS_NODE_PUSH_PATHS:
         for path, old, new in _ASSIGNMENTS_NODE_TRANSITION:
+            entries = tuple(git("ls-tree", revision, "--", path).stdout
+                            for revision in (before, after))
+            expected = tuple(b"100644 blob " + sha + b"\t" + path.encode() + b"\n"
+                             for sha in (old, new))
+            if entries != expected:
+                break
+        else:
+            return "node-only"
+    if frozenset(paths) == _LAB_REVIEW_PATHS:
+        for path, old, new in _LAB_REVIEW_TRANSITION:
             entries = tuple(git("ls-tree", revision, "--", path).stdout
                             for revision in (before, after))
             expected = tuple(b"100644 blob " + sha + b"\t" + path.encode() + b"\n"
