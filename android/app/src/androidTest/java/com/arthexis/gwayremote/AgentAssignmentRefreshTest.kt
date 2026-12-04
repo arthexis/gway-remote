@@ -1,5 +1,6 @@
 package com.arthexis.gwayremote
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -21,25 +22,28 @@ class AgentAssignmentRefreshTest {
                 AgentSubmissionStatus.FINISHED))
         rule.setContent {
             MaterialTheme {
-                AgentAssignmentsSection(
-                    issues = listOf(JSONObject().put("repository", "arthexis/gway-remote")
-                        .put("number", 4).put("title", "Available issue").put("state", "open")
-                        .put("eligible", true)),
-                    receipts = rows, pendingRef = null, loading = false, historyLoading = false,
-                    error = "", historyError = "", nextCursor = null, autoAppendAllowed = false, availableLoaded = false,
-                    sending = false, onRefreshHistory = {}, onRefreshAvailable = { issuedRequests++ },
-                    onLoadNext = {}, onConfirm = { _, _ -> }, onError = {},
-                    expanded = true, onExpandedChange = {}
-                )
+                // The real Operations screen hosts the section in a vertical layout.
+                Column {
+                    AgentAssignmentsSection(
+                        issues = listOf(JSONObject().put("repository", "arthexis/gway-remote")
+                            .put("number", 4).put("title", "Available issue").put("state", "open")
+                            .put("eligible", true)),
+                        receipts = rows, pendingRef = null, loading = false, historyLoading = false,
+                        error = "", historyError = "", nextCursor = null, autoAppendAllowed = false, availableLoaded = false,
+                        sending = false, onRefreshHistory = {}, onRefreshAvailable = { issuedRequests++ },
+                        onLoadNext = {}, onConfirm = { _, _ -> }, onError = {},
+                        expanded = true, onExpandedChange = {}
+                    )
+                }
             }
         }
         rule.onNodeWithText("arthexis/gway-remote#2").assertExists()
         rule.onNodeWithText("arthexis/gway-remote#3").assertDoesNotExist()
-        rule.onNodeWithText("Terminados").performClick()
+        rule.onNodeWithTag("assignment-tab-finished").performClick().assertIsSelected()
         rule.onNodeWithText("arthexis/gway-remote#3").assertExists()
         rule.onNodeWithText("arthexis/gway-remote#2").assertDoesNotExist()
         rule.runOnIdle { assertEquals(0, issuedRequests) }
-        rule.onNodeWithText("Disponibles").performClick()
+        rule.onNodeWithTag("assignment-tab-available").performClick().assertIsSelected()
         rule.onNodeWithText("Available issue").assertExists()
         rule.onNodeWithText("All labels").assertDoesNotExist()
         rule.runOnIdle { assertEquals(1, issuedRequests) }
