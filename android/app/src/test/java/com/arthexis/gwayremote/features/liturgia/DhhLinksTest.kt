@@ -54,4 +54,21 @@ class DhhLinksTest {
         assertNull(allDailyDhhUrl(day.copy(status = "stale")))
         assertNull(allDailyDhhUrl(day.copy(selectedForm = null)))
     }
+
+    @Test fun partialDailyLinkOmitsWholeUnverifiedReadingsAndNamesMissingRoles() {
+        val first = Reading("first", "Primera", "Provider citation", "reference_only", emptyList(),
+            dhhPassages = listOf(DhhPassage("GEN", 1, 1)))
+        val brokenPsalm = Reading("psalm", "Salmo", "Do not use this citation", "unverified", emptyList(),
+            dhhPassages = listOf(DhhPassage("PSA", 95, 1), DhhPassage("DAG", 1, 1)))
+        val day = DayReadings(LocalDate.of(2026, 11, 27), null, "ordinary", "partial", "partial",
+            listOf(first, brokenPsalm), emptyList())
+        val link = dailyDhhLink(day)!!
+        assertEquals(listOf("Evangelio", "Salmo responsorial"), link.omitted)
+        assertEquals("https://www.biblegateway.com/passage/?search=Génesis 1:1&version=DHH",
+            java.net.URLDecoder.decode(link.url, "UTF-8"))
+        assertNull(dailyDhhLink(day.copy(readings = listOf(brokenPsalm))))
+        val unsafeStatuses = listOf("stale", "calendar_only", "cache_unavailable", "form_unavailable")
+        for (status in unsafeStatuses) assertNull(dailyDhhLink(day.copy(status = status)))
+        assertNull(dailyDhhLink(day.copy(selectedForm = null)))
+    }
 }

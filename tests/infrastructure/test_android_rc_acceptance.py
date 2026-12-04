@@ -123,38 +123,40 @@ class AcceptanceTests(unittest.TestCase):
         ])
         device.adb.assert_not_called()
 
-    def test_liturgia_today_does_not_require_live_dhh_link(self):
+    def test_liturgia_requires_visible_dhh_state_and_explains_unavailable_readings(self):
         probe = PhysicalSmoke(Mock(size=Mock(return_value=(1080, 2220)),
             screen_state=Mock(return_value={"rotation": 0})), "LAB")
-        ready_shell = [
+        shell = [
             {"resource_id": "rc-screen-liturgia", "enabled": True},
             {"description": "Abrir menú de módulos"}, {"text": "Hoy"},
             {"description": "Día anterior", "enabled": True},
             {"description": "Volver a hoy", "enabled": True},
         ]
-        result = {"resource_id": "rc-liturgia-today", "enabled": True}
-        for evidence in (
-            result,
-            {"description": "Información litúrgica", "enabled": True},
-            {"text": "Las lecturas de este día no están disponibles."},
-            {"text": "Las referencias están desactualizadas. Actualiza para consultar."},
-            {"text": "El formulario seleccionado no está disponible."},
-            {"text": "El enlace completo no está disponible: faltan referencias verificadas."},
-        ):
+        complete = {"resource_id": "rc-liturgia-dhh-complete", "enabled": True, "text": "Leer en DHH"}
+        partial = dict(complete, resource_id="rc-liturgia-dhh-partial")
+        disabled = dict(complete, resource_id="rc-liturgia-dhh-disabled", enabled=False)
+        omitted = {"resource_id": "rc-liturgia-dhh-omitted",
+                   "text": "Se omiten lecturas sin referencias DHH verificadas: Salmo responsorial."}
+        unavailable = {"resource_id": "rc-liturgia-dhh-unavailable",
+                       "text": "No hay referencias DHH verificadas para abrir."}
+
+        def ready(rows):
+            return probe.liturgia_today_ready({"elements": rows})
+
+        for evidence in ([complete], [partial, omitted], [disabled, unavailable]):
             with self.subTest(evidence=evidence):
-                self.assertTrue(probe.liturgia_today_ready({"elements": [*ready_shell, evidence]}))
-        invalid = (
-            ready_shell,  # controls present, but the data response is not resolved
-            [*ready_shell, {"text": "Leer en DHH"}],
-            [*ready_shell, {"text": "Lecturas no disponibles."}, result],
-            [*ready_shell, result, {"description": "Cerrar el menú de navegación"}],
-            [{**ready_shell[0], "resource_id": "rc-screen-home"}, *ready_shell[1:], result],
-            [*ready_shell[:-1], result],
-            [*ready_shell, ready_shell[-1], result],
-        )
-        for rows in invalid:
-            with self.subTest(rows=rows):
-                self.assertFalse(probe.liturgia_today_ready({"elements": rows}))
+                self.assertTrue(ready([*shell, *evidence]))
+        for evidence in ([], [{"text": "Leer en DHH"}], [partial], [complete, omitted],
+                         [disabled], [dict(disabled, enabled=True), unavailable],
+                         [partial, dict(omitted, text="Aviso sin relación")],
+                         [disabled, unavailable, {"text": "Lecturas no disponibles."}],
+                         [complete, disabled]):
+            with self.subTest(evidence=evidence):
+                self.assertFalse(ready([*shell, *evidence]))
+        self.assertFalse(ready([*shell[:-1], complete]))
+        self.assertFalse(ready([*shell, shell[-1], complete]))
+        self.assertFalse(ready([*shell, complete, {"description": "Cerrar el menú de navegación"}]))
+        self.assertFalse(ready([dict(shell[0], resource_id="rc-screen-home"), *shell[1:], complete]))
 
     def test_current_route_not_allowed_to_pass_with_drawer_visible(self):
         probe = PhysicalSmoke(Mock(size=Mock(return_value=(1080, 2220)),

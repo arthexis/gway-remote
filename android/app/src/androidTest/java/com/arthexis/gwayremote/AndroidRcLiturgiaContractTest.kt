@@ -40,7 +40,8 @@ class AndroidRcLiturgiaContractTest {
         if (isolated) context.deleteSharedPreferences(prefsName)
     }
 
-    private inner class Fixture(private val complete: Boolean = true) : LiturgiaSource {
+    private inner class Fixture(private val complete: Boolean = true,
+        private val linkable: Boolean = true, private val dayStatus: String = "partial") : LiturgiaSource {
         val dailyEditions = CopyOnWriteArrayList<String>()
         val days = CopyOnWriteArrayList<Pair<LocalDate, String>>()
         val searches = CopyOnWriteArrayList<Int>()
@@ -52,14 +53,14 @@ class AndroidRcLiturgiaContractTest {
         override suspend fun readings(day: LocalDate, form: String, edition: String): DayReadings {
             days.add(day to form)
             dailyEditions.add(edition)
-            return DayReadings(day, "Fixture celebration", if (form == "auto") "ordinary" else form, "partial", "partial",
+            return DayReadings(day, "Fixture celebration", if (form == "auto") "ordinary" else form, "partial", dayStatus,
                 listOf(Reading("first", "Fixture reading", "GEN 1:1", "text_available",
                     listOf(Passage("GEN", 1, 1, 1)), verses = listOf(Verse("GEN", 1, 1, restricted)),
-                    dhhPassages = listOf(DhhPassage("GEN", 1, 1))),
+                    dhhPassages = if (linkable) listOf(DhhPassage("GEN", 1, 1)) else emptyList()),
                     Reading("psalm", "Fixture psalm", "PSA 95:1-2, 6-7", "unverified", emptyList(), note = "Local range unavailable",
-                        dhhPassages = if (complete) listOf(DhhPassage("PSA", 95, 1, 95, 2), DhhPassage("PSA", 95, 6, 95, 7)) else emptyList()),
+                        dhhPassages = if (complete && linkable) listOf(DhhPassage("PSA", 95, 1, 95, 2), DhhPassage("PSA", 95, 6, 95, 7)) else emptyList()),
                     Reading("gospel", "Fixture gospel", "LUK 21:34-36", "reference_only", emptyList(),
-                        dhhPassages = listOf(DhhPassage("LUK", 21, 34, 21, 36)))),
+                        dhhPassages = if (linkable) listOf(DhhPassage("LUK", 21, 34, 21, 36)) else emptyList())),
                 listOf("Fixture source"))
         }
         override suspend fun verse(passage: Passage, edition: String, offset: Int): VersePage {
@@ -123,6 +124,8 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithText("Local range unavailable").assertDoesNotExist()
         rule.onNodeWithText("Fixture gospel").assertExists()
         rule.onAllNodesWithText("Leer en DHH").assertCountEquals(1)
+        rule.onNodeWithTag("rc-liturgia-dhh-complete").assertIsEnabled()
+        rule.onNodeWithTag("rc-liturgia-dhh-omitted").assertDoesNotExist()
         rule.onNodeWithText("Consultar GEN 1:1").assertDoesNotExist()
         rule.onNodeWithText("Salmos 95:1-2, 6-7").assertExists()
         click("Leer en DHH")
@@ -161,7 +164,7 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithText(today.format(format) + " (hoy)").assertExists()
     }
 
-    @Test fun incompleteDailyReferencesHaveNoPartialLinks() {
+    @Test fun incompleteDailyReferencesLinkOnlyVerifiedReadingsAndNameOmissions() {
         val source = Fixture(complete = false)
         val opened = CopyOnWriteArrayList<String>()
         rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
@@ -170,11 +173,38 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithContentDescription("Información litúrgica").performScrollTo().performClick()
         rule.onNodeWithText("Local range unavailable").assertExists()
         rule.onNodeWithText("Cerrar").performClick()
-        rule.onNodeWithText("El enlace completo no está disponible: faltan referencias verificadas.").assertExists()
-        rule.onNodeWithText("Leer en DHH").assertDoesNotExist()
+        rule.onNodeWithTag("rc-liturgia-dhh-omitted").assertTextEquals(
+            "Se omiten lecturas sin referencias DHH verificadas: Salmo responsorial.")
+        rule.onNodeWithTag("rc-liturgia-dhh-partial").assertIsEnabled()
         rule.onNodeWithText("Consultar GEN 1:1").assertDoesNotExist()
-        assertTrue(opened.isEmpty())
+        click("Leer en DHH")
+        assertEquals("https://www.biblegateway.com/passage/?search=Génesis 1:1, Lucas 21:34-36&version=DHH",
+            java.net.URLDecoder.decode(opened.single(), "UTF-8"))
         assertTrue(source.reads.isEmpty())
+    }
+
+    @Test fun withoutVerifiedReadingsTheDhhButtonIsVisibleButCannotOpen() {
+        val opened = CopyOnWriteArrayList<String>()
+        val source = Fixture(linkable = false)
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { opened.add(it) }) } }
+        rule.onNodeWithText("Leer en DHH").assertExists()
+        rule.onNodeWithTag("rc-liturgia-dhh-disabled").assertIsNotEnabled()
+        rule.onNodeWithTag("rc-liturgia-dhh-unavailable").assertTextEquals(
+            "No hay referencias DHH verificadas para abrir.")
+        rule.onNodeWithText("Leer en DHH").performScrollTo().performTouchInput { click() }
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test fun staleReadingsDoNotEnableTheDhhButton() {
+        val opened = CopyOnWriteArrayList<String>()
+        val source = Fixture(dayStatus = "stale")
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { opened.add(it) }) } }
+        rule.onNodeWithText("Leer en DHH").assertExists()
+        rule.onNodeWithTag("rc-liturgia-dhh-disabled").assertIsNotEnabled()
+        rule.onNodeWithTag("rc-liturgia-dhh-unavailable").assertTextEquals(
+            "Las referencias están desactualizadas. Actualiza para consultar.")
+        rule.onNodeWithText("Leer en DHH").performScrollTo().performTouchInput { click() }
+        assertTrue(opened.isEmpty())
     }
 
     @Test fun daySelectionAndAccessibleDateControlsSurviveRestoration() {
