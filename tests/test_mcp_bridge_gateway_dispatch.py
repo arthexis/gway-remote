@@ -4,8 +4,20 @@ from gway_remote.mcp_bridge_gateway_dispatch import dispatch_node_tool, OPERATIO
 
 class GatewayDispatchTests(unittest.TestCase):
     def test_operation_catalog(self):
-        self.assertEqual(len(OPERATIONS), 11)
-        self.assertEqual(OPERATIONS["node_exec"], ("execution.start", "gway:execute"))
+        self.assertEqual(OPERATIONS, {
+            "node_list": ("inventory.list", "gway:read"),
+            "node_file_download": ("file.read", "gway:read"),
+            "workspace_inspect": ("workspace.inspect", "gway:read"),
+            "node_capabilities": ("inventory.capabilities", "gway:read"),
+            "node_exec_preview": ("execution.preview", "gway:read"),
+            "node_deploy_discovery": ("deployment.discovery", "gway:read"),
+            "node_deploy_preview": ("deployment.preview", "gway:read"),
+            "node_exec": ("execution.start", "gway:execute"),
+            "node_result": ("execution.result", "gway:execute"),
+            "node_cancel": ("execution.cancel", "gway:execute"),
+            "node_deploy": ("deployment.start", "gway:execute"),
+            "node_deploy_status": ("deployment.status", "gway:execute"),
+        })
 
     def test_session_binding(self):
         with patch("gway_remote.mcp_bridge_gateway_dispatch.call_unix", return_value={"request_id": "b" * 32, "node": "gway-001", "status": "uncertain"}) as send:
