@@ -26,7 +26,7 @@ class AgentAssignmentRefreshTest {
                         .put("number", 4).put("title", "Available issue").put("state", "open")
                         .put("eligible", true)),
                     receipts = rows, pendingRef = null, loading = false, historyLoading = false,
-                    error = "", historyError = "", nextCursor = null, availableLoaded = false,
+                    error = "", historyError = "", nextCursor = null, autoAppendAllowed = false, availableLoaded = false,
                     sending = false, onRefreshHistory = {}, onRefreshAvailable = { issuedRequests++ },
                     onLoadNext = {}, onConfirm = { _, _ -> }, onError = {},
                     expanded = true, onExpandedChange = {}

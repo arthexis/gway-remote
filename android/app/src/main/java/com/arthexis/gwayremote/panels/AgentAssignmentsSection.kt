@@ -23,6 +23,7 @@ internal fun AgentAssignmentsSection(
     error: String,
     historyError: String,
     nextCursor: String?,
+    autoAppendAllowed: Boolean,
     availableLoaded: Boolean,
     sending: Boolean,
     onRefreshHistory: () -> Unit,
@@ -98,7 +99,7 @@ internal fun AgentAssignmentsSection(
             item(key = "assignment-page-footer") {
                 // When a server page contains only filtered rows do not drain
                 // the entire search automatically. The next page is explicit.
-                if (shown.isNotEmpty() && error.isBlank() && !loading) {
+                if (autoAppendAllowed && shown.isNotEmpty() && error.isBlank() && !loading) {
                     LaunchedEffect(nextCursor) { onLoadNext() }
                 }
                 TextButton(onClick = onLoadNext, enabled = !loading) {

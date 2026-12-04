@@ -130,6 +130,7 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
                         error = agent.issuesError,
                         historyError = agent.historyError,
                         nextCursor = agent.nextCursor,
+                        autoAppendAllowed = agent.autoAppendAllowed,
                         availableLoaded = agent.availableLoaded,
                         sending = agent.sendLoading,
                         onRefreshHistory = ::refreshAssignmentHistory,

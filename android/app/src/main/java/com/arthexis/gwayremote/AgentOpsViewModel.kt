@@ -62,6 +62,8 @@ class AgentOpsViewModel : ViewModel() {
         private set
     var availableLoaded by mutableStateOf(false)
         private set
+    var autoAppendAllowed by mutableStateOf(false)
+        private set
     var issues by mutableStateOf(listOf<JSONObject>())
         private set
 
@@ -157,6 +159,7 @@ class AgentOpsViewModel : ViewModel() {
         issuesError = ""
         issuesLoading = false
         availableLoaded = false
+        autoAppendAllowed = false
         nextCursor = null
         seenCursors.clear()
         historyRows = emptyList()
@@ -174,6 +177,7 @@ class AgentOpsViewModel : ViewModel() {
         seenCursors.clear()
         nextCursor = null
         availableLoaded = false
+        autoAppendAllowed = false
         issues = emptyList()
         loadIssues(null)
     }
@@ -198,7 +202,10 @@ class AgentOpsViewModel : ViewModel() {
                 check(data.has("next_cursor") && rows.length() <= 25)
                 val page = (0 until rows.length()).map { rows.getJSONObject(it) }
                 check(next == null || (Regex("[A-Za-z0-9_-]{1,768}").matches(next) && seenCursors.add(next)))
-                issues = deduplicateAssignmentIssues((if (cursor == null) emptyList() else issues) + page)
+                val before = if (cursor == null) emptyList() else issues
+                val merged = deduplicateAssignmentIssues(before + page)
+                autoAppendAllowed = merged.size > before.size
+                issues = merged
                 nextCursor = next
                 availableLoaded = true
             } catch (e: CancellationException) {
