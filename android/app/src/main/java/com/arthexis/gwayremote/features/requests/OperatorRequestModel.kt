@@ -103,8 +103,16 @@ internal fun nextRequestPollFailures(previous: Int, outcome: Boolean?): Int = wh
 internal fun requestPollDelayMs(failures: Int): Long =
     (10_000L * (1L shl failures.coerceIn(0, 3))).coerceAtMost(60_000L)
 
-// Pending pages are ascending by durable sequence; never advance for an empty page.
-internal fun requestNoticeHighWater(savedBinding: String?, binding: String, savedSeq: Long, sequences: List<Long>): Long? {
-    val cursor = if (savedBinding == binding) savedSeq.coerceAtLeast(0) else 0L
-    return sequences.maxOrNull()?.takeIf { it > cursor }
+// Stable identities, not server sequence numbers: safe across database restoration.
+// Bound by the store's maximum row count. Fail closed rather than evict live receipts.
+internal fun requestNoticeClaims(savedBinding: String?, binding: String, saved: Set<String>, ids: List<String>): Set<String>? {
+    val previous = if (savedBinding == binding) saved else emptySet()
+    val next = previous + ids.map { requestHash(it) }
+    require(next.size <= 4096)
+    return next.takeIf { it != previous }
 }
+
+internal const val REQUEST_POLL_MAX_PAGES = 5
+internal fun requestPollPages(loaded: Int): Int = loaded.coerceIn(1, REQUEST_POLL_MAX_PAGES)
+internal fun currentPending(items: List<OperatorRequest>, id: String): Boolean =
+    items.any { it.id == id && it.state == "pending" }
