@@ -46,22 +46,69 @@ class OdooMobileBridgeTests(unittest.TestCase):
                          "Cotización S100 ADL - Porsche.pdf")
         self.assertIn("sale_order_template_id", run.call_args.args[1][5])
 
-    def test_details_use_only_bound_vehicle_and_configured_record_origin(self):
+    def test_details_get_brand_from_same_order_read_not_the_template(self):
         order = {"id": 100, "name": "S100", "state": "sent",
-                 "partner_id": [12, "Fixture"],
+                 "partner_id": [12, "Fixture"], "gelectriic_vehicle_brand": " Porsche ",
                  "sale_order_template_id": [9, "Instalación Tesla 40A"]}
-        lead = {"id": 8, "partner_id": [12, "Fixture"], "name": "Porsche #99: Fixture"}
-        vehicle = {"id": 7, "partner_id": [12, "Fixture"], "porsche_ticket": "99", "brand": "Porsche"}
-        replies = [[order], [dict(order, opportunity_id=[8, "Lead"])], [lead], [vehicle]]
         with patch.dict("os.environ", {"GWAY_REMOTE_ODOO_ORIGIN": "https://odoo.example"}):
-            with patch.object(odoo, "_run", side_effect=map(json.dumps, replies)):
-                row = odoo.search({"details": True})["quotations"][0]
+            with patch.object(odoo, "_run", return_value=json.dumps([order])) as run:
+                row = odoo.search({"details": True, "page": 2})["quotations"][0]
+            run.assert_called_once()
+            command, args = run.call_args.args
+            self.assertEqual(command, "odoo-domain")
+            self.assertEqual(args[:2], ["--model", "sale.order"])
+            self.assertIn("gelectriic_vehicle_brand", args[5].split(","))
+            self.assertEqual(args[-4:], ["--limit", "11", "--offset", "10"])
             self.assertEqual(row["vehicle_brand"], "Porsche")
+            self.assertTrue(row["suggested_pdf_filename"].endswith(" - Tesla.pdf"))
             self.assertEqual(row["odoo_record_url"],
                              "https://odoo.example/web#id=100&model=sale.order&view_type=form")
-            replies[-1] = [vehicle, dict(vehicle, id=9)]
-            with patch.object(odoo, "_run", side_effect=map(json.dumps, replies)):
+
+    def test_blank_or_malformed_brand_is_not_inferred(self):
+        order = {"id": 100, "name": "S100", "state": "draft",
+                 "partner_id": [12, "Fixture"], "sale_order_template_id": [9, "Instalación Audi"]}
+        for value in (False, None, "", "  ", [], "A" * 65, "Aud\ni"):
+            with self.subTest(value=value), patch.object(odoo, "_run", return_value=json.dumps(
+                [dict(order, gelectriic_vehicle_brand=value)]
+            )) as run:
                 self.assertIsNone(odoo.search({"details": True})["quotations"][0]["vehicle_brand"])
+                run.assert_called_once()
+        with patch.object(odoo, "_run", return_value=json.dumps([order])) as run:
+            self.assertNotIn("vehicle_brand", odoo.search({})["quotations"][0])
+            self.assertNotIn("gelectriic_vehicle_brand", run.call_args.args[1][5])
+
+    def test_optional_field_rejection_retries_only_same_order_read(self):
+        order = {"id": 100, "name": "S100", "state": "draft", "partner_id": [12, "Fixture"]}
+        with patch.object(odoo, "_run", side_effect=[
+            odoo._OptionalBrandQueryFailed("field not readable"), json.dumps([order]),
+        ]) as run:
+            self.assertIsNone(odoo.search({"details": True, "query": "S100"})["quotations"][0]["vehicle_brand"])
+        first, fallback = (call.args[1] for call in run.call_args_list)
+        self.assertEqual(first[5].split(",")[:-1], fallback[5].split(","))
+        self.assertEqual(first[:5] + first[6:], fallback[:5] + fallback[6:])
+        self.assertLessEqual(run.call_args.kwargs["timeout"], 26)
+
+    def test_transport_or_auth_failure_does_not_retry(self):
+        with patch.object(odoo, "_run", side_effect=RuntimeError("odoo_operation_failed")) as run:
+            with self.assertRaisesRegex(RuntimeError, "odoo_operation_failed"):
+                odoo.search({"details": True})
+            run.assert_called_once()
+
+    def test_cli_fallback_only_accepts_sanitized_marker_for_brand_query(self):
+        from types import SimpleNamespace
+
+        command = ["--model", "sale.order", "--fields", "id,gelectriic_vehicle_brand"]
+        with patch.object(Path, "is_file", return_value=True), patch.object(
+            odoo.subprocess, "run",
+            return_value=SimpleNamespace(returncode=2, stderr="odoo-domain: rpc_unavailable\n"),
+        ) as proc:
+            with self.assertRaises(odoo._OptionalBrandQueryFailed):
+                odoo._run("odoo-domain", command)
+            with self.assertRaisesRegex(RuntimeError, "^odoo_operation_failed$"):
+                odoo._run("odoo-domain", command[:-1] + ["id"])
+            proc.return_value.stderr = "odoo-domain: authentication_failed"
+            with self.assertRaisesRegex(RuntimeError, "^odoo_operation_failed$"):
+                odoo._run("odoo-domain", command)
 
     def test_record_link_never_includes_credentials_query_or_untrusted_path(self):
         for invalid in ("", "http://odoo.example", "https://token@odoo.example",
