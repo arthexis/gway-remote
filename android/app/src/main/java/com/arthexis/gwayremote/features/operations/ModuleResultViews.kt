@@ -76,6 +76,7 @@ internal fun AgentOpsPanel(
     watchtower: WatchtowerSession? = null,
     healthRefresh: Int = 0,
     healthLoading: Boolean = false,
+    healthLocalFailed: Boolean = false,
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("agent-ops-submission", Context.MODE_PRIVATE) }
@@ -152,8 +153,9 @@ internal fun AgentOpsPanel(
     val data = remember(output) {
         output?.let { runCatching { JSONObject(it).optJSONObject("result") }.getOrNull() }
     }
-    AgentNodeHealthSection(data?.optJSONObject("status")?.optJSONObject("data"), healthLoading,
-        endpoint, token, watchtower, healthRefresh)
+    val freshLocal = data?.optJSONObject("status")?.optJSONObject("data")
+        ?.takeUnless { healthLocalFailed || data?.has("status_error") == true }
+    AgentNodeHealthSection(freshLocal, healthLoading, endpoint, token, watchtower, healthRefresh)
 
     if (data == null) return
     HorizontalDivider()

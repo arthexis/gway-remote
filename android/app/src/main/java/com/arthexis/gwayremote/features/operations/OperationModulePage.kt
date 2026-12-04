@@ -105,6 +105,7 @@ internal fun OperationModulePage(
                         watchtower = watchtower,
                         healthRefresh = agentHealthRefresh,
                         healthLoading = panel.loading,
+                        healthLocalFailed = panel.error != null,
                     )
                     AgentAssignmentsSection(
                         issues = agent.issues,

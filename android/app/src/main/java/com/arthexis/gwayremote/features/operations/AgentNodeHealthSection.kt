@@ -31,7 +31,9 @@ internal fun AgentNodeHealthSection(
 ) {
     val account = if (watchtower == null) null else watchtower.status.collectAsState().value
     var remote by remember(watchtower, account) { mutableStateOf(emptyMap<String, LiveAgentNode>()) }
-    var checking by remember(watchtower, account) { mutableStateOf(false) }
+    var checking by remember(watchtower, account, refresh) {
+        mutableStateOf(account?.scopes?.contains("gway:read") == true)
+    }
     var catalogUnknown by remember(watchtower, account) { mutableStateOf(false) }
     var local by remember(endpoint, token) { mutableStateOf<Pair<String, LiveAgentNode>?>(null) }
     var now by remember { mutableStateOf(Instant.now()) }
