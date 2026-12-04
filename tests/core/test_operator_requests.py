@@ -155,6 +155,37 @@ class OperatorRequestsTests(unittest.TestCase):
             results = list(pool.map(submit, ["canary", "hold"]))
         self.assertEqual(sorted(results), [False, True])
 
+    def test_poll_restart_and_cancel_answer_race(self):
+        self.create()
+        for _ in range(3):
+            reopened = OperatorRequestStore(self.path, clock=lambda: self.now)
+            self.assertEqual(len(reopened.list_pending(responder=OPERATOR)["items"]), 1)
+        barrier = threading.Barrier(2)
+        def compete(cancel):
+            store = OperatorRequestStore(self.path, clock=lambda: self.now)
+            barrier.wait(timeout=5)
+            try:
+                return (store.cancel(ID, producer=PRODUCER) if cancel else
+                        store.answer(ID, self.answer(), responder=OPERATOR))[1]
+            except RequestClosed:
+                return False
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(compete, [True, False])), [False, True])
+        reopened = OperatorRequestStore(self.path, clock=lambda: self.now)
+        self.assertEqual(reopened.list_pending(responder=OPERATOR)["items"], [])
+        self.assertIn(reopened.get(ID, actor=PRODUCER, role="producer")["state"], {"answered", "cancelled"})
+
+    def test_poll_at_expiry_persists_across_restart(self):
+        self.create()
+        self.now += timedelta(hours=1, microseconds=-1)
+        self.assertEqual(len(self.store.list_pending(responder=OPERATOR)["items"]), 1)
+        self.now += timedelta(microseconds=1)
+        self.assertEqual(self.store.list_pending(responder=OPERATOR)["items"], [])
+        self.now -= timedelta(hours=1)
+        reopened = OperatorRequestStore(self.path, clock=lambda: self.now)
+        self.assertEqual(reopened.list_pending(responder=OPERATOR)["items"], [])
+        self.assertEqual(reopened.get(ID, actor=PRODUCER, role="producer")["state"], "expired")
+
     def test_capacity_and_paging(self):
         self.store = OperatorRequestStore(self.path, clock=lambda: self.now, max_rows=2)
         self.create()

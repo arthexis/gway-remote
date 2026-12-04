@@ -33,7 +33,8 @@ class OperatorRequestHTTPTests(unittest.TestCase):
         self.grants = {self.pid: {"enabled": True, "role": "producer", "responder": self.oid},
                        self.oid: {"enabled": True, "role": "responder"},
                        self.xid: {"enabled": True, "role": "responder"}}
-        self.store = OperatorRequestStore(root / "requests.sqlite")
+        self.now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+        self.store = OperatorRequestStore(root / "requests.sqlite", clock=lambda: self.now)
         api = OperatorRequestAPI(self.store, self.verifier, lambda: self.grants)
         self.server = make_server(("127.0.0.1", 0), self.verifier,
                                   "http://127.0.0.1:1/mcp", "synthetic", operator_requests=api)
@@ -44,7 +45,7 @@ class OperatorRequestHTTPTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.question = {"id": ID, "task_id": "thread-1", "title": "Question", "question": "What next?",
                          "choices": [{"id": "yes", "label": "Yes"}], "multiple": False, "allow_text": True,
-                         "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}
+                         "expires_at": (self.now + timedelta(hours=1)).isoformat()}
         self.answer = {"id": "b"*32, "selected": ["yes"], "text": None}
 
     def call(self, method, path, token, body=None, headers=None):
@@ -121,6 +122,16 @@ class OperatorRequestHTTPTests(unittest.TestCase):
         self.grants[self.oid]["enabled"] = True
         self.registry.revoke(self.oid)
         self.assertEqual(self.call("GET", PATH, self.operator)[0], 403)
+
+    def test_poll_expiry_and_late_answer(self):
+        self.assertEqual(self.call("POST", PATH, self.producer, self.question)[0], 201)
+        for _ in range(3):
+            self.assertEqual(len(self.call("GET", PATH, self.operator)[1]["items"]), 1)
+        self.now += timedelta(hours=1)
+        status, page = self.call("GET", PATH, self.operator)
+        self.assertEqual(status, 200)
+        self.assertEqual(page["items"], [])
+        self.assertEqual(self.call("POST", PATH+"/"+ID+"/answer", self.operator, self.answer)[0], 409)
 
     def test_invalid_and_disabled(self):
         self.assertEqual(self.call("POST", PATH, self.producer, '{"id":"x","id":"y"}')[0], 400)
