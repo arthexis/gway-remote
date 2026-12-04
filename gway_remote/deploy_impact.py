@@ -199,6 +199,30 @@ _LAB_REVIEW_PATHS = POLICY_PATHS | frozenset(path for path, _, _ in _LAB_REVIEW_
 }
 
 
+# Exact reviewed Mobile API push for opportunities; Watchtower is only its relay.
+_OPPORTUNITIES_NODE_PATHS = POLICY_PATHS | frozenset({
+    'android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcOpportunityContractTest.kt',
+    'android/app/src/androidTest/java/com/arthexis/gwayremote/OdooOpportunityCopyTest.kt',
+    'android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooOpportunitiesPanel.kt',
+    'android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooOpportunity.kt',
+    'android/app/src/test/java/com/arthexis/gwayremote/OdooOpportunityTest.kt',
+    'gway_remote/mobile_odoo_opportunities.py',
+    'tests/mobile/test_mobile_odoo_opportunities.py',
+})
+_OPPORTUNITIES_NODE_BLOB = (
+    'gway_remote/mobile_odoo_opportunities.py',
+    b"b18d34097c7cdeb1d43dd8403417ec6118782956",
+    b"11e26afbf09bc3ef8768d30235194eefb2f93ac0",
+)
+
+def _matches_odooread_transition(git, before, after, transition):
+    path, old, new = transition
+    actual = tuple(git("ls-tree", rev, "--", path).stdout for rev in (before, after))
+    expected = tuple(b"100644 blob " + sha + b"\t" + path.encode() + b"\n"
+                     for sha in (old, new))
+    return actual == expected
+
+
 def classify_paths(paths):
     """Skip only explicitly reviewed non-runtime paths, never a directory prefix."""
     if not isinstance(paths, (tuple, list)) or not paths:
@@ -261,6 +285,9 @@ def classify_push(before, after, *, runner=subprocess.run):
                 break
         else:
             return "node-only"
+    if (frozenset(paths) == _OPPORTUNITIES_NODE_PATHS
+            and _matches_odooread_transition(git, before, after, _OPPORTUNITIES_NODE_BLOB)):
+        return "node-only"
     # The only safe change to the legacy APK workflow is removal of the
     # exact publication hold comment; other edits still require deployment.
     workflow = ".github/workflows/android.yml"
