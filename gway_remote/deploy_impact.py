@@ -78,7 +78,14 @@ ANDROID_RESIDUAL_UX_PATHS = frozenset({
     "android/app/src/main/java/com/arthexis/gwayremote/ui/shell/ModuleShell.kt",
     "android/app/src/test/java/com/arthexis/gwayremote/CompanionUpdateCheckTest.kt",
 })
-SAFE_PATHS = (EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+# P4.2 read-only client presentation; no runtime/backend change.
+ANDROID_AGENTOPS_STATUS_PATHS = frozenset({
+    "android/app/src/main/java/com/arthexis/gwayremote/AgentNativeWait.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/AgentSubmissionStatus.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/operations/ModuleResultViews.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/AgentNativeWaitTest.kt",
+})
+SAFE_PATHS = (ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a
