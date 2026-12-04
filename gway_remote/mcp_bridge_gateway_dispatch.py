@@ -81,8 +81,14 @@ def dispatch_node_tool(*, socket_path, key, session_id, audience, principal,
         "issued_at": now, "expires_at": now + 30,
         "arguments": arguments,
     }
+    # The signed bridge must outlast the bounded SSH operation(s). A start
+    # can perform a 15s submit, a 10s inline wait and one final 15s read.
+    # The envelope TTL is checked at ingress, not extended by this budget.
+    # Never retry a start when the response is lost.
+    reply_budget = {"node_exec": 45, "node_result": 20, "node_cancel": 20}
+    options = {"timeout": reply_budget[name]} if name in reply_budget else {}
     result = call_unix(socket_path, key, envelope, session_id=session_id,
-                       require_signed_reply=name in {"node_exec", "node_result", "node_cancel", "workspace_inspect", "node_deploy_preview", "node_deploy_discovery", "node_file_download", "node_deploy", "node_deploy_status"})
+                       **options, require_signed_reply=name in {"node_exec", "node_result", "node_cancel", "workspace_inspect", "node_deploy_preview", "node_deploy_discovery", "node_file_download", "node_deploy", "node_deploy_status"})
     if name in {"node_exec", "node_deploy", "node_deploy_status"}:
         if (type(result) is not dict or
                 result.get("request_id") != arguments["request_id"] or

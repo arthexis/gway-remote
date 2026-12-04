@@ -170,12 +170,12 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
         self.addCleanup(self.gateway_thread.join)
         self.addCleanup(self.gateway.shutdown)
 
-    def call(self, name, arguments, *, token=None):
+    def call(self, name, arguments, *, token=None, timeout=6):
         endpoint = "http://127.0.0.1:%s/mcp" % self.gateway.server_port
         request = bearer_post(endpoint, mcp_call(name, arguments),
                               token if token is not None else self.execute_token)
         try:
-            with urlopen(request, timeout=6) as response:
+            with urlopen(request, timeout=timeout) as response:
                 return response.status, json.loads(response.read())
         except HTTPError as exc:
             status = exc.code
@@ -209,6 +209,34 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
         self.assertEqual(self.decoded(
             "node_cancel", {"request_id": "b" * 32})["node"], "gway-004")
         self.assertEqual(len(self.sessions.sessions), 0)
+
+    def test_slow_signed_execution_round_trip_in_isolated_gateway(self):
+        # Exercise actual HTTP, OAuth session binding, Unix HMAC and the
+        # response deadline, without a live node, SSH or any deployment.
+        self.execution.active.add("gway-001")
+        original = self.execution.exec
+        job = "9" * 32
+
+        def delayed(**kwargs):
+            result = original(**kwargs)
+            time.sleep(5.25)
+            return result
+
+        from unittest.mock import patch
+        with patch.object(self.execution, "exec", side_effect=delayed):
+            status, reply = self.call(
+                "node_exec", {"node": "gway-001", "command": "true",
+                              "request_id": job, "wait_seconds": 0},
+                timeout=15)
+        self.assertEqual(status, 200)
+        self.assertFalse(reply["result"].get("isError"), reply)
+        self.assertEqual(json.loads(reply["result"]["content"][0]["text"]),
+                         {"node": "gway-001", "request_id": job,
+                          "status": "dispatched"})
+        self.assertEqual(self.execution.calls, [("submit", "gway-001", job)])
+        self.assertEqual(len(self.sessions.sessions), 0)
+        self.assertEqual(self.decoded("node_result", {"request_id": job})["node"],
+                         "gway-001")
 
     def test_cross_node_spoofing_denial_and_scope(self):
         status, rejected = self.call(
