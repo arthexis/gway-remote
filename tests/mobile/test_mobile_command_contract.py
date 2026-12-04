@@ -7,7 +7,7 @@ from gway_remote import mobile
 EXPECTED_COMMANDS = frozenset({
     "status", "status-quick", "probe-csms", "lcd-message", "sound-play", "sound-motifs", "node-notification",
     "csms-view", "benchmark-echo",
-    "codex-tasks", "codex-task", "codex-issues", "agent-issues", "agent-status", "agent-observe", "agent-issue", "agent-preview",
+    "codex-tasks", "codex-task", "codex-issues", "agent-issues", "agent-issues-page", "agent-history", "agent-status", "agent-observe", "agent-issue", "agent-preview",
     "odoo-quotations", "odoo-opportunities", "liturgia-read",
     "deployments-overview", "deployments-targets", "deployments-progress", "deployments-validate", "deployments-dispatch", "deployments-observe", "deployments-follow",
 })
@@ -15,7 +15,7 @@ READ_ONLY = frozenset({
     "odoo-quotations", "odoo-opportunities", "liturgia-read",
     "status", "status-quick", "probe-csms", "sound-motifs",
     "csms-view", "benchmark-echo",
-    "codex-tasks", "codex-task", "codex-issues", "agent-issues", "agent-status", "agent-observe", "agent-preview",
+    "codex-tasks", "codex-task", "codex-issues", "agent-issues", "agent-issues-page", "agent-history", "agent-status", "agent-observe", "agent-preview",
     "deployments-overview", "deployments-targets", "deployments-progress", "deployments-validate", "deployments-observe", "deployments-follow",
 })
 

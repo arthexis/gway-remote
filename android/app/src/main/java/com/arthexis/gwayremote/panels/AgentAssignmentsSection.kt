@@ -1,126 +1,126 @@
 package com.arthexis.gwayremote
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import java.time.Instant
 import org.json.JSONObject
 
-/** Retains the legacy codex-issues assignment reader inside the unified Agent Ops card. */
 @Composable
 internal fun AgentAssignmentsSection(
     issues: List<JSONObject>,
-    localAgent: String,
+    receipts: List<AssignmentReceipt>,
+    pendingRef: String?,
     loading: Boolean,
+    historyLoading: Boolean,
     error: String,
-    onRefresh: () -> Unit,
+    historyError: String,
+    nextCursor: String?,
+    availableLoaded: Boolean,
+    sending: Boolean,
+    onRefreshHistory: () -> Unit,
+    onRefreshAvailable: () -> Unit,
+    onLoadNext: () -> Unit,
+    onConfirm: (String, String) -> Unit,
     onError: (String) -> Unit,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    var tab by remember { mutableStateOf(AssignmentTab.ACTIVE) }
+    var confirmation by remember { mutableStateOf<String?>(null) }
     OutlinedButton(onClick = {
+        if (!expanded) {
+            tab = AssignmentTab.ACTIVE
+            onRefreshHistory()
+        }
         onExpandedChange(!expanded)
-        if (!expanded) onRefresh()
-    }) { Text(if (expanded) "Hide assignments" else "Assignments") }
+    }) { Text(if (expanded) "Ocultar asignaciones" else "Asignaciones") }
     if (!expanded) return
+
+    ScrollableTabRow(selectedTabIndex = tab.ordinal) {
+        AssignmentTab.entries.forEach { choice ->
+            Tab(selected = tab == choice, text = { Text(choice.title) }, onClick = {
+                tab = choice
+                if (choice == AssignmentTab.AVAILABLE && !availableLoaded && !loading) onRefreshAvailable()
+            })
+        }
+    }
+    if (tab != AssignmentTab.AVAILABLE) {
+        Text("Historial reciente del nodo conectado", style = MaterialTheme.typography.bodySmall)
+        if (historyLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (historyError.isNotBlank()) {
+            Text(historyError, color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = onRefreshHistory, enabled = !historyLoading) { Text("Reintentar historial") }
+        }
+        val rows = receipts.filter { it.status.terminal == (tab == AssignmentTab.FINISHED) }
+        if (!historyLoading && historyError.isBlank() && rows.isEmpty()) Text("Sin registros confirmados.")
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+            items(rows, key = { it.ref.lowercase() + it.at.toString() }) { receipt ->
+                ListItem(headlineContent = { Text(receipt.ref) },
+                    supportingContent = { Text(receipt.status.label + " · " + receipt.at.toString()) })
+            }
+        }
+        return
+    }
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-    val targetPattern = remember { Regex("^gway-[0-9]+$") }
-    val availableLabels = issues.flatMap { issue ->
-        val labels = issue.optJSONArray("labels")
-        (0 until (labels?.length() ?: 0)).mapNotNull { index ->
-            labels?.optString(index)?.takeIf { it.isNotBlank() }
+    val shown = visibleAssignmentIssues(issues, receipts, pendingRef)
+    if (!loading && error.isBlank() && availableLoaded && shown.isEmpty() && nextCursor == null) {
+        Text("No hay issues disponibles.")
+    }
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+        items(shown, key = { requireNotNull(assignmentKey(it)) }) { issue ->
+            val ref = requireNotNull(assignmentKey(issue))
+            val url = issue.optString("url")
+            ListItem(headlineContent = { Text(issue.optString("title")) },
+                supportingContent = {
+                    TextButton(onClick = {
+                        val uri = Uri.parse(url)
+                        try {
+                            require(uri.scheme == "https" && uri.host == "github.com")
+                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        } catch (_: Exception) { onError("No se pudo abrir GitHub.") }
+                    }) { Text(ref) }
+                },
+                trailingContent = {
+                    TextButton(onClick = { confirmation = ref }, enabled = !sending) { Text("Enviar") }
+                })
         }
-    }.toSet()
-    val instances = (availableLabels.filter { targetPattern.matches(it) } +
-        localAgent.takeIf { targetPattern.matches(it) }.orEmpty())
-        .filter { it.isNotBlank() }.distinct().sorted()
-    val otherLabels = availableLabels.filterNot { targetPattern.matches(it) }.sorted()
-    // Default to the backend's identity, never to the unrestricted view.
-    // Preserve a user-selected alternative across refreshes of the same agent.
-    var instanceFilter by remember(localAgent) { mutableStateOf(localAgent) }
-    var labelFilter by remember { mutableStateOf("") }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f)) {
-            var expandedInstances by remember { mutableStateOf(false) }
-            OutlinedButton(
-                onClick = { expandedInstances = true },
-                modifier = Modifier.fillMaxWidth()
-            ) { Text(when (instanceFilter) { "*" -> "All instances"; "" -> "Agent unavailable"; "-" -> "Unassigned"; else -> instanceFilter },
-                     maxLines = 1) }
-            DropdownMenu(expanded = expandedInstances,
-                         onDismissRequest = { expandedInstances = false }) {
-                DropdownMenuItem(text = { Text("All instances") }, onClick = {
-                    instanceFilter = "*"; expandedInstances = false
-                })
-                DropdownMenuItem(text = { Text("Unassigned") }, onClick = {
-                    instanceFilter = "-"; expandedInstances = false
-                })
-                instances.forEach { name ->
-                    DropdownMenuItem(text = { Text(name) }, onClick = {
-                        instanceFilter = name; expandedInstances = false
-                    })
+        if (nextCursor != null) {
+            item(key = "assignment-page-footer") {
+                // When a server page contains only filtered rows do not drain
+                // the entire search automatically. The next page is explicit.
+                if (shown.isNotEmpty() && error.isBlank() && !loading) {
+                    LaunchedEffect(nextCursor) { onLoadNext() }
+                }
+                TextButton(onClick = onLoadNext, enabled = !loading) {
+                    Text(if (error.isBlank()) "Cargar más" else "Reintentar página")
                 }
             }
+        } else if (error.isNotBlank()) {
+            item { TextButton(onClick = onRefreshAvailable, enabled = !loading) { Text("Reintentar") } }
         }
-        Box(Modifier.weight(1f)) {
-            var expandedLabels by remember { mutableStateOf(false) }
-            OutlinedButton(onClick = { expandedLabels = true },
-                           modifier = Modifier.fillMaxWidth()) {
-                Text(if (labelFilter.isBlank()) "All labels" else labelFilter, maxLines = 1)
-            }
-            DropdownMenu(expanded = expandedLabels,
-                         onDismissRequest = { expandedLabels = false }) {
-                DropdownMenuItem(text = { Text("All labels") }, onClick = {
-                    labelFilter = ""; expandedLabels = false
-                })
-                otherLabels.forEach { name ->
-                    DropdownMenuItem(text = { Text(name) }, onClick = {
-                        labelFilter = name; expandedLabels = false
-                    })
+    }
+    confirmation?.let { ref ->
+        AlertDialog(
+            title = { Text("Enviar a AgentOps") },
+            text = { Text("¿Solicitar la ejecución de $ref?") },
+            onDismissRequest = { confirmation = null },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancelar") } },
+            confirmButton = {
+                TextButton(enabled = !sending && shown.any { assignmentKey(it) == ref },
+                    onClick = { confirmation = null; onConfirm(ref, Instant.now().toString()) }) {
+                    Text("Confirmar")
                 }
             }
-        }
-    }
-    val visibleIssues = issues.filter { issue ->
-        val labels = issue.optJSONArray("labels")
-        val names = (0 until (labels?.length() ?: 0)).map { labels!!.optString(it) }.toSet()
-        val instanceMatches = when (instanceFilter) {
-            "*" -> true
-            "" -> false
-            "-" -> names.none { targetPattern.matches(it) }
-            else -> instanceFilter in names
-        }
-        instanceMatches && (labelFilter.isBlank() || labelFilter in names)
-    }
-    Text("${visibleIssues.size} of ${issues.size} issues", style = MaterialTheme.typography.bodySmall)
-    visibleIssues.forEach { issue ->
-        val url = issue.optString("url")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.weight(1f)) {
-                TextButton(onClick = {
-                    try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                    catch (_: Exception) { onError("Unable to open GitHub") }
-                }) { Text("#${issue.optInt("number")} ${issue.optString("title")}") }
-                Text("${issue.optString("repository")} · GitHub: ${assignmentGitHubState(issue)}", style = MaterialTheme.typography.bodySmall)
-                Text("Agente: ${assignmentAgentState(issue, null)}", style = MaterialTheme.typography.bodySmall)
-            }
-            Text("☏ ${issue.optInt("comments")}", modifier = Modifier.padding(top = 12.dp))
-            IconButton(onClick = {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("GitHub issue", url))
-            }, modifier = Modifier.semantics { contentDescription = "Copy issue URL" }) { Text("↗") }
-        }
-        HorizontalDivider()
+        )
     }
 }

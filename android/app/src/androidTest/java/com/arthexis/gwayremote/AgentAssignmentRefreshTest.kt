@@ -1,46 +1,47 @@
 package com.arthexis.gwayremote
 
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
-import org.json.JSONArray
+import java.time.Instant
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
-/** Exercise the actual Assignments filters with freshly replaced API rows. */
 class AgentAssignmentRefreshTest {
     @get:Rule val rule = createComposeRule()
 
-    private fun issue(labels: List<String>): JSONObject = JSONObject()
-        .put("repository", "arthexis/gway-bastion")
-        .put("number", 2)
-        .put("title", "Validate Bastion")
-        .put("url", "https://github.com/arthexis/gway-bastion/issues/2")
-        .put("state", "open")
-        .put("comments", 0)
-        .put("labels", JSONArray(labels))
-
-    @Test fun relabelingMovesIssueBetweenInstanceAndUnassigned() {
-        var rows by mutableStateOf(listOf(issue(emptyList())))
+    @Test fun historyTabsDoNotLoadAvailableUntilSelected() {
+        var issuedRequests = 0
+        val rows = listOf(
+            AssignmentReceipt("arthexis/gway-remote#2", Instant.parse("2026-01-01T00:00:00Z"),
+                AgentSubmissionStatus.ACCEPTED),
+            AssignmentReceipt("arthexis/gway-remote#3", Instant.parse("2026-01-02T00:00:00Z"),
+                AgentSubmissionStatus.FINISHED))
         rule.setContent {
             MaterialTheme {
                 AgentAssignmentsSection(
-                    issues = rows, localAgent = "gway-001", loading = false,
-                    error = "", onRefresh = {}, onError = {},
+                    issues = listOf(JSONObject().put("repository", "arthexis/gway-remote")
+                        .put("number", 4).put("title", "Available issue").put("state", "open")
+                        .put("eligible", true)),
+                    receipts = rows, pendingRef = null, loading = false, historyLoading = false,
+                    error = "", historyError = "", nextCursor = null, availableLoaded = false,
+                    sending = false, onRefreshHistory = {}, onRefreshAvailable = { issuedRequests++ },
+                    onLoadNext = {}, onConfirm = { _, _ -> }, onError = {},
                     expanded = true, onExpandedChange = {}
                 )
             }
         }
-        rule.onNodeWithText("0 of 1 issues").assertExists()
-        rule.onNodeWithText("gway-001").performClick()
-        rule.onNodeWithText("Unassigned").performClick()
-        rule.onNodeWithText("1 of 1 issues").assertExists()
-        rule.runOnIdle { rows = listOf(issue(listOf("gway-001"))) }
-        rule.onNodeWithText("0 of 1 issues").assertExists()
-        rule.onNodeWithText("Unassigned").performClick()
-        rule.onNodeWithText("gway-001").performClick()
-        rule.onNodeWithText("1 of 1 issues").assertExists()
+        rule.onNodeWithText("arthexis/gway-remote#2").assertExists()
+        rule.onNodeWithText("arthexis/gway-remote#3").assertDoesNotExist()
+        rule.onNodeWithText("Terminados").performClick()
+        rule.onNodeWithText("arthexis/gway-remote#3").assertExists()
+        rule.onNodeWithText("arthexis/gway-remote#2").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(0, issuedRequests) }
+        rule.onNodeWithText("Disponibles").performClick()
+        rule.onNodeWithText("Available issue").assertExists()
+        rule.onNodeWithText("All labels").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(1, issuedRequests) }
     }
 }

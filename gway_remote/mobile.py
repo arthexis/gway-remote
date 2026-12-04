@@ -117,7 +117,11 @@ def commands():
                 "ref": {"type": "string", "required": True},
                 "at": {"type": "string", "required": True}}}]
             + [{"name": "agent-issues", "read_only": True, "arguments": {}},
-                {"name": "agent-status", "read_only": True, "arguments": {}}]
+                {"name": "agent-status", "read_only": True, "arguments": {}},
+                {"name": "agent-issues-page", "read_only": True,
+                 "arguments": {"limit": {"type": "integer", "min": 1, "max": 50, "required": False},
+                               "cursor": {"type": "string", "max_length": 768, "required": False}}},
+                {"name": "agent-history", "read_only": True, "arguments": {"limit": {"type": "integer", "min": 1, "max": 50, "required": False}}}]
             + [{"name": "codex-issues", "read_only": True, "arguments": {}},
                 {"name": "codex-tasks", "read_only": True, "arguments": {}},
                 {"name": "codex-task", "read_only": True, "arguments": {
@@ -282,6 +286,10 @@ def execute(name, arguments):
         return agent_ops_adapter.send_issue(arguments)
     if name == "agent-issues":
         return agent_ops_adapter.issues(arguments)
+    if name == "agent-issues-page":
+        return agent_ops_adapter.issues_page(arguments)
+    if name == "agent-history":
+        return agent_ops_adapter.history(arguments)
     if name == "agent-status":
         return agent_ops_adapter.status(arguments)
     if name == "codex-issues":

@@ -8,7 +8,7 @@ class AgentOpsRequestsTest {
         assertEquals("agent-observe", AgentOpsRequests.observe("owner/repo#12", "now").command)
         assertEquals("agent-preview", AgentOpsRequests.preview("owner/repo#12").command)
         assertEquals("agent-issue", AgentOpsRequests.send("owner/repo#12", "now").command)
-        assertEquals("agent-issues", AgentOpsRequests.assignments().command)
+        assertEquals("agent-issues-page", AgentOpsRequests.assignments().command)
         assertEquals("/api/v1/execute", AgentOpsRequests.assignments().path)
     }
 
@@ -17,7 +17,10 @@ class AgentOpsRequestsTest {
             AgentOpsRequests.observe("owner/repo#12", "now").parameters)
         assertEquals(mapOf("ref" to "owner/repo#12"),
             AgentOpsRequests.preview("owner/repo#12").parameters)
-        assertTrue(AgentOpsRequests.assignments().parameters.isEmpty())
+        assertEquals(mapOf("limit" to 25), AgentOpsRequests.assignments().parameters)
+        assertEquals(mapOf("limit" to 25, "cursor" to "next-1"), AgentOpsRequests.assignments("next-1").parameters)
+        assertEquals("agent-history", AgentOpsRequests.history().command)
+        assertEquals(mapOf("limit" to 50), AgentOpsRequests.history().parameters)
     }
 
     @Test fun viewModelInitialStateIsIdle() {
