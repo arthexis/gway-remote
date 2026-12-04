@@ -1,5 +1,7 @@
 package com.arthexis.gwayremote
 
+import com.arthexis.gwayremote.features.deployments.MobileDeploymentDestination
+import com.arthexis.gwayremote.features.deployments.applianceExclusiveNodes
 import com.arthexis.gwayremote.features.watchtower.*
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -58,4 +60,30 @@ class WatchtowerLinkTest {
             watchtowerDeploymentTarget(manifest, "gway-002", "gway-agent-ops")
         }
     }
+
+    @Test fun deploymentRoutesPreferEligibleApplianceAndNeverSelectUnverifiedNodes() {
+        val appliance = MobileDeploymentDestination("gway-001", null, false, true)
+        val maybeLocal = WatchtowerDeploymentTarget("gway-001", "agentops", "a".repeat(40))
+        val remote = WatchtowerDeploymentTarget("gway-005", "agentops", "b".repeat(40))
+        val declared = listOf(maybeLocal, remote)
+        val reserved = applianceExclusiveNodes(listOf(appliance), true, false)
+        assertEquals(listOf(remote), selectableWatchtowerTargets(declared, reserved, emptySet(), true, true))
+
+        val noLocalWrite = applianceExclusiveNodes(listOf(appliance.copy(eligible = false)), true, false)
+        assertEquals(declared, selectableWatchtowerTargets(declared, noLocalWrite, emptySet(), true, true))
+        val localUnknown = applianceExclusiveNodes(emptyList(), false, false)
+        val localInFlight = applianceExclusiveNodes(emptyList(), true, true)
+        for (exclusive in listOf(localUnknown, localInFlight)) {
+            assertEquals(listOf(remote), selectableWatchtowerTargets(declared, exclusive, emptySet(), true, true))
+        }
+        assertEquals(emptyList<WatchtowerDeploymentTarget>(),
+            selectableWatchtowerTargets(declared, noLocalWrite, emptySet(), false, true))
+        assertEquals(emptyList<WatchtowerDeploymentTarget>(),
+            selectableWatchtowerTargets(declared, noLocalWrite, emptySet(), true, false))
+        assertEquals(listOf(maybeLocal),
+            selectableWatchtowerTargets(declared, noLocalWrite, setOf(remote.node), true, true))
+        assertEquals(listOf(maybeLocal), selectableWatchtowerTargets(
+            declared + remote.copy(declarationSha = "c".repeat(40)), noLocalWrite, emptySet(), true, true))
+    }
+
 }

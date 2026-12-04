@@ -3,6 +3,7 @@ package com.arthexis.gwayremote.features.deployments
 import com.arthexis.gwayremote.*
 import com.arthexis.gwayremote.features.watchtower.WatchtowerSession
 import com.arthexis.gwayremote.features.watchtower.WatchtowerDeploymentSection
+import com.arthexis.gwayremote.features.watchtower.existingWatchtowerDeployment
 import com.arthexis.gwayremote.ui.components.ModuleHeader
 import com.arthexis.gwayremote.ui.components.ModuleLoading
 import com.arthexis.gwayremote.ui.components.ModuleNotice
@@ -16,6 +17,8 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.Alignment
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.arthexis.gwayremote.ui.components.ModulePage
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -29,6 +32,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import org.json.JSONObject
 import java.util.UUID
 
+private const val LOCAL_APPLIANCE_NODE = "gway-001"
+
+internal fun applianceExclusiveNodes(
+    destinations: List<MobileDeploymentDestination>, localCheckKnown: Boolean, localRequestTracked: Boolean
+): Set<String> = destinations.filter { it.eligible }.map { it.node }.toSet() +
+    (if (!localCheckKnown || localRequestTracked) setOf(LOCAL_APPLIANCE_NODE) else emptySet())
+
 internal data class MobileDeploymentDestination(
     val node: String, val installed: String?, val automatic: Boolean, val eligible: Boolean
 )
@@ -40,7 +50,7 @@ internal fun readMobileDeploymentDestinations(response: JSONObject): List<Mobile
         val id = row.optString("node")
         // This workflow currently admits only the local appliance. An unknown
         // identifier is never selectable even if a payload labels it eligible.
-        if (id != "gway-001") return@mapNotNull null
+        if (id != LOCAL_APPLIANCE_NODE) return@mapNotNull null
         MobileDeploymentDestination(id,
             (row.opt("installed_sha") as? String)?.takeIf { it.matches(Regex("[a-f0-9]{40}")) },
             row.optBoolean("automatic"), row.optBoolean("eligible"))
@@ -55,6 +65,7 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
     val prefs = remember { context.getSharedPreferences("deployment-follow", 0) }
     val model: DeploymentsViewModel = viewModel()
     val repository = remember { DeploymentsRepository() }
+    val secrets = remember(context) { SecretStore(context.applicationContext) }
     val restoredId = prefs.getString("request_id", "").orEmpty()
     var selected by remember(endpoint, token) { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -93,11 +104,24 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
         } finally { loading = false }
     }
     val destinations = view?.let(::readMobileDeploymentDestinations).orEmpty()
+    val hasLocalConnection = endpoint.isNotBlank() && token.isNotBlank()
+    val localCheckKnown = !hasLocalConnection || (!loading && view != null && error == null)
+    val localExclusive = applianceExclusiveNodes(destinations, localCheckKnown,
+        model.busy || restoredId.isNotBlank() || model.requestId.isNotBlank())
+    var brokerLocalHold by remember(target) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(target, refresh) {
+        brokerLocalHold = target?.let { selectedRepo ->
+            withContext(Dispatchers.IO) {
+                runCatching { existingWatchtowerDeployment(secrets, selectedRepo, LOCAL_APPLIANCE_NODE) }
+                    .getOrNull()
+            }
+        }
+    }
     val choices = checked.intersect(destinations.filter { it.eligible }.map { it.node }.toSet())
     val follow = model.follow?.takeIf { it.optString("target") == target }
     val requestActive = model.requestId.isNotBlank() && model.follow?.optString("state") != "completed"
     val allowed = !loading && !model.busy && !requestActive && model.requestId.isBlank() && target != null &&
-        choices.size == 1 && endpoint.isNotBlank() && token.isNotBlank()
+        choices.size == 1 && hasLocalConnection && brokerLocalHold == false
 
     PullToRefreshBox(isRefreshing = loading, onRefresh = {
         if (!loading && !model.busy) {
@@ -123,14 +147,18 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
             }
             ModuleLoading(loading)
             ModuleNotice(error ?: model.error, isError = true)
-            if (!loading && view != null && destinations.isEmpty()) Text("Sin destinos para este repositorio")
-            if (destinations.isNotEmpty()) {
+            ModuleSectionTitle("Destinos de despliegue")
+            val localRows = destinations.filter { it.eligible || model.requestId.isNotBlank() }
+            ModuleSectionTitle("Por instalador local")
+            if (!loading && view != null && localRows.isEmpty()) Text("Sin destinos para este repositorio")
+            if (brokerLocalHold == true) ModuleNotice("Cierra primero el seguimiento de este nodo por Watchtower.")
+            if (localRows.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Nodo", Modifier.weight(1f))
                     Text("Versión instalada", Modifier.weight(1.25f))
                     Text("Seleccionar", style = MaterialTheme.typography.labelSmall)
                 }
-                for (destination in destinations) {
+                for (destination in localRows) {
                     HorizontalDivider()
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -167,26 +195,37 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
                         }
                         Checkbox(destination.node in choices, onCheckedChange = { include ->
                             checked = if (include) checked + destination.node else checked - destination.node
-                        }, enabled = destination.eligible && !loading && !model.busy,
+                        }, enabled = destination.eligible && !loading && !model.busy && brokerLocalHold == false,
                             modifier = Modifier.testTag("rc-deploy-node-" + destination.node)
                                 .semantics { testTagsAsResourceId = true })
                     }
                 }
-                TextButton(enabled = !loading && !model.busy, onClick = {
+                TextButton(enabled = !loading && !model.busy && brokerLocalHold == false, onClick = {
                     checked = destinations.filter { it.automatic && it.eligible }.map { it.node }.toSet()
                 }) { Text("Usar destinos predeterminados") }
             }
             Button(onClick = {
-                if (allowed) {
+                if (allowed && brokerLocalHold == false) {
+                    val repo = requireNotNull(target)
+                    val node = choices.single()
+                    // Recheck the durable Watchtower receipt before dispatch.
+                    val held = runCatching { existingWatchtowerDeployment(secrets, repo, node) }.getOrNull()
+                    if (held != false) {
+                        brokerLocalHold = held
+                        return@Button
+                    }
                     val id = UUID.randomUUID().toString().replace("-", "")
-                    model.dispatch(requireNotNull(target), choices.single(), id) { submitted ->
+                    model.dispatch(repo, node, id) { submitted ->
                         prefs.edit().putString("request_id", submitted).apply()
                     }
                 }
             }, enabled = allowed, modifier = Modifier.fillMaxWidth().testTag("rc-deploy-submit")
-                .semantics { testTagsAsResourceId = true }) { Text("Desplegar (${choices.size})") }
+                .semantics { testTagsAsResourceId = true }) { Text("Desplegar por instalador local (${choices.size})") }
             if (watchtower != null && target != null) {
-                key(target) { WatchtowerDeploymentSection(watchtower, target, refresh) }
+                key(target) {
+                    WatchtowerDeploymentSection(watchtower, target, refresh, localExclusive,
+                        LOCAL_APPLIANCE_NODE) { brokerLocalHold = it }
+                }
             }
             if (model.follow?.optString("state") == "completed") {
                 TextButton(onClick = { model.clear { prefs.edit().remove("request_id").apply() } }) {

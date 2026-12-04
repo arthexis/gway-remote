@@ -48,6 +48,14 @@ internal data class WatchtowerDeploymentCatalogue(
     val destinations: List<WatchtowerDeploymentTarget>, val unverifiableCount: Int
 )
 
+internal fun selectableWatchtowerTargets(
+    candidates: List<WatchtowerDeploymentTarget>, localExclusive: Set<String>,
+    tracked: Set<String>, mayExecute: Boolean, ledgerReady: Boolean
+): List<WatchtowerDeploymentTarget> =
+    if (!mayExecute || !ledgerReady) emptyList() else candidates
+        .groupBy { it.node }.values.mapNotNull { it.singleOrNull() }
+        .filter { it.node !in localExclusive && it.node !in tracked }
+
 private val brokerApp = Regex("[a-z][a-z0-9_]{0,63}")
 private val sha = Regex("[a-f0-9]{40}")
 private val requestId = Regex("[a-f0-9]{32}")
@@ -193,7 +201,7 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
 
     suspend fun deploymentTargets(repository: String): WatchtowerDeploymentCatalogue {
         require(repository.matches(Regex("[a-z0-9-]{1,64}")))
-        val nodes = nodes().filter { it.id != "gway-001" }
+        val nodes = nodes()
         var unavailable = 0
         val targets = mutableListOf<WatchtowerDeploymentTarget>()
         for (batch in nodes.chunked(3)) {
@@ -215,7 +223,7 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
     }
 
     suspend fun deploy(target: WatchtowerDeploymentTarget, id: String): JSONObject {
-        require(fleetNodeId.matches(target.node) && target.node != "gway-001" &&
+        require(fleetNodeId.matches(target.node) &&
             brokerApp.matches(target.app) && requestId.matches(id))
         val caller = session.access("gway:execute")
         val args = JSONObject().put("node", target.node).put("application", target.app)
