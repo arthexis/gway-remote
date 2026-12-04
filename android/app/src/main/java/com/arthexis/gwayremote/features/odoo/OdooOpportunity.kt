@@ -2,6 +2,10 @@ package com.arthexis.gwayremote.features.odoo
 
 import org.json.JSONObject
 import java.net.URI
+import java.text.DateFormat
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 /** Proposed read-only CRM contract; do not infer opportunity identity from a partner. */
 internal data class Opportunity(
@@ -11,21 +15,52 @@ internal data class Opportunity(
     val address: String,
     val priority: String,
     val requestType: String,
-    val model: String,
-    val vin: String,
     val consentUrl: String?,
     val quotationName: String?,
     val quotationState: String?,
     val stageId: Int? = null,
-    val stageName: String? = null
+    val stageName: String? = null,
+    val title: String = "",
+    val stageSince: String? = null,
+    val stageAgeSeconds: Long? = null,
+    val quotationUrl: String? = null
 ) {
     val copyValues: List<String> get() = listOf(
-        customer, phone, address,
-        if (priority.isNotBlank() && requestType.isNotBlank() && model.isNotBlank())
-            listOf(priority, requestType, model).joinToString(" - ") else "",
-        vin
+        customer, phone, address, listOf(priority, requestType).filter(String::isNotBlank).joinToString(" - ")
     )
-    val status: String get() = if (quotationState == "draft") "Cotización por enviar" else stageName?.takeIf { it.isNotBlank() } ?: "Por cotizar"
+    val status: String get() = stageName?.takeIf { it.isNotBlank() } ?: "Etapa no disponible"
+    val hasQuotation: Boolean get() = quotationState == "draft"
+    val quotationLabel: String get() = when {
+        !hasQuotation -> "Sin cotización"
+        !quotationName.isNullOrBlank() -> "Cotización ${quotationName}"
+        else -> "Cotización"
+    }
+    val stageDuration: String get() {
+        val seconds = stageAgeSeconds ?: return "Tiempo en etapa no disponible"
+        val days = seconds / 86400
+        val hours = seconds / 3600
+        val minutes = seconds / 60
+        return when {
+            days == 1L -> "1 día en etapa"
+            days > 1 -> "${days} días en etapa"
+            hours == 1L -> "1 hora en etapa"
+            hours > 1 -> "${hours} horas en etapa"
+            minutes == 1L -> "1 minuto en etapa"
+            minutes > 1 -> "${minutes} minutos en etapa"
+            else -> "Menos de un minuto en etapa"
+        }
+    }
+
+    fun stageSinceDisplay(): String? {
+        val timestamp = stageSince ?: return null
+        val parsed = runCatching {
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'+00:00'", Locale.ROOT).apply {
+                isLenient = false
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.parse(timestamp)
+        }.getOrNull() ?: return null
+        return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(parsed)
+    }
 }
 
 internal fun consentDocumentUrl(raw: String?): String? {
@@ -61,10 +96,18 @@ internal fun parseOpportunityPage(response: JSONObject): OpportunityPage {
             else -> ""
         }
         rows += Opportunity(id, value("customer"), value("phone"), value("complete_address"),
-            value("priority"), type, value("vehicle_model"), value("vin"),
+            value("priority"), type,
             consentDocumentUrl(value("consent_url")), value("quotation_name").takeIf { it.isNotBlank() },
             state, (row.opt("stage_id") as? Number)?.toInt()?.takeIf { it > 0 },
-            value("stage_name").ifEmpty { null })
+            value("stage_name").ifEmpty { null }, title = value("title"),
+            stageSince = value("stage_since").takeIf {
+                Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00""").matches(it)
+            },
+            stageAgeSeconds = (row.opt("stage_age_seconds") as? Number)?.toLong()?.takeIf { it >= 0 },
+            quotationUrl = if (state == "draft")
+                (row.opt("quotation_id") as? Number)?.toInt()?.takeIf { it > 0 }?.let {
+                    validOdooRecordLink(value("quotation_url"), it)
+                } else null)
     }
     return OpportunityPage(rows, result.getBoolean("has_next"))
 }

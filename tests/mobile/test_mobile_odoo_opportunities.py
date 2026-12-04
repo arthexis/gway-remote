@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -27,22 +28,24 @@ class OpportunityTests(unittest.TestCase):
         def query(model, domain, fields, limit, offset=0):
             if model == "crm.lead":
                 self.assertEqual((limit, offset), (2, 1))
-                return [{"id": 7, "name": "Porsche #42: Example", "stage_id": [99, "Pre-Check"], "priority": "3", "description": "Urgente - Nueva - Model", "partner_id": [5, "Example"]}, {"id": 8}]
+                return [{"id": 7, "name": "Porsche #42: Example", "stage_id": [99, "Pre-Check"], "priority": "3", "description": "Urgente - Nueva - Model", "partner_id": [5, "Example"], "phone": "555",
+                         "street": "Example street", "order_ids": [10]}, {"id": 8}]
             if model == "sale.order":
                 self.assertIn(["opportunity_id", "in", [7]], domain)
                 return [{"id": 10, "name": "S00001", "state": "draft", "opportunity_id": [7, "Lead"]}]
-            if model == "res.partner":
-                return [{"id": 5, "name": "Example", "phone": "555", "street": "Example street"}]
-            if model == "gelectriic.customer.vehicle":
-                self.assertIn(["porsche_ticket", "=", "42"], domain)
-                return [{"id": 1, "partner_id": [5, "Example"], "porsche_ticket": "42", "model": "Example", "vin": "TEST"}]
             raise AssertionError(model)
-        with patch.object(m, "_query", side_effect=query):
+        with patch.object(m, "_query", side_effect=query), patch.dict(
+                m.os.environ, {"GWAY_REMOTE_ODOO_ORIGIN": "https://odoo.example.invalid"}):
             result = m.search({"limit": 1, "page": 2})
         self.assertTrue(result["has_next"])
         row = result["opportunities"][0]
         self.assertEqual((row["id"], row["quotation_name"], row["request_type"]), (7, "S00001", "new"))
         self.assertIsNone(row["consent_url"])
+        self.assertEqual((row["customer"], row["phone"], row["complete_address"]),
+                         ("Example", "555", "Example street"))
+        self.assertEqual(row["quotation_id"], 10)
+        self.assertEqual(row["quotation_url"],
+                         "https://odoo.example.invalid/web#id=10&model=sale.order&view_type=form")
         self.assertEqual((row["stage_id"], row["stage_name"]), (99, "Pre-Check"))
 
     def test_ticket_marker_and_stage_are_dynamic(self):
@@ -68,52 +71,49 @@ class OpportunityTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         m.search({})
 
-    def test_full_page_four_queries_and_exact_bindings(self):
+    def test_full_page_two_queries_and_exact_bindings(self):
         leads = [{"id": i, "name": f"Porsche #{100+i}: Example",
-                  "partner_id": [5, "Example"]} for i in range(1, 31)]
-        # One sent quote hides only its own opportunity, despite shared partner.
+                  "partner_id": [5, "Example"], "order_ids": [i] if i < 3 else []}
+                 for i in range(1, 31)]
         orders = [{"id": 1, "opportunity_id": [1, "Lead"], "state": "sent"},
                   {"id": 2, "opportunity_id": [2, "Lead"], "state": "draft", "name": "S00002"}]
-        vehicles = [{"id": i, "partner_id": [5, "Example"], "porsche_ticket": str(100+i),
-                     "model": f"Model {i}", "vin": f"TEST{i}"} for i in range(2, 31)]
-        vehicles.append({"id": 99, "partner_id": [5, "Example"], "porsche_ticket": "103",
-                         "model": "Ambiguous", "vin": "OTHER"})
         evidence = {"2": {"partner_id": 5, "ticket": "102", "file_id": "example_file_12345"},
                     "3": {"partner_id": 5, "ticket": "102", "file_id": "example_file_12345"}}
         with patch.object(m, "_consent_bindings", return_value=evidence), patch.object(
-                m, "_query", side_effect=[leads, orders, [{"id": 5, "name": "Example"}], vehicles]) as query:
+                m, "_query", side_effect=[leads, orders]) as query:
             result = m.search({"limit": 30})
-        self.assertEqual(query.call_count, 4)
         calls = [c.args for c in query.call_args_list]
-        self.assertEqual([c[0] for c in calls],
-                         ["crm.lead", "sale.order", "res.partner", "gelectriic.customer.vehicle"])
-        self.assertEqual(calls[1][3], 31)
-        self.assertEqual(calls[2][1], [["id", "in", [5]]])
-        self.assertEqual(calls[3][3], 59)
-        domain = calls[3][1]
-        self.assertEqual(domain[:28], ["|"] * 28)
-        self.assertEqual(domain[28:31], ["&", ["partner_id", "=", 5], ["porsche_ticket", "=", "102"]])
-        self.assertNotIn(["porsche_ticket", "=", "101"], domain)
+        self.assertEqual([c[0] for c in calls], ["crm.lead", "sale.order"])
+        self.assertIn(["opportunity_id", "in", [1, 2]], calls[1][1])
+        self.assertEqual(calls[1][3], 3)
         self.assertEqual([r["id"] for r in result["opportunities"]], list(range(2, 31)))
         rows = result["opportunities"]
         self.assertEqual(rows[0]["quotation_name"], "S00002")
-        self.assertEqual(rows[0]["vin"], "TEST2")
         self.assertIsNotNone(rows[0]["consent_url"])
-        self.assertEqual(rows[1]["vin"], "")
         self.assertIsNone(rows[1]["consent_url"])
+        self.assertNotIn("vin", rows[0])
+        self.assertNotIn("vehicle_model", rows[0])
         self.assertFalse(result["has_next"])
 
-    def test_cross_pair_response_and_truncation_fail_closed(self):
-        leads = [{"id": 1, "name": "Porsche #42: Example", "partner_id": [5, "Example"]}]
-        partner = [{"id": 5, "name": "Example"}]
-        wrong = {"id": 1, "partner_id": [6, "Other"], "porsche_ticket": "42"}
-        matching = {"id": 1, "partner_id": [5, "Example"], "porsche_ticket": "42"}
-        for vehicles, code in (([wrong], "odoo_response_invalid"),
-                               ([matching]*3, "odoo_vehicle_batch_incomplete")):
-            with self.subTest(code=code), patch.object(m, "_query",
-                    side_effect=[leads, [], partner, vehicles]):
-                with self.assertRaisesRegex(RuntimeError, code):
-                    m.search({})
+    def test_no_related_quotes_uses_only_leads(self):
+        lead = {"id": 1, "order_ids": [], "partner_id": False, "contact_name": "Contact",
+                "mobile": "555", "stage_id": [2, "Solicitud"],
+                "date_last_stage_update": "2026-06-01 12:00:00"}
+        with patch.object(m, "_query", return_value=[lead]) as query:
+            row = m.search({})["opportunities"][0]
+        self.assertEqual(query.call_count, 1)
+        self.assertEqual((row["customer"], row["phone"]), ("Contact", "555"))
+        self.assertEqual(row["stage_since"], "2026-06-01T12:00:00+00:00")
+        self.assertGreaterEqual(row["stage_age_seconds"], 0)
+        self.assertIsNone(row["quotation_id"])
+
+    def test_stage_time_uses_utc_and_never_guesses(self):
+        now = datetime(2026, 6, 2, 15, 30, tzinfo=timezone.utc)
+        lead = {"stage_id": [2, "Solicitud"], "date_last_stage_update": "2026-06-01 12:00:00"}
+        self.assertEqual(m._stage_timing(lead, now), ("2026-06-01T12:00:00+00:00", 99000))
+        for bad in (False, None, "invalid", "2026-06-03 12:00:00"):
+            self.assertEqual(m._stage_timing(dict(lead, date_last_stage_update=bad), now), (None, None))
+        self.assertEqual(m._stage_timing(dict(lead, stage_id=False), now), (None, None))
 
     def test_wrong_quote_relation_fails_closed(self):
         with patch.object(m, "_query", side_effect=[[{"id": 7}],

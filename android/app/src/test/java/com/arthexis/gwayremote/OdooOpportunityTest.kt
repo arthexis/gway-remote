@@ -11,7 +11,6 @@ class OdooOpportunityTest {
         JSONObject().put("id", id).put("customer", "Cliente de prueba")
             .put("phone", "5550100000").put("complete_address", "Calle de prueba 10, Ciudad")
             .put("priority", "Urgente").put("request_type", "new")
-            .put("vehicle_model", "Modelo de prueba").put("vin", "TESTVIN0000000001")
             .put("consent_url", "https://drive.google.com/file/d/test_document_123/view")
             .put("quotation_state", state ?: JSONObject.NULL).put("disposition", disposition)
 
@@ -19,18 +18,18 @@ class OdooOpportunityTest {
         JSONObject().put("result", JSONObject().put("opportunities", JSONArray(rows.toList()))
             .put("has_next", next))
 
-    @Test fun exactFiveCopyValues() {
+    @Test fun copyValuesNeedNoVehicle() {
         val r = parseOpportunityPage(response(row())).rows.single()
         assertEquals(listOf("Cliente de prueba", "5550100000", "Calle de prueba 10, Ciudad",
-            "Urgente - Nueva - Modelo de prueba", "TESTVIN0000000001"), r.copyValues)
-        assertEquals("Por cotizar", r.status)
+            "Urgente - Nueva"), r.copyValues)
+        assertEquals("Etapa no disponible", r.status)
     }
 
     @Test fun stageNameIsDynamicAndBackwardCompatible() {
         val r = parseOpportunityPage(response(row().put("stage_id", 987).put("stage_name", "Pre-Check"))).rows.single()
         assertEquals(987, r.stageId)
         assertEquals("Pre-Check", r.status)
-        assertEquals("Por cotizar", parseOpportunityPage(response(row())).rows.single().status)
+        assertEquals("Etapa no disponible", parseOpportunityPage(response(row())).rows.single().status)
     }
 
     @Test fun onlyAssociatedSentOrLaterAndExplicitlyClosedAreExcluded() {
@@ -38,7 +37,9 @@ class OdooOpportunityTest {
             row(4, "sale"), row(5, "done"), row(6, null, "lost"), row(7, "cancel"),
             row(8, null, "cancelled"), next = true))
         assertEquals(listOf(1, 2, 7), p.rows.map { it.id })
-        assertEquals("Cotización por enviar", p.rows[1].status)
+        assertTrue(p.rows[1].hasQuotation)
+        assertEquals("Cotización", p.rows[1].quotationLabel)
+        assertEquals("Sin cotización", p.rows[2].quotationLabel)
         assertTrue(p.hasNext)
     }
 
@@ -46,9 +47,26 @@ class OdooOpportunityTest {
         val r = parseOpportunityPage(response(row().put("request_type", "remove_and_install")
             .put("phone", JSONObject.NULL))).rows.single()
         assertEquals("", r.copyValues[1])
-        assertEquals("Urgente - Desmontado y Montado - Modelo de prueba", r.copyValues[3])
-        assertEquals("", parseOpportunityPage(response(row().put("request_type", "unknown")))
+        assertEquals("Urgente - Desmontado y Montado", r.copyValues[3])
+        assertEquals("Urgente", parseOpportunityPage(response(row().put("request_type", "unknown")))
             .rows.single().copyValues[3])
+    }
+
+    @Test fun stateAgeAndBoundQuotationAreIndependent() {
+        val good = "https://odoo.example.invalid/web#id=25&model=sale.order&view_type=form"
+        val data = row(state = "draft").put("stage_name", "Solicitud")
+            .put("stage_age_seconds", 90000).put("stage_since", "2026-06-01T12:00:00+00:00")
+            .put("quotation_id", 25).put("quotation_url", good).put("quotation_name", "S00025")
+        val r = parseOpportunityPage(response(data)).rows.single()
+        assertEquals("Solicitud", r.status)
+        assertEquals("1 día en etapa", r.stageDuration)
+        assertNotNull(r.stageSinceDisplay())
+        assertEquals("Cotización S00025", r.quotationLabel)
+        assertEquals(good, r.quotationUrl)
+        data.put("quotation_id", 26)
+        assertNull(parseOpportunityPage(response(data)).rows.single().quotationUrl)
+        assertEquals("Tiempo en etapa no disponible",
+            parseOpportunityPage(response(row())).rows.single().stageDuration)
     }
 
     @Test fun onlyDirectDriveDocumentLinksAreAllowed() {

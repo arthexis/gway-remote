@@ -14,8 +14,7 @@ class OdooOpportunityCopyTest {
 
     @Test fun copiesExactlyOneValuePerButton() {
         val opportunity = Opportunity(1, "Cliente de prueba", "5550100000",
-            "Calle de prueba 10, Ciudad", "Alta", "Nueva", "Modelo de prueba",
-            "TESTVIN0000000001", null, null, null)
+            "Calle de prueba 10, Ciudad", "Alta", "Nueva", null, null, null)
         val copied = mutableListOf<String>()
         rule.setContent {
             MaterialTheme { OpportunityCopyDialog(opportunity, {}, { copied.add(it) }) }
@@ -27,12 +26,11 @@ class OdooOpportunityCopyTest {
     }
 
     @Test fun missingFieldsCannotBeCopied() {
-        val opportunity = Opportunity(1, "Cliente de prueba", "", "", "Alta", "", "",
-            "", null, null, null)
+        val opportunity = Opportunity(1, "Cliente de prueba", "", "", "", "", null, null, null)
         rule.setContent {
             MaterialTheme { OpportunityCopyDialog(opportunity, {}, {}) }
         }
         rule.onNodeWithTag("opportunity-copy-0").assertIsEnabled()
-        (1..4).forEach { rule.onNodeWithTag("opportunity-copy-$it").assertIsNotEnabled() }
+        (1..3).forEach { rule.onNodeWithTag("opportunity-copy-$it").assertIsNotEnabled() }
     }
 }

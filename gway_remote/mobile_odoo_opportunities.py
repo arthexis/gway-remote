@@ -4,8 +4,9 @@ import re
 import os
 import stat
 from pathlib import Path
+from datetime import datetime, timezone
 from html import unescape
-from .mobile_odoo_quotations import _run
+from .mobile_odoo_quotations import _run, quotation_record_url
 
 def _query(model, domain, fields, limit, offset=0):
     raw = _run("odoo-domain", ["--model", model, "--domain", json.dumps(domain),
@@ -36,6 +37,26 @@ def _porsche_ticket(lead):
 def _stage_name(lead):
     stage = lead.get("stage_id")
     return stage[1].strip() if _rel(lead, "stage_id") and isinstance(stage[1], str) else None
+
+def _customer_name(lead):
+    partner = lead.get("partner_id")
+    if _rel(lead, "partner_id") and isinstance(partner[1], str) and partner[1].strip():
+        return partner[1].strip()
+    return _text(lead, "partner_name") or _text(lead, "contact_name")
+
+
+def _stage_timing(lead, now):
+    if not _rel(lead, "stage_id"):
+        return None, None
+    try:
+        changed = datetime.strptime(_text(lead, "date_last_stage_update"),
+                                    "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None, None
+    if changed > now:
+        return None, None
+    return changed.isoformat(), int((now - changed).total_seconds())
+
 
 def _request_type(description):
     # Imported CRM descriptions start with a verified normalized priority and type.
@@ -82,7 +103,9 @@ def search(arguments):
     if type(page) is not int or not 1 <= page <= 1000 or type(limit) is not int or not 1 <= limit <= 30:
         raise ValueError("invalid_pagination")
     leads = _query("crm.lead", [["type", "=", "opportunity"], ["active", "=", True]],
-                   "id,name,partner_id,priority,description,probability,stage_id", limit + 1, (page - 1) * limit)
+                   "id,name,partner_id,partner_name,contact_name,priority,description,probability,"
+                   "stage_id,date_last_stage_update,order_ids,phone,mobile,street,street2,city,state_id,zip,country_id",
+                   limit + 1, (page - 1) * limit)
     bindings = _consent_bindings()
     # Preserve raw lead pagination and quote association. All related reads
     # are bounded by the page size, never by the number of customers.
@@ -97,12 +120,15 @@ def search(arguments):
             active[ident] = lead
 
     orders_by_lead = {}
-    if active:
-        orders = _query("sale.order", [["opportunity_id", "in", list(active)],
-                        ["state", "!=", "cancel"]], "id,name,state,opportunity_id", len(active) + 1)
+    # sale_crm exposes linked order IDs in the lead read. Only an explicit
+    # empty list proves there are no related quotes; otherwise verify in one batch.
+    quote_leads = {ident for ident, lead in active.items() if lead.get("order_ids") != []}
+    if quote_leads:
+        orders = _query("sale.order", [["opportunity_id", "in", sorted(quote_leads)],
+                        ["state", "!=", "cancel"]], "id,name,state,opportunity_id", len(quote_leads) + 1)
         for order in orders:
             ident = _rel(order, "opportunity_id")
-            if ident not in active:
+            if ident not in quote_leads:
                 raise RuntimeError("odoo_response_invalid")
             # A saturated result necessarily contains duplicate associations.
             # Never select a current quote based on ordering or partner.
@@ -119,57 +145,29 @@ def search(arguments):
             raise RuntimeError("odoo_response_invalid")
         pending.append((ident, lead, order, state, _rel(lead, "partner_id"), _porsche_ticket(lead)))
 
-    partner_ids = sorted({partner_id for _, _, _, _, partner_id, _ in pending if partner_id})
-    partners_by_id = {}
-    if partner_ids:
-        partners = _query("res.partner", [["id", "in", partner_ids]],
-                          "id,name,phone,mobile,street,street2,city,state_id,zip,country_id", len(partner_ids))
-        for partner in partners:
-            ident = partner.get("id")
-            if type(ident) is not int or ident not in partner_ids or ident in partners_by_id:
-                raise RuntimeError("odoo_response_invalid")
-            partners_by_id[ident] = partner
-
-    pairs = sorted({(partner_id, ticket) for _, _, _, _, partner_id, ticket in pending
-                    if partner_id and ticket})
-    vehicles_by_pair = {}
-    if pairs:
-        # An OR of exact (partner, ticket) conjunctions, not a Cartesian
-        # product of partner IDs and ticket numbers. Keep two matches distinct
-        # so an ambiguous vehicle remains unavailable as before.
-        domain = ["|"] * (len(pairs) - 1)
-        for partner_id, ticket in pairs:
-            domain.extend(["&", ["partner_id", "=", partner_id], ["porsche_ticket", "=", ticket]])
-        vehicle_limit = 2 * len(pairs) + 1
-        vehicles = _query("gelectriic.customer.vehicle", domain,
-                          "id,partner_id,porsche_ticket,model,vin", vehicle_limit)
-        if len(vehicles) == vehicle_limit:
-            # A truncated batch cannot establish uniqueness of every pair.
-            raise RuntimeError("odoo_vehicle_batch_incomplete")
-        allowed_pairs = set(pairs)
-        for vehicle in vehicles:
-            pair = (_rel(vehicle, "partner_id"), _text(vehicle, "porsche_ticket"))
-            if pair not in allowed_pairs:
-                raise RuntimeError("odoo_response_invalid")
-            vehicles_by_pair.setdefault(pair, []).append(vehicle)
-
+    now = datetime.now(timezone.utc)
+    origin = os.getenv("GWAY_REMOTE_ODOO_ORIGIN", "")
     rows = []
     for ident, lead, order, state, partner_id, ticket in pending:
-        partner = partners_by_id.get(partner_id, {})
-        vehicles = vehicles_by_pair.get((partner_id, ticket), [])
-        vehicle = vehicles[0] if len(vehicles) == 1 else {}
-        address = [_text(partner, k) for k in ("street", "street2", "city", "zip")]
+        stage_since, stage_age = _stage_timing(lead, now)
+        order_id = order.get("id")
+        if order and (type(order_id) is not int or order_id <= 0):
+            raise RuntimeError("odoo_response_invalid")
+        address = [_text(lead, k) for k in ("street", "street2", "city", "zip")]
         for key in ("state_id", "country_id"):
-            val = partner.get(key)
+            val = lead.get(key)
             if isinstance(val, list) and len(val) == 2 and isinstance(val[1], str):
                 address.append(val[1])
         rows.append({"id": ident, "disposition": "pending",
-                     "customer": _text(partner, "name"),
+                     "title": _text(lead, "name"),
+                     "customer": _customer_name(lead),
                      "stage_id": _rel(lead, "stage_id"), "stage_name": _stage_name(lead),
-                     "phone": _text(partner, "phone") or _text(partner, "mobile"),
+                     "stage_since": stage_since, "stage_age_seconds": stage_age,
+                     "phone": _text(lead, "phone") or _text(lead, "mobile"),
                      "complete_address": ", ".join(filter(None, address)),
                      "priority": {"3": "Urgente", "2": "Alta", "1": "Normal"}.get(_text(lead, "priority"), ""),
-                     "request_type": _request_type(_text(lead, "description")), "vehicle_model": _text(vehicle, "model"), "vin": _text(vehicle, "vin"),
+                     "request_type": _request_type(_text(lead, "description")),
                      "consent_url": _consent_url(bindings, ident, partner_id, ticket), "quotation_name": _text(order, "name") or None,
-                     "quotation_state": state or None})
+                     "quotation_state": state or None, "quotation_id": order_id,
+                     "quotation_url": quotation_record_url(order_id, origin) if order_id is not None else None})
     return {"opportunities": rows, "has_next": len(leads) > limit}
