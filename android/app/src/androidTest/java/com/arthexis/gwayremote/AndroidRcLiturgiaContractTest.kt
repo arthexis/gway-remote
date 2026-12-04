@@ -18,6 +18,8 @@ import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** Hosted emulator only, fixed fake transport. No live Bible, account or network access. */
@@ -80,6 +82,12 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithText(label).performScrollTo().performClick()
     }
 
+    private fun assertSelectedDate(day: LocalDate, today: Boolean) {
+        val dateLabel = day.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale("es", "MX")))
+        val expected = if (today) "$dateLabel (hoy)" else dateLabel
+        rule.onNode(hasContentDescription("Volver a hoy") and hasText(expected)).assertExists()
+    }
+
     @Test fun calendarNavigationAndTrackerKeepReadingSelection() {
         val source = Fixture()
         rule.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
@@ -137,7 +145,7 @@ class AndroidRcLiturgiaContractTest {
         val first = source.days.first().first
         click("›")
         rule.waitUntil(5000) { source.days.any { it.first == first.plusDays(1) } }
-        rule.onNodeWithText(first.plusDays(1).format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale("es", "MX")))).assertExists()
+        assertSelectedDate(first.plusDays(1), today = false)
         click("Automática")
         rule.onNodeWithText("Propia").performClick()
         rule.waitUntil(5000) { source.days.any { it == (first.plusDays(1) to "proper") } }
@@ -148,20 +156,18 @@ class AndroidRcLiturgiaContractTest {
         val source = Fixture()
         rule.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
         val today = source.days.first().first
-        val format = java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale("es", "MX"))
-        rule.onNodeWithText(today.format(format) + " (hoy)").assertExists()
+        assertSelectedDate(today, today = true)
         rule.onNodeWithContentDescription("Actualizar").assertDoesNotExist()
         rule.onNodeWithContentDescription("Día anterior").performClick()
         val previous = today.minusDays(1)
         rule.waitUntil(5000) { source.days.lastOrNull() == (previous to "auto") }
-        rule.onNodeWithText(previous.format(format)).assertExists()
-        rule.onNodeWithText(previous.format(format) + " (hoy)").assertDoesNotExist()
+        assertSelectedDate(previous, today = false)
         val before = source.days.size
         rule.onNodeWithTag("liturgia-refresh").performTouchInput { swipeDown() }
         rule.waitUntil(5000) { source.days.size > before && source.days.last() == (previous to "auto") }
-        rule.onNodeWithText(previous.format(format)).assertExists()
+        assertSelectedDate(previous, today = false)
         rule.onNodeWithContentDescription("Volver a hoy").performClick()
-        rule.onNodeWithText(today.format(format) + " (hoy)").assertExists()
+        assertSelectedDate(today, today = true)
     }
 
     @Test fun incompleteDailyReferencesLinkOnlyVerifiedReadingsAndNameOmissions() {
@@ -221,7 +227,7 @@ class AndroidRcLiturgiaContractTest {
         val before = source.days.size
         restoration.emulateSavedInstanceStateRestore()
         rule.waitUntil(5000) { source.days.size > before && source.days.last() == (day to "proper") }
-        rule.onNodeWithText(day.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale("es", "MX")))).assertExists()
+        assertSelectedDate(day, today = false)
         rule.onNodeWithText("Propia").assertExists()
         rule.onNodeWithText(restricted, substring = true).assertDoesNotExist()
     }
