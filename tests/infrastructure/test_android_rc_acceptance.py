@@ -160,6 +160,35 @@ class AcceptanceTests(unittest.TestCase):
         self.assertFalse(ready([*shell, complete, {"description": "Cerrar el menú de navegación"}]))
         self.assertFalse(ready([dict(shell[0], resource_id="rc-screen-home"), *shell[1:], complete]))
 
+    def test_liturgia_native_fallback_requires_real_button_and_matching_notice(self):
+        probe = PhysicalSmoke(Mock(size=Mock(return_value=(1080, 2220)),
+            screen_state=Mock(return_value={"rotation": 0})), "LAB")
+        shell = [
+            {"resource_id": "rc-screen-liturgia", "enabled": True},
+            {"description": "Abrir menú de módulos"}, {"text": "Hoy"},
+            {"description": "Día anterior", "enabled": True},
+            {"description": "Volver a hoy", "enabled": True},
+            {"text": "viernes 4 diciembre 2026 (hoy)"},
+        ]
+        label = {"text": "Leer en DHH", "enabled": True, "node_index": 11,
+                 "ancestors": [10], "bounds": "[382,1374][620,1434]"}
+        button = {"class": "android.widget.Button", "enabled": True, "clickable": True,
+                  "node_index": 10, "bounds": "[48,1344][1032,1464]"}
+        partial = {"text": "Se omiten lecturas sin referencias DHH verificadas: Salmo."}
+        reason = {"text": "No hay referencias DHH verificadas para abrir."}
+        disabled = dict(button, enabled=False, clickable=False)
+
+        for evidence in ([button, label], [button, label, partial], [disabled, label, reason]):
+            self.assertTrue(probe.liturgia_today_ready({"elements": [*shell, *evidence]}))
+        for evidence in ([label], [button, label, label], [button, label, reason],
+                         [disabled, label], [disabled, label, partial],
+                         [button, label, partial, partial], [button, label, reason, partial],
+                         [dict(button, resource_id="some-other-control"), label],
+                         [dict(button, bounds="[1,2][3,4]"), label],
+                         [dict(button, scrollable=True), label], [button, label, {"text": "Lecturas no disponibles."}]):
+            self.assertFalse(probe.liturgia_today_ready({"elements": [*shell, *evidence]}))
+        self.assertFalse(probe.liturgia_today_ready({"elements": [*shell[:-1], button, label]}))
+
     def test_current_route_not_allowed_to_pass_with_drawer_visible(self):
         probe = PhysicalSmoke(Mock(size=Mock(return_value=(1080, 2220)),
             screen_state=Mock(return_value={"rotation":0})), "LAB")
