@@ -311,6 +311,10 @@ class AndroidFeedPickerImpactTests(unittest.TestCase):
 class AndroidFleetDestinationImpactTests(unittest.TestCase):
     def test_fleet_ui_scope_does_not_admit_runtime_deployment(self):
         from gway_remote.deploy_impact import ANDROID_FLEET_DESTINATION_PATHS, POLICY_PATHS
+        mobile_layout_test = "tests/mobile/test_android_panel_host_structure.py"
+        self.assertIn(mobile_layout_test, ANDROID_FLEET_DESTINATION_PATHS)
+        self.assertEqual(classify_paths([mobile_layout_test]), "skip")
+        self.assertEqual(classify_paths(["tests/mobile/test_unreviewed_panel.py"]), "deploy")
         changed = sorted(ANDROID_FLEET_DESTINATION_PATHS | POLICY_PATHS)
         self.assertEqual(classify_paths(changed), "skip")
         for runtime in ("gway_remote/deployment_policy.py", "gway_remote/mobile_deploy_dispatch.py"):
