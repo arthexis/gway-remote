@@ -60,17 +60,48 @@ class OperatorRequestsTest {
         assertEquals(0, nextRequestPollFailures(3, true))
     }
 
-    @Test fun durableNoticeClaimsSurviveSequenceResetAndRestart() {
-        val first = requireNotNull(requestNoticeClaims(null, "a", emptySet(), listOf("old")))
-        assertNull(requestNoticeClaims("a", "a", first.toSet(), listOf("old")))
-        val restored = requireNotNull(requestNoticeClaims("a", "a", first, listOf("new")))
-        assertEquals(2, restored.size)
-        assertNull(requestNoticeClaims("a", "a", restored, listOf("new", "old")))
-        assertEquals(1, requestNoticeClaims("a", "b", restored, listOf("old"))!!.size)
-        assertNull(requestNoticeClaims("a", "a", restored, emptyList()))
-        assertThrows(IllegalArgumentException::class.java) {
-            requestNoticeClaims("a", "a", (1..4096).map { it.toString() }.toSet(), listOf("new"))
-        }
+    @Test fun noticeLedgerSurvivesRestartAndStoreSequenceReset() {
+        val row = parseOperatorRequest(record().put("created_at", "2026-12-03T01:50:00Z"))
+        val first = updateNoticeLedger(NoticeLedger(), emptySet(), listOf(row))
+        assertTrue(first.alert)
+        val reopened = first.ledger.copy(claims = decodeNoticeClaims(encodeNoticeClaims(first.ledger.claims)))
+        assertFalse(updateNoticeLedger(reopened, emptySet(), listOf(row)).alert)
+        assertTrue(updateNoticeLedger(reopened, emptySet(), listOf(row.copy(id = "b".repeat(32)))).alert)
+        assertEquals(first.ledger, updateNoticeLedger(reopened, emptySet(), emptyList()).ledger)
+    }
+
+    @Test fun ledgerPrunesOnlyAtAuthoritativeGraceBoundary() {
+        val row = parseOperatorRequest(record().put("created_at", "2026-12-03T01:50:00Z"))
+        val first = updateNoticeLedger(NoticeLedger(), emptySet(), listOf(row)).ledger
+        val next = row.copy(id = "b".repeat(32), expires = "2026-12-04T03:00:00Z", createdAt = "2026-12-04T01:59:59Z")
+        val before = updateNoticeLedger(first, emptySet(), listOf(next)).ledger
+        assertTrue(before.claims.containsKey(requestHash(id)))
+        val at = updateNoticeLedger(before, emptySet(), listOf(next.copy(createdAt = "2026-12-04T02:00:00Z"))).ledger
+        assertFalse(at.claims.containsKey(requestHash(id)))
+        val rollback = updateNoticeLedger(at, emptySet(), listOf(row))
+        assertEquals(at.floor, rollback.ledger.floor)
+        assertFalse(rollback.alert)
+    }
+
+    @Test fun legacyMigrationAndCapacityFailClosed() {
+        val legacy = setOf(requestHash(id))
+        val waiting = updateNoticeLedger(NoticeLedger(), legacy, emptyList()).ledger
+        assertEquals(Long.MAX_VALUE, waiting.claims.getValue(requestHash(id)))
+        val row = parseOperatorRequest(record().put("created_at", "2026-12-03T01:50:00Z"))
+        val migrated = updateNoticeLedger(waiting, emptySet(), listOf(row))
+        assertFalse(migrated.alert)
+        assertEquals(migrated.ledger.floor + NOTICE_MAX_TTL_SECONDS + NOTICE_GRACE_SECONDS, migrated.ledger.claims.getValue(requestHash(id)))
+        val full = NoticeLedger(claims = (1..4096).associate { requestHash(it.toString()) to Long.MAX_VALUE })
+        assertThrows(IllegalArgumentException::class.java) { updateNoticeLedger(full, emptySet(), listOf(row)) }
+        assertFalse(updateNoticeLedger(NoticeLedger(), emptySet(), listOf(row.copy(createdAt = null))).alert)
+    }
+
+    @Test fun invalidationAcceptsOnlyCurrentLocalBinding() {
+        val binding = requestNoticeBinding("mobile-token")
+        assertTrue(acceptsRequestInvalidation(binding, "mobile-token"))
+        assertFalse(acceptsRequestInvalidation(binding, "replacement-token"))
+        assertFalse(acceptsRequestInvalidation(binding, ""))
+        assertFalse(acceptsRequestInvalidation(requestNoticeBinding("gwr_invalid"), "gwr_invalid"))
     }
 
     @Test fun pollingWindowAndDialogRevalidation() {
