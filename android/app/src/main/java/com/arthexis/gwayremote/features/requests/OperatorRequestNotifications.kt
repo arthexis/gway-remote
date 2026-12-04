@@ -15,8 +15,6 @@ import com.arthexis.gwayremote.MainActivity
 import com.arthexis.gwayremote.SecretStore
 import com.arthexis.gwayremote.features.feed.PRODUCTION_PACKAGE
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
@@ -62,6 +60,13 @@ internal object OperatorRequestNotifications {
         context.getSystemService(NotificationManager::class.java).cancel(TAG, ID)
     }
 
+    fun enabled(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
+                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
+        val manager = context.getSystemService(NotificationManager::class.java)
+        return manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     fun show(context: Context) {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
@@ -96,16 +101,28 @@ class OperatorRequestWorker(context: Context, params: WorkerParameters) : Corout
         val token = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
         if (!validRequestToken(token)) return@withLock Result.success()
         try {
-            val page = withContext(Dispatchers.IO) { OperatorRequestTransport(token).pending() }
+            val page = pendingOperatorRequests(OperatorRequestTransport(token))
             val currentToken = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
             when (requestNoticeDecision(token, currentToken, page.items.isNotEmpty())) {
                 RequestNoticeDecision.IGNORE -> Unit
                 RequestNoticeDecision.CLEAR -> OperatorRequestNotifications.clear(context)
-                RequestNoticeDecision.SHOW -> OperatorRequestNotifications.show(context)
+                RequestNoticeDecision.SHOW -> {
+                    val binding = requestHash("operator-notice-v1\n$REQUEST_ORIGIN\n$token")
+                    val prefs = context.getSharedPreferences("operator_request_notice_cursor", Context.MODE_PRIVATE)
+                    val high = requestNoticeHighWater(prefs.getString("binding", null), binding,
+                        prefs.getLong("seq", 0L), page.items.map { it.seq })
+                    if (high != null && OperatorRequestNotifications.enabled(context)) {
+                        // Claim before posting: a crash may miss an alert, but cannot replay it.
+                        if (!prefs.edit().putString("binding", binding).putLong("seq", high).commit())
+                            return@withLock Result.retry()
+                        OperatorRequestNotifications.show(context)
+                    }
+                }
             }
             Result.success()
         } catch (e: CancellationException) { throw e }
         catch (e: RequestHttpError) {
+            if (SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) } != token) return@withLock Result.success()
             if (e.status in setOf(401, 403, 404)) {
                 OperatorRequestNotifications.clear(context)
                 Result.success()

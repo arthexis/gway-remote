@@ -93,3 +93,18 @@ internal fun parseRequestPage(row: JSONObject, after: Long): RequestPage {
     require(!more || items.isNotEmpty())
     return RequestPage(items, next, more)
 }
+
+// Foreground-only cadence. Skipped work neither resets nor increases backoff.
+internal fun nextRequestPollFailures(previous: Int, outcome: Boolean?): Int = when (outcome) {
+    true -> 0
+    false -> (previous + 1).coerceAtMost(3)
+    null -> previous.coerceIn(0, 3)
+}
+internal fun requestPollDelayMs(failures: Int): Long =
+    (10_000L * (1L shl failures.coerceIn(0, 3))).coerceAtMost(60_000L)
+
+// Pending pages are ascending by durable sequence; never advance for an empty page.
+internal fun requestNoticeHighWater(savedBinding: String?, binding: String, savedSeq: Long, sequences: List<Long>): Long? {
+    val cursor = if (savedBinding == binding) savedSeq.coerceAtLeast(0) else 0L
+    return sequences.maxOrNull()?.takeIf { it > cursor }
+}

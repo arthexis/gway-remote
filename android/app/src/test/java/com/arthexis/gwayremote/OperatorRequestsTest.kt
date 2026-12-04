@@ -50,6 +50,23 @@ class OperatorRequestsTest {
         }
     }
 
+    @Test fun foregroundPollingBackoffIsBoundedAndResets() {
+        assertEquals(10_000L, requestPollDelayMs(0))
+        assertEquals(20_000L, requestPollDelayMs(nextRequestPollFailures(0, false)))
+        assertEquals(60_000L, requestPollDelayMs(3))
+        assertEquals(3, nextRequestPollFailures(3, false))
+        assertEquals(2, nextRequestPollFailures(2, null))
+        assertEquals(0, nextRequestPollFailures(3, true))
+    }
+
+    @Test fun durableNoticeCursorSuppressesReplayAndIsIdentityBound() {
+        assertEquals(2L, requestNoticeHighWater(null, "a", 0, listOf(1L, 2L)))
+        assertNull(requestNoticeHighWater("a", "a", 2, listOf(1L, 2L)))
+        assertEquals(3L, requestNoticeHighWater("a", "a", 2, listOf(2L, 3L)))
+        assertEquals(1L, requestNoticeHighWater("a", "b", 99, listOf(1L)))
+        assertNull(requestNoticeHighWater("a", "a", 2, emptyList()))
+    }
+
     @Test fun validatesPageAndCredential() {
         val page = JSONObject().put("items", JSONArray(listOf(record())))
             .put("next_cursor", 1).put("has_more", false)
