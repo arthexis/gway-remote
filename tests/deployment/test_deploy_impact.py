@@ -306,3 +306,48 @@ class AndroidFeedPickerImpactTests(unittest.TestCase):
         self.assertEqual(classify_paths(changed), "skip")
         self.assertEqual(classify_paths(changed + ["gway_remote/mobile_api.py"]), "deploy")
         self.assertEqual(classify_paths(changed + ["android/app/src/main/AndroidManifest.xml"]), "deploy")
+
+
+class AndroidFleetDestinationImpactTests(unittest.TestCase):
+    def test_fleet_ui_scope_does_not_admit_runtime_deployment(self):
+        from gway_remote.deploy_impact import ANDROID_FLEET_DESTINATION_PATHS, POLICY_PATHS
+        mobile_layout_test = "tests/mobile/test_android_panel_host_structure.py"
+        self.assertIn(mobile_layout_test, ANDROID_FLEET_DESTINATION_PATHS)
+        self.assertEqual(classify_paths([mobile_layout_test]), "skip")
+        self.assertEqual(classify_paths(["tests/mobile/test_unreviewed_panel.py"]), "deploy")
+        changed = sorted(ANDROID_FLEET_DESTINATION_PATHS | POLICY_PATHS)
+        self.assertEqual(classify_paths(changed), "skip")
+        for runtime in ("gway_remote/deployment_policy.py", "gway_remote/mobile_deploy_dispatch.py"):
+            self.assertEqual(classify_paths(changed + [runtime]), "deploy")
+
+
+
+class AssignmentNodeOnlyImpactTests(unittest.TestCase):
+    def test_scope_is_pinned_to_both_runtime_blobs_and_all_paths(self):
+        from types import SimpleNamespace
+        from gway_remote.deploy_impact import _ASSIGNMENTS_NODE_PUSH_PATHS, _ASSIGNMENTS_NODE_TRANSITION
+        before, after = "1"*40, "2"*40
+        paths = sorted(_ASSIGNMENTS_NODE_PUSH_PATHS)
+        blobs = {path: {before: old, after: new} for path, old, new in _ASSIGNMENTS_NODE_TRANSITION}
+
+        def classify(changed, runtime):
+            def run(command, **kwargs):
+                op = command[1]
+                if op == "diff":
+                    value = b"\0".join(p.encode() for p in changed) + b"\0"
+                elif op == "ls-tree":
+                    ref, path = command[2], command[-1]
+                    value = b"100644 blob " + runtime[path][ref] + b"\t" + path.encode() + b"\n"
+                else:
+                    assert op in ("cat-file", "merge-base"), command
+                    value = b""
+                return SimpleNamespace(stdout=value)
+            return classify_push(before, after, runner=run)
+
+        self.assertEqual(classify(paths, blobs), "node-only")
+        self.assertEqual(classify(paths + ["gway_remote/mcp_bridge_gateway_dispatch.py"], blobs), "deploy")
+        self.assertEqual(classify(paths[1:], blobs), "deploy")
+        for path in blobs:
+            with self.subTest(path=path):
+                drift = blobs | {path: blobs[path] | {after: b"f"*40}}
+                self.assertEqual(classify(paths, drift), "deploy")

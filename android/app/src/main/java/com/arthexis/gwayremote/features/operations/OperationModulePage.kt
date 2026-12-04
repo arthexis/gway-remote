@@ -1,6 +1,7 @@
 package com.arthexis.gwayremote.features.operations
 
 import com.arthexis.gwayremote.*
+import com.arthexis.gwayremote.features.watchtower.WatchtowerSession
 import com.arthexis.gwayremote.ui.components.ModulePage
 import com.arthexis.gwayremote.ui.components.ModuleHeader
 import com.arthexis.gwayremote.ui.components.ModuleLoading
@@ -31,7 +32,9 @@ import org.json.JSONObject
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun OperationModulePage(id: String, endpoint: String, token: String) {
+internal fun OperationModulePage(
+    id: String, endpoint: String, token: String, watchtower: WatchtowerSession? = null
+) {
     require(id in setOf("system", "csms", "agent-ops"))
     val context = LocalContext.current
     val operations: ModuleOperationViewModel = viewModel()
@@ -39,7 +42,22 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
     operations.bindCredentials { endpoint to token }
     agent.bindCredentials { endpoint to token }
 
-    var agentAssignmentsExpanded by remember { mutableStateOf(false) }
+    var agentHealthRefresh by remember(endpoint, token) { mutableIntStateOf(0) }
+    var agentAssignmentsExpanded by remember(endpoint, token) { mutableStateOf(false) }
+    var assignmentAttempt by remember(endpoint, token) { mutableStateOf<Pair<String, String>?>(null) }
+    val assignmentPrefs = remember(context) {
+        context.getSharedPreferences("agent-ops-submission", Context.MODE_PRIVATE)
+    }
+    fun refreshAssignmentHistory() {
+        agent.refreshAssignmentHistory()
+        val ref = assignmentPrefs.getString("ref", "").orEmpty()
+        val at = assignmentPrefs.getString("at", "").orEmpty()
+        if (ref.isNotBlank() && at.isNotBlank()) agent.observe(ref, at)
+    }
+    LaunchedEffect(endpoint, token) { agent.resetAssignments() }
+    LaunchedEffect(agent.sendLoading, assignmentAttempt) {
+        if (!agent.sendLoading && assignmentAttempt != null) refreshAssignmentHistory()
+    }
 
     LaunchedEffect(id, endpoint, token) {
         // Opening performs only the existing AUTO_READ operation; never writes.
@@ -54,8 +72,12 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
             "system" -> operations.refreshSystem()
             "csms" -> operations.csmsView?.let(operations::inspectCsms) ?: operations.refresh("csms")
             "agent-ops" -> {
+                agentHealthRefresh++
                 operations.refresh("agent-ops")
-                if (agentAssignmentsExpanded) agent.refreshAssignments()
+                if (agentAssignmentsExpanded) {
+                    refreshAssignmentHistory()
+                    if (agent.availableLoaded) agent.refreshAssignments()
+                }
             }
             // Notification requests are explicitly initiated; no auto replay.
         }
@@ -94,14 +116,42 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
                         observedExecution = agent.observedExecution,
                         observation = agent.observeResult,
                         observationError = agent.observeError,
-                        onObserve = agent::observe
+                        onObserve = agent::observe,
+                        endpoint = endpoint,
+                        token = token,
+                        watchtower = watchtower,
+                        healthRefresh = agentHealthRefresh,
+                        healthLoading = panel.loading,
+                        healthLocalFailed = panel.error != null,
                     )
+                    val receipts = remember(agent.historyRows, agent.sendResult,
+                        agent.observedExecution, agent.observeResult) {
+                        val submitted = agent.sendResult?.let {
+                            runCatching { JSONObject(it).optJSONObject("data") }.getOrNull()
+                        }
+                        assignmentReceipts(agent.historyRows + listOfNotNull(submitted),
+                            agent.observedExecution, agent.observeResult)
+                    }
                     AgentAssignmentsSection(
                         issues = agent.issues,
-                        localAgent = agent.localAgent,
+                        receipts = receipts,
+                        pendingRef = assignmentAttempt?.first,
                         loading = agent.issuesLoading,
+                        historyLoading = agent.historyLoading,
                         error = agent.issuesError,
-                        onRefresh = agent::refreshAssignments,
+                        historyError = agent.historyError,
+                        nextCursor = agent.nextCursor,
+                        autoAppendAllowed = agent.autoAppendAllowed,
+                        availableLoaded = agent.availableLoaded,
+                        sending = agent.sendLoading,
+                        onRefreshHistory = ::refreshAssignmentHistory,
+                        onRefreshAvailable = agent::refreshAssignments,
+                        onLoadNext = agent::loadNextAssignments,
+                        onConfirm = { ref, at ->
+                            assignmentAttempt = ref to at
+                            assignmentPrefs.edit().putString("ref", ref).putString("at", at).apply()
+                            agent.send(ref, at)
+                        },
                         onError = agent::reportAssignmentsError,
                         expanded = agentAssignmentsExpanded,
                         onExpandedChange = { agentAssignmentsExpanded = it }

@@ -79,7 +79,19 @@ class ModuleArchitectureTests(unittest.TestCase):
             with self.subTest(module=name):
                 source = (ANDROID / path).read_text()
                 self.assertIn(f"package com.arthexis.gwayremote.features.{name}", source)
-                self.assertIn("ModuleHeader(", source)
+                if name == "deployments":
+                    # The shell already names this screen. Use shared chrome
+                    # for the destination section, not a second screen header.
+                    self.assertNotIn("ModuleHeader(", source)
+                    self.assertIn("ModulePage {", source)
+                    panel = source[source.index("internal fun DeploymentsPanel("):]
+                    picker = panel.index("DeploymentRepositoryDropdown(")
+                    summary = panel.index("DeploymentRepositorySummary(")
+                    destinations = panel.index('ModuleSectionTitle("Destinos de despliegue")')
+                    self.assertLess(picker, summary)
+                    self.assertLess(summary, destinations)
+                else:
+                    self.assertIn("ModuleHeader(", source)
         self.assertIn("ModulePage {", (ANDROID / "features/operations/OperationModulePage.kt").read_text())
 
     def test_internal_operations_and_backend_authority_stay_hidden(self):

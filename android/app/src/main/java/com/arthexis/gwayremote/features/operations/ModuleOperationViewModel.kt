@@ -161,13 +161,12 @@ class ModuleOperationViewModel(
                     withContext(Dispatchers.IO) {
                         val client = ApiClient(endpoint.trim(), token)
                         val merged = JSONObject()
-                        for (command in listOf("agent-issues", "agent-status")) {
-                            val key = if (command == "agent-issues") "issues" else "status"
-                            try {
-                                merged.put(key, client.request("/api/v1/execute", command).opt("result"))
-                            } catch (e: Exception) {
-                                merged.put(key + "_error", e.message ?: "Unavailable")
-                            }
+                        try {
+                            merged.put("status", client.request("/api/v1/execute", "agent-status").opt("result"))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            merged.put("status_error", e.message ?: "Unavailable")
                         }
                         JSONObject().put("result", merged)
                     }

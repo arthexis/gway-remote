@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -19,7 +20,10 @@ internal object AgentOpsRequests {
         "/api/v1/execute", "agent-preview", mapOf("ref" to ref))
     fun send(ref: String, at: String) = OperationRequest(
         "/api/v1/execute", "agent-issue", mapOf("ref" to ref, "at" to at))
-    fun assignments() = OperationRequest("/api/v1/execute", "agent-issues")
+    fun assignments(cursor: String? = null) = OperationRequest(
+        "/api/v1/execute", "agent-issues-page",
+        if (cursor == null) mapOf("limit" to 25) else mapOf("limit" to 25, "cursor" to cursor))
+    fun history() = OperationRequest("/api/v1/execute", "agent-history", mapOf("limit" to 50))
 }
 
 /**
@@ -48,15 +52,29 @@ class AgentOpsViewModel : ViewModel() {
         private set
     var issuesError by mutableStateOf("")
         private set
-    var localAgent by mutableStateOf("")
+    var historyLoading by mutableStateOf(false)
+        private set
+    var historyError by mutableStateOf("")
+        private set
+    var historyRows by mutableStateOf(listOf<JSONObject>())
+        private set
+    var nextCursor by mutableStateOf<String?>(null)
+        private set
+    var availableLoaded by mutableStateOf(false)
+        private set
+    var autoAppendAllowed by mutableStateOf(false)
         private set
     var issues by mutableStateOf(listOf<JSONObject>())
         private set
 
     fun reportAssignmentsError(message: String) { issuesError = message }
 
-    private suspend fun request(intent: OperationRequest, timeoutMs: Int = 10000): JSONObject {
-        val (endpoint, token) = credentials()
+    private suspend fun request(
+        intent: OperationRequest,
+        timeoutMs: Int = 10000,
+        auth: Pair<String, String> = credentials()
+    ): JSONObject {
+        val (endpoint, token) = auth
         return withContext(Dispatchers.IO) {
             ApiClient(endpoint.trim(), token).request(
                 intent.path, intent.command, intent.jsonArgs(), timeoutMs)
@@ -65,19 +83,21 @@ class AgentOpsViewModel : ViewModel() {
 
     fun observe(ref: String, at: String) {
         if (observeLoading) return
+        val auth = credentials()
         observeLoading = true
         observedExecution = ref to at
         observeResult = null
         observeError = null
         viewModelScope.launch {
             try {
-                val response = request(AgentOpsRequests.observe(ref, at))
+                val response = request(AgentOpsRequests.observe(ref, at), auth = auth)
+                if (auth != credentials() || observedExecution != (ref to at)) return@launch
                 observeResult = response.optJSONObject("result")
                     ?.optJSONObject("data")?.optString("state", "unknown") ?: "unknown"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                observeError = e.message ?: "Observation unavailable"
+                if (auth == credentials() && observedExecution == (ref to at)) observeError = e.message ?: "Observation unavailable"
             } finally {
                 observeLoading = false
             }
@@ -103,6 +123,7 @@ class AgentOpsViewModel : ViewModel() {
 
     fun send(ref: String, at: String) {
         if (sendLoading) return
+        val auth = credentials()
         sendLoading = true
         observeResult = null
         observeError = null
@@ -110,55 +131,113 @@ class AgentOpsViewModel : ViewModel() {
         sendError = null
         viewModelScope.launch {
             try {
-                val response = request(AgentOpsRequests.send(ref, at), timeoutMs = 30000)
+                val response = request(AgentOpsRequests.send(ref, at), timeoutMs = 30000, auth = auth)
+                if (auth != credentials()) return@launch
                 sendResult = response.optJSONObject("result")?.toString(2) ?: response.toString(2)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                sendError = e.message ?: "Agent submission unavailable"
+                if (auth == credentials()) sendError = e.message ?: "Agent submission unavailable"
             } finally {
                 sendLoading = false
             }
         }
     }
 
-    private var assignmentsRefreshPending = false
+    private var pageJob: Job? = null
+    private var historyJob: Job? = null
+    private var readGeneration = 0L
+    private var pageRevision = 0L
+    private var historyRevision = 0L
+    private val seenCursors = mutableSetOf<String>()
+
+    fun resetAssignments() {
+        readGeneration += 1
+        pageJob?.cancel()
+        historyJob?.cancel()
+        issues = emptyList()
+        issuesError = ""
+        issuesLoading = false
+        availableLoaded = false
+        autoAppendAllowed = false
+        nextCursor = null
+        seenCursors.clear()
+        historyRows = emptyList()
+        historyError = ""
+        historyLoading = false
+        observedExecution = null
+        observeResult = null
+        observeError = null
+        sendResult = null
+        sendError = null
+    }
 
     fun refreshAssignments() {
-        if (issuesLoading) {
-            assignmentsRefreshPending = true
-            return
-        }
+        pageJob?.cancel()
+        seenCursors.clear()
+        nextCursor = null
+        availableLoaded = false
+        autoAppendAllowed = false
+        issues = emptyList()
+        loadIssues(null)
+    }
+
+    fun loadNextAssignments() {
+        if (!issuesLoading) nextCursor?.let(::loadIssues)
+    }
+    private fun loadIssues(cursor: String?) {
+        val auth = credentials()
+        val generation = readGeneration
+        val revision = ++pageRevision
+        fun current() = revision == pageRevision && generation == readGeneration && auth == credentials()
+        issuesError = ""
         issuesLoading = true
-        viewModelScope.launch {
+        pageJob = viewModelScope.launch {
             try {
-                val response = request(AgentOpsRequests.assignments(), timeoutMs = 30000)
-                // Agent Ops is the canonical issue projection. Its CLI envelope
-                // is {result: {data: {issues: [...]}}}, unlike legacy codex-issues.
-                val result = response.getJSONObject("result")
-                val data = result.getJSONObject("data")
-                val entries = data.getJSONArray("issues")
-                val fresh = (0 until entries.length()).map { entries.getJSONObject(it) }
-                issues = fresh
-                // This appliance currently targets gway-001. The issue endpoint
-                // need not include an agent identity; preserve a valid one if it does.
-                localAgent = data.optString("agent", "").lowercase()
-                    .takeIf { Regex("^gway-[0-9]+$").matches(it) }
-                    ?: localAgent.takeIf { Regex("^gway-[0-9]+$").matches(it) }
-                    ?: "gway-001"
-                issuesError = ""
+                val data = request(AgentOpsRequests.assignments(cursor), 30000, auth)
+                    .getJSONObject("result").getJSONObject("data")
+                val rows = data.getJSONArray("issues")
+                val next = if (data.isNull("next_cursor")) null else data.getString("next_cursor")
+                if (!current()) return@launch
+                check(data.has("next_cursor") && rows.length() <= 25)
+                val page = (0 until rows.length()).map { rows.getJSONObject(it) }
+                check(next == null || (Regex("[A-Za-z0-9_-]{1,768}").matches(next) && seenCursors.add(next)))
+                val before = if (cursor == null) emptyList() else issues
+                val merged = deduplicateAssignmentIssues(before + page)
+                autoAppendAllowed = merged.size > before.size
+                issues = merged
+                nextCursor = next
+                availableLoaded = true
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                // Never display a stale issue as if its labels were just refreshed.
-                issues = emptyList()
-                issuesError = e.message ?: "Assignments unavailable"
+            } catch (_: Exception) {
+                if (current()) issuesError = "No se pudieron cargar los issues disponibles."
             } finally {
-                issuesLoading = false
-                if (assignmentsRefreshPending) {
-                    assignmentsRefreshPending = false
-                    refreshAssignments()
-                }
+                if (current()) issuesLoading = false
+            }
+        }
+    }
+
+    fun refreshAssignmentHistory() {
+        historyJob?.cancel()
+        val auth = credentials()
+        val generation = readGeneration
+        val revision = ++historyRevision
+        fun current() = revision == historyRevision && generation == readGeneration && auth == credentials()
+        historyLoading = true
+        historyError = ""
+        historyJob = viewModelScope.launch {
+            try {
+                val rows = request(AgentOpsRequests.history(), 30000, auth)
+                    .getJSONObject("result").getJSONObject("data").getJSONArray("executions")
+                check(rows.length() <= 50)
+                if (current()) historyRows = (0 until rows.length()).map { rows.getJSONObject(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (current()) historyError = "No se pudo consultar el historial de este nodo."
+            } finally {
+                if (current()) historyLoading = false
             }
         }
     }

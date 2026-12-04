@@ -103,7 +103,14 @@ ANDROID_FEED_PICKER_PATHS = frozenset({
     "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcOpportunityContractTest.kt",
     "android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooOpportunitiesPanel.kt",
 })
-SAFE_PATHS = (ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+# Reviewed Android-only Watchtower deployment destination presentation.
+ANDROID_FLEET_DESTINATION_PATHS = frozenset({
+    "android/app/src/main/java/com/arthexis/gwayremote/features/watchtower/WatchtowerDeploymentSection.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/watchtower/WatchtowerFleet.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/WatchtowerLinkTest.kt",
+    "tests/mobile/test_android_panel_host_structure.py",
+})
+SAFE_PATHS = (ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a
@@ -135,6 +142,46 @@ _OBSERVER_CLI_PUSH_PATHS = POLICY_PATHS | {
     "tests/deployment/test_watchtower_auto_deploy.py",
 }
 
+
+# The exact Assignments read API transition is local to 001. Watchtower only
+# forwards these mobile requests; it does not run this API. Both runtime blobs
+# and the complete push path set are pinned: future edits use normal admission.
+_ASSIGNMENTS_NODE_PUSH_PATHS = frozenset({
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/AgentAssignmentRefreshTest.kt",
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/DeploymentConfirmationTest.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/AgentAssignmentsData.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/AgentOpsViewModel.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/OperationViewModel.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/deployments/DeploymentsPanel.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/operations/AgentNodeHealth.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/operations/AgentNodeHealthSection.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/operations/ModuleOperationViewModel.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/operations/ModuleResultViews.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/operations/OperationModulePage.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/watchtower/WatchtowerDeploymentSection.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/watchtower/WatchtowerFleet.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/panels/AgentAssignmentsSection.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/ui/shell/CompanionScreen.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/AgentAssignmentsDataTest.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/AgentOpsRequestsTest.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/WatchtowerLinkTest.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/features/operations/AgentNodeHealthTest.kt",
+    "gway_remote/agent_ops_adapter.py",
+    "gway_remote/android_rc_acceptance.py",
+    "gway_remote/api.py",
+    "gway_remote/deploy_impact.py",
+    "gway_remote/mobile.py",
+    "tests/deployment/test_deploy_impact.py",
+    "tests/infrastructure/test_android_rc_acceptance.py",
+    "tests/mobile/test_agent_assignments_paging.py",
+    "tests/mobile/test_android_panel_host_structure.py",
+    "tests/mobile/test_mobile_command_contract.py",
+})
+_ASSIGNMENTS_NODE_TRANSITION = (
+    ("gway_remote/agent_ops_adapter.py", b"12193e7746855bfd5b5f38c1b9955e8f30365fc6", b"4391e7836f23584cfe6d7a9a49568964172b3f87"),
+    ("gway_remote/api.py", b"94e7dc85d78f6fac10f64f9811eb0e0ed70cb79e", b"a93127da2ba71286c9533588ba8b7f50f40bc92a"),
+    ("gway_remote/mobile.py", b"14e59f6d93f7d8e0ad0935e8200f82133ee9937f", b"2feb9f7e225d555ee8854e591a40b35656055aee"),
+)
 
 def classify_paths(paths):
     """Skip only explicitly reviewed non-runtime paths, never a directory prefix."""
@@ -177,6 +224,16 @@ def classify_push(before, after, *, runner=subprocess.run):
         expected = tuple(b"100644 blob " + sha + b"\t" + _OBSERVER_CLI_PATH.encode() + b"\n"
                          for sha in _OBSERVER_CLI_TRANSITION)
         if entries == expected:
+            return "node-only"
+    if frozenset(paths) == _ASSIGNMENTS_NODE_PUSH_PATHS:
+        for path, old, new in _ASSIGNMENTS_NODE_TRANSITION:
+            entries = tuple(git("ls-tree", revision, "--", path).stdout
+                            for revision in (before, after))
+            expected = tuple(b"100644 blob " + sha + b"\t" + path.encode() + b"\n"
+                             for sha in (old, new))
+            if entries != expected:
+                break
+        else:
             return "node-only"
     # The only safe change to the legacy APK workflow is removal of the
     # exact publication hold comment; other edits still require deployment.

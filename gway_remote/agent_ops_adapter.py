@@ -29,7 +29,7 @@ def _run(arguments):
     command = arguments[0]
     # A synchronous issue invocation can run longer than the read APIs.
     # Do not automatically retry timeouts: the dispatch may have been accepted.
-    timeout = 20 if command in ("issues", "status", "observe", "submit", "preview") else 1800
+    timeout = 20 if command in ("issues", "issues-page", "history", "status", "observe", "submit", "preview") else 1800
     env = os.environ.copy()
     if command in ("issues", "submit", "preview"):
         from .target_export import export_targets
@@ -79,6 +79,58 @@ def issues(arguments):
         raise ValueError("invalid_arguments")
     return _run(["issues"])
 
+
+def _limited_arguments(arguments, maximum, *, cursor=False):
+    allowed = {"limit", "cursor"} if cursor else {"limit"}
+    if type(arguments) is not dict or set(arguments) - allowed:
+        raise ValueError("invalid_arguments")
+    limit = arguments.get("limit", 25)
+    if type(limit) is not int or not 1 <= limit <= maximum:
+        raise ValueError("invalid_arguments")
+    return limit
+
+
+def issues_page(arguments):
+    limit = _limited_arguments(arguments, 50, cursor=True)
+    argv = ["issues-page", "--limit", str(limit)]
+    if "cursor" in arguments:
+        cursor = arguments["cursor"]
+        if type(cursor) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,768}", cursor):
+            raise ValueError("invalid_arguments")
+        argv.append("--cursor=" + cursor)
+    payload = _run(argv)
+    data = payload["data"]
+    rows, next_cursor = data.get("issues"), data.get("next_cursor")
+    if (not isinstance(rows, list) or len(rows) > limit or "next_cursor" not in data
+            or not all(
+                isinstance(row, dict) and isinstance(row.get("repository"), str)
+                and type(row.get("number")) is int and row["number"] > 0
+                and ISSUE_REF.fullmatch(f"{row['repository']}#{row['number']}")
+                for row in rows)
+            or (next_cursor is not None and (type(next_cursor) is not str
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,768}", next_cursor)))):
+        raise AgentOpsError("agent_invalid_contract")
+    return payload
+
+
+def history(arguments):
+    # The operator credential is validated on HTTP ingress. These are the
+    # node's own accepted records, not the unrelated appliance deploy catalog.
+    limit = _limited_arguments(arguments, 50)
+    payload = _run(["history", "--limit", str(limit)])
+    rows = payload["data"].get("executions")
+    if type(rows) is not list or len(rows) > limit:
+        raise AgentOpsError("agent_invalid_contract")
+    scoped = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ref, at, state = (row.get(key) for key in ("issue", "at", "state"))
+        if (isinstance(ref, str) and ISSUE_REF.fullmatch(ref)
+                and isinstance(at, str) and re.fullmatch(r"[0-9TZ:+.-]{10,40}", at)
+                and isinstance(state, str) and re.fullmatch(r"[a-z_]{1,40}", state)):
+            scoped.append({"issue": ref, "at": at, "state": state})
+    return {**payload, "data": {"executions": scoped}}
 
 def status(arguments):
     if type(arguments) is not dict or arguments:

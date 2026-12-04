@@ -218,7 +218,7 @@ internal fun CompanionScreen(
                     "csms" -> if (watchtower == null) {
                         OperationModulePage("csms", feedConnection.first, feedConnection.second)
                     } else WatchtowerCsms(watchtower, feedConnection.first, feedConnection.second)
-                    "agent-ops" -> OperationModulePage(selectedModuleId, settings.endpoint, settings.token)
+                    "agent-ops" -> OperationModulePage(selectedModuleId, settings.endpoint, settings.token, watchtower)
                     else -> ModulePage {
                         Text("Módulo no disponible", color = MaterialTheme.colorScheme.error)
                     }

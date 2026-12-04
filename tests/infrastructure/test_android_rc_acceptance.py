@@ -108,12 +108,14 @@ class AcceptanceTests(unittest.TestCase):
         probe = PhysicalSmoke(device, "LAB", pause=lambda _:None)
         probe.navigate_current = Mock(return_value={"elements": [{"text": "Versión instalada: 0.2.800"}]})
         probe.home_feed = Mock()
+        probe.check_current_assignments = Mock()
         probe.tap = Mock()
         probe.wait = Mock(return_value={"elements": [
             {"resource_id":"rc-deploy-submit", "enabled":False},
             {"resource_id":"rc-deploy-node-gway-001", "checkable":True, "checked":False},
         ]})
         self.assertEqual(probe.run_current(self.c), dict.fromkeys(SMOKE_CHECKS, "pass"))
+        probe.check_current_assignments.assert_called_once_with()
         self.assertEqual(probe.navigate_current.call_args_list,
                          [call("home"), *map(call, SCREEN_ROUTES), call("home")])
         self.assertEqual(probe.tap.call_args_list, [
@@ -176,3 +178,43 @@ class AcceptanceTests(unittest.TestCase):
         self.assertNotIn("contents: write",workflow)
         self.assertNotIn("secrets.",workflow)
         self.assertNotIn("lab-install",workflow)
+
+class AssignmentPhysicalTraversalTests(unittest.TestCase):
+    def test_only_read_controls_are_used_and_available_load_must_resolve(self):
+        from unittest.mock import Mock
+        from gway_remote.android_rc_acceptance import PhysicalSmoke
+
+        def tree(tab, *, loaded=False, error=False):
+            rows = [{"resource_id": "assignment-open", "enabled": True},
+                    {"resource_id": "assignment-tab-" + tab, "selected": True}]
+            if loaded:
+                rows.append({"resource_id": "assignment-available-loaded"})
+            if error:
+                rows.append({"resource_id": "assignment-available-error"})
+            return {"elements": rows}
+
+        for error in (False, True):
+            with self.subTest(error=error):
+                probe = PhysicalSmoke.__new__(PhysicalSmoke)
+                probe.observe = Mock(return_value=tree("active"))
+                probe.on_screen = Mock(return_value=True)
+                probe.tap = Mock()
+                states = iter([tree("active"), tree("finished"),
+                               tree("available", loaded=True, error=error)])
+
+                def checked(predicate):
+                    state = next(states)
+                    if not predicate(state):
+                        raise ValueError("physical_observation_unconfirmed")
+                    return state
+
+                probe.wait = checked
+                if error:
+                    with self.assertRaisesRegex(ValueError, "assignment_available_page_unconfirmed"):
+                        probe.check_current_assignments()
+                else:
+                    probe.check_current_assignments()
+                self.assertEqual([call.args for call in probe.tap.call_args_list],
+                                 [("resource_id", tag) for tag in (
+                                     "assignment-open", "assignment-tab-finished",
+                                     "assignment-tab-available")])
