@@ -22,6 +22,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.withContext
 
 /** This source is private to the current responder. Never copy it into the
@@ -39,34 +44,79 @@ private fun RequestCards(token: String, refreshRequest: Long, requestNavigation:
     var items by remember { mutableStateOf<List<OperatorRequest>>(emptyList()) }
     var cursor by remember { mutableStateOf(0L) }
     var more by remember { mutableStateOf(false) }
+    var loadedPages by remember { mutableStateOf(1) }
+    var windowStart by remember { mutableStateOf(0L) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(false) }
     var detailId by remember { mutableStateOf<String?>(null) }
     var confirmAnswer by remember { mutableStateOf<Pair<OperatorRequest, org.json.JSONObject>?>(null) }
 
-    suspend fun refresh(append: Boolean = false) {
-        if (busy) return
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var foreground by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ ->
+            foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    suspend fun refresh(append: Boolean = false, nextWindow: Boolean = false): Boolean? {
+        if (busy) return null
         busy = true
         notice = ""
         try {
-            val page = withContext(Dispatchers.IO) { client.pending(if (append) cursor else 0) }
+            val start = if (nextWindow) cursor else windowStart
+            var page = pendingOperatorRequests(client, if (append) cursor else start)
+            if (nextWindow) { windowStart = start; loadedPages = 1 }
+            // A restored database can invalidate a nonzero window; return to the beginning.
+            if (!append && page.items.isEmpty() && start != 0L) {
+                windowStart = 0L; loadedPages = 1
+                page = pendingOperatorRequests(client)
+            }
+            val pending = page.items.toMutableList()
+            if (append) loadedPages = requestPollPages(loadedPages + 1)
+            else repeat(requestPollPages(loadedPages) - 1) {
+                if (page.more) {
+                    page = pendingOperatorRequests(client, page.next)
+                    pending.addAll(page.items)
+                }
+            }
             val history = if (append) items else items.filter { it.state != "pending" }
-            items = (page.items + history).distinctBy { it.id }.sortedByDescending { it.seq }
+            items = (pending + history).distinctBy { it.id }.sortedByDescending { it.seq }
+            if (detailId != null && items.none { it.id == detailId }) detailId = null
+            if (confirmAnswer?.first?.id?.let { !currentPending(items, it) } == true) confirmAnswer = null
             cursor = page.next
             more = page.more
             loaded = true
+            return true
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) {
             items = emptyList()
             cursor = 0
             more = false
+            windowStart = 0L
+            loadedPages = 1
+            detailId = null
+            confirmAnswer = null
             loaded = false
             notice = "No se pudieron verificar las solicitudes. Reintenta."
+            return false
         } finally { busy = false }
     }
 
-    LaunchedEffect(client, refreshRequest, requestNavigation) { refresh() }
+    LaunchedEffect(client, visible, foreground, refreshRequest, requestNavigation) {
+        if (!foreground || !visible) return@LaunchedEffect
+        var failures = 0
+        while (isActive) {
+            // Revalidate loaded pages and dialogs; never interrupt an answer in progress.
+            val outcome = if (busy) null
+                else refresh()
+            failures = nextRequestPollFailures(failures, outcome)
+            delay(requestPollDelayMs(failures))
+        }
+    }
 
     fun submit(request: OperatorRequest, answer: org.json.JSONObject) {
         if (busy || items.none { it.id == request.id && it.state == "pending" }) return
@@ -128,7 +178,13 @@ private fun RequestCards(token: String, refreshRequest: Long, requestNavigation:
                 }
             }
         }
-        if (more) TextButton(onClick = { scope.launch { refresh(true) } }, enabled = !busy) {
+        if (windowStart != 0L) TextButton(enabled = !busy, onClick = {
+            windowStart = 0L; loadedPages = 1; scope.launch { refresh() }
+        }) { Text("Volver al inicio de solicitudes") }
+        if (more && loadedPages >= REQUEST_POLL_MAX_PAGES) TextButton(enabled = !busy, onClick = {
+            scope.launch { refresh(nextWindow = true) }
+        }) { Text("Siguiente grupo de solicitudes") }
+        if (more && loadedPages < REQUEST_POLL_MAX_PAGES) TextButton(onClick = { scope.launch { refresh(true) } }, enabled = !busy) {
             Text("Ver más solicitudes")
         }
     }
