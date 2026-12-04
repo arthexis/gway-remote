@@ -105,6 +105,33 @@ class PhysicalSmoke:
                 and any(row.get("description") == MENU for row in rows)
                 and not any(row.get("description") == CLOSE_MENU for row in rows))
 
+    def liturgia_today_ready(self, tree):
+        """Verify the resolved Today view, not live availability of DHH references."""
+        if not self.on_screen(tree, "liturgia") or not self.has(tree, "Hoy"):
+            return False
+        rows = tree["elements"]
+
+        def control(description):
+            return sum(row.get("description") == description
+                       and row.get("enabled") is True for row in rows) == 1
+
+        if not (control("Día anterior") and control("Volver a hoy")):
+            return False
+        # This is the failed request message, not a normal returned no-data result.
+        if self.has(tree, "Lecturas no disponibles."):
+            return False
+        # The result header remains visible when the reading list / DHH link is
+        # off-screen. A resolved result may explicitly have no verified links.
+        unavailable = (
+            "Las referencias están desactualizadas. Actualiza para consultar.",
+            "Las lecturas de este día no están disponibles.",
+            "El formulario seleccionado no está disponible.",
+            "El enlace completo no está disponible: faltan referencias verificadas.",
+        )
+        return (tagged_control_ready(rows, "rc-liturgia-today")
+                or control("Información litúrgica")
+                or any(self.has(tree, notice) for notice in unavailable))
+
     def navigate_current(self, route):
         require(route in ("home", *SCREEN_ROUTES), "physical_route_unapproved")
         tag = "rc-nav-" + route
@@ -212,7 +239,7 @@ class PhysicalSmoke:
                 self.wait(lambda t: self.has(t, "Folio o cliente"))
                 checks["quotation_list"] = "pass"
             elif route == "liturgia":
-                self.wait(lambda t: self.has(t, "Hoy") and self.has(t, "Leer en DHH"))
+                self.wait(self.liturgia_today_ready)
                 checks["liturgia_today"] = "pass"
             elif route == "settings":
                 self.wait(lambda t: tagged_control_ready(t["elements"], "rc-api-health"))
