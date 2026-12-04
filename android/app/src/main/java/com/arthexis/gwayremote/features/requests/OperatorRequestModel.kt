@@ -113,7 +113,6 @@ internal fun currentPending(items: List<OperatorRequest>, id: String): Boolean =
 // Only authenticated store-created timestamps can advance this conservative floor.
 // Empty pages and the phone wall clock provide no time evidence.
 internal const val NOTICE_GRACE_SECONDS = 86400L
-internal const val NOTICE_MAX_TTL_SECONDS = 7 * NOTICE_GRACE_SECONDS
 internal data class NoticeLedger(val floor: Long = 0, val claims: Map<String, Long> = emptyMap())
 internal data class NoticeUpdate(val ledger: NoticeLedger, val alert: Boolean)
 internal fun requestNoticeBinding(token: String) = requestHash("operator-notice-v1\n$REQUEST_ORIGIN\n$token")
@@ -123,17 +122,18 @@ internal fun acceptsRequestInvalidation(expectedBinding: String, token: String):
 internal fun updateNoticeLedger(previous: NoticeLedger, legacy: Set<String>, rows: List<OperatorRequest>): NoticeUpdate {
     val floor = maxOf(previous.floor, rows.mapNotNull { it.createdAt?.let { stamp -> Instant.parse(stamp).epochSecond } }.maxOrNull() ?: 0L)
     val claims = previous.claims.filterValues { it > floor }.toMutableMap()
-    // With no trusted time, preserve legacy receipts until evidence arrives.
-    val migrationExpiry = if (floor > 0) floor + NOTICE_MAX_TTL_SECONDS + NOTICE_GRACE_SECONDS else Long.MAX_VALUE
-    legacy.forEach { claims.putIfAbsent(it, migrationExpiry) }
-    if (floor > 0) claims.replaceAll { _, expiry -> if (expiry == Long.MAX_VALUE) migrationExpiry else expiry }
+    // A creation timestamp is only a lower bound, not the migration time.
+    // Unknown legacy receipts cannot safely acquire deadlines until reobserved.
+    legacy.forEach { claims.putIfAbsent(it, Long.MAX_VALUE) }
     var alert = false
     for (row in rows) {
-        val expires = Instant.parse(row.expires).epochSecond
-        if (row.state != "pending" || expires <= floor || row.createdAt == null) continue
+        val instant = Instant.parse(row.expires)
+        if (row.state != "pending" || !instant.isAfter(Instant.ofEpochSecond(floor)) || row.createdAt == null) continue
+        val expires = instant.epochSecond + if (instant.nano == 0) 0L else 1L
         val key = requestHash(row.id)
         if (!claims.containsKey(key)) alert = true
-        claims[key] = maxOf(claims[key] ?: 0L, expires + NOTICE_GRACE_SECONDS)
+        val retained = claims[key]?.takeUnless { it == Long.MAX_VALUE } ?: 0L
+        claims[key] = maxOf(retained, expires + NOTICE_GRACE_SECONDS)
     }
     require(claims.size <= 4096) { "operator notice ledger capacity" }
     return NoticeUpdate(NoticeLedger(floor, claims), alert)

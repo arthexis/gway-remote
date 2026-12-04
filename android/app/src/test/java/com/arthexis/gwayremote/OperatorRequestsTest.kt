@@ -90,7 +90,10 @@ class OperatorRequestsTest {
         val row = parseOperatorRequest(record().put("created_at", "2026-12-03T01:50:00Z"))
         val migrated = updateNoticeLedger(waiting, emptySet(), listOf(row))
         assertFalse(migrated.alert)
-        assertEquals(migrated.ledger.floor + NOTICE_MAX_TTL_SECONDS + NOTICE_GRACE_SECONDS, migrated.ledger.claims.getValue(requestHash(id)))
+        assertEquals(java.time.Instant.parse(row.expires).epochSecond + NOTICE_GRACE_SECONDS, migrated.ledger.claims.getValue(requestHash(id)))
+        val unknown = requestHash("unobserved")
+        val unknownLedger = updateNoticeLedger(migrated.ledger, setOf(unknown), listOf(row)).ledger
+        assertEquals(Long.MAX_VALUE, unknownLedger.claims.getValue(unknown))
         val full = NoticeLedger(claims = (1..4096).associate { requestHash(it.toString()) to Long.MAX_VALUE })
         assertThrows(IllegalArgumentException::class.java) { updateNoticeLedger(full, emptySet(), listOf(row)) }
         assertFalse(updateNoticeLedger(NoticeLedger(), emptySet(), listOf(row.copy(createdAt = null))).alert)
