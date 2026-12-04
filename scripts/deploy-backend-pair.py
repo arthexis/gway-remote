@@ -4,12 +4,17 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+from tempfile import TemporaryFile
+from threading import Lock
 
 HERE = Path(__file__).resolve().parent
 SHA = re.compile(r"[0-9a-f]{40}")
 WORKFLOW = ".github/workflows/deploy-backend.yml"
+COORDINATOR = "scripts/deploy-backend-pair.py"
+OUTPUT_LOCK = Lock()
 SAFE = frozenset({
-    WORKFLOW, "scripts/deploy-backend-pair.py",
+    WORKFLOW, COORDINATOR,
     "scripts/deploy-backend-base.sh", "scripts/deploy-backend-local.sh",
     "scripts/deploy-backend-watchtower.sh", "scripts/deploy-backend-verify.sh",
     "tests/deployment/test_deploy_backend_pair.py",
@@ -26,7 +31,8 @@ SAFE = frozenset({
 
 def orchestration_only(changed):
     # Do not infer mixed-version compatibility from an arbitrary runtime diff.
-    return WORKFLOW in changed and set(changed) <= SAFE
+    paths = set(changed)
+    return bool(paths & {WORKFLOW, COORDINATOR}) and paths <= SAFE
 
 
 def install_pair(run, watchtower, parallel):
@@ -45,13 +51,28 @@ def install_pair(run, watchtower, parallel):
 
 
 def run_phase(phase):
-    print(f"Starting {phase}", flush=True)
+    with OUTPUT_LOCK:
+        print(f"Starting {phase}", flush=True)
+    # OpenSSH may set O_NONBLOCK on its inherited stdout/stderr. Inherited
+    # descriptors in sibling processes would share the same open file
+    # descriptions, so a concurrent Ansible process could see the flag.
+    # Supply each phase a private blocking file and separately opened stdin.
     try:
-        code = subprocess.run(["bash", str(HERE / f"deploy-backend-{phase}.sh")],
-                              check=False).returncode
+        with TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as output:
+            code = subprocess.run(
+                ["bash", str(HERE / f"deploy-backend-{phase}.sh")],
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                check=False,
+            ).returncode
+            with OUTPUT_LOCK:
+                output.seek(0)
+                while chunk := output.read(64 * 1024):
+                    sys.stdout.write(chunk)
+                sys.stdout.flush()
     except OSError:
         code = 125
-    print(f"Finished {phase}: exit {code}", flush=True)
+    with OUTPUT_LOCK:
+        print(f"Finished {phase}: exit {code}", flush=True)
     return code
 
 
