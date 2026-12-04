@@ -25,7 +25,9 @@ MAX_HISTORY = 100000
 MAX_BATCH = 32
 QUOTA_BACKOFF = {'eligible': 60, 'denied': 300, 'unknown': 120}
 OPS = {"agentops_coordination_snapshot": frozenset({"operation","node","request_id","epoch"}),
-       "agentops_coordination_apply": frozenset({"operation","node","request_id","epoch","decisions"})}
+       "agentops_coordination_apply": frozenset({"operation","node","request_id","epoch","decisions"}),
+       "agentops_receipt_query": frozenset({"operation","node","request_id","epoch","watch_id","spec_digest"}),
+       "agentops_receipt_apply": frozenset({"operation","node","request_id","epoch","watch_id","spec_digest","receipt"})}
 CONFIG = Path("/etc/gway-mcp/agentops-coordination.json")
 DATABASE = Path("/var/lib/gway-mcp-exec/agentops-coordination.sqlite3")
 SEED = Path("/etc/gway-mcp/agentops-coordination-seed.json")
@@ -279,9 +281,15 @@ def node_exchange(host,req,*,registrations=None,runner=subprocess.run):
     require(Path(reg.executable)==expected)
     exe=expected.with_name("agent")
     require(exe.is_file() and not exe.is_symlink() and os.access(exe,os.X_OK))
-    data={"operation":"snapshot" if op.endswith("snapshot") else "apply","epoch":req["epoch"]}
-    if op.endswith("apply"):
-        data["decisions"]=req["decisions"]
+    if op in ("agentops_receipt_query","agentops_receipt_apply"):
+        from .agentops_producer_receipts import validate_wire
+        validate_wire(req)
+        data={k:v for k,v in req.items() if k not in ("node","request_id","operation")}
+        data["operation"]="receipt-query" if op.endswith("query") else "receipt-apply"
+    else:
+        data={"operation":"snapshot" if op.endswith("snapshot") else "apply","epoch":req["epoch"]}
+        if op.endswith("apply"):
+            data["decisions"]=req["decisions"]
     result=runner([str(exe),"coordination-exchange"],input=json.dumps(data),
                   text=True,capture_output=True,check=False,timeout=8,cwd="/",
                   env={"HOME":str(Path.home()),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"})
@@ -336,7 +344,13 @@ def main():
         return 0
     from .watchtower_exec_service import load_service
     service=load_service()
-    print(json.dumps(tick(ledger,service.relay.transport),sort_keys=True))
+    result=tick(ledger,service.relay.transport)
+    if not args.canary:
+        from .agentops_producer_receipts import poll_configured
+        receipts=poll_configured(service,ledger.epoch,ledger.members)
+        if receipts is not None:
+            result["producer_receipts"]=receipts
+    print(json.dumps(result,sort_keys=True))
     return 0
 
 

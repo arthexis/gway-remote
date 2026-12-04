@@ -108,3 +108,31 @@ cooldown or resurrect a retired identity. Eligibility is not a resume grant.
 New grants require quota_probe_coordination=true in the root configuration;
 default false, no config rollout in this change. Issue and repository grants
 remain independent. Never downgrade while quota coordination is enabled.
+
+
+## P3.5c: private, exact producer receipt delegations
+
+An optional root-owned mode-0600 `/etc/gway-mcp/agentops-producer-receipts.json`
+contains schema=1, exact coordination epoch, and at most four grants. No file
+means disabled. Each grant has source (enrolled AgentOps member), target
+(pinned producer node), watch_id, principal (existing verified owner ID
+explicitly delegated by the operator), spec (exact immutable watch arguments)
+and expires_at (offset-aware timestamp). Render grants additionally have
+render_key; derived principal/key job ID must equal spec.job_id. The spec
+is the existing await-ansible or await-render specification, including the
+authorized repository. Operator delegation is explicit per watch, not an
+automatic principal inference or credential; never populate it from agent
+arguments or grant broad principal access.
+
+Only the private coordination tick polls these grants. Source is queried
+over the fixed authenticated SSH relay and must attest the exact active
+watch and original retained claim. Then Ansible status is read through the
+existing owned deployment ledger and pinned status-only operation (no
+notification or dispatch); Aeon Score status through existing owner-bound
+read RPC with delegated principal and immutable MIDI digest. Terminal
+results alone are returned to the source; no principal, key, logs, paths or
+bearer. Epoch, source, watch, digest, spec, owner and producer identity must
+match. Missing/uncertain/expired or unavailable receipts do not wake work.
+No arbitrary shell, new OAuth credentials, permissions changes or config
+installation. This is a staged integration requiring a coordinated rollout
+and explicit root delegation. Limit four watches per tick.
