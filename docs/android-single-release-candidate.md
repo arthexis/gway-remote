@@ -331,3 +331,21 @@ publication. The already-installed exact APK is a no-op. If an attempted
 upgrade cannot be confirmed, the intent prevents a blind retry. On success
 the existing published navigation runs and restores the display state.
 For a manual installation, `scope=published` remains read-only.
+
+### Publish the exact APK after an owner-reviewed lab test
+
+Use the exact-artifact promotion workflow on protected main with
+`PUBLISH_EXACT_OWNER_TESTED_APK`, the candidate source/tree/version and SHA-256,
+its original signing workflow ID, and its authenticated lab installation
+workflow ID. This is an explicit owner attestation that manual testing of
+these exact bytes was reviewed and publication is authorized. Do not use it
+to dismiss a known failed test. The preflight verifies the bound install
+intent, the authenticated upgrade receipt for this artifact, the original
+successful build/sign/install runs, protected CI, and the local digest
+and production signing certificate.
+
+This route does not require a prior device upgrade receipt and does not grant
+or record automated full acceptance. The release records
+`Physical-Acceptance: owner-tested (not automated)` and the original lab
+installation run. It never installs, downgrades, rebuilds, or signs anything.
+The ordinary owner-only and automated-acceptance routes are unchanged.

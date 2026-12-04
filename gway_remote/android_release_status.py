@@ -14,7 +14,7 @@ import stat
 import subprocess
 import time
 
-from .android_release_candidate import Candidate, CandidateLedger, STAGES, SHA, HEX, PACKAGE, require
+from .android_release_candidate import LAB_REVIEW_SCOPE, Candidate, CandidateLedger, STAGES, SHA, HEX, PACKAGE, require
 from .android_rc_coordinator import ACTIVE
 from . import android_release_gate as gate
 
@@ -34,24 +34,41 @@ def _private(path, directory=False):
             and (directory or st.st_nlink == 1), "unsafe_ledger")
 
 
+def _stage_order(stages):
+    if "review_ready" not in stages:
+        return STAGES
+    prefix = ("allocated", "built", "signed")
+    if "installed" in stages:
+        prefix += ("installed",)
+    return prefix + ("review_ready", "approved", "published")
+
+
 def _candidate(row, ledger):
     identifier, version, manifest = row
     c = Candidate(**json.loads(manifest))
     require(c.candidate_id == identifier and c.version_code == version, "ledger_identity_invalid")
     data = ledger.read(identifier)
-    order = ("allocated","built","signed","review_ready","approved","published") if "review_ready" in data else STAGES
+    order = _stage_order(data)
     stages = [s for s in order if s in data]
     require(set(stages)==set(data) and stages == list(order[:len(stages)]) and data.get("allocated") == asdict(c),
             "ledger_stage_invalid")
     if "review_ready" in stages:
         r=data["review_ready"]; signed=data["signed"]
-        require(r.get("scope") in ("owner_review_ready_v1", "owner_review_ready_v2") and r.get("candidate_id")==identifier
+        after_lab = r.get("scope") == LAB_REVIEW_SCOPE
+        require(after_lab == ("installed" in stages)
+                and r.get("scope") in ("owner_review_ready_v1", "owner_review_ready_v2", LAB_REVIEW_SCOPE)
+                and (not after_lab or r.get("lab_install_run") == data["installed"].get("install_run_id"))
+                and r.get("candidate_id")==identifier
                 and r.get("apk_sha256")==signed.get("apk_sha256")
                 and r.get("signing_run_id")==signed.get("run_id"),"review_ready_evidence_invalid")
         if "approved" in stages:
-            require(data["approved"].get("review_mode")=="owner_review_v1","owner_approval_evidence_invalid")
+            require(data["approved"].get("review_mode")=="owner_review_v1"
+                    and data["approved"].get("lab_install_run")==r.get("lab_install_run"),
+                    "owner_approval_evidence_invalid")
         if "published" in stages:
-            require(data["published"].get("review_mode")=="owner_review_v1","owner_publication_evidence_invalid")
+            require(data["published"].get("review_mode")=="owner_review_v1"
+                    and data["published"].get("lab_install_run")==r.get("lab_install_run"),
+                    "owner_publication_evidence_invalid")
     return c, stages, data
 
 
@@ -81,7 +98,8 @@ def _snapshot(path):
                      "source_sha": c.source_sha, "recorded_stages": stages}
             if "review_ready" in stages:
                 entry["review_mode"]="owner_review_v1"
-                entry["physical_acceptance"]="not_run"
+                after_lab = data["review_ready"].get("scope") == LAB_REVIEW_SCOPE
+                entry["physical_acceptance"]="owner_tested" if after_lab else "not_run"
             if key == "installed":
                 receipt = data["installed"]
                 require(receipt.get("candidate_id") == c.candidate_id and receipt.get("device") == "gway-001",
@@ -183,12 +201,12 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
                 any(published[k] != local_published[k] for k in ("version_code", "source_sha"))):
             blockers.append("published_ledger_mismatch")
         if published and local_published and all(published[k]==local_published[k] for k in ("version_code","source_sha")) and local_published.get("review_mode")=="owner_review_v1":
-            published.update({"review_mode":"owner_review_v1","physical_acceptance":"not_run"})
+            published.update({"review_mode":"owner_review_v1","physical_acceptance":local_published["physical_acceptance"]})
         floor = max((x["version_code"] for x in (published, local_published) if x), default=0)
         if newest and newest["version_code"] > floor and "published" not in newest["recorded_stages"]:
             active = dict(newest)
             stages = active["recorded_stages"]
-            order=("allocated","built","signed","review_ready","approved","published") if "review_ready" in stages else STAGES
+            order=_stage_order(stages)
             active["next_stage"] = order[len(stages)]
             result["active_candidate"] = active
             result["candidate_state"] = "reserved" if published else "reserved_publication_unverified"

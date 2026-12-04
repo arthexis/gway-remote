@@ -1,5 +1,5 @@
 name: Android release candidate (exact artifact promotion)
-run-name: Promote RC ${{ inputs.version_code }} ${{ inputs.apk_sha256 }} ${{ inputs.confirmation == 'PUBLISH_EXACT_OWNER_REVIEWED_APK' && format('owner-review {0}', inputs.review_sign_run) || format('acceptance {0}', inputs.acceptance_run) }}
+run-name: Promote RC ${{ inputs.version_code }} ${{ inputs.apk_sha256 }} ${{ inputs.confirmation == 'PUBLISH_EXACT_OWNER_TESTED_APK' && format('owner-tested {0} install {1}', inputs.review_sign_run, inputs.lab_install_run) || inputs.confirmation == 'PUBLISH_EXACT_OWNER_REVIEWED_APK' && format('owner-review {0}', inputs.review_sign_run) || format('acceptance {0}', inputs.acceptance_run) }}
 on:
   workflow_dispatch:
     inputs:
@@ -23,10 +23,14 @@ on:
         required: false
         type: string
         default: '0'
+      lab_install_run:
+        required: false
+        type: string
+        default: '0'
       confirmation:
         required: true
         type: choice
-        options: [PLAN_ONLY, PUBLISH_EXACT_ACCEPTED_APK, PUBLISH_EXACT_OWNER_REVIEWED_APK]
+        options: [PLAN_ONLY, PUBLISH_EXACT_ACCEPTED_APK, PUBLISH_EXACT_OWNER_REVIEWED_APK, PUBLISH_EXACT_OWNER_TESTED_APK]
         default: PLAN_ONLY
 permissions:
   contents: read
@@ -36,7 +40,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   promote:
-    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && (inputs.confirmation == 'PUBLISH_EXACT_ACCEPTED_APK' || inputs.confirmation == 'PUBLISH_EXACT_OWNER_REVIEWED_APK')
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && (inputs.confirmation == 'PUBLISH_EXACT_ACCEPTED_APK' || inputs.confirmation == 'PUBLISH_EXACT_OWNER_REVIEWED_APK' || inputs.confirmation == 'PUBLISH_EXACT_OWNER_TESTED_APK')
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 10
     permissions:
@@ -57,6 +61,7 @@ jobs:
           DIGEST: ${{ inputs.apk_sha256 }}
           ACCEPTANCE: ${{ inputs.acceptance_run }}
           REVIEW_SIGN_RUN: ${{ inputs.review_sign_run }}
+          LAB_INSTALL_RUN: ${{ inputs.lab_install_run }}
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           set -euo pipefail
@@ -66,11 +71,14 @@ jobs:
           [[ "$VERSION" =~ ^[1-9][0-9]{0,9}$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
           case "$CONFIRMATION" in
             PUBLISH_EXACT_ACCEPTED_APK)
-              [[ "$ACCEPTANCE" =~ ^[1-9][0-9]{0,19}$ && "$REVIEW_SIGN_RUN" == 0 ]]
+              [[ "$ACCEPTANCE" =~ ^[1-9][0-9]{0,19}$ && "$REVIEW_SIGN_RUN" == 0 && "$LAB_INSTALL_RUN" == 0 ]]
               EVIDENCE=(--acceptance-run "$ACCEPTANCE") ;;
             PUBLISH_EXACT_OWNER_REVIEWED_APK)
-              [[ "$REVIEW_SIGN_RUN" =~ ^[1-9][0-9]{0,19}$ && "$ACCEPTANCE" == 0 ]]
+              [[ "$REVIEW_SIGN_RUN" =~ ^[1-9][0-9]{0,19}$ && "$ACCEPTANCE" == 0 && "$LAB_INSTALL_RUN" == 0 ]]
               EVIDENCE=(--review-sign-run "$REVIEW_SIGN_RUN") ;;
+            PUBLISH_EXACT_OWNER_TESTED_APK)
+              [[ "$REVIEW_SIGN_RUN" =~ ^[1-9][0-9]{0,19}$ && "$LAB_INSTALL_RUN" =~ ^[1-9][0-9]{0,19}$ && "$ACCEPTANCE" == 0 ]]
+              EVIDENCE=(--review-sign-run "$REVIEW_SIGN_RUN" --lab-install-run "$LAB_INSTALL_RUN") ;;
             *) exit 2 ;;
           esac
           STATE="$HOME/.local/state/gway-android-rc"

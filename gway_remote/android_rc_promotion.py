@@ -4,15 +4,17 @@ import hashlib
 import json
 import os
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 
-from gway_remote.android_release_candidate import _private_artifact_dir, require
+from gway_remote.android_release_candidate import LAB_REVIEW_SCOPE, _private_artifact_dir, require
 from gway_remote.android_rc_metrics import PipelineGate, measure
 from gway_remote.android_rc_acceptance import WORKFLOW, SMOKE_CHECKS, identity, smoke_receipt, full_receipt
 
 PUBLISH_WORKFLOW = "android-release-candidate-promote.yml"
 CONFIRM = "PUBLISH_EXACT_ACCEPTED_APK"
 OWNER_CONFIRM = "PUBLISH_EXACT_OWNER_REVIEWED_APK"
+LAB_CONFIRM = "PUBLISH_EXACT_OWNER_TESTED_APK"
 HOLD_LINE = "# ANDROID_PUBLICATION_HOLD_718: preserve the staged CRM rollout."
 # This one-time transition also repairs the contradictory hold assertion and
 # makes the literal removal non-runtime. No Android or backend source changes.
@@ -34,6 +36,18 @@ def workflow_source(gate, revision):
 def validate_revision(candidate, revision, gate, *, accepted_revision=None, owner_review_receipt=None):
     """Permit the reviewed source or one protected, narrowly scoped hold transition."""
     current_revision = gate.api("branches/main")["commit"]["sha"]
+    if owner_review_receipt and owner_review_receipt.get("scope") == LAB_REVIEW_SCOPE:
+        from gway_remote.android_rc_compatibility import reviewed_delivery
+        from gway_remote.android_rc_contracts import protected_review_main
+        require(current_revision == revision, "publication_revision_moved")
+        protected_review_main(gate, candidate, revision=revision)
+        reviewed_delivery(gate, candidate, revision)
+        for sha in {candidate.source_sha, revision}:
+            policy = workflow_source(gate, sha)
+            require("ANDROID_PUBLICATION_HOLD_718" not in policy, "publication_held")
+            require("LEGACY_ANDROID_PUBLISHER_RETIRED" in policy and "\n  publish:" not in policy,
+                    "legacy_publication_not_retired")
+        return
     if owner_review_receipt and owner_review_receipt.get("delivery_policy") == "compatible_delivery_v1":
         from gway_remote.android_rc_compatibility import reviewed_delivery, delivery_compatible
         from gway_remote.android_rc_contracts import protected_review_main
@@ -169,15 +183,65 @@ def _verify_owner_ready(ledger,candidate,gate,artifact_dir,*,review_sign_run):
     return ready,a
 
 
-def preflight(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate, review_sign_run=None):
+def verify_lab_review(ledger, candidate, gate, artifact_dir, *, review_sign_run, lab_install_run):
+    """Verify the installation, not a full test receipt. The owner attests manual testing."""
+    from gway_remote.android_rc_contracts import successful_run, reconcile_fast_review
+    from gway_remote.android_rc_coordinator import INSTALL, local_artifact, read_intent
+
+    state = ledger.read(candidate.candidate_id)
+    require(state.get("allocated") == asdict(candidate)
+            and "accepted" not in state and "installed" in state,
+            "lab_review_evidence_missing")
+    a = local_artifact(ledger, candidate, artifact_dir)
+    signed = state["signed"]
+    installed = state["installed"]
+    require(type(review_sign_run) is int and review_sign_run == a.signing_run_id
+            and signed.get("workflow_sha") == candidate.source_sha,
+            "review_sign_run_mismatch")
+    require(type(lab_install_run) is int and lab_install_run > 0
+            and installed.get("install_run_id") == lab_install_run
+            and installed.get("status") == "installed"
+            and installed.get("installation_without_verified_auth") is False,
+            "lab_review_installation_unverified")
+    intent = {"workflow_sha": candidate.source_sha, "artifact_id": a.artifact_id,
+              "apk_sha256": a.apk_sha256}
+    # read_intent returns the bound run first, then the canonical recorded inputs.
+    require(read_intent(ledger, candidate, "installed") == (lab_install_run, intent),
+            "lab_review_installation_unverified")
+    health = ledger.read_upgrade_health(candidate.candidate_id)
+    require(health is not None and health == ledger._upgrade_health_evidence(
+        candidate, run_id=lab_install_run, post_authenticated=health.get("authenticated_after")),
+        "lab_review_installation_unverified")
+    run = gate.api(f"actions/runs/{lab_install_run}")
+    require(run.get("display_title") == f"Android RC install version {candidate.version_code} artifact {a.artifact_id}",
+            "lab_review_installation_unverified")
+    successful_run(gate, INSTALL, lab_install_run, candidate.source_sha, "physical", run=run)
+    successful_run(gate, "android-release-candidate-sign.yml", review_sign_run, candidate.source_sha, "sign")
+    hosted = reconcile_fast_review(gate, candidate, build_run=state["built"]["run_id"])
+    ready = {"scope": LAB_REVIEW_SCOPE, "candidate_id": candidate.candidate_id,
+             "artifact_id": a.artifact_id, "apk_sha256": a.apk_sha256,
+             "certificate_sha256": a.certificate_sha256, "signing_run_id": review_sign_run,
+             "hosted_evidence": hosted, "source_sha": candidate.source_sha,
+             "lab_install_run": lab_install_run}
+    require(state.get("review_ready", ready) == ready, "owner_review_evidence_mismatch")
+    return ready, a
+
+
+def preflight(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate, review_sign_run=None,
+              lab_install_run=None):
     """All read-only. A smoke receipt or an expired full receipt cannot authorize release."""
     # Keep hold check before fetching receipts; validate exact transition after receipt read.
     require("ANDROID_PUBLICATION_HOLD_718" not in workflow_source(gate, revision), "publication_held")
     if review_sign_run is not None:
         require(acceptance_run is None,"owner_review_evidence_mode_conflict")
-        receipt,artifact=_verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=review_sign_run)
-        require(receipt.get("delivery_policy")=="compatible_delivery_v1" or revision==candidate.source_sha,"owner_review_requires_exact_main")
+        if lab_install_run is not None:
+            receipt, artifact = verify_lab_review(ledger, candidate, gate, artifact_dir,
+                                                  review_sign_run=review_sign_run, lab_install_run=lab_install_run)
+        else:
+            receipt,artifact=_verify_owner_ready(ledger,candidate,gate,artifact_dir,review_sign_run=review_sign_run)
+            require(receipt.get("delivery_policy")=="compatible_delivery_v1" or revision==candidate.source_sha,"owner_review_requires_exact_main")
     else:
+        require(lab_install_run is None, "owner_review_evidence_mode_conflict")
         artifact = identity(ledger, candidate)
         receipt = read_full_receipt(artifact, acceptance_run, gate,
                                     build_run=ledger.read(candidate.candidate_id)["built"]["run_id"])
@@ -193,7 +257,8 @@ def preflight(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate
     return artifact, receipt, apk
 
 
-def verify_release_asset(artifact, release, *, draft, acceptance_run, review_sign_run=None):
+def verify_release_asset(artifact, release, *, draft, acceptance_run, review_sign_run=None,
+                         lab_install_run=None):
     c = artifact.candidate
     tag = f"android-v{c.version_name}"
     require(release.get("tag_name") == tag and release.get("target_commitish") == c.source_sha
@@ -213,17 +278,23 @@ def verify_release_asset(artifact, release, *, draft, acceptance_run, review_sig
                  notes.splitlines().count("Owner-Review-Signing-Run: "+str(review_sign_run)) == 1
                  and not any(line.startswith("Acceptance-Run:") for line in notes.splitlines())),
             "release_metadata_mismatch")
+    if lab_install_run is not None:
+        require(notes.splitlines().count(f"Lab-Installation-Run: {lab_install_run}") == 1
+                and notes.splitlines().count("Physical-Acceptance: owner-tested (not automated)") == 1,
+                "release_lab_metadata_mismatch")
 
 
-def promotion_plan(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate, review_sign_run=None):
+def promotion_plan(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate, review_sign_run=None,
+                   lab_install_run=None):
     """Read-only admission preview, even after complete acceptance.
 
     Publication mutation requires a separate owner-authorized workflow;
     this preview deliberately never grants that authority.
     """
+    extra = {"lab_install_run": lab_install_run} if lab_install_run is not None else {}
     artifact, receipt, apk = preflight(ledger, candidate, revision=revision,
-                                    acceptance_run=acceptance_run, artifact_dir=artifact_dir, gate=gate, review_sign_run=review_sign_run)
-    return {"candidate_id":candidate.candidate_id, "source_sha":candidate.source_sha,
+                                    acceptance_run=acceptance_run, artifact_dir=artifact_dir, gate=gate, review_sign_run=review_sign_run, **extra)
+    return {**extra,"candidate_id":candidate.candidate_id, "source_sha":candidate.source_sha,
             "publication_revision":revision, "version_code":candidate.version_code,
             "apk_sha256":artifact.apk_sha256, "certificate_sha256":artifact.certificate_sha256,
             "artifact_id":artifact.artifact_id, **({"acceptance_run":receipt["run_id"]} if review_sign_run is None else {"review_sign_run":review_sign_run,"review_mode":"owner_review_v1"}),
@@ -232,21 +303,26 @@ def promotion_plan(ledger, candidate, *, revision, acceptance_run, artifact_dir,
 
 
 def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, gate,
-                  publish_run, confirm, expected_digest, review_sign_run=None):
+                  publish_run, confirm, expected_digest, review_sign_run=None, lab_install_run=None):
     """Owner-only workflow; draft first, verify download, then publish exact bytes."""
-    require(confirm == (CONFIRM if review_sign_run is None else OWNER_CONFIRM), "explicit_publication_authorization_required")
+    expected_confirm = LAB_CONFIRM if lab_install_run is not None else (CONFIRM if review_sign_run is None else OWNER_CONFIRM)
+    require(confirm == expected_confirm, "explicit_publication_authorization_required")
+    extra = {"lab_install_run": lab_install_run} if lab_install_run is not None else {}
     require((review_sign_run is None) != (acceptance_run is None), "publication_evidence_mode_conflict")
     require(type(publish_run) is int and publish_run > 0, "invalid_publication_run")
     with measure(gate,"promotion_preflight"):
         artifact, receipt, apk = preflight(ledger, candidate, revision=revision,
-                                        acceptance_run=acceptance_run, artifact_dir=artifact_dir, gate=gate, review_sign_run=review_sign_run)
+                                        acceptance_run=acceptance_run, artifact_dir=artifact_dir, gate=gate, review_sign_run=review_sign_run, **extra)
     require(expected_digest == artifact.apk_sha256, "approved_digest_mismatch")
+    title_suffix = (f"acceptance {acceptance_run}" if review_sign_run is None else f"owner-review {review_sign_run}")
+    if lab_install_run is not None:
+        title_suffix = f"owner-tested {review_sign_run} install {lab_install_run}"
     run = gate.api(f"actions/runs/{publish_run}")
     gate.verify_run_identity(run, PUBLISH_WORKFLOW, publish_run, "workflow_dispatch", revision)
     require(run.get("status") == "in_progress" and run.get("run_attempt") == 1
             and (run.get("actor") or {}).get("login") == gate.OWNER
             and (run.get("triggering_actor") or {}).get("login") == gate.OWNER
-            and run.get("display_title") == f"Promote RC {candidate.version_code} {expected_digest} " + (f"acceptance {acceptance_run}" if review_sign_run is None else f"owner-review {review_sign_run}"),
+            and run.get("display_title") == f"Promote RC {candidate.version_code} {expected_digest} " + title_suffix,
             "publication_run_unverified")
     tag = f"android-v{candidate.version_name}"
     import re
@@ -259,7 +335,7 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
     state = ledger.read(candidate.candidate_id)
     prior = state.get("approved")
     mode_evidence=({"acceptance_run":acceptance_run} if review_sign_run is None else
-                   {"review_sign_run":review_sign_run,"review_mode":"owner_review_v1"})
+                   {"review_sign_run":review_sign_run,"review_mode":"owner_review_v1",**extra})
     approval = {"candidate_id":candidate.candidate_id,"apk_sha256":artifact.apk_sha256,
                 **mode_evidence,"publication_revision":revision}
     require(prior is None or {k:v for k,v in prior.items() if k != "approval_run"} == approval,
@@ -281,9 +357,14 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
     require(matches or prior is None, "publication_intent_uncertain")
     if review_sign_run is None:
         ledger.record(candidate.candidate_id,"accepted",receipt)
+    elif lab_install_run is not None:
+        ledger.record(candidate.candidate_id, "review_ready", receipt)
     ledger.record(candidate.candidate_id,"approved",approval)
     notes = f"Android-Version-Code: {candidate.version_code}\nSource-Commit: {candidate.source_sha}\nAPK-SHA256: {artifact.apk_sha256}\n"
     notes += f"Acceptance-Run: {acceptance_run}\n" if review_sign_run is None else f"Owner-Review-Signing-Run: {review_sign_run}\nOwner-Approval-Run: {approval['approval_run']}\nPhysical-Acceptance: not run\n"
+    if lab_install_run is not None:
+        notes = notes.replace("Physical-Acceptance: not run\n",
+                              f"Lab-Installation-Run: {lab_install_run}\nPhysical-Acceptance: owner-tested (not automated)\n")
     release_id=matches[0].get("id") if matches else None
     def exact_release():
         nonlocal release_id
@@ -297,7 +378,7 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
         require(row.get("id")==release_id and row.get("tag_name")==tag,"release_identity_unverified")
         return row
     def verify_download(release, draft):
-        verify_release_asset(artifact, release, draft=draft, acceptance_run=acceptance_run, review_sign_run=review_sign_run)
+        verify_release_asset(artifact, release, draft=draft, acceptance_run=acceptance_run, review_sign_run=review_sign_run, **extra)
         with tempfile.TemporaryDirectory() as tmp:
             gate.gh("release","download",tag,"-R",gate.REPO,"--pattern","gway-remote.apk","--dir",tmp)
             downloaded = Path(tmp)/"gway-remote.apk"
@@ -333,7 +414,7 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
         check_tag(required=True)
         verify_download(release, False)
         latest = gate.api("releases/latest")
-        verify_release_asset(artifact, latest, draft=False, acceptance_run=acceptance_run, review_sign_run=review_sign_run)
+        verify_release_asset(artifact, latest, draft=False, acceptance_run=acceptance_run, review_sign_run=review_sign_run, **extra)
         require(latest.get("id") == release.get("id"), "latest_release_identity_mismatch")
     result = {"tag":tag,"source_sha":candidate.source_sha,"apk_sha256":artifact.apk_sha256,
               "certificate_sha256":artifact.certificate_sha256,**mode_evidence,
@@ -355,6 +436,7 @@ def main():
     mode=p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--acceptance-run", type=int)
     mode.add_argument("--review-sign-run", type=int)
+    p.add_argument("--lab-install-run", type=int)
     p.add_argument("--publish-run", type=int)
     p.add_argument("--confirm")
     p.add_argument("--digest")
@@ -383,7 +465,8 @@ def main():
         if a.publish_run is not None and a.review_sign_run is not None:
             gate=PipelineGate(gate,ledger,candidate)
         kw = dict(revision=a.revision, acceptance_run=a.acceptance_run,
-                  artifact_dir=a.artifact_dir, gate=gate, review_sign_run=a.review_sign_run)
+                  artifact_dir=a.artifact_dir, gate=gate, review_sign_run=a.review_sign_run,
+                  lab_install_run=a.lab_install_run)
         if a.publish_run is not None:
             result = publish_exact(ledger, candidate, **kw, publish_run=a.publish_run,
                                    confirm=a.confirm, expected_digest=a.digest)

@@ -1,4 +1,5 @@
 import base64
+from contextlib import closing
 import hashlib
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from unittest.mock import Mock, patch
 from gway_remote.android_release_candidate import Candidate, SignedArtifact
 from gway_remote.android_rc_acceptance import SMOKE_CHECKS, FULL_CHECKS, smoke_receipt, full_receipt
 from gway_remote.android_rc_contracts import GROUPS
-from gway_remote.android_rc_promotion import (CONFIRM, OWNER_CONFIRM, HOLD_LINE, HOLD_REPAIR_PATHS, validate_revision,
+from gway_remote.android_rc_promotion import (CONFIRM, OWNER_CONFIRM, LAB_CONFIRM, HOLD_LINE, HOLD_REPAIR_PATHS, validate_revision,
     validate_full_receipt, verify_release_asset, publish_exact)
 
 
@@ -158,7 +159,13 @@ class PromotionTests(unittest.TestCase):
                     publish_exact(ledger,self.c,publish_run=43,**kw)
                 self.assertEqual(writes.count("draft"),1)
 
+    def test_lab_owner_review_exact_publish_and_resume(self):
+        self.check_owner_review_exact_publish_and_resume(lab_run=34)
+
     def test_owner_review_exact_publish_and_resume(self):
+        self.check_owner_review_exact_publish_and_resume()
+
+    def check_owner_review_exact_publish_and_resume(self, *, lab_run=None):
         gate,ledger=Mock(),Mock()
         gate.OWNER="arthexis"; gate.REPO="arthexis/gway-remote"
         state={}; rows=[]; writes=[]
@@ -168,7 +175,8 @@ class PromotionTests(unittest.TestCase):
             if path.startswith("actions/runs/"):
                 return {"status":"in_progress","run_attempt":1,"actor":{"login":"arthexis"},
                         "triggering_actor":{"login":"arthexis"},
-                        "display_title":f"Promote RC 800 {self.digest} owner-review 20"}
+                        "display_title":f"Promote RC 800 {self.digest} " +
+                        (f"owner-tested 20 install {lab_run}" if lab_run else "owner-review 20")}
             if path.startswith("git/matching-refs/"):
                 return [{"ref":"refs/tags/"+self.tag}] if rows and not rows[0]["draft"] else []
             if path.startswith("commits/"): return {"sha":self.c.source_sha}
@@ -196,6 +204,11 @@ class PromotionTests(unittest.TestCase):
                  patch("gway_remote.android_rc_promotion.validate_revision"):
                 kw=dict(revision=self.c.source_sha,acceptance_run=None,review_sign_run=20,
                         artifact_dir=apk.parent,gate=gate,confirm=OWNER_CONFIRM,expected_digest=self.digest)
+                if lab_run:
+                    kw.update(lab_install_run=lab_run)
+                    with self.assertRaisesRegex(ValueError, "explicit_publication_authorization_required"):
+                        publish_exact(ledger,self.c,publish_run=41,**kw)
+                    kw["confirm"] = LAB_CONFIRM
                 first=publish_exact(ledger,self.c,publish_run=41,**kw)
                 self.assertEqual(writes,["draft","verify","publish","verify"])
                 second=publish_exact(ledger,self.c,publish_run=42,**kw)
@@ -203,8 +216,13 @@ class PromotionTests(unittest.TestCase):
                 self.assertEqual(first["review_mode"],"owner_review_v1")
                 self.assertEqual(first["approval_run"],41)
                 self.assertNotIn("acceptance_run",first)
-                self.assertEqual(set(state),{"approved","published"})
-                self.assertIn("Physical-Acceptance: not run",rows[0]["body"])
+                self.assertEqual(set(state),{"approved","published"} | ({"review_ready"} if lab_run else set()))
+                if lab_run:
+                    self.assertEqual(first["lab_install_run"], lab_run)
+                    self.assertIn(f"Lab-Installation-Run: {lab_run}", rows[0]["body"])
+                    self.assertIn("Physical-Acceptance: owner-tested (not automated)",rows[0]["body"])
+                else:
+                    self.assertIn("Physical-Acceptance: not run",rows[0]["body"])
                 self.assertNotIn("Acceptance-Run:",rows[0]["body"])
                 self.assertEqual(writes.count("draft"),1)
                 with self.assertRaisesRegex(ValueError,"approved_digest_mismatch"):
@@ -297,6 +315,58 @@ class PromotionTests(unittest.TestCase):
                 ledger.record(ident,"published",approval)
                 self.assertEqual(set(ledger.read(ident)),{"allocated","built","signed","review_ready","approved","published"})
             finally: ledger.close()
+
+    def test_real_ledger_accepts_exact_authenticated_lab_install_only(self):
+        from gway_remote.android_release_candidate import CandidateLedger, LAB_REVIEW_SCOPE, PACKAGE
+        from gway_remote.android_rc_promotion import verify_lab_review
+        from gway_remote.android_release_status import _snapshot
+        gate = Mock()
+        gate.api.return_value = {"display_title": "Android RC install version 800 artifact 10"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ledger.sqlite"
+            with closing(CandidateLedger(path)) as ledger:
+                ident = self.c.candidate_id
+                ledger.allocate(self.c, published_version=799, installed_version=799)
+                ledger.record(ident, "built", {"run_id":33})
+                ledger.record(ident, "signed", {"run_id":20,"artifact_id":10,"apk_sha256":self.digest,
+                    "certificate_sha256":self.a.certificate_sha256,"workflow_sha":self.c.source_sha})
+                intent = {"workflow_sha":self.c.source_sha,"artifact_id":10,"apk_sha256":self.digest}
+                ledger.claim_dispatch(ident, "installed", intent)
+                ledger.bind_dispatch(ident, "installed", 34)
+                before = {"package":PACKAGE,"version_code":799,"apk_sha256":"e"*64,
+                          "certificate_sha256":self.a.certificate_sha256}
+                after = {**before,"version_code":800,"apk_sha256":self.digest}
+                ledger.record(ident, "installed", {"candidate_id":ident,"device":"gway-001",
+                    "artifact_id":10,"apk_sha256":self.digest,"certificate_sha256":self.a.certificate_sha256,
+                    "installed_before":before,"installed_after":after,"credential_before":True,
+                    "installation_without_verified_auth":False,"status":"installed","install_run_id":34,
+                    "operation":"incremental_update","canary_path_unchanged":True})
+                kw = dict(review_sign_run=20,lab_install_run=34)
+                with patch("gway_remote.android_rc_coordinator.local_artifact",return_value=self.a), \
+                     patch("gway_remote.android_rc_contracts.successful_run") as verified, \
+                     patch("gway_remote.android_rc_contracts.reconcile_fast_review",return_value=self.hosted):
+                    with self.assertRaisesRegex(ValueError,"lab_review_installation_unverified"):
+                        verify_lab_review(ledger,self.c,gate,Path(tmp),**kw)
+                    ledger.record_upgrade_health(self.c,run_id=34,post_authenticated=True)
+                    with self.assertRaisesRegex(ValueError,"lab_review_installation_unverified"):
+                        verify_lab_review(ledger,self.c,gate,Path(tmp),**dict(kw,lab_install_run=35))
+                    with self.assertRaisesRegex(ValueError,"review_sign_run_mismatch"):
+                        verify_lab_review(ledger,self.c,gate,Path(tmp),**dict(kw,review_sign_run=21))
+                    ready,a = verify_lab_review(ledger,self.c,gate,Path(tmp),**kw)
+                    self.assertEqual(a,self.a)
+                    self.assertEqual(ready["scope"],LAB_REVIEW_SCOPE)
+                    self.assertEqual(verified.call_count,2)
+                    self.assertIsNone(ledger.consecutive_upgrade_health(self.c))
+                    ledger.record(ident,"review_ready",ready)
+                    approval = {"review_mode":"owner_review_v1","candidate_id":ident,"apk_sha256":self.digest,
+                                "review_sign_run":20,"approval_run":41}
+                    with self.assertRaisesRegex(ValueError,"owner_approval_evidence_invalid"):
+                        ledger.record(ident,"approved",approval)
+                    ledger.record(ident,"approved",dict(approval,lab_install_run=34))
+                    ledger.record(ident,"published",dict(approval,lab_install_run=34))
+                    self.assertNotIn("accepted",ledger.read(ident))
+            path.chmod(0o600)
+            self.assertEqual(_snapshot(path)["published"]["physical_acceptance"],"owner_tested")
 
     def test_workflows_hold_and_legacy_retirement(self):
         root = Path(__file__).resolve().parents[2]/".github/workflows"
