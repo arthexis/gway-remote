@@ -110,10 +110,10 @@ def handler_for(token, device_credentials=None):
             if not isinstance(request, dict) or set(request) != {"command", "arguments"}:
                 self.respond(400, {"error": "invalid_request"})
                 return
-            if permission == "read" and not any(
+            if permission == "read" and (request["command"] == "agent-history" or not any(
                 spec.get("name") == request["command"] and spec.get("read_only") is True
                 for spec in mobile.commands()
-            ):
+            )):
                 self.respond(403, {"error": "read_only_credential"})
                 return
             try:

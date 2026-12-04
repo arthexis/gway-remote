@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import org.json.JSONObject
@@ -37,7 +38,7 @@ internal fun AgentAssignmentsSection(
     val context = LocalContext.current
     var tab by remember { mutableStateOf(AssignmentTab.ACTIVE) }
     var confirmation by remember { mutableStateOf<String?>(null) }
-    OutlinedButton(onClick = {
+    OutlinedButton(modifier = Modifier.testTag("assignment-open"), onClick = {
         if (!expanded) {
             tab = AssignmentTab.ACTIVE
             onRefreshHistory()
@@ -48,7 +49,8 @@ internal fun AgentAssignmentsSection(
 
     ScrollableTabRow(selectedTabIndex = tab.ordinal) {
         AssignmentTab.entries.forEach { choice ->
-            Tab(selected = tab == choice, text = { Text(choice.title) }, onClick = {
+            Tab(selected = tab == choice, modifier = Modifier.testTag("assignment-tab-" + choice.name.lowercase()),
+                text = { Text(choice.title) }, onClick = {
                 tab = choice
                 if (choice == AssignmentTab.AVAILABLE && !availableLoaded && !loading) onRefreshAvailable()
             })
@@ -72,12 +74,16 @@ internal fun AgentAssignmentsSection(
         return
     }
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+    if (error.isNotBlank()) Text(error, modifier = Modifier.testTag("assignment-available-error"),
+        color = MaterialTheme.colorScheme.error)
     val shown = visibleAssignmentIssues(issues, receipts, pendingRef)
-    if (!loading && error.isBlank() && availableLoaded && shown.isEmpty() && nextCursor == null) {
-        Text("No hay issues disponibles.")
+    val resolved = !loading && error.isBlank() && availableLoaded
+    val empty = resolved && shown.isEmpty() && nextCursor == null
+    if (empty) {
+        Text("No hay issues disponibles.", modifier = Modifier.testTag("assignment-available-loaded"))
     }
-    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+    val pageTag = if (resolved && !empty) "assignment-available-loaded" else "assignment-available-list"
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp).testTag(pageTag)) {
         items(shown, key = { requireNotNull(assignmentKey(it)) }) { issue ->
             val ref = requireNotNull(assignmentKey(issue))
             val url = issue.optString("url")
@@ -102,7 +108,8 @@ internal fun AgentAssignmentsSection(
                 if (autoAppendAllowed && shown.isNotEmpty() && error.isBlank() && !loading) {
                     LaunchedEffect(nextCursor) { onLoadNext() }
                 }
-                TextButton(onClick = onLoadNext, enabled = !loading) {
+                TextButton(modifier = Modifier.testTag("assignment-load-more"),
+                    onClick = onLoadNext, enabled = !loading) {
                     Text(if (error.isBlank()) "Cargar más" else "Reintentar página")
                 }
             }

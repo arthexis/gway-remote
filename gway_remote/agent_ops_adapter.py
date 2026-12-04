@@ -31,7 +31,7 @@ def _run(arguments):
     # Do not automatically retry timeouts: the dispatch may have been accepted.
     timeout = 20 if command in ("issues", "issues-page", "history", "status", "observe", "submit", "preview") else 1800
     env = os.environ.copy()
-    if command in ("issues", "issues-page", "submit", "preview"):
+    if command in ("issues", "submit", "preview"):
         from .target_export import export_targets
         repositories = tuple(row["repository"] for row in export_targets()["targets"])
         if not repositories:
@@ -102,7 +102,11 @@ def issues_page(arguments):
     data = payload["data"]
     rows, next_cursor = data.get("issues"), data.get("next_cursor")
     if (not isinstance(rows, list) or len(rows) > limit or "next_cursor" not in data
-            or not all(isinstance(row, dict) for row in rows)
+            or not all(
+                isinstance(row, dict) and isinstance(row.get("repository"), str)
+                and type(row.get("number")) is int and row["number"] > 0
+                and ISSUE_REF.fullmatch(f"{row['repository']}#{row['number']}")
+                for row in rows)
             or (next_cursor is not None and (type(next_cursor) is not str
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,768}", next_cursor)))):
         raise AgentOpsError("agent_invalid_contract")
@@ -110,23 +114,23 @@ def issues_page(arguments):
 
 
 def history(arguments):
-    from .target_export import export_targets
+    # The operator credential is validated on HTTP ingress. These are the
+    # node's own accepted records, not the unrelated appliance deploy catalog.
     limit = _limited_arguments(arguments, 50)
-    allowed = {row["repository"].lower() for row in export_targets()["targets"]}
-    if not allowed:
-        raise AgentOpsError("agent_repository_allowlist_missing")
     payload = _run(["history", "--limit", str(limit)])
     rows = payload["data"].get("executions")
     if type(rows) is not list or len(rows) > limit:
         raise AgentOpsError("agent_invalid_contract")
     scoped = []
     for row in rows:
-        ref = row.get("issue") if type(row) is dict else None
-        if (type(ref) is str and ISSUE_REF.fullmatch(ref)
-                and ref.rsplit("#", 1)[0].lower() in allowed):
-            scoped.append({key: row.get(key) for key in ("issue", "at", "state")})
+        if not isinstance(row, dict):
+            continue
+        ref, at, state = (row.get(key) for key in ("issue", "at", "state"))
+        if (isinstance(ref, str) and ISSUE_REF.fullmatch(ref)
+                and isinstance(at, str) and re.fullmatch(r"[0-9TZ:+.-]{10,40}", at)
+                and isinstance(state, str) and re.fullmatch(r"[a-z_]{1,40}", state)):
+            scoped.append({"issue": ref, "at": at, "state": state})
     return {**payload, "data": {"executions": scoped}}
-
 
 def status(arguments):
     if type(arguments) is not dict or arguments:
