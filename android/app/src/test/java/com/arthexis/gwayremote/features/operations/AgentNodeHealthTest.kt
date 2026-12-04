@@ -40,7 +40,9 @@ class AgentNodeHealthTest {
         assertEquals(AgentNodeAvailability.UNKNOWN, agentNodeHealth(null, true, now).availability)
         assertEquals(AgentNodeAvailability.BLOCKED, agentNodeHealth(null, true, now, offline = true).availability)
         assertEquals(AgentNodeAvailability.BLOCKED, agentNodeHealth(fixture(available = false), true, now).availability)
-        assertEquals("Cuota agotada", agentNodeHealth(fixture(percent = 0), true, now).label)
+        assertEquals("Cuota agotada", agentNodeHealth(authorized(fixture(percent = 0)), true, now).label)
+        assertEquals(AgentNodeAvailability.UNKNOWN,
+            agentNodeHealth(fixture(percent = 0), true, now).availability)
         val stale = fixture(percent = 0, observed = now.minusSeconds(4000))
         assertEquals(AgentNodeAvailability.UNKNOWN, agentNodeHealth(stale, true, now).availability)
     }

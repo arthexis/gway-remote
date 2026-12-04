@@ -31,8 +31,6 @@ internal fun agentNodeHealth(
         return AgentNodeHealth(AgentNodeAvailability.BLOCKED, "Sin capacidad de admisión", running)
     val quota = data.optJSONObject("budget")
     val windows = listOf("five_hour", "weekly").map { currentQuota(quota?.optJSONObject(it), now) }
-    if (windows.any { it == 0.0 })
-        return AgentNodeHealth(AgentNodeAvailability.BLOCKED, "Cuota agotada", running)
     if (windows.any { it == null }) return unknown("Cuota sin verificar", running)
     if (mayExecute != true || admission.opt("available") != true ||
         state !in setOf("idle", "running", "reserved"))
@@ -40,8 +38,14 @@ internal fun agentNodeHealth(
     // Historical session quota currently lacks this evidence; do not read
     // pickup/coordination membership or manufacture it from an account token.
     val authority = data.optJSONObject("quota_authority") ?: return unknown("Identidad de cuota sin verificar", running)
-    if (authority.opt("account_match") != true || authority.opt("ordinary_usage_allowed") != true)
+    if (authority.opt("account_match") != true)
         return unknown("Identidad de cuota sin verificar", running)
+    if (authority.opt("ordinary_usage_allowed") == false)
+        return AgentNodeHealth(AgentNodeAvailability.BLOCKED, "Cuenta sin uso disponible", running)
+    if (authority.opt("ordinary_usage_allowed") != true)
+        return unknown("Identidad de cuota sin verificar", running)
+    if (windows.any { it == 0.0 })
+        return AgentNodeHealth(AgentNodeAvailability.BLOCKED, "Cuota agotada", running)
     return AgentNodeHealth(AgentNodeAvailability.USABLE, "Disponible", running)
 }
 
