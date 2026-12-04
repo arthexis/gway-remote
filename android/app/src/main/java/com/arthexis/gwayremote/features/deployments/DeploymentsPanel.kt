@@ -57,7 +57,6 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
     val repository = remember { DeploymentsRepository() }
     val restoredId = prefs.getString("request_id", "").orEmpty()
     var selected by remember(endpoint, token) { mutableStateOf<String?>(null) }
-    var expanded by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     LaunchedEffect(endpoint, token, restoredId) { model.connect(endpoint, token, restoredId) }
     val repositories = remember(model.overview) {
@@ -111,16 +110,12 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
             if (endpoint.isBlank() || token.isBlank()) {
                 ModuleNotice("Configura la API antes de desplegar.")
             }
-            Box {
-                OutlinedButton(onClick = { expanded = true }, enabled = repositories.isNotEmpty() && !model.busy) {
-                    Text("Repositorio: " + (target?.let { repositories[it] } ?: "Sin datos"))
-                }
-                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                    repositories.forEach { (slug, full) ->
-                        DropdownMenuItem(text = { Text(full) }, onClick = { selected = slug; expanded = false })
-                    }
-                }
-            }
+            DeploymentRepositoryDropdown(
+                repositories = repositories,
+                target = target,
+                busy = model.busy,
+                onSelect = { selected = it }
+            )
             view?.let { overview ->
                 val available = (overview.opt("available_sha") as? String)?.take(12) ?: "Sin datos"
                 Text("Revisión disponible: " + available)
@@ -197,6 +192,46 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
                 TextButton(onClick = { model.clear { prefs.edit().remove("request_id").apply() } }) {
                     Text("Cerrar seguimiento")
                 }
+            }
+        }
+    }
+}
+
+/** The read-only field, not only its arrow, opens the approved repository list. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
+@Suppress("DEPRECATION") // The no-argument anchor is stable across our Compose BOM.
+@Composable
+internal fun DeploymentRepositoryDropdown(
+    repositories: Map<String, String>,
+    target: String?,
+    busy: Boolean,
+    onSelect: (String) -> Unit
+) {
+    val enabled = repositories.isNotEmpty() && !busy
+    var expanded by remember(enabled) { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { if (enabled) expanded = it },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        val anchor = if (enabled) Modifier.menuAnchor() else Modifier
+        OutlinedTextField(
+            value = target?.let { repositories[it] } ?: "Sin datos",
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            singleLine = true,
+            label = { Text("Repositorio") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = anchor.fillMaxWidth()
+                .testTag("rc-deploy-repository").semantics { testTagsAsResourceId = true }
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            repositories.forEach { (slug, fullName) ->
+                DropdownMenuItem(text = { Text(fullName) }, onClick = {
+                    if (enabled) onSelect(slug)
+                    expanded = false
+                })
             }
         }
     }

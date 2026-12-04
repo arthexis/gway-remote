@@ -105,6 +105,43 @@ class PhysicalSmoke:
                 and any(row.get("description") == MENU for row in rows)
                 and not any(row.get("description") == CLOSE_MENU for row in rows))
 
+    def liturgia_today_ready(self, tree):
+        """Verify the resolved Today view and its DHH affordance without opening it."""
+        if (not self.on_screen(tree, "liturgia") or not self.has(tree, "Hoy")
+                or not self.has(tree, "Leer en DHH")):
+            return False
+        rows = tree["elements"]
+
+        def unique_control(description):
+            return sum(row.get("description") == description
+                       and row.get("enabled") is True for row in rows) == 1
+
+        if not (unique_control("Día anterior") and unique_control("Volver a hoy")):
+            return False
+        # A failed request isn't the same as a resolved day without usable references.
+        if self.has(tree, "Lecturas no disponibles."):
+            return False
+        tags = ("rc-liturgia-dhh-complete", "rc-liturgia-dhh-partial", "rc-liturgia-dhh-disabled")
+        buttons = [r for r in rows if r.get("resource_id") in tags]
+        if len(buttons) != 1:
+            return False
+        button = buttons[0]
+        omitted = tagged_rows(rows, "rc-liturgia-dhh-omitted")
+        unavailable = tagged_rows(rows, "rc-liturgia-dhh-unavailable")
+        if button["resource_id"] == tags[0]:
+            return button.get("enabled") is True and not omitted and not unavailable
+        if button["resource_id"] == tags[1]:
+            return (button.get("enabled") is True and not unavailable and len(omitted) == 1
+                    and (omitted[0].get("text") or "").startswith(
+                        "Se omiten lecturas sin referencias DHH verificadas: "))
+        return (button.get("enabled") is False and not omitted and len(unavailable) == 1
+                and unavailable[0].get("text") in {
+                    "Las referencias están desactualizadas. Actualiza para consultar.",
+                    "Las lecturas de este día no están disponibles.",
+                    "El formulario seleccionado no está disponible.",
+                    "No hay referencias DHH verificadas para abrir.",
+                })
+
     def navigate_current(self, route):
         require(route in ("home", *SCREEN_ROUTES), "physical_route_unapproved")
         tag = "rc-nav-" + route
@@ -212,7 +249,7 @@ class PhysicalSmoke:
                 self.wait(lambda t: self.has(t, "Folio o cliente"))
                 checks["quotation_list"] = "pass"
             elif route == "liturgia":
-                self.wait(lambda t: self.has(t, "Hoy") and self.has(t, "Leer en DHH"))
+                self.wait(self.liturgia_today_ready)
                 checks["liturgia_today"] = "pass"
             elif route == "settings":
                 self.wait(lambda t: tagged_control_ready(t["elements"], "rc-api-health"))

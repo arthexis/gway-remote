@@ -45,6 +45,9 @@ class AndroidRcOpportunityContractTest {
             }
         }
         rule.onNodeWithText("Fixture initial").assertExists()
+        rule.onNodeWithTag("odoo-opportunities-refresh").assertExists()
+        rule.onNodeWithText("Oportunidades · Odoo").assertDoesNotExist()
+        rule.onNodeWithText("Pendientes hasta enviar la cotización.", substring = true).assertDoesNotExist()
         rule.onNodeWithText("Consentimiento").assertIsNotEnabled()
         rule.onNodeWithText("Carta no disponible").assertExists()
         refresh()
