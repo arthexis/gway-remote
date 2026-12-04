@@ -1,6 +1,7 @@
 package com.arthexis.gwayremote.features.operations
 
 import com.arthexis.gwayremote.*
+import com.arthexis.gwayremote.features.watchtower.WatchtowerSession
 import com.arthexis.gwayremote.ui.components.ModulePage
 import com.arthexis.gwayremote.ui.components.ModuleHeader
 import com.arthexis.gwayremote.ui.components.ModuleLoading
@@ -31,7 +32,9 @@ import org.json.JSONObject
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun OperationModulePage(id: String, endpoint: String, token: String) {
+internal fun OperationModulePage(
+    id: String, endpoint: String, token: String, watchtower: WatchtowerSession? = null
+) {
     require(id in setOf("system", "csms", "agent-ops"))
     val context = LocalContext.current
     val operations: ModuleOperationViewModel = viewModel()
@@ -39,6 +42,7 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
     operations.bindCredentials { endpoint to token }
     agent.bindCredentials { endpoint to token }
 
+    var agentHealthRefresh by remember { mutableIntStateOf(0) }
     var agentAssignmentsExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(id, endpoint, token) {
@@ -54,6 +58,7 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
             "system" -> operations.refreshSystem()
             "csms" -> operations.csmsView?.let(operations::inspectCsms) ?: operations.refresh("csms")
             "agent-ops" -> {
+                agentHealthRefresh++
                 operations.refresh("agent-ops")
                 if (agentAssignmentsExpanded) agent.refreshAssignments()
             }
@@ -94,7 +99,12 @@ internal fun OperationModulePage(id: String, endpoint: String, token: String) {
                         observedExecution = agent.observedExecution,
                         observation = agent.observeResult,
                         observationError = agent.observeError,
-                        onObserve = agent::observe
+                        onObserve = agent::observe,
+                        endpoint = endpoint,
+                        token = token,
+                        watchtower = watchtower,
+                        healthRefresh = agentHealthRefresh,
+                        healthLoading = panel.loading,
                     )
                     AgentAssignmentsSection(
                         issues = agent.issues,

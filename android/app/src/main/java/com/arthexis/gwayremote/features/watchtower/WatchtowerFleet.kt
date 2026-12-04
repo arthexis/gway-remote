@@ -73,6 +73,17 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
 
     suspend fun csmsNodes() = watchtowerCsmsNodes(read("mcp_catalog_inspect", JSONObject()))
 
+    suspend fun agentOpsCatalogue(): Pair<Set<String>, Set<String>> {
+        val catalog = read("mcp_catalog_inspect", JSONObject())
+        return advertisedWatchtowerNodes(catalog, "agentops__status", "agentops", "gway:read") to
+            advertisedWatchtowerNodes(catalog, "agentops__submit", "agentops", "gway:execute")
+    }
+
+    suspend fun agentOpsStatus(node: String): JSONObject {
+        require(fleetNodeId.matches(node))
+        return read("agentops__status", JSONObject().put("node", node))
+    }
+
     suspend fun notificationNodes(): Set<String> {
         val catalog = read("mcp_catalog_inspect", JSONObject())
         return advertisedWatchtowerNodes(catalog, "lcd_sound__lcd", "lcd_sound", "gway:execute")
