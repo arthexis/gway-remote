@@ -167,15 +167,19 @@ _ASSIGNMENTS_NODE_PUSH_PATHS = frozenset({
     "android/app/src/test/java/com/arthexis/gwayremote/WatchtowerLinkTest.kt",
     "android/app/src/test/java/com/arthexis/gwayremote/features/operations/AgentNodeHealthTest.kt",
     "gway_remote/agent_ops_adapter.py",
+    "gway_remote/android_rc_acceptance.py",
+    "gway_remote/api.py",
     "gway_remote/deploy_impact.py",
     "gway_remote/mobile.py",
     "tests/deployment/test_deploy_impact.py",
+    "tests/infrastructure/test_android_rc_acceptance.py",
     "tests/mobile/test_agent_assignments_paging.py",
     "tests/mobile/test_android_panel_host_structure.py",
     "tests/mobile/test_mobile_command_contract.py",
 })
 _ASSIGNMENTS_NODE_TRANSITION = (
-    ("gway_remote/agent_ops_adapter.py", b"12193e7746855bfd5b5f38c1b9955e8f30365fc6", b"b5bb6e4cf0e52142dc580fd12460efe314d8eddd"),
+    ("gway_remote/agent_ops_adapter.py", b"12193e7746855bfd5b5f38c1b9955e8f30365fc6", b"4391e7836f23584cfe6d7a9a49568964172b3f87"),
+    ("gway_remote/api.py", b"94e7dc85d78f6fac10f64f9811eb0e0ed70cb79e", b"a93127da2ba71286c9533588ba8b7f50f40bc92a"),
     ("gway_remote/mobile.py", b"14e59f6d93f7d8e0ad0935e8200f82133ee9937f", b"2feb9f7e225d555ee8854e591a40b35656055aee"),
 )
 
