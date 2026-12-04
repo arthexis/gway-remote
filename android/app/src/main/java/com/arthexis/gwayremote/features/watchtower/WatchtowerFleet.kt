@@ -1,5 +1,9 @@
 package com.arthexis.gwayremote.features.watchtower
 
+import com.arthexis.gwayremote.features.deployments.DeploymentAutomation
+import com.arthexis.gwayremote.features.deployments.deploymentAutomation
+
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -43,10 +47,21 @@ internal fun advertisedWatchtowerNodes(catalog: JSONObject, operation: String, s
     return (0 until nodes.length()).map { nodes.optString(it) }.filter(fleetNodeId::matches).toSet()
 }
 
-internal data class WatchtowerDeploymentTarget(val node: String, val app: String, val declarationSha: String)
+internal data class WatchtowerDeploymentTarget(
+    val node: String, val app: String, val declarationSha: String,
+    val automaticStatus: DeploymentAutomation = DeploymentAutomation.Unknown
+)
 internal data class WatchtowerDeploymentCatalogue(
     val destinations: List<WatchtowerDeploymentTarget>, val unverifiableCount: Int
 )
+
+internal fun selectableWatchtowerTargets(
+    candidates: List<WatchtowerDeploymentTarget>, localExclusive: Set<String>,
+    tracked: Set<String>, mayExecute: Boolean, ledgerReady: Boolean
+): List<WatchtowerDeploymentTarget> =
+    if (!mayExecute || !ledgerReady) emptyList() else candidates
+        .groupBy { it.node }.values.mapNotNull { it.singleOrNull() }
+        .filter { it.node !in localExclusive && it.node !in tracked }
 
 private val brokerApp = Regex("[a-z][a-z0-9_]{0,63}")
 private val sha = Regex("[a-f0-9]{40}")
@@ -64,7 +79,7 @@ internal fun watchtowerDeploymentTarget(data: JSONObject, node: String, reposito
     val app = exact.getString("application")
     val revision = exact.getString("revision")
     require(brokerApp.matches(app) && sha.matches(revision))
-    return WatchtowerDeploymentTarget(node, app, revision)
+    return WatchtowerDeploymentTarget(node, app, revision, deploymentAutomation(exact.opt("automatic_status")))
 }
 
 /** Deliberately not a generic command client. Screens get only reviewed reads. */
@@ -204,7 +219,7 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
 
     suspend fun deploymentTargets(repository: String): WatchtowerDeploymentCatalogue {
         require(repository.matches(Regex("[a-z0-9-]{1,64}")))
-        val nodes = nodes().filter { it.id != "gway-001" }
+        val nodes = nodes()
         var unavailable = 0
         val targets = mutableListOf<WatchtowerDeploymentTarget>()
         for (batch in nodes.chunked(3)) {
@@ -226,7 +241,7 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
     }
 
     suspend fun deploy(target: WatchtowerDeploymentTarget, id: String): JSONObject {
-        require(fleetNodeId.matches(target.node) && target.node != "gway-001" &&
+        require(fleetNodeId.matches(target.node) &&
             brokerApp.matches(target.app) && requestId.matches(id))
         val caller = session.access("gway:execute")
         val args = JSONObject().put("node", target.node).put("application", target.app)

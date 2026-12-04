@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import com.arthexis.gwayremote.SecretStore
+import com.arthexis.gwayremote.features.deployments.DeploymentAutomationMark
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import com.arthexis.gwayremote.ui.components.ModuleSectionTitle
 import kotlinx.coroutines.CancellationException
@@ -19,21 +20,38 @@ import java.util.UUID
 
 private val brokerJobLock = Any()
 
+internal fun existingWatchtowerDeployment(secrets: SecretStore, repository: String, node: String): Boolean =
+    synchronized(brokerJobLock) {
+        val raw = secrets.watchtowerDeploymentJobs
+        raw.isNotBlank() && JSONObject(raw).has("$repository/$node")
+    }
+
+
 /** Separate from the legacy appliance Actions route. Only exact live node-owned
  * declarations and the existing Watchtower execution scope admit this route. */
 @Composable
-internal fun WatchtowerDeploymentSection(session: WatchtowerSession, repository: String, refresh: Int) {
+internal fun WatchtowerDeploymentSection(
+    session: WatchtowerSession, repository: String, refresh: Int,
+    localExclusive: Set<String>, localNode: String,
+    onBrokerLocalHold: (Boolean?) -> Unit
+) {
     val account by session.status.collectAsState()
     val context = LocalContext.current
     val secrets = remember(context) { SecretStore(context.applicationContext) }
     val fleet = remember(session) { WatchtowerFleet(session) }
     val scope = rememberCoroutineScope()
-    if ("gway:read" !in account.scopes) return
+    if ("gway:read" !in account.scopes) {
+        ModuleNotice("Conecta Watchtower para comprobar otros destinos.")
+        return
+    }
     var candidates by remember(account, repository) { mutableStateOf(emptyList<WatchtowerDeploymentTarget>()) }
     var selected by remember(account, repository) { mutableStateOf(emptySet<String>()) }
     var failures by remember(account, repository) { mutableIntStateOf(0) }
     var busy by remember(account, repository) { mutableStateOf(true) }
     var submitting by remember(account, repository) { mutableStateOf(false) }
+    var pendingNodes by remember(account, repository) { mutableStateOf(emptySet<String>()) }
+    var ledgerReady by remember(repository) { mutableStateOf(false) }
+    var confirmationTargets by remember(account, repository) { mutableStateOf(emptyList<WatchtowerDeploymentTarget>()) }
     var notice by remember(account, repository) { mutableStateOf<String?>(null) }
     var jobs by remember(repository) { mutableStateOf(JSONObject()) }
     var states by remember(repository) { mutableStateOf(emptyMap<String, String>()) }
@@ -46,6 +64,7 @@ internal fun WatchtowerDeploymentSection(session: WatchtowerSession, repository:
                 if (raw.isBlank()) JSONObject() else JSONObject(raw)
             }
             jobs = saved
+            ledgerReady = true
             val result = fleet.deploymentTargets(repository)
             candidates = result.destinations
             failures = result.unverifiableCount
@@ -76,18 +95,32 @@ internal fun WatchtowerDeploymentSection(session: WatchtowerSession, repository:
             delay(8000)
         }
     }
-    val allowed = selected.intersect(candidates.filter { it.node !in tracked }.map { it.node }.toSet())
+    SideEffect {
+        onBrokerLocalHold(if (ledgerReady)
+            jobs.has("$repository/$localNode") || localNode in pendingNodes else null)
+    }
+    val visible = candidates.filter { it.node !in localExclusive || it.node in tracked }
+    val selectable = selectableWatchtowerTargets(visible, localExclusive, tracked, mayExecute, ledgerReady)
+    val allowed = selected.intersect(selectable.map { it.node }.toSet())
     HorizontalDivider()
-    ModuleSectionTitle("Otros destinos de Watchtower")
+    ModuleSectionTitle("Por Watchtower")
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     ModuleNotice(notice, isError = true)
-    if (!busy && notice == null && candidates.isEmpty()) Text("Sin destinos adicionales declarados.")
+    if (!busy && notice == null && visible.isEmpty()) Text("Sin destinos adicionales declarados.")
     if (failures > 0) ModuleNotice("Sin evidencia de despliegue en $failures nodos.")
-    for (candidate in candidates) {
+    if (visible.isNotEmpty()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(Modifier.weight(1f))
+            Text("Auto", Modifier.width(44.dp), style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.width(48.dp))
+        }
+    }
+    for (candidate in visible) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(candidate.node)
-                Text("Versión instalada: sin datos", style = MaterialTheme.typography.bodySmall)
+                Text("Revisión declarada: " + candidate.declarationSha.take(12), style = MaterialTheme.typography.bodySmall)
                 val phase = states[candidate.node]
                 if (candidate.node in tracked) Text(when (phase) {
                     "accepted" -> "En cola"
@@ -114,16 +147,14 @@ internal fun WatchtowerDeploymentSection(session: WatchtowerSession, repository:
                     }
                 }) { Text("Cerrar seguimiento") }
             }
+            DeploymentAutomationMark(candidate.automaticStatus)
             Checkbox(checked = candidate.node in allowed, enabled = mayExecute && !busy && !submitting &&
-                candidate.node !in tracked, onCheckedChange = { on ->
+                candidate in selectable && ledgerReady, onCheckedChange = { on ->
                 selected = if (on) selected + candidate.node else selected - candidate.node
             })
         }
     }
-    if (allowed.isNotEmpty()) Button(enabled = mayExecute && !busy && !submitting, onClick = {
-        if (submitting) return@Button
-        val batch = candidates.filter { it.node in allowed }
-        submitting = true
+    fun submitReviewedTargets(batch: List<WatchtowerDeploymentTarget>) {
         scope.launch {
             try {
                 val prepared = withContext(Dispatchers.IO) { synchronized(brokerJobLock) {
@@ -156,7 +187,39 @@ internal fun WatchtowerDeploymentSection(session: WatchtowerSession, repository:
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { notice = "No se pudo reservar el envío. No se reintentó." }
-            finally { submitting = false }
+            finally { pendingNodes = emptySet(); submitting = false }
         }
-    }) { Text("Desplegar en Watchtower (${allowed.size})") }
+    }
+    val canReview = ledgerReady && mayExecute && !busy && !submitting
+    if (allowed.isNotEmpty()) Button(
+        enabled = canReview,
+        onClick = { confirmationTargets = selectable.filter { it.node in allowed } }
+    ) { Text("Revisar despliegue por Watchtower (${allowed.size})") }
+    if (confirmationTargets.isNotEmpty()) {
+        val reviewed = confirmationTargets
+        AlertDialog(
+            onDismissRequest = { confirmationTargets = emptyList() },
+            title = { Text("Confirmar despliegue por Watchtower") },
+            text = {
+                Column {
+                    Text(repository)
+                    for (target in reviewed) Text("${target.node} · ${target.declarationSha.take(12)}")
+                    Text("Se volverán a verificar los permisos y la revisión antes del envío.")
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmationTargets = emptyList() }) { Text("Cancelar") } },
+            confirmButton = {
+                TextButton(
+                    enabled = canReview && reviewed.all { it in selectable && it.node in allowed },
+                    onClick = {
+                        if (!canReview || reviewed.any { it !in selectable || it.node !in allowed }) return@TextButton
+                        confirmationTargets = emptyList()
+                        pendingNodes = reviewed.map { it.node }.toSet()
+                        submitting = true
+                        submitReviewedTargets(reviewed)
+                    }
+                ) { Text("Desplegar por Watchtower") }
+            }
+        )
+    }
 }
