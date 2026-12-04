@@ -35,6 +35,21 @@ class OperatorRequestsTest {
         assertFalse(single.copy(state = "expired").canAnswer(setOf("canary"), ""))
     }
 
+    @Test fun notificationPolicyAfterRestartAndRepeatedPoll() {
+        repeat(3) {
+            assertEquals(RequestNoticeDecision.SHOW, requestNoticeDecision("same", "same", true))
+        }
+        assertEquals(RequestNoticeDecision.CLEAR, requestNoticeDecision("same", "same", false))
+        assertEquals(RequestNoticeDecision.SHOW, requestNoticeDecision("same", "same", true))
+    }
+
+    @Test fun stalePollCannotShowOrClearForNewIdentity() {
+        for (pending in listOf(true, false)) {
+            assertEquals(RequestNoticeDecision.IGNORE, requestNoticeDecision("old", "new", pending))
+            assertEquals(RequestNoticeDecision.IGNORE, requestNoticeDecision("old", "", pending))
+        }
+    }
+
     @Test fun validatesPageAndCredential() {
         val page = JSONObject().put("items", JSONArray(listOf(record())))
             .put("next_cursor", 1).put("has_more", false)
