@@ -1,5 +1,9 @@
 package com.arthexis.gwayremote.features.watchtower
 
+import com.arthexis.gwayremote.features.deployments.DeploymentAutomation
+import com.arthexis.gwayremote.features.deployments.deploymentAutomation
+
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -43,7 +47,10 @@ internal fun advertisedWatchtowerNodes(catalog: JSONObject, operation: String, s
     return (0 until nodes.length()).map { nodes.optString(it) }.filter(fleetNodeId::matches).toSet()
 }
 
-internal data class WatchtowerDeploymentTarget(val node: String, val app: String, val declarationSha: String)
+internal data class WatchtowerDeploymentTarget(
+    val node: String, val app: String, val declarationSha: String,
+    val automaticStatus: DeploymentAutomation = DeploymentAutomation.Unknown
+)
 internal data class WatchtowerDeploymentCatalogue(
     val destinations: List<WatchtowerDeploymentTarget>, val unverifiableCount: Int
 )
@@ -72,7 +79,7 @@ internal fun watchtowerDeploymentTarget(data: JSONObject, node: String, reposito
     val app = exact.getString("application")
     val revision = exact.getString("revision")
     require(brokerApp.matches(app) && sha.matches(revision))
-    return WatchtowerDeploymentTarget(node, app, revision)
+    return WatchtowerDeploymentTarget(node, app, revision, deploymentAutomation(exact.opt("automatic_status")))
 }
 
 /** Deliberately not a generic command client. Screens get only reviewed reads. */

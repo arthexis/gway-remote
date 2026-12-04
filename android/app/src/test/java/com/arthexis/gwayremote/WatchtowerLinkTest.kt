@@ -1,6 +1,9 @@
 package com.arthexis.gwayremote
 
 import com.arthexis.gwayremote.features.deployments.MobileDeploymentDestination
+import com.arthexis.gwayremote.features.deployments.DeploymentAutomation
+import com.arthexis.gwayremote.features.deployments.deploymentAutomation
+import com.arthexis.gwayremote.features.deployments.readMobileDeploymentDestinations
 import com.arthexis.gwayremote.features.deployments.applianceExclusiveNodes
 import com.arthexis.gwayremote.features.watchtower.*
 import org.json.JSONObject
@@ -84,6 +87,30 @@ class WatchtowerLinkTest {
             selectableWatchtowerTargets(declared, noLocalWrite, setOf(remote.node), true, true))
         assertEquals(listOf(maybeLocal), selectableWatchtowerTargets(
             declared + remote.copy(declarationSha = "c".repeat(40)), noLocalWrite, emptySet(), true, true))
+    }
+
+
+    @Test fun deploymentAutomationRequiresExplicitEvidenceForTheExactNodeAndRepo() {
+        for (untrusted in listOf(null, true, false, "enabled", "Automatic")) {
+            assertEquals(DeploymentAutomation.Unknown, deploymentAutomation(untrusted))
+        }
+        assertEquals(DeploymentAutomation.Automatic, deploymentAutomation("automatic"))
+        assertEquals(DeploymentAutomation.ManualOnly, deploymentAutomation("manual_only"))
+        val old = JSONObject("""{"nodes":[{"node":"gway-001","automatic":true,"eligible":true}]}""")
+        assertEquals(DeploymentAutomation.Unknown, readMobileDeploymentDestinations(old).single().automaticStatus)
+        old.getJSONArray("nodes").getJSONObject(0).put("automatic_status", "automatic")
+        assertEquals(DeploymentAutomation.Automatic, readMobileDeploymentDestinations(old).single().automaticStatus)
+
+        val manifest = JSONObject("""{"node":"gway-005","applications":[
+            {"application":"agentops","alias":"gway-agent-ops","status":"declared",
+             "revision":"${"a".repeat(40)}","automatic_status":"manual_only"},
+            {"application":"lcd_sound","alias":"gway-lcd-sound","status":"declared",
+             "revision":"${"b".repeat(40)}"}
+        ]}""")
+        assertEquals(DeploymentAutomation.ManualOnly,
+            watchtowerDeploymentTarget(manifest, "gway-005", "gway-agent-ops")?.automaticStatus)
+        assertEquals(DeploymentAutomation.Unknown,
+            watchtowerDeploymentTarget(manifest, "gway-005", "gway-lcd-sound")?.automaticStatus)
     }
 
 }

@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import com.arthexis.gwayremote.SecretStore
+import com.arthexis.gwayremote.features.deployments.DeploymentAutomationMark
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import com.arthexis.gwayremote.ui.components.ModuleSectionTitle
 import kotlinx.coroutines.CancellationException
@@ -107,8 +108,16 @@ internal fun WatchtowerDeploymentSection(
     ModuleNotice(notice, isError = true)
     if (!busy && notice == null && visible.isEmpty()) Text("Sin destinos adicionales declarados.")
     if (failures > 0) ModuleNotice("Sin evidencia de despliegue en $failures nodos.")
-    for (candidate in visible) {
+    if (visible.isNotEmpty()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(Modifier.weight(1f))
+            Text("Auto", Modifier.width(44.dp), style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.width(48.dp))
+        }
+    }
+    for (candidate in visible) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(candidate.node)
                 Text("Revisión declarada: " + candidate.declarationSha.take(12), style = MaterialTheme.typography.bodySmall)
@@ -138,6 +147,7 @@ internal fun WatchtowerDeploymentSection(
                     }
                 }) { Text("Cerrar seguimiento") }
             }
+            DeploymentAutomationMark(candidate.automaticStatus)
             Checkbox(checked = candidate.node in allowed, enabled = mayExecute && !busy && !submitting &&
                 candidate in selectable && ledgerReady, onCheckedChange = { on ->
                 selected = if (on) selected + candidate.node else selected - candidate.node

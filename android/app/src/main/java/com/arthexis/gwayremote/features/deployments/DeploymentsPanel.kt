@@ -4,7 +4,6 @@ import com.arthexis.gwayremote.*
 import com.arthexis.gwayremote.features.watchtower.WatchtowerSession
 import com.arthexis.gwayremote.features.watchtower.WatchtowerDeploymentSection
 import com.arthexis.gwayremote.features.watchtower.existingWatchtowerDeployment
-import com.arthexis.gwayremote.ui.components.ModuleHeader
 import com.arthexis.gwayremote.ui.components.ModuleLoading
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import com.arthexis.gwayremote.ui.components.ModuleActions
@@ -13,6 +12,7 @@ import com.arthexis.gwayremote.ui.components.ModuleSectionTitle
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.Alignment
@@ -40,7 +40,8 @@ internal fun applianceExclusiveNodes(
     (if (!localCheckKnown || localRequestTracked) setOf(LOCAL_APPLIANCE_NODE) else emptySet())
 
 internal data class MobileDeploymentDestination(
-    val node: String, val installed: String?, val automatic: Boolean, val eligible: Boolean
+    val node: String, val installed: String?, val automatic: Boolean, val eligible: Boolean,
+    val automaticStatus: DeploymentAutomation = DeploymentAutomation.Unknown
 )
 
 internal fun readMobileDeploymentDestinations(response: JSONObject): List<MobileDeploymentDestination> {
@@ -53,8 +54,41 @@ internal fun readMobileDeploymentDestinations(response: JSONObject): List<Mobile
         if (id != LOCAL_APPLIANCE_NODE) return@mapNotNull null
         MobileDeploymentDestination(id,
             (row.opt("installed_sha") as? String)?.takeIf { it.matches(Regex("[a-f0-9]{40}")) },
-            row.optBoolean("automatic"), row.optBoolean("eligible"))
+            row.optBoolean("automatic"), row.optBoolean("eligible"),
+            deploymentAutomation(row.opt("automatic_status")))
     }.distinctBy { it.node }
+}
+
+internal enum class DeploymentAutomation(val description: String) {
+    Automatic("Despliegue automático verificado"),
+    ManualOnly("Solo despliegue manual"),
+    Unknown("Despliegue automático no verificado")
+}
+
+internal fun deploymentAutomation(value: Any?): DeploymentAutomation = when (value) {
+    "automatic" -> DeploymentAutomation.Automatic
+    "manual_only" -> DeploymentAutomation.ManualOnly
+    else -> DeploymentAutomation.Unknown
+}
+
+/** Read-only evidence, not a toggle or a deployment grant. */
+@Composable
+internal fun DeploymentAutomationMark(status: DeploymentAutomation) {
+    Box(Modifier.width(44.dp).semantics(mergeDescendants = true) {
+        contentDescription = status.description
+    }, contentAlignment = Alignment.CenterStart) {
+        if (status == DeploymentAutomation.Unknown) Text("?")
+        else Checkbox(checked = status == DeploymentAutomation.Automatic,
+            onCheckedChange = null, enabled = false)
+    }
+}
+
+@Composable
+private fun DeploymentRevisionText(label: String, revision: String?, showLabel: Boolean = false) {
+    val full = revision?.takeIf { it.matches(Regex("[a-f0-9]{40}")) }
+    val value = full?.take(12) ?: "Sin datos"
+    Text((if (showLabel) "$label: " else "") + value,
+        Modifier.semantics { contentDescription = "$label: ${full ?: value}" })
 }
 
 /** Selection never dispatches. The admitted appliance checks exact scope again. */
@@ -130,7 +164,6 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
         }
     }) {
         ModulePage {
-            ModuleHeader("Despliegues")
             if (endpoint.isBlank() || token.isBlank()) {
                 ModuleNotice("Configura la API antes de desplegar.")
             }
@@ -141,8 +174,8 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
                 onSelect = { selected = it }
             )
             view?.let { overview ->
-                val available = (overview.opt("available_sha") as? String)?.take(12) ?: "Sin datos"
-                Text("Revisión disponible: " + available)
+                DeploymentRevisionText("Revisión disponible", overview.opt("available_sha") as? String,
+                    showLabel = true)
                 (overview.opt("updated_at") as? String)?.let { Text("Actualizada: " + it) }
             }
             ModuleLoading(loading)
@@ -155,7 +188,9 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
             if (localRows.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Nodo", Modifier.weight(1f))
-                    Text("Versión instalada", Modifier.weight(1.25f))
+                    Text("Revisión", Modifier.weight(1.25f)
+                        .semantics { contentDescription = "Revisión instalada" })
+                    Text("Auto", Modifier.width(44.dp), style = MaterialTheme.typography.labelSmall)
                     Text("Seleccionar", style = MaterialTheme.typography.labelSmall)
                 }
                 for (destination in localRows) {
@@ -163,7 +198,6 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(destination.node)
-                            if (destination.automatic) Text("Automático", style = MaterialTheme.typography.labelSmall)
                         }
                         Column(Modifier.weight(1.25f)) {
                             val followRows = follow?.optJSONArray("repositories")
@@ -171,7 +205,7 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
                                 followRows?.optJSONObject(index)?.takeIf { it.optString("name") == target }
                             }
                             val revision = (row?.opt("installed_sha") as? String) ?: destination.installed
-                            Text(revision?.take(12) ?: "Sin datos")
+                            DeploymentRevisionText("Revisión instalada", revision)
                             if (follow?.optString("node") == destination.node) {
                                 val state = when (row?.optString("state") ?: follow.optString("state")) {
                                     "queued", "waiting", "pending" -> "En cola"
@@ -193,6 +227,7 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
                                 }
                             }
                         }
+                        DeploymentAutomationMark(destination.automaticStatus)
                         Checkbox(destination.node in choices, onCheckedChange = { include ->
                             checked = if (include) checked + destination.node else checked - destination.node
                         }, enabled = destination.eligible && !loading && !model.busy && brokerLocalHold == false,
