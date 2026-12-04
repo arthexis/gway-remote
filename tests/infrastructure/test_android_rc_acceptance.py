@@ -213,6 +213,33 @@ class AssignmentPhysicalTraversalTests(unittest.TestCase):
         self.assertFalse(assignment_page_ready(rows(
             "arthexis/gway-wire#48", "Enviar", "No se pudieron cargar los issues disponibles.")))
 
+    def test_native_receipt_contents_disambiguate_tabs_without_selected_flag(self):
+        from gway_remote.android_rc_acceptance import assignment_receipt_view
+        def rows(*extra):
+            return [{"text": t} for t in ("Historial reciente del nodo conectado", *extra)]
+        instant = "2026-12-04T15:11:45Z"
+        active = "Released · " + instant
+        finished = "Completed · " + instant
+        self.assertEqual(assignment_receipt_view(rows(active)), "active")
+        self.assertEqual(assignment_receipt_view(rows(finished)), "finished")
+        self.assertEqual(assignment_receipt_view(rows("Sin registros confirmados.")), "empty")
+        self.assertIsNone(assignment_receipt_view(rows(finished, active)))
+        self.assertIsNone(assignment_receipt_view(rows("No se pudo consultar el historial de este nodo.", finished)))
+        self.assertIsNone(assignment_receipt_view([{"text": finished}]))
+
+    def test_visible_native_tab_row_is_only_accepted_inside_expanded_panel(self):
+        from gway_remote.android_rc_acceptance import assignment_target
+        rows = [
+            {"text": "Ocultar asignaciones", "bounds": "[120,1029][519,1089]"},
+            {"text": "Enviados y en curso", "bounds": "[252,1209][627,1269]", "enabled": True},
+            {"text": "Terminados", "bounds": "[723,1209][950,1269]", "enabled": True},
+        ]
+        self.assertIs(assignment_target(rows, "assignment-tab-finished", "Terminados"), rows[2])
+        self.assertIsNone(assignment_target(rows[1:], "assignment-tab-finished", "Terminados"))
+        self.assertIsNone(assignment_target([*rows, rows[2]], "assignment-tab-finished", "Terminados"))
+        rows[2]["bounds"] = "[723,1500][950,1560]"
+        self.assertIsNone(assignment_target(rows, "assignment-tab-finished", "Terminados"))
+
     def test_only_read_controls_are_used_and_available_load_must_resolve(self):
         from unittest.mock import Mock
         from gway_remote.android_rc_acceptance import PhysicalSmoke
