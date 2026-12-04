@@ -100,6 +100,8 @@ ANDROID_FEED_PICKER_PATHS = frozenset({
     "android/app/src/main/java/com/arthexis/gwayremote/features/deployments/DeploymentsPanel.kt",
     "android/app/src/androidTest/java/com/arthexis/gwayremote/ActivityFeedComposeTest.kt",
     "android/app/src/androidTest/java/com/arthexis/gwayremote/DeploymentConfirmationTest.kt",
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcOpportunityContractTest.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooOpportunitiesPanel.kt",
 })
 SAFE_PATHS = (ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS)

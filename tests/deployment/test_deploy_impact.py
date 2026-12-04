@@ -302,7 +302,7 @@ class AndroidFeedPickerImpactTests(unittest.TestCase):
     def test_app_only_changes_do_not_admit_backend_but_runtime_change_does(self):
         from gway_remote.deploy_impact import ANDROID_FEED_PICKER_PATHS, POLICY_PATHS
         changed = sorted(ANDROID_FEED_PICKER_PATHS | POLICY_PATHS)
-        self.assertEqual(len(ANDROID_FEED_PICKER_PATHS), 4)
+        self.assertEqual(len(ANDROID_FEED_PICKER_PATHS), 6)
         self.assertEqual(classify_paths(changed), "skip")
         self.assertEqual(classify_paths(changed + ["gway_remote/mobile_api.py"]), "deploy")
         self.assertEqual(classify_paths(changed + ["android/app/src/main/AndroidManifest.xml"]), "deploy")
