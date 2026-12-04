@@ -349,3 +349,14 @@ or record automated full acceptance. The release records
 `Physical-Acceptance: owner-tested (not automated)` and the original lab
 installation run. It never installs, downgrades, rebuilds, or signs anything.
 The ordinary owner-only and automated-acceptance routes are unchanged.
+
+## Unsigned release dependency cache
+
+The owner-dispatched unsigned build on protected main may refresh the Gradle
+dependency cache on its first attempt. Its Gradle user-home cache includes only
+`caches/modules-2`, excluding transient lock and garbage-collection markers.
+The existing PR build remains read-only; signing consumes the exact unsigned
+artifact, never Gradle or its cache. No extra cache-warming build is scheduled.
+A cache hit can still lack a particular dependency or its repository metadata.
+Compare Gradle restore size/time and dependency-resolution failures across actual
+release builds before attributing savings or declaring rate limits resolved.
