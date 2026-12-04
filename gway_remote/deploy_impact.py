@@ -94,7 +94,14 @@ ANDROID_AGENTOPS_STATUS_PATHS = frozenset({
     "android/app/src/main/java/com/arthexis/gwayremote/features/requests/OperatorRequestTransport.kt",
     "android/app/src/test/java/com/arthexis/gwayremote/OperatorRequestsTest.kt",
 })
-SAFE_PATHS = (ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+# Exact app-only Activity Feed and deployment picker paths (PR #884).
+ANDROID_FEED_PICKER_PATHS = frozenset({
+    "android/app/src/main/java/com/arthexis/gwayremote/features/feed/ActivityFeedPanel.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/deployments/DeploymentsPanel.kt",
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/ActivityFeedComposeTest.kt",
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/DeploymentConfirmationTest.kt",
+})
+SAFE_PATHS = (ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a
