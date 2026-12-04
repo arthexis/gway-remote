@@ -84,6 +84,7 @@ ANDROID_AGENTOPS_STATUS_PATHS = frozenset({
     "android/app/src/main/java/com/arthexis/gwayremote/AgentSubmissionStatus.kt",
     "android/app/src/main/java/com/arthexis/gwayremote/features/operations/ModuleResultViews.kt",
     "android/app/src/test/java/com/arthexis/gwayremote/AgentNativeWaitTest.kt",
+    "android/app/src/test/resources/native_wait_contract.json",
 })
 SAFE_PATHS = (ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS)
