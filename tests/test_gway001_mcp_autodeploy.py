@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_backend_workflow_converges_isolated_mcp():
-    workflow = (ROOT / ".github/workflows/deploy-backend.yml").read_text()
+    workflow = (ROOT / "scripts/deploy-backend-local.sh").read_text()
     assert workflow.index("Transactional install, restart and authenticated health") < workflow.index(
         "Converge isolated gway-001 MCP runtime through Ansible")
     assert "ansible/playbooks/gway001-mcp-runtime.yml" in workflow
