@@ -108,7 +108,7 @@ class InterleavingContractP2Tests(unittest.TestCase):
 
     def test_backend_install_does_not_take_appliance_flock(self):
         text = BACKEND_DEPLOY.read_text(encoding="utf-8")
-        workflow = BACKEND.read_text(encoding="utf-8")
+        workflow = (ROOT / "scripts/deploy-backend-local.sh").read_text(encoding="utf-8")
         shell = DEPLOY_SH.read_text(encoding="utf-8")
         self.assertIn('deploy(token=local_api_token(), install=install, revision=os.environ.get("GITHUB_SHA"),', workflow)
         self.assertIn("record_verified=lambda revision, digest: record_verified_deployment(", workflow)
@@ -124,7 +124,8 @@ class InterleavingContractP2Tests(unittest.TestCase):
         backend = BACKEND.read_text(encoding="utf-8")
         self.assertIn('flock -n 9', text)
         self.assertIn('state/deploy.lock', text)
-        self.assertIn("needs: [admission, deploy]", backend)
+        self.assertIn("needs: admission", backend)
+        self.assertIn("scripts/deploy-backend-pair.py", backend)
         self.assertIn("needs.admission.outputs.deploy == 'true'", backend)
         self.assertNotEqual(group(BACKEND), group(APPLIANCE))
         self.assertTrue(any(

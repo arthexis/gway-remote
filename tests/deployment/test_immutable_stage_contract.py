@@ -52,7 +52,7 @@ class RemoteImmutableStageContract(unittest.TestCase):
         self.assertIn("scripts/install-cli.sh", source)
         self.assertIn("/usr/local/bin/gway-remote", source)
         self.assertNotIn("stage-release.yml", source)
-        workflow = (ROOT / ".github/workflows/deploy-backend.yml").read_text()
+        workflow = (ROOT / "scripts/deploy-backend-local.sh").read_text()
         self.assertIn('["sh", "deploy.sh"]', workflow)
         self.assertNotIn("--stage-release", workflow)
 
