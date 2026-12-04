@@ -132,6 +132,18 @@ internal class WatchtowerFleet(private val session: WatchtowerSession) {
         }
     }
 
+    suspend fun diagnosticLabAvailable(): Boolean =
+        diagnosticLabAdvertised(read("mcp_catalog_inspect",JSONObject()))
+
+    suspend fun diagnosticIdentity(): DiagnosticIdentity {
+        val token=session.access("gway:read")
+        require(diagnosticLabAvailable())
+        val result=call("ocpp_controller__diagnostic_identity",
+            JSONObject().put("node",DIAGNOSTIC_LAB_NODE),"gway:read",expectedToken=token)
+        require(token==session.access("gway:read"))
+        return parseDiagnosticIdentity(result)
+    }
+
     suspend fun diagnosticTargets(node: String, charger: String): List<DiagnosticTarget> {
         require(fleetNodeId.matches(node) && diagnosticChargerId.matches(charger))
         val catalog = read("mcp_catalog_inspect", JSONObject())
