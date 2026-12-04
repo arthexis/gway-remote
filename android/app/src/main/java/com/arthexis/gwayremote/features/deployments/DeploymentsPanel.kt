@@ -30,6 +30,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 import java.util.UUID
 
 private const val LOCAL_APPLIANCE_NODE = "gway-001"
@@ -89,6 +94,30 @@ private fun DeploymentRevisionText(label: String, revision: String?, showLabel: 
     val value = full?.take(12) ?: "Sin datos"
     Text((if (showLabel) "$label: " else "") + value,
         Modifier.semantics { contentDescription = "$label: ${full ?: value}" })
+}
+
+@Composable
+internal fun DeploymentRepositorySummary(availableSha: String?, updatedAt: String?) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth().testTag("rc-deploy-revision-summary")
+    ) {
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            DeploymentRevisionText("Revisión disponible", availableSha, showLabel = true)
+            updatedAt?.takeIf { it.isNotBlank() }?.let { raw ->
+                val date = runCatching {
+                    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT)
+                        .withLocale(Locale.getDefault()).withZone(ZoneId.systemDefault())
+                        .format(Instant.parse(raw))
+                }.getOrDefault(raw)
+                Text("Actualizada: $date", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
 }
 
 /** Selection never dispatches. The admitted appliance checks exact scope again. */
@@ -174,9 +203,10 @@ internal fun DeploymentsPanel(endpoint: String, token: String, watchtower: Watch
                 onSelect = { selected = it }
             )
             view?.let { overview ->
-                DeploymentRevisionText("Revisión disponible", overview.opt("available_sha") as? String,
-                    showLabel = true)
-                (overview.opt("updated_at") as? String)?.let { Text("Actualizada: " + it) }
+                DeploymentRepositorySummary(
+                    overview.opt("available_sha") as? String,
+                    overview.opt("updated_at") as? String
+                )
             }
             ModuleLoading(loading)
             ModuleNotice(error ?: model.error, isError = true)

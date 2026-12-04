@@ -2,6 +2,7 @@ package com.arthexis.gwayremote
 
 import com.arthexis.gwayremote.features.deployments.DeploymentConfirmation
 import com.arthexis.gwayremote.features.deployments.DeploymentRepositoryDropdown
+import com.arthexis.gwayremote.features.deployments.DeploymentRepositorySummary
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
@@ -63,6 +64,23 @@ class DeploymentConfirmationTest {
         field.performTouchInput { click(Offset(10f, height / 2f)) }
         rule.onNodeWithText("arthexis/gway-remote").assertDoesNotExist()
         rule.runOnIdle { assertTrue(selected == "wire" && selections == 1) }
+    }
+
+    @Test fun repositoryMetadataKeepsShortVisibleAndFullAccessibleRevisionInSummary() {
+        val sha = "0123456789abcdef".repeat(2) + "01234567"
+        rule.setContent {
+            MaterialTheme {
+                DeploymentRepositorySummary(sha, "2026-12-04T17:10:00Z")
+            }
+        }
+        val summary = "rc-deploy-revision-summary"
+        rule.onNodeWithTag(summary).assertIsDisplayed()
+        rule.onNodeWithText("Revisión disponible: " + sha.take(12), useUnmergedTree = true)
+            .assert(hasAnyAncestor(hasTestTag(summary)))
+        rule.onNodeWithContentDescription("Revisión disponible: $sha", useUnmergedTree = true)
+            .assertExists()
+        rule.onNodeWithText("Actualizada:", substring = true, useUnmergedTree = true)
+            .assert(hasAnyAncestor(hasTestTag(summary)))
     }
 
 }
