@@ -145,9 +145,10 @@ class PhysicalSmoke:
     def observe(self):
         return _snapshot(self.device, self.serial, self.rotation, self.dimensions)
 
-    def wait(self, predicate):
+    def wait(self, predicate, *, app_controls=False):
         for _ in range(8):
-            tree = self.observe()
+            tree = (_snapshot(self.device, self.serial, self.rotation, self.dimensions,
+                              include_app_controls=True) if app_controls else self.observe())
             if predicate(tree):
                 return tree
             self.pause(1)
@@ -220,24 +221,53 @@ class PhysicalSmoke:
             return False
         tags = ("rc-liturgia-dhh-complete", "rc-liturgia-dhh-partial", "rc-liturgia-dhh-disabled")
         buttons = [r for r in rows if r.get("resource_id") in tags]
-        if len(buttons) != 1:
+        if len(buttons) > 1:
             return False
-        button = buttons[0]
-        omitted = tagged_rows(rows, "rc-liturgia-dhh-omitted")
-        unavailable = tagged_rows(rows, "rc-liturgia-dhh-unavailable")
-        if button["resource_id"] == tags[0]:
+        omitted_prefix = "Se omiten lecturas sin referencias DHH verificadas: "
+        reasons = {
+            "Las referencias están desactualizadas. Actualiza para consultar.",
+            "Las lecturas de este día no están disponibles.",
+            "El formulario seleccionado no está disponible.",
+            "No hay referencias DHH verificadas para abrir.",
+        }
+        omitted = [r for r in rows if r.get("resource_id") == "rc-liturgia-dhh-omitted"
+                   or (r.get("text") or "").startswith(omitted_prefix)]
+        unavailable = [r for r in rows if r.get("resource_id") == "rc-liturgia-dhh-unavailable"
+                       or r.get("text") in reasons]
+        if buttons:
+            button = buttons[0]
+            state = button["resource_id"]
+        else:
+            # On older UiAutomator, Compose may export only the label and a
+            # separate native button. Never treat the label itself as enabled.
+            labels = [r for r in rows if r.get("text") == "Leer en DHH"]
+            if len(labels) != 1 or sum((r.get("text") or "").endswith(" (hoy)") for r in rows) != 1:
+                return False
+            label = labels[0]
+            indexed = {r["node_index"]: r for r in rows if type(r.get("node_index")) is int}
+            button = next((r for r in (label, *(indexed.get(i, {}) for i in label.get("ancestors", ())))
+                           if r.get("clickable") is True or r.get("class") == "android.widget.Button"), None)
+            if not button or button.get("resource_id") or button.get("scrollable") is True:
+                return False
+            box, label_box = _bounds(button), _bounds(label)
+            if not box or not label_box or not (
+                0 <= box[0] <= label_box[0] < label_box[2] <= box[2] <= self.dimensions[0]
+                and 0 <= box[1] <= label_box[1] < label_box[3] <= box[3] <= self.dimensions[1]
+            ):
+                return False
+            if button.get("enabled") is False and button.get("class") == "android.widget.Button":
+                state = tags[2]
+            elif button.get("enabled") is True and button.get("clickable") is True:
+                state = tags[1] if omitted else tags[0]
+            else:
+                return False
+        if state == tags[0]:
             return button.get("enabled") is True and not omitted and not unavailable
-        if button["resource_id"] == tags[1]:
+        if state == tags[1]:
             return (button.get("enabled") is True and not unavailable and len(omitted) == 1
-                    and (omitted[0].get("text") or "").startswith(
-                        "Se omiten lecturas sin referencias DHH verificadas: "))
+                    and (omitted[0].get("text") or "").startswith(omitted_prefix))
         return (button.get("enabled") is False and not omitted and len(unavailable) == 1
-                and unavailable[0].get("text") in {
-                    "Las referencias están desactualizadas. Actualiza para consultar.",
-                    "Las lecturas de este día no están disponibles.",
-                    "El formulario seleccionado no está disponible.",
-                    "No hay referencias DHH verificadas para abrir.",
-                })
+                and unavailable[0].get("text") in reasons)
 
     def navigate_current(self, route):
         require(route in ("home", *SCREEN_ROUTES), "physical_route_unapproved")
@@ -454,7 +484,7 @@ class PhysicalSmoke:
                 self.wait(lambda t: self.has(t, "Folio o cliente"))
                 checks["quotation_list"] = "pass"
             elif route == "liturgia":
-                self.wait(self.liturgia_today_ready)
+                self.wait(self.liturgia_today_ready, app_controls=True)
                 checks["liturgia_today"] = "pass"
             elif route == "settings":
                 self.wait(lambda t: tagged_control_ready(t["elements"], "rc-api-health"))
