@@ -97,6 +97,19 @@ class PushImpactTests(unittest.TestCase):
         for path in POLICY_PATHS:
             self.assertEqual(classify_paths(sorted(changed | {path})), "deploy")
 
+    def test_agentops_status_is_exact_client_only(self):
+        expected = {
+            "android/app/src/main/java/com/arthexis/gwayremote/AgentNativeWait.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/AgentSubmissionStatus.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/operations/ModuleResultViews.kt",
+            "android/app/src/test/java/com/arthexis/gwayremote/AgentNativeWaitTest.kt",
+        }
+        self.assertEqual(deploy_impact.ANDROID_AGENTOPS_STATUS_PATHS, expected)
+        self.assertEqual(classify_paths(sorted(expected | POLICY_PATHS)), "skip")
+        for path in ("gway_remote/agent_ops_adapter.py", "android/app/src/main/AndroidManifest.xml",
+                     "android/app/build.gradle.kts", "android/app/src/main/java/com/arthexis/gwayremote/Unknown.kt"):
+            self.assertEqual(classify_paths(sorted(expected | POLICY_PATHS | {path})), "deploy")
+
     def test_policy_changes_require_paired_tests_and_no_runtime_paths(self):
         for path in POLICY_PATHS:
             self.assertEqual(classify_paths([path]), "deploy")

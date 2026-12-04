@@ -6,7 +6,9 @@ import org.json.JSONObject
 internal enum class AgentSubmissionStatus(val label: String) {
     REQUESTED("Requested"), ACCEPTED("Accepted"), RELEASED("Released"),
     FINISHED("Completed"), CODEX_FAILED("Failed"), INTERRUPTED("Interrupted"),
-    REPORTED_UNKNOWN("Report status unknown"), UNKNOWN("Not found");
+    QUOTA_SUSPENDED("Waiting for quota"), EXTERNAL_WAITING("Waiting for external receipt"),
+    RESUME_QUEUED("Resume queued"), RESUME_UNCERTAIN("Resume outcome unconfirmed"),
+    YIELDED("Waiting for continuation"), REPORTED_UNKNOWN("Report status unknown"), UNKNOWN("Not found");
 
     companion object {
         fun parse(raw: String?): AgentSubmissionStatus = when (raw) {
@@ -16,6 +18,11 @@ internal enum class AgentSubmissionStatus(val label: String) {
             "finished" -> FINISHED
             "codex_failed" -> CODEX_FAILED
             "interrupted" -> INTERRUPTED
+            "quota_suspended" -> QUOTA_SUSPENDED
+            "external_waiting" -> EXTERNAL_WAITING
+            "quota_resume_queued" -> RESUME_QUEUED
+            "quota_resume_uncertain" -> RESUME_UNCERTAIN
+            "yielded" -> YIELDED
             "reported_unknown" -> REPORTED_UNKNOWN
             else -> UNKNOWN
         }
@@ -44,6 +51,11 @@ internal fun assignmentAgentState(issue: JSONObject, observed: AgentSubmissionSt
         AgentSubmissionStatus.FINISHED -> "Terminado"
         AgentSubmissionStatus.CODEX_FAILED -> "Falló"
         AgentSubmissionStatus.INTERRUPTED -> "Interrumpido"
+        AgentSubmissionStatus.QUOTA_SUSPENDED -> "Esperando cuota"
+        AgentSubmissionStatus.EXTERNAL_WAITING -> "Esperando recibo externo"
+        AgentSubmissionStatus.RESUME_QUEUED -> "Reanudación en cola"
+        AgentSubmissionStatus.RESUME_UNCERTAIN -> "Reanudación sin confirmar"
+        AgentSubmissionStatus.YIELDED -> "Esperando continuación"
         else -> "Resultado sin verificar"
     } else when (issue.optString("state")) {
         "open" -> "Sin envío registrado"

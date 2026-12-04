@@ -309,6 +309,17 @@ internal fun AgentOpsPanel(
         val status = data.optJSONObject("status")?.optJSONObject("data")
         if (status == null) Text("Agent status unavailable")
         else {
+            // Advisory snapshots only. Feed request cards retain their existing notification and reply ownership.
+            val waits = nativeWaitRows(status.optJSONObject("admission"))
+            if (waits.isNotEmpty()) {
+                ModuleSectionTitle("Operator question status")
+                waits.forEach { wait ->
+                    Text("${wait.issue} · Segment ${wait.generation}", style = MaterialTheme.typography.labelMedium)
+                    Text(wait.label, style = MaterialTheme.typography.bodySmall)
+                }
+                Text("Status snapshot only. Respond through existing operator requests; this is not an approval.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             val budget = status.optJSONObject("budget")
             Text("5h: ${agentBudgetRemaining(budget?.optJSONObject("five_hour"))}  ·  Weekly: ${agentBudgetRemaining(budget?.optJSONObject("weekly"))}", style = MaterialTheme.typography.bodySmall)
             var expanded by remember { mutableStateOf(false) }
