@@ -1,6 +1,10 @@
 package com.arthexis.gwayremote.features.requests
 
 import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
 import java.net.Proxy
 import java.net.URL
@@ -66,4 +70,24 @@ internal class OperatorRequestTransport(private val token: String) {
             require(it.id == request.id && it.state == "answered" && it.answerId == answer.getString("id"))
         }
     }
+}
+
+private val pendingRequestLock = Mutex()
+internal suspend fun pendingOperatorRequests(client: OperatorRequestTransport, after: Long = 0): RequestPage =
+    pendingRequestLock.withLock { withContext(Dispatchers.IO) { client.pending(after) } }
+
+/** Always inspect the head, then rotate through older pending pages with bounded work. */
+internal data class RequestNoticeScan(val items: List<OperatorRequest>, val resume: Long)
+internal suspend fun scanPendingNotices(resume: Long, fetch: suspend (Long) -> RequestPage): RequestNoticeScan {
+    val head = fetch(0L)
+    val items = head.items.toMutableList()
+    if (!head.more) return RequestNoticeScan(items, 0L)
+    var cursor = maxOf(head.next, resume)
+    repeat(REQUEST_POLL_MAX_PAGES - 1) {
+        val page = fetch(cursor)
+        items.addAll(page.items)
+        if (!page.more) return RequestNoticeScan(items.distinctBy { it.id }, 0L)
+        cursor = page.next
+    }
+    return RequestNoticeScan(items.distinctBy { it.id }, cursor)
 }

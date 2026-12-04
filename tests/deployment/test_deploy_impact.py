@@ -108,6 +108,9 @@ class PushImpactTests(unittest.TestCase):
             "tests/core/test_operator_requests_http.py",
             "tests/mobile/test_operator_notifier_contract.py",
             "android/app/src/main/java/com/arthexis/gwayremote/features/requests/OperatorRequestNotifications.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/requests/OperatorRequestModel.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/requests/OperatorRequestsPanel.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/requests/OperatorRequestTransport.kt",
             "android/app/src/test/java/com/arthexis/gwayremote/OperatorRequestsTest.kt",
         }
         self.assertEqual(deploy_impact.ANDROID_AGENTOPS_STATUS_PATHS, expected)

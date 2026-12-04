@@ -26,8 +26,8 @@ class OperatorNotifierContract(unittest.TestCase):
                          'if (e.status in setOf(401, 403, 404))',
                          'catch (e: CancellationException) { throw e }'):
             self.assertIn(fragment, self.source)
-        fetch = self.source.index('OperatorRequestTransport(token).pending()')
-        guard = self.source.index('requestNoticeDecision(token, currentToken, page.items.isNotEmpty())', fetch)
+        fetch = self.source.index('scanPendingNotices(resume)')
+        guard = self.source.index('requestNoticeDecision(token, currentToken, scan.items.isNotEmpty())', fetch)
         output = self.source.index('RequestNoticeDecision.CLEAR ->', guard)
         self.assertLess(fetch, guard)
         self.assertLess(guard, output)

@@ -15,8 +15,6 @@ import com.arthexis.gwayremote.MainActivity
 import com.arthexis.gwayremote.SecretStore
 import com.arthexis.gwayremote.features.feed.PRODUCTION_PACKAGE
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
@@ -41,7 +39,8 @@ internal object OperatorRequestNotifications {
     fun schedule(context: Context) {
         if (context.packageName != PRODUCTION_PACKAGE) return
         val manager = WorkManager.getInstance(context)
-        if (!validRequestToken(SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) })) {
+        val token = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
+        if (!validRequestToken(token)) {
             manager.cancelUniqueWork(PERIODIC)
             manager.cancelUniqueWork(NOW)
             clear(context)
@@ -54,12 +53,30 @@ internal object OperatorRequestNotifications {
         val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         manager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<OperatorRequestWorker>(15, TimeUnit.MINUTES).setConstraints(constraints).build())
-        manager.enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP,
+        invalidate(context, requestNoticeBinding(token))
+    }
+
+    // Local, transport-neutral wake adapter. A future authenticated receiver may
+    // invoke this with its registered local binding; no exported receiver or payload.
+    internal fun invalidate(context: Context, expectedBinding: String): Boolean {
+        if (context.packageName != PRODUCTION_PACKAGE) return false
+        val token = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
+        if (!acceptsRequestInvalidation(expectedBinding, token)) return false
+        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<OperatorRequestWorker>().setConstraints(constraints).build())
+        return true
     }
 
     fun clear(context: Context) {
         context.getSystemService(NotificationManager::class.java).cancel(TAG, ID)
+    }
+
+    fun enabled(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
+                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
+        val manager = context.getSystemService(NotificationManager::class.java)
+        return manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     fun show(context: Context) {
@@ -96,16 +113,38 @@ class OperatorRequestWorker(context: Context, params: WorkerParameters) : Corout
         val token = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
         if (!validRequestToken(token)) return@withLock Result.success()
         try {
-            val page = withContext(Dispatchers.IO) { OperatorRequestTransport(token).pending() }
+            val binding = requestNoticeBinding(token)
+            val prefs = context.getSharedPreferences("operator_request_notice_cursor", Context.MODE_PRIVATE)
+            val savedBinding = prefs.getString("binding", null)
+            val resume = if (savedBinding == binding) prefs.getLong("resume", 0L).coerceAtLeast(0L) else 0L
+            val client = OperatorRequestTransport(token)
+            val scan = scanPendingNotices(resume) { pendingOperatorRequests(client, it) }
             val currentToken = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
-            when (requestNoticeDecision(token, currentToken, page.items.isNotEmpty())) {
+            when (requestNoticeDecision(token, currentToken, scan.items.isNotEmpty())) {
                 RequestNoticeDecision.IGNORE -> Unit
                 RequestNoticeDecision.CLEAR -> OperatorRequestNotifications.clear(context)
-                RequestNoticeDecision.SHOW -> OperatorRequestNotifications.show(context)
+                RequestNoticeDecision.SHOW -> {
+                    val same = savedBinding == binding
+                    val previous = if (same) NoticeLedger(prefs.getLong("floor", 0L),
+                        decodeNoticeClaims(prefs.getStringSet("claims_v2", emptySet())?.toSet() ?: emptySet()))
+                        else NoticeLedger()
+                    val legacy = if (same) prefs.getStringSet("ids", emptySet())?.toSet() ?: emptySet() else emptySet()
+                    val update = updateNoticeLedger(previous, legacy, scan.items)
+                    if (OperatorRequestNotifications.enabled(context)) {
+                        // Persist atomically before posting; a crash can miss one alert.
+                        if (!prefs.edit().putString("binding", binding).putLong("resume", scan.resume)
+                                .putLong("floor", update.ledger.floor)
+                                .putStringSet("claims_v2", encodeNoticeClaims(update.ledger.claims))
+                                .remove("ids").commit()) return@withLock Result.retry()
+                        if (update.alert && SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) } == token)
+                            OperatorRequestNotifications.show(context)
+                    }
+                }
             }
             Result.success()
         } catch (e: CancellationException) { throw e }
         catch (e: RequestHttpError) {
+            if (SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) } != token) return@withLock Result.success()
             if (e.status in setOf(401, 403, 404)) {
                 OperatorRequestNotifications.clear(context)
                 Result.success()
