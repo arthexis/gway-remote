@@ -189,27 +189,34 @@ internal fun FeedContent(state: FeedState, category: String?, busy: Boolean, off
                          privateRequests: (@Composable (Boolean) -> Unit)? = null,
                          githubAlerts: (@Composable (Boolean) -> Unit)? = null) {
     HorizontalDivider()
-    Text("Actividad reciente", style = MaterialTheme.typography.titleLarge)
-    Text("Actividad reciente · desliza hacia abajo para actualizar",
-        style = MaterialTheme.typography.bodySmall,
+    Text("Actividad reciente", style = MaterialTheme.typography.titleLarge,
         modifier = if (!busy && !offline && notice == null)
             Modifier.testTag("rc-feed-ready").semantics { testTagsAsResourceId = true }
         else Modifier)
     if (busy && !paging) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (offline) Text("Historial offline", color = MaterialTheme.colorScheme.onSurfaceVariant)
     ModuleNotice(notice)
-    val categories = (state.items.map { it.category } + listOfNotNull(category, "Operaciones".takeIf { privateRequests != null }, "github".takeIf { githubAlerts != null })).distinct().sorted()
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilterChip(selected = category == null, onClick = { onCategory(null) }, label = { Text("Todos") })
-        categories.forEach { value ->
-            FilterChip(selected = category == value, onClick = { onCategory(value) },
-                label = { Text(value) })
+    // Use the whole list that can actually be shown, not the currently selected
+    // slice, read receipts, or merely configured auxiliary panels.
+    val categories = state.visible(null).map { it.category }.filter { it.isNotBlank() }.distinct().sorted()
+    val activeCategory = category?.takeIf { it in categories }
+    val updateCategory by rememberUpdatedState(onCategory)
+    LaunchedEffect(category, activeCategory) {
+        if (category != activeCategory) updateCategory(activeCategory)
+    }
+    if (categories.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = activeCategory == null, onClick = { onCategory(null) }, label = { Text("Todos") })
+            categories.forEach { value ->
+                FilterChip(selected = activeCategory == value, onClick = { onCategory(value) },
+                    label = { Text(value) })
+            }
         }
     }
-    privateRequests?.invoke(category == null || category == "Operaciones")
-    githubAlerts?.invoke(category == null || category == "github" || category == "ci")
-    val visible = state.visible(category)
-    if (visible.isEmpty() && !busy && category != "Operaciones") Text("No hay actividad para mostrar")
+    privateRequests?.invoke(activeCategory == null || activeCategory == "Operaciones")
+    githubAlerts?.invoke(activeCategory == null || activeCategory == "github" || activeCategory == "ci")
+    val visible = state.visible(activeCategory)
+    if (visible.isEmpty() && !busy && activeCategory != "Operaciones") Text("No hay actividad para mostrar")
     for (item in visible) {
         key(item.seq) {
             val dismissAction by rememberUpdatedState(onRead)
