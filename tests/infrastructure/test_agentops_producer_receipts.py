@@ -25,7 +25,7 @@ def grant(kind):
     row={"source":SRC,"target":DST,"principal":PRINCIPAL,"watch_id":WATCH,
          "spec":spec,"expires_at":"2026-12-04T00:00:00Z"}
     if kind=="ansible":
-        spec.update(application="agent-ops",request_id=RID,revision=REV)
+        spec.update(application="agentops",request_id=RID,revision=REV)
     else:
         spec.update(job_id=hashlib.sha256((PRINCIPAL+":"+KEY).encode()).hexdigest()[:32],midi_sha256="1"*64)
         row["render_key"]=KEY
@@ -49,10 +49,10 @@ def fixture(test,kind):
     source.invoke.side_effect=source_invoke
     test.replace(p,"pinned_transport",lambda tr,node:source if node==SRC else target)
     service=Mock()
-    binding="deployment:"+json.dumps(["agent-ops",REV],separators=(",",":"))
+    binding="deployment:"+json.dumps(["agentops",REV],separators=(",",":"))
     service._owned.return_value={"node":DST,"principal":PRINCIPAL,"command":binding,
         "host_key_sha256":"2"*64,"command_sha256":_digest(DST,binding,PRINCIPAL,"2"*64),"state":"dispatched"}
-    target.invoke.return_value={"node":DST,"request_id":RID,"result":{"application":"agent-ops",
+    target.invoke.return_value={"node":DST,"request_id":RID,"result":{"application":"agentops",
         "request_id":RID,"revision":REV,"declaration_sha256":"3"*64,"state":"succeeded",
         "exit_code":0,"finished_at":"2026-12-03T00:00:00Z"}}
     provider=Mock()
