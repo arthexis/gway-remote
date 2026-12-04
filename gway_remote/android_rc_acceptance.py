@@ -36,6 +36,47 @@ def _bounds(row):
     return tuple(map(int, match.groups())) if match else None
 
 
+ACTIVE_ASSIGNMENT_STATES = frozenset({
+    "Requested", "Accepted", "Released", "Waiting for quota",
+    "Waiting for external receipt", "Resume queued", "Resume outcome unconfirmed",
+    "Waiting for continuation", "Report status unknown", "Not found",
+})
+FINISHED_ASSIGNMENT_STATES = frozenset({"Completed", "Failed", "Interrupted"})
+
+
+def assignment_receipt_view(rows):
+    texts = {r.get("text") or "" for r in rows}
+    if ("Historial reciente del nodo conectado" not in texts
+            or "No se pudo consultar el historial de este nodo." in texts):
+        return None
+    states = {m[1] for t in texts if (m := re.fullmatch(
+        r"([A-Za-z ]+) · \d{4}-\d{2}-\d{2}T[0-9:.]+Z", t))}
+    if states and states <= ACTIVE_ASSIGNMENT_STATES:
+        return "active"
+    if states and states <= FINISHED_ASSIGNMENT_STATES:
+        return "finished"
+    if not states and "Sin registros confirmados." in texts:
+        return "empty"
+    return None
+
+
+def assignment_tab_row(rows):
+    """Two or more unambiguous visible tabs on the same strip, below the opener."""
+    opener = [r for r in rows if r.get("text") == "Ocultar asignaciones" and _bounds(r)]
+    if len(opener) != 1:
+        return ()
+    tabs = [r for r in rows if r.get("text") in ASSIGNMENT_LABELS.values()
+            and r.get("enabled") is True and _bounds(r)]
+    if len(tabs) < 2 or len({r["text"] for r in tabs}) != len(tabs):
+        return ()
+    boxes = sorted(_bounds(r) for r in tabs)
+    if not (max(b[1] for b in boxes) < min(b[3] for b in boxes)
+            and all(a[2] <= b[0] for a, b in zip(boxes, boxes[1:]))
+            and min(b[1] for b in boxes) > _bounds(opener[0])[3]):
+        return ()
+    return tabs
+
+
 def assignment_target(rows, tag, label):
     # Prefer the exact resource ID. A duplicate or disabled exact ID must
     # never fall through to another control.
@@ -58,7 +99,12 @@ def assignment_target(rows, tag, label):
                                           and box[1] <= text_box[1] < text_box[3] <= box[3]):
             continue
         matches[control["node_index"]] = control
-    return next(iter(matches.values())) if len(matches) == 1 else None
+    if matches:
+        return next(iter(matches.values())) if len(matches) == 1 else None
+    if tag in ("assignment-tab-active", "assignment-tab-finished", "assignment-tab-available"):
+        titles = [r for r in assignment_tab_row(rows) if r.get("text") == label]
+        return titles[0] if len(titles) == 1 else None
+    return None
 
 
 def assignment_page_ready(rows):
@@ -297,21 +343,26 @@ class PhysicalSmoke:
 
     def reveal_assignment_tabs(self, tree):
         rows = tree["elements"]
-        labels = [r for r in rows if r.get("text") in ASSIGNMENT_LABELS.values()]
+        labels = assignment_tab_row(rows)
         by_index = {r.get("node_index"): r for r in rows if type(r.get("node_index")) is int}
         require(self.on_screen(tree, "agent-ops") and len(labels) >= 2, "assignment_tab_strip_unconfirmed")
         common = set(labels[0].get("ancestors", ()))
         for r in labels[1:]:
             common.intersection_update(r.get("ancestors", ()))
         containers = [by_index[i] for i in common if by_index.get(i, {}).get("scrollable") is True]
-        require(containers, "assignment_tab_strip_unconfirmed")
-        # Nearest shared nested scroll container, not the module's vertical list.
+        # Nearest shared horizontal container, not the module's vertical list.
         box = next((_bounds(by_index[i]) for i in labels[0].get("ancestors", ())
                     if by_index.get(i) in containers), None)
         w, h = self.dimensions
-        require(box is not None and 0 <= box[0] < box[2] <= w and 0 <= box[1] < box[3] <= h
-                and box[2] - box[0] > 2 * (box[3] - box[1]), "assignment_tab_strip_unconfirmed")
-        x1, y1, x2, y2 = box
+        if not box or box[2]-box[0] <= 2*(box[3]-box[1]):
+            # Some dumps do not expose the scroll container at all. The
+            # validated visible label row still bounds a safe horizontal swipe.
+            x1, y1 = min(_bounds(r)[0] for r in labels), max(_bounds(r)[1] for r in labels)
+            x2, y2 = max(_bounds(r)[2] for r in labels), min(_bounds(r)[3] for r in labels)
+        else:
+            x1, y1, x2, y2 = box
+        require(0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h and x2-x1 > 2*(y2-y1),
+                "assignment_tab_strip_unconfirmed")
         require(self.device.serial() == self.serial, "usb_identity_changed")
         self.device.adb(self.serial, "shell", "input", "swipe", x1 + 4 * (x2-x1)//5, (y1+y2)//2,
                         x1 + (x2-x1)//5, (y1+y2)//2, 450)
@@ -323,17 +374,19 @@ class PhysicalSmoke:
             row = self.assignment_control(tree, "assignment-tab-" + tab, ASSIGNMENT_LABELS[tab])
             return row is not None and row.get("selected") is True
 
+        opened = False
         for attempt in range(4):
             tree = self.observe_assignments()
             require(self.on_screen(tree, "agent-ops"), "assignment_screen_unconfirmed")
             active = self.assignment_control(tree, "assignment-tab-active", ASSIGNMENT_LABELS["active"])
             if active is not None:
                 # Reopening the route may preserve an expanded section.
-                if not selected(tree, "active"):
+                if not selected(tree, "active") and assignment_receipt_view(tree["elements"]) != "active":
                     self.tap_assignment("assignment-tab-active", ASSIGNMENT_LABELS["active"])
                 break
             if self.assignment_control(tree, "assignment-open", "Asignaciones") is not None:
                 self.tap_assignment("assignment-open", "Asignaciones")
+                opened = True
                 break
             require(attempt < 3, "assignment_toggle_not_visible")
             w, h = self.dimensions
@@ -342,14 +395,25 @@ class PhysicalSmoke:
                             h * 3 // 4, w * 3 // 4, h * 2 // 5, 450)
             self.pause(0.4)
 
-        self.wait_assignments(lambda t: selected(t, "active"))
+        def receipt_view(t):
+            if self.on_screen(t, "agent-ops") and self.has(t, "Ocultar asignaciones"):
+                return assignment_receipt_view(t["elements"])
+            return None
+
+        active = self.wait_assignments(lambda t: selected(t, "active") or receipt_view(t) == "active"
+                                       or (opened and receipt_view(t) == "empty"))
+        was_nonempty = receipt_view(active) == "active"
         self.tap_assignment("assignment-tab-finished", ASSIGNMENT_LABELS["finished"])
-        tree = self.wait_assignments(lambda t: selected(t, "finished"))
+        tree = self.wait_assignments(lambda t: selected(t, "finished") or receipt_view(t) == "finished"
+                                     or (was_nonempty and receipt_view(t) == "empty"))
         if self.assignment_control(tree, "assignment-tab-available", ASSIGNMENT_LABELS["available"]) is None:
             self.reveal_assignment_tabs(tree)
         self.tap_assignment("assignment-tab-available", ASSIGNMENT_LABELS["available"])
         try:
-            self.wait_assignments(lambda t: selected(t, "available") and assignment_page_ready(t["elements"]))
+            self.wait_assignments(lambda t: self.on_screen(t, "agent-ops")
+                                  and assignment_page_ready(t["elements"])
+                                  and (selected(t, "available") or (self.has(t, "Ocultar asignaciones")
+                                       and not self.has(t, "Historial reciente del nodo conectado"))))
         except ValueError as exc:
             if str(exc) != "physical_observation_unconfirmed":
                 raise
