@@ -160,6 +160,35 @@ class AcceptanceTests(unittest.TestCase):
         self.assertFalse(ready([*shell, complete, {"description": "Cerrar el menú de navegación"}]))
         self.assertFalse(ready([dict(shell[0], resource_id="rc-screen-home"), *shell[1:], complete]))
 
+    def test_liturgia_native_fallback_requires_real_button_and_matching_notice(self):
+        probe = PhysicalSmoke(Mock(size=Mock(return_value=(1080, 2220)),
+            screen_state=Mock(return_value={"rotation": 0})), "LAB")
+        shell = [
+            {"resource_id": "rc-screen-liturgia", "enabled": True},
+            {"description": "Abrir menú de módulos"}, {"text": "Hoy"},
+            {"description": "Día anterior", "enabled": True},
+            {"description": "Volver a hoy", "enabled": True},
+            {"text": "viernes 4 diciembre 2026 (hoy)"},
+        ]
+        label = {"text": "Leer en DHH", "enabled": True, "node_index": 11,
+                 "ancestors": [10], "bounds": "[382,1374][620,1434]"}
+        button = {"class": "android.widget.Button", "enabled": True, "clickable": True,
+                  "node_index": 10, "bounds": "[48,1344][1032,1464]"}
+        partial = {"text": "Se omiten lecturas sin referencias DHH verificadas: Salmo."}
+        reason = {"text": "No hay referencias DHH verificadas para abrir."}
+        disabled = dict(button, enabled=False, clickable=False)
+
+        for evidence in ([button, label], [button, label, partial], [disabled, label, reason]):
+            self.assertTrue(probe.liturgia_today_ready({"elements": [*shell, *evidence]}))
+        for evidence in ([label], [button, label, label], [button, label, reason],
+                         [disabled, label], [disabled, label, partial],
+                         [button, label, partial, partial], [button, label, reason, partial],
+                         [dict(button, resource_id="some-other-control"), label],
+                         [dict(button, bounds="[1,2][3,4]"), label],
+                         [dict(button, scrollable=True), label], [button, label, {"text": "Lecturas no disponibles."}]):
+            self.assertFalse(probe.liturgia_today_ready({"elements": [*shell, *evidence]}))
+        self.assertFalse(probe.liturgia_today_ready({"elements": [*shell[:-1], button, label]}))
+
     def test_current_route_not_allowed_to_pass_with_drawer_visible(self):
         probe = PhysicalSmoke(Mock(size=Mock(return_value=(1080, 2220)),
             screen_state=Mock(return_value={"rotation":0})), "LAB")
@@ -180,13 +209,75 @@ class AcceptanceTests(unittest.TestCase):
         self.assertNotIn("lab-install",workflow)
 
 class AssignmentPhysicalTraversalTests(unittest.TestCase):
+    def test_native_fallback_selects_the_button_not_either_heading(self):
+        from gway_remote.android_rc_acceptance import assignment_target
+        rows = [
+            {"node_index": 1, "text": "Asignaciones", "enabled": True,
+             "bounds": "[48,300][352,372]", "ancestors": []},
+            {"node_index": 2, "text": "Asignaciones", "enabled": True,
+             "resource_id": "rc-screen-agent-ops", "bounds": "[168,126][564,210]"},
+            {"node_index": 10, "clickable": True, "enabled": True,
+             "bounds": "[48,990][414,1128]"},
+            {"node_index": 11, "text": "Asignaciones", "enabled": True,
+             "bounds": "[120,1029][377,1089]", "ancestors": [10]},
+            {"node_index": 13, "clickable": True, "enabled": True,
+             "bounds": "[850,1300][985,1400]", "text": "Enviar"},
+        ]
+        self.assertIs(assignment_target(rows, "assignment-open", "Asignaciones"), rows[2])
+        duplicate = {**rows[3], "node_index": 15, "ancestors": [14]}
+        ambiguous = [*rows, {**rows[2], "node_index": 14}, duplicate]
+        self.assertIsNone(assignment_target(ambiguous, "assignment-open", "Asignaciones"))
+        self.assertIsNone(assignment_target([
+            *rows, {"resource_id": "assignment-open", "enabled": False}
+        ], "assignment-open", "Asignaciones"))
+
+    def test_native_page_fallback_requires_real_data_or_resolved_empty_state(self):
+        from gway_remote.android_rc_acceptance import assignment_page_ready
+        def rows(*texts):
+            return [{"text": t} for t in texts]
+        self.assertFalse(assignment_page_ready(rows("Disponibles")))
+        self.assertFalse(assignment_page_ready(rows("Enviar")))
+        self.assertTrue(assignment_page_ready(rows("No hay issues disponibles.")))
+        self.assertTrue(assignment_page_ready(rows("arthexis/gway-wire#48", "Enviar")))
+        self.assertFalse(assignment_page_ready(rows(
+            "arthexis/gway-wire#48", "Enviar", "No se pudieron cargar los issues disponibles.")))
+
+    def test_native_receipt_contents_disambiguate_tabs_without_selected_flag(self):
+        from gway_remote.android_rc_acceptance import assignment_receipt_view
+        def rows(*extra):
+            return [{"text": t} for t in ("Historial reciente del nodo conectado", *extra)]
+        instant = "2026-12-04T15:11:45Z"
+        active = "Released · " + instant
+        finished = "Completed · " + instant
+        self.assertEqual(assignment_receipt_view(rows(active)), "active")
+        self.assertEqual(assignment_receipt_view(rows(finished)), "finished")
+        self.assertEqual(assignment_receipt_view(rows("Sin registros confirmados.")), "empty")
+        self.assertIsNone(assignment_receipt_view(rows(finished, active)))
+        self.assertIsNone(assignment_receipt_view(rows("No se pudo consultar el historial de este nodo.", finished)))
+        self.assertIsNone(assignment_receipt_view([{"text": finished}]))
+
+    def test_visible_native_tab_row_is_only_accepted_inside_expanded_panel(self):
+        from gway_remote.android_rc_acceptance import assignment_target
+        rows = [
+            {"text": "Ocultar asignaciones", "bounds": "[120,1029][519,1089]"},
+            {"text": "Enviados y en curso", "bounds": "[252,1209][627,1269]", "enabled": True},
+            {"text": "Terminados", "bounds": "[723,1209][950,1269]", "enabled": True},
+        ]
+        self.assertIs(assignment_target(rows, "assignment-tab-finished", "Terminados"), rows[2])
+        self.assertIsNone(assignment_target(rows[1:], "assignment-tab-finished", "Terminados"))
+        self.assertIsNone(assignment_target([*rows, rows[2]], "assignment-tab-finished", "Terminados"))
+        rows[2]["bounds"] = "[723,1500][950,1560]"
+        self.assertIsNone(assignment_target(rows, "assignment-tab-finished", "Terminados"))
+
     def test_only_read_controls_are_used_and_available_load_must_resolve(self):
         from unittest.mock import Mock
         from gway_remote.android_rc_acceptance import PhysicalSmoke
 
-        def tree(tab, *, loaded=False, error=False):
-            rows = [{"resource_id": "assignment-open", "enabled": True},
-                    {"resource_id": "assignment-tab-" + tab, "selected": True}]
+        def tree(tab=None, *, loaded=False, error=False):
+            rows = [{"resource_id": "assignment-open", "enabled": True}]
+            if tab:
+                rows.extend({"resource_id": "assignment-tab-" + name, "enabled": True,
+                             "selected": name == tab} for name in ("active", "finished", "available"))
             if loaded:
                 rows.append({"resource_id": "assignment-available-loaded"})
             if error:
@@ -196,9 +287,9 @@ class AssignmentPhysicalTraversalTests(unittest.TestCase):
         for error in (False, True):
             with self.subTest(error=error):
                 probe = PhysicalSmoke.__new__(PhysicalSmoke)
-                probe.observe = Mock(return_value=tree("active"))
+                probe.observe_assignments = Mock(return_value=tree())
                 probe.on_screen = Mock(return_value=True)
-                probe.tap = Mock()
+                probe.tap_assignment = Mock()
                 states = iter([tree("active"), tree("finished"),
                                tree("available", loaded=True, error=error)])
 
@@ -208,13 +299,14 @@ class AssignmentPhysicalTraversalTests(unittest.TestCase):
                         raise ValueError("physical_observation_unconfirmed")
                     return state
 
-                probe.wait = checked
+                probe.wait_assignments = checked
                 if error:
                     with self.assertRaisesRegex(ValueError, "assignment_available_page_unconfirmed"):
                         probe.check_current_assignments()
                 else:
                     probe.check_current_assignments()
-                self.assertEqual([call.args for call in probe.tap.call_args_list],
-                                 [("resource_id", tag) for tag in (
-                                     "assignment-open", "assignment-tab-finished",
-                                     "assignment-tab-available")])
+                self.assertEqual([call.args for call in probe.tap_assignment.call_args_list], [
+                    ("assignment-open", "Asignaciones"),
+                    ("assignment-tab-finished", "Terminados"),
+                    ("assignment-tab-available", "Disponibles"),
+                ])

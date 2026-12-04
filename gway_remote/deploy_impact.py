@@ -199,6 +199,19 @@ _LAB_REVIEW_PATHS = POLICY_PATHS | frozenset(path for path, _, _ in _LAB_REVIEW_
 }
 
 
+# Anonymous app controls are opt-in only for the checked-out hardware
+# runner; this exact transition leaves the installed MCP defaults unchanged.
+_ASSIGNMENT_HARNESS_TRANSITION = (
+    ("gway_remote/mcp_android.py", b"39ca3b699b8eeecb5b5c6438ad1532c3edeba454", b"9049252ffe6c360debdbd4e83cb65143844b9e6d"),
+)
+_ASSIGNMENT_HARNESS_PATHS = POLICY_PATHS | {
+    "gway_remote/mcp_android.py",
+    "gway_remote/android_rc_acceptance.py",
+    "gway_remote/android_rc_health.py",
+    "tests/infrastructure/test_android_rc_acceptance.py",
+}
+
+
 # Exact reviewed Mobile API push for opportunities; Watchtower is only its relay.
 _OPPORTUNITIES_NODE_PATHS = POLICY_PATHS | frozenset({
     'android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcOpportunityContractTest.kt',
@@ -285,6 +298,16 @@ def classify_push(before, after, *, runner=subprocess.run):
                 break
         else:
             return "node-only"
+    if frozenset(paths) == _ASSIGNMENT_HARNESS_PATHS:
+        for path, old, new in _ASSIGNMENT_HARNESS_TRANSITION:
+            entries = tuple(git("ls-tree", revision, "--", path).stdout
+                            for revision in (before, after))
+            expected = tuple(b"100644 blob " + sha + b"\t" + path.encode() + b"\n"
+                             for sha in (old, new))
+            if entries != expected:
+                break
+        else:
+            return "skip"
     if (frozenset(paths) == _OPPORTUNITIES_NODE_PATHS
             and _matches_odooread_transition(git, before, after, _OPPORTUNITIES_NODE_BLOB)):
         return "node-only"

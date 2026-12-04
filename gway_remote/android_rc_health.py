@@ -16,13 +16,14 @@ DRAWER_ROWS = ("Benchmark", "Notifications", "Assigned Issues", "Oportunidades",
                "Inicio", "System", "Nodos", "OCPP CSMS", "Notificaciones")
 
 
-def _snapshot(device, serial, rotation, dimensions):
+def _snapshot(device, serial, rotation, dimensions, *, include_app_controls=False):
     require(device.serial() == serial, "usb_identity_changed")
     state = device.screen_state(serial)
     require(state.get("screen_on") is True and state.get("locked") is False
             and state.get("rotation") == rotation and device.size(serial) == dimensions,
             "screen_changed")
-    tree = device.ui_tree(serial, navigation_details=True)
+    args = {"include_app_controls": True} if include_app_controls else {}
+    tree = device.ui_tree(serial, navigation_details=True, **args)
     require(tree.get("truncated") is False, "health_tree_incomplete")
     elements = tree.get("elements", [])
     require(all(r.get("package") in (PACKAGE, "android", "com.android.systemui", "")

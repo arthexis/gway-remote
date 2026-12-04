@@ -251,7 +251,7 @@ class Device:
             raise AndroidError("screen_not_safe")
         return {"ok": True, "woke": woke}
 
-    def ui_tree(self, serial, *, navigation_details=False):
+    def ui_tree(self, serial, *, navigation_details=False, include_app_controls=False):
         path = "/sdcard/.gway-remote-ui.xml"
         try:
             self.adb(serial, "shell", "uiautomator", "dump", path, timeout=9)
@@ -267,6 +267,9 @@ class Device:
                 if any(ancestor.attrib.get("password") == "true" for ancestor in _ancestors(node, parents)):
                     continue
                 if (any(attrs.get(k) for k in ("text", "content-desc", "resource-id"))
+                        or (include_app_controls and navigation_details
+                            and attrs.get("package") == "com.arthexis.gwayremote"
+                            and any(attrs.get(k) == "true" for k in ("clickable", "scrollable", "selected")))
                         or (navigation_details and attrs.get("package") == "com.android.settings.intelligence"
                             and attrs.get("clickable") == "true")):
                     nodes.append({
