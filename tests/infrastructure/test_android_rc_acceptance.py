@@ -180,13 +180,48 @@ class AcceptanceTests(unittest.TestCase):
         self.assertNotIn("lab-install",workflow)
 
 class AssignmentPhysicalTraversalTests(unittest.TestCase):
+    def test_native_fallback_selects_the_button_not_either_heading(self):
+        from gway_remote.android_rc_acceptance import assignment_target
+        rows = [
+            {"node_index": 1, "text": "Asignaciones", "enabled": True,
+             "bounds": "[48,300][352,372]", "ancestors": []},
+            {"node_index": 2, "text": "Asignaciones", "enabled": True,
+             "resource_id": "rc-screen-agent-ops", "bounds": "[168,126][564,210]"},
+            {"node_index": 10, "clickable": True, "enabled": True,
+             "bounds": "[48,990][414,1128]"},
+            {"node_index": 11, "text": "Asignaciones", "enabled": True,
+             "bounds": "[120,1029][377,1089]", "ancestors": [10]},
+            {"node_index": 13, "clickable": True, "enabled": True,
+             "bounds": "[850,1300][985,1400]", "text": "Enviar"},
+        ]
+        self.assertIs(assignment_target(rows, "assignment-open", "Asignaciones"), rows[2])
+        duplicate = {**rows[3], "node_index": 15, "ancestors": [14]}
+        ambiguous = [*rows, {**rows[2], "node_index": 14}, duplicate]
+        self.assertIsNone(assignment_target(ambiguous, "assignment-open", "Asignaciones"))
+        self.assertIsNone(assignment_target([
+            *rows, {"resource_id": "assignment-open", "enabled": False}
+        ], "assignment-open", "Asignaciones"))
+
+    def test_native_page_fallback_requires_real_data_or_resolved_empty_state(self):
+        from gway_remote.android_rc_acceptance import assignment_page_ready
+        def rows(*texts):
+            return [{"text": t} for t in texts]
+        self.assertFalse(assignment_page_ready(rows("Disponibles")))
+        self.assertFalse(assignment_page_ready(rows("Enviar")))
+        self.assertTrue(assignment_page_ready(rows("No hay issues disponibles.")))
+        self.assertTrue(assignment_page_ready(rows("arthexis/gway-wire#48", "Enviar")))
+        self.assertFalse(assignment_page_ready(rows(
+            "arthexis/gway-wire#48", "Enviar", "No se pudieron cargar los issues disponibles.")))
+
     def test_only_read_controls_are_used_and_available_load_must_resolve(self):
         from unittest.mock import Mock
         from gway_remote.android_rc_acceptance import PhysicalSmoke
 
-        def tree(tab, *, loaded=False, error=False):
-            rows = [{"resource_id": "assignment-open", "enabled": True},
-                    {"resource_id": "assignment-tab-" + tab, "selected": True}]
+        def tree(tab=None, *, loaded=False, error=False):
+            rows = [{"resource_id": "assignment-open", "enabled": True}]
+            if tab:
+                rows.extend({"resource_id": "assignment-tab-" + name, "enabled": True,
+                             "selected": name == tab} for name in ("active", "finished", "available"))
             if loaded:
                 rows.append({"resource_id": "assignment-available-loaded"})
             if error:
@@ -196,9 +231,9 @@ class AssignmentPhysicalTraversalTests(unittest.TestCase):
         for error in (False, True):
             with self.subTest(error=error):
                 probe = PhysicalSmoke.__new__(PhysicalSmoke)
-                probe.observe = Mock(return_value=tree("active"))
+                probe.observe_assignments = Mock(return_value=tree())
                 probe.on_screen = Mock(return_value=True)
-                probe.tap = Mock()
+                probe.tap_assignment = Mock()
                 states = iter([tree("active"), tree("finished"),
                                tree("available", loaded=True, error=error)])
 
@@ -208,13 +243,14 @@ class AssignmentPhysicalTraversalTests(unittest.TestCase):
                         raise ValueError("physical_observation_unconfirmed")
                     return state
 
-                probe.wait = checked
+                probe.wait_assignments = checked
                 if error:
                     with self.assertRaisesRegex(ValueError, "assignment_available_page_unconfirmed"):
                         probe.check_current_assignments()
                 else:
                     probe.check_current_assignments()
-                self.assertEqual([call.args for call in probe.tap.call_args_list],
-                                 [("resource_id", tag) for tag in (
-                                     "assignment-open", "assignment-tab-finished",
-                                     "assignment-tab-available")])
+                self.assertEqual([call.args for call in probe.tap_assignment.call_args_list], [
+                    ("assignment-open", "Asignaciones"),
+                    ("assignment-tab-finished", "Terminados"),
+                    ("assignment-tab-available", "Disponibles"),
+                ])

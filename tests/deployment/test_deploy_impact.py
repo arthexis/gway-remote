@@ -331,7 +331,12 @@ class AssignmentNodeOnlyImpactTests(unittest.TestCase):
         self.assert_pinned_transition(deploy_impact._LAB_REVIEW_PATHS,
                                       deploy_impact._LAB_REVIEW_TRANSITION)
 
-    def assert_pinned_transition(self, paths, transition):
+    def test_physical_harness_does_not_roll_out_runtime(self):
+        self.assert_pinned_transition(deploy_impact._ASSIGNMENT_HARNESS_PATHS,
+                                      deploy_impact._ASSIGNMENT_HARNESS_TRANSITION,
+                                      expected="skip")
+
+    def assert_pinned_transition(self, paths, transition, expected="node-only"):
         from types import SimpleNamespace
         before, after = "1"*40, "2"*40
         paths = sorted(paths)
@@ -351,7 +356,7 @@ class AssignmentNodeOnlyImpactTests(unittest.TestCase):
                 return SimpleNamespace(stdout=value)
             return classify_push(before, after, runner=run)
 
-        self.assertEqual(classify(paths, blobs), "node-only")
+        self.assertEqual(classify(paths, blobs), expected)
         self.assertEqual(classify(paths + ["gway_remote/mcp_bridge_gateway_dispatch.py"], blobs), "deploy")
         self.assertEqual(classify(paths[1:], blobs), "deploy")
         for path in blobs:
