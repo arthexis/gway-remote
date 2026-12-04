@@ -104,6 +104,8 @@ class PushImpactTests(unittest.TestCase):
             "android/app/src/main/java/com/arthexis/gwayremote/features/operations/ModuleResultViews.kt",
             "android/app/src/test/java/com/arthexis/gwayremote/AgentNativeWaitTest.kt",
             "android/app/src/test/resources/native_wait_contract.json",
+            "tests/core/test_operator_requests.py",
+            "tests/core/test_operator_requests_http.py",
         }
         self.assertEqual(deploy_impact.ANDROID_AGENTOPS_STATUS_PATHS, expected)
         self.assertEqual(classify_paths(sorted(expected | POLICY_PATHS)), "skip")
