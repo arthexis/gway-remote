@@ -1,0 +1,83 @@
+"""Coordinate exact-main installations with an orchestration-only parallel lane."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import re
+import subprocess
+
+HERE = Path(__file__).resolve().parent
+SHA = re.compile(r"[0-9a-f]{40}")
+WORKFLOW = ".github/workflows/deploy-backend.yml"
+SAFE = frozenset({
+    WORKFLOW, "scripts/deploy-backend-pair.py",
+    "scripts/deploy-backend-base.sh", "scripts/deploy-backend-local.sh",
+    "scripts/deploy-backend-watchtower.sh", "scripts/deploy-backend-verify.sh",
+    "tests/deployment/test_deploy_backend_pair.py",
+    "tests/deployment/test_deploy_workflow.py",
+    "tests/deployment/test_deploy_impact.py",
+    "tests/test_gway001_mcp_autodeploy.py",
+    "tests/infrastructure/test_appliance_interleaving_p2.py",
+    "tests/infrastructure/test_workflow_separation.py",
+    "tests/deployment/test_watchtower_auto_deploy.py",
+    "docs/operations/backend-deployment.md",
+})
+
+
+def orchestration_only(changed):
+    # Do not infer mixed-version compatibility from an arbitrary runtime diff.
+    return WORKFLOW in changed and set(changed) <= SAFE
+
+
+def install_pair(run, watchtower, parallel):
+    if not watchtower:
+        return {"local": run("local")}
+    if parallel:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            local, remote = (pool.submit(run, phase) for phase in ("local", "watchtower"))
+            statuses = {"local": local.result(), "watchtower": remote.result()}
+    else:
+        # Preserve the existing behavior: try Watchtower even if local failed.
+        statuses = {phase: run(phase) for phase in ("local", "watchtower")}
+    if not any(statuses.values()):
+        statuses["verify"] = run("verify")
+    return statuses
+
+
+def run_phase(phase):
+    print(f"Starting {phase}", flush=True)
+    try:
+        code = subprocess.run(["bash", str(HERE / f"deploy-backend-{phase}.sh")],
+                              check=False).returncode
+    except OSError:
+        code = 125
+    print(f"Finished {phase}: exit {code}", flush=True)
+    return code
+
+
+def main():
+    before, head = os.environ["PUSH_BEFORE"], os.environ["GITHUB_SHA"]
+    watch = os.environ["WATCHTOWER_DEPLOY"]
+    if (not all(SHA.fullmatch(sha) and sha != "0" * 40 for sha in (before, head))
+            or before == head or watch not in ("true", "false")
+            or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != head):
+        raise SystemExit("invalid deployment identity")
+    subprocess.run(["git", "merge-base", "--is-ancestor", before, head], check=True)
+    paths = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", before, head, "--"])
+    if not paths.endswith(b"\0"):
+        raise SystemExit("unverified change set")
+    parallel = (watch == "true" and orchestration_only(paths[:-1].decode().split("\0"))
+                and run_phase("base") == 0)
+    print(f"Deployment mode: {'parallel' if parallel else 'sequential'}", flush=True)
+    results = install_pair(run_phase, watch == "true", parallel)
+    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
+        out.write(f"Revision: `{head}`\nMode: {'parallel' if parallel else 'sequential'}\n\n")
+        for phase, status in results.items():
+            out.write(f"- {phase}: {'passed' if status == 0 else f'failed (exit {status})'}\n")
+        if watch == "true" and "verify" not in results:
+            out.write("- joint verification: not run because an installation failed\n")
+    return int(any(results.values()))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

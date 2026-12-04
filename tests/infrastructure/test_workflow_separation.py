@@ -23,14 +23,16 @@ class WorkflowSeparationTests(unittest.TestCase):
         self.assertNotIn("workflow_run:", text)
         self.assertIn("github.sha", text)
         self.assertIn("CURRENT_SHA", text)
-        self.assertIn("Transactional install, restart and authenticated health", text)
+        self.assertIn("Transactional install, restart and authenticated health",
+                      (ROOT / "scripts/deploy-backend-local.sh").read_text())
 
     def test_deployment_does_not_repeat_unit_tests(self):
         text = DEPLOY.read_text()
         self.assertNotIn("unittest discover", text)
         self.assertNotIn("pytest", text)
         self.assertNotIn("Validate backend before installation", text)
-        self.assertIn("command -v ansible-playbook", text)
+        self.assertIn("command -v ansible-playbook",
+                      (ROOT / "scripts/deploy-backend-local.sh").read_text())
 
 
 if __name__ == "__main__":
