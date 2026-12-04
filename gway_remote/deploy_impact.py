@@ -87,6 +87,9 @@ ANDROID_AGENTOPS_STATUS_PATHS = frozenset({
     "android/app/src/test/resources/native_wait_contract.json",
     "tests/core/test_operator_requests.py",
     "tests/core/test_operator_requests_http.py",
+    "tests/mobile/test_operator_notifier_contract.py",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/requests/OperatorRequestNotifications.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/OperatorRequestsTest.kt",
 })
 SAFE_PATHS = (ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS)

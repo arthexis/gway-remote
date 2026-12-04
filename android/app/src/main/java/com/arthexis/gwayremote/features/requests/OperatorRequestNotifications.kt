@@ -21,6 +21,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 
+/** Pure decision shared by worker and JVM acceptance tests. */
+internal enum class RequestNoticeDecision { SHOW, CLEAR, IGNORE }
+internal fun requestNoticeDecision(originalToken: String, currentToken: String, hasPending: Boolean): RequestNoticeDecision =
+    when {
+        originalToken != currentToken -> RequestNoticeDecision.IGNORE
+        hasPending -> RequestNoticeDecision.SHOW
+        else -> RequestNoticeDecision.CLEAR
+    }
+
 internal object OperatorRequestNotifications {
     const val OPEN = "com.arthexis.gwayremote.OPEN_OPERATOR_REQUESTS"
     private const val CHANNEL = "gway_operator_requests"
@@ -88,9 +97,12 @@ class OperatorRequestWorker(context: Context, params: WorkerParameters) : Corout
         if (!validRequestToken(token)) return@withLock Result.success()
         try {
             val page = withContext(Dispatchers.IO) { OperatorRequestTransport(token).pending() }
-            if (SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) } != token) return@withLock Result.success()
-            if (page.items.isEmpty()) OperatorRequestNotifications.clear(context)
-            else OperatorRequestNotifications.show(context)
+            val currentToken = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
+            when (requestNoticeDecision(token, currentToken, page.items.isNotEmpty())) {
+                RequestNoticeDecision.IGNORE -> Unit
+                RequestNoticeDecision.CLEAR -> OperatorRequestNotifications.clear(context)
+                RequestNoticeDecision.SHOW -> OperatorRequestNotifications.show(context)
+            }
             Result.success()
         } catch (e: CancellationException) { throw e }
         catch (e: RequestHttpError) {
