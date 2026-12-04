@@ -14,6 +14,7 @@ SAFE = frozenset({
     "scripts/deploy-backend-watchtower.sh", "scripts/deploy-backend-verify.sh",
     "tests/deployment/test_deploy_backend_pair.py",
     "tests/deployment/test_deploy_workflow.py",
+    "tests/deployment/test_immutable_stage_contract.py",
     "tests/deployment/test_deploy_impact.py",
     "tests/test_gway001_mcp_autodeploy.py",
     "tests/infrastructure/test_appliance_interleaving_p2.py",
