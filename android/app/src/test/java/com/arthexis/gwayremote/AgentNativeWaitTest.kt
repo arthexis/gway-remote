@@ -30,6 +30,14 @@ class AgentNativeWaitTest {
         assertFalse(rows[0].label.contains("PRIVATE"))
         assertTrue(nativeWaitRows(JSONObject(),now).isEmpty())
     }
+    @Test fun sharedNativeWaitContract() {
+        val resource = requireNotNull(javaClass.classLoader?.getResourceAsStream("native_wait_contract.json"))
+        val cases = JSONArray(resource.bufferedReader().use { it.readText() })
+        for (i in 0 until cases.length()) {
+            val case = cases.getJSONObject(i)
+            assertEquals(case.getString("android"), nativeWaitLabel(case.getJSONObject("wait"), now.plusSeconds(case.getLong("offset"))))
+        }
+    }
     @Test fun nonterminalLifecycle() {
         listOf("quota_suspended","external_waiting","quota_resume_queued","quota_resume_uncertain","yielded").forEach {
             val state = AgentSubmissionStatus.parse(it)
