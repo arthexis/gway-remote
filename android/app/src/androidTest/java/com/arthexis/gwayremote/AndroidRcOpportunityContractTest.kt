@@ -19,8 +19,9 @@ class AndroidRcOpportunityContractTest {
     private fun result(customer: String, url: String, next: Boolean = false): JSONObject {
         val row = JSONObject().put("id", 42).put("customer", customer)
             .put("phone", "5550100000").put("complete_address", "Fixture address")
-            .put("priority", "Alta").put("request_type", "new").put("vehicle_model", "Fixture model")
-            .put("vin", "TESTVIN0000000001").put("disposition", "pending")
+            .put("priority", "Alta").put("request_type", "new")
+            .put("stage_name", "Solicitud").put("stage_age_seconds", 86400)
+            .put("disposition", "pending")
             .put("consent_url", url).put("quotation_state", JSONObject.NULL)
         return JSONObject().put("result", JSONObject().put("opportunities", JSONArray().put(row))
             .put("has_next", next))
@@ -48,6 +49,9 @@ class AndroidRcOpportunityContractTest {
         rule.onNodeWithTag("odoo-opportunities-refresh").assertExists()
         rule.onNodeWithText("Oportunidades · Odoo").assertDoesNotExist()
         rule.onNodeWithText("Pendientes hasta enviar la cotización.", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Datos de solicitud incompletos").assertDoesNotExist()
+        rule.onNodeWithText("1 día en etapa").assertExists()
+        rule.onNodeWithText("Sin cotización").assertIsNotEnabled()
         rule.onNodeWithText("Consentimiento").assertIsNotEnabled()
         rule.onNodeWithText("Carta no disponible").assertExists()
         refresh()
@@ -89,6 +93,32 @@ class AndroidRcOpportunityContractTest {
         assertEquals(safe, consentDocumentUrl(safe))
         assertNull(consentDocumentUrl(safe + "?token=fixture"))
         assertEquals(listOf(1, 2, 1), calls.toList())
+    }
+
+    @Test fun detailReusesTheFetchedPageAndKeepsActions() {
+        val calls = CopyOnWriteArrayList<Int>()
+        val data = result("Fixture detail", "https://drive.google.com/file/d/fixture_document_123/view")
+        data.getJSONObject("result").getJSONArray("opportunities").getJSONObject(0)
+            .put("quotation_state", "draft").put("quotation_id", 25).put("quotation_name", "S00025")
+            .put("quotation_url", "https://odoo.example.invalid/web#id=25&model=sale.order&view_type=form")
+        rule.setContent {
+            MaterialTheme {
+                OdooOpportunitiesPanel("https://example.invalid", "fixture") { _, _, page ->
+                    calls.add(page)
+                    data
+                }
+            }
+        }
+        rule.onNodeWithText("Fixture detail").assertExists()
+        rule.onNodeWithContentDescription("Ver detalles").performClick()
+        rule.onNodeWithText("Volver a Oportunidades").assertExists()
+        rule.onNodeWithText("Fixture address").assertExists()
+        rule.onNodeWithText("Copiar datos").assertIsEnabled()
+        rule.onNodeWithText("Consentimiento").assertIsEnabled()
+        rule.onNodeWithText("Cotización S00025").assertIsEnabled()
+        rule.onNodeWithText("Volver a Oportunidades").performClick()
+        rule.onNodeWithContentDescription("Ver detalles").assertExists()
+        rule.runOnIdle { assertEquals(listOf(1), calls.toList()) }
     }
 
     @Test fun missingCredentialsNeverCallOpportunityBackend() {

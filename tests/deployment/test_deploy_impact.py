@@ -363,3 +363,32 @@ class AssignmentNodeOnlyImpactTests(unittest.TestCase):
             with self.subTest(path=path):
                 drift = blobs | {path: blobs[path] | {after: b"f"*40}}
                 self.assertEqual(classify(paths, drift), "deploy")
+
+
+class OdooReadNodeOnlyTests(unittest.TestCase):
+    def check_exact_push(self, prefix):
+        paths = getattr(deploy_impact, prefix + "_PATHS")
+        path, old, new = getattr(deploy_impact, prefix + "_BLOB")
+        before, after = "1" * 40, "2" * 40
+
+        def classify(changed, *, old_blob=old, new_blob=new, mode=b"100644"):
+            def runner(argv, **kwargs):
+                if argv[1] == "diff":
+                    data = b"".join(p.encode() + b"\x00" for p in sorted(changed))
+                elif argv[1] == "ls-tree":
+                    data = (mode + b" blob " + (old_blob if argv[2] == before else new_blob)
+                            + b"\t" + path.encode() + b"\n")
+                else:
+                    data = b""
+                return subprocess.CompletedProcess(argv, 0, stdout=data)
+            return classify_push(before, after, runner=runner)
+
+        self.assertEqual(classify(paths), "node-only")
+        self.assertEqual(classify(paths | {"gway_remote/api.py"}), "deploy")
+        self.assertEqual(classify(paths - {next(p for p in paths if p.startswith("tests/mobile/"))}), "deploy")
+        self.assertEqual(classify(paths, old_blob=b"3" * 40), "deploy")
+        self.assertEqual(classify(paths, new_blob=b"4" * 40), "deploy")
+        self.assertEqual(classify(paths, mode=b"100755"), "deploy")
+
+    def test_opportunities_exact_push_on_001(self):
+        self.check_exact_push("_OPPORTUNITIES_NODE")

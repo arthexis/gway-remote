@@ -6,10 +6,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.PersistableBundle
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -58,12 +60,59 @@ internal fun OpportunityCopyDialog(
                                 contentDescription = if (copied == index) "Copiado" else "Copiar línea ${index + 1}")
                         }
                     }
-                    if (index < 4) HorizontalDivider()
+                    if (index < opportunity.copyValues.lastIndex) HorizontalDivider()
                 }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } }
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OpportunityActions(opportunity: Opportunity, onCopy: () -> Unit, onOpen: (String) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = onCopy) { Text("Copiar datos") }
+        OutlinedButton(enabled = opportunity.consentUrl != null, onClick = {
+            opportunity.consentUrl?.let(onOpen)
+        }) { Text("Consentimiento") }
+        OutlinedButton(enabled = opportunity.quotationUrl != null, onClick = {
+            opportunity.quotationUrl?.let(onOpen)
+        }) { Text(opportunity.quotationLabel) }
+    }
+    if (opportunity.consentUrl == null)
+        Text("Carta no disponible", style = MaterialTheme.typography.labelSmall)
+}
+
+@Composable
+private fun OpportunityDetail(
+    opportunity: Opportunity,
+    error: String,
+    onBack: () -> Unit,
+    onCopy: () -> Unit,
+    onOpen: (String) -> Unit,
+) {
+    val scroll = rememberScrollState()
+    BackHandler(onBack = onBack)
+    ModulePage(scrollState = scroll) {
+        TextButton(onClick = onBack) { Text("Volver a Oportunidades") }
+        Text(opportunity.customer.ifBlank { "Cliente pendiente" }, style = MaterialTheme.typography.headlineSmall)
+        ModuleNotice(error, isError = true)
+        Text(opportunity.status, style = MaterialTheme.typography.titleMedium)
+        Text(opportunity.stageDuration)
+        opportunity.stageSinceDisplay()?.let { Text("En esta etapa desde: $it") }
+        listOf(
+            "Oportunidad" to opportunity.title, "Teléfono" to opportunity.phone,
+            "Dirección" to opportunity.address, "Prioridad" to opportunity.priority,
+            "Tipo de solicitud" to opportunity.requestType
+        ).filter { it.second.isNotBlank() }.forEach { (label, value) ->
+            Column {
+                Text(label, style = MaterialTheme.typography.labelMedium)
+                Text(value, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        OpportunityActions(opportunity, onCopy, onOpen)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,6 +136,8 @@ fun OdooOpportunitiesPanel(
     var error by remember(endpoint, token) { mutableStateOf("") }
     var linkError by remember(endpoint, token) { mutableStateOf("") }
     var selectedId by remember(endpoint, token) { mutableStateOf<Int?>(null) }
+    var detailId by remember(endpoint, token) { mutableStateOf<Int?>(null) }
+    val listScroll = rememberScrollState()
 
     LaunchedEffect(endpoint, token, page, refresh) {
         if (endpoint.isBlank() || token.isBlank()) {
@@ -100,6 +151,7 @@ fun OdooOpportunitiesPanel(
             records = result.rows
             hasNext = result.hasNext
             if (records.none { it.id == selectedId }) selectedId = null
+            if (records.none { it.id == detailId }) detailId = null
             error = ""
         } catch (e: CancellationException) {
             throw e
@@ -115,6 +167,7 @@ fun OdooOpportunitiesPanel(
     fun changePage(next: Int) {
         if (!loading && next > 0) {
             selectedId = null
+            detailId = null
             loading = true
             records = emptyList()
             hasNext = false
@@ -122,32 +175,40 @@ fun OdooOpportunitiesPanel(
         }
     }
 
-    PullToRefreshBox(isRefreshing = loading, onRefresh = ::reload,
+    fun openDocument(url: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            linkError = ""
+        } catch (_: Exception) {
+            linkError = "No se pudo abrir el enlace."
+        }
+    }
+
+    val detailed = records.firstOrNull { it.id == detailId }
+    if (detailed != null) {
+        OpportunityDetail(detailed, linkError, onBack = { detailId = null; linkError = "" },
+            onCopy = { selectedId = detailed.id }, onOpen = ::openDocument)
+    } else PullToRefreshBox(isRefreshing = loading, onRefresh = ::reload,
         modifier = Modifier.fillMaxSize().testTag("odoo-opportunities-refresh")) {
-        ModulePage {
+        ModulePage(scrollState = listScroll) {
             ModuleNotice(error, isError = true)
             ModuleNotice(linkError, isError = true)
             if (!loading && error.isEmpty() && records.isEmpty())
                 Text("No hay oportunidades pendientes.")
             records.forEach { opportunity ->
                 HorizontalDivider()
-                Text(opportunity.customer.ifBlank { "Cliente pendiente" }, style = MaterialTheme.typography.titleMedium)
-                Text(opportunity.copyValues[3].ifBlank { "Datos de solicitud incompletos" },
-                    style = MaterialTheme.typography.bodyMedium)
-                Text(listOfNotNull(opportunity.status, opportunity.quotationName).joinToString(" · "),
-                    style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { selectedId = opportunity.id }) { Text("Copiar datos") }
-                    OutlinedButton(enabled = opportunity.consentUrl != null, onClick = {
-                        val url = opportunity.consentUrl ?: return@OutlinedButton
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            linkError = ""
-                        } catch (_: Exception) { linkError = "No se pudo abrir la carta." }
-                    }) { Text("Consentimiento") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(opportunity.customer.ifBlank { "Cliente pendiente" },
+                            style = MaterialTheme.typography.titleMedium)
+                        Text(opportunity.status, style = MaterialTheme.typography.bodyMedium)
+                        Text(opportunity.stageDuration, style = MaterialTheme.typography.labelMedium)
+                    }
+                    IconButton(onClick = { detailId = opportunity.id; linkError = "" }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Ver detalles")
+                    }
                 }
-                if (opportunity.consentUrl == null)
-                    Text("Carta no disponible", style = MaterialTheme.typography.labelSmall)
+                OpportunityActions(opportunity, onCopy = { selectedId = opportunity.id }, onOpen = ::openDocument)
             }
             if (page > 1 || hasNext) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
