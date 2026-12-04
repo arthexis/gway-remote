@@ -151,3 +151,17 @@ A received digest links to the existing bounded findings viewer.
 If a send never reached Controller, absence is not proof of rejection:
 operator reconciliation is required; there is intentionally no force-clear.
 No production activation or physical device test is implied.
+
+### Synthetic diagnostics lab entry
+
+The OCPP CSMS screen offers a separate, explicitly labelled gway-001 lab
+entry only if the canonical read identity declaration exclusively names 001
+and all three diagnostic read declarations admit that node. It does not
+add the synthetic charge point to normal CSMS evidence or alter field nodes.
+The operator expands the entry to request their own verified identity over
+the existing OAuth session; the exact schema, node, read scope and 24-hex
+identifier are checked, with no token or local fallback. The identifier is
+shown in memory only, not persisted. Once verified, the existing diagnostics
+screen queries SIM-DIAG-001; the server still decides all access. No automatic
+account creation, write grants, or submission. Physical acceptance requires
+the reviewed Android release and the actual bound Watchtower operator.

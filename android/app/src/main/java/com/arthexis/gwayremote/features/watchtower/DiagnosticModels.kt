@@ -13,6 +13,22 @@ internal fun diagnosticReadNodes(catalog: JSONObject): Set<String> =
         .map { advertisedWatchtowerNodes(catalog, "ocpp_controller__" + it, "ocpp_controller", "gway:read") }
         .reduce { a, b -> a.intersect(b) }
 
+internal const val DIAGNOSTIC_LAB_NODE = "gway-001"
+internal const val DIAGNOSTIC_LAB_CHARGER = "SIM-DIAG-001"
+
+internal fun diagnosticLabAdvertised(catalog: JSONObject): Boolean =
+    advertisedWatchtowerNodes(catalog,"ocpp_controller__diagnostic_identity","ocpp_controller","gway:read") ==
+        setOf(DIAGNOSTIC_LAB_NODE) && DIAGNOSTIC_LAB_NODE in diagnosticReadNodes(catalog)
+
+internal data class DiagnosticIdentity(val principal: String)
+
+internal fun parseDiagnosticIdentity(json: JSONObject): DiagnosticIdentity {
+    json.exact("schema","node","principal_id","scope")
+    require(json.string("schema")=="ocpp-controller/diagnostic-identity/v1" &&
+        json.string("node")==DIAGNOSTIC_LAB_NODE && json.string("scope")=="read")
+    return DiagnosticIdentity(json.string("principal_id").also { require(it.matches(Regex("[0-9a-f]{24}"))) })
+}
+
 internal data class DiagnosticTarget(val node: String, val source: String, val charger: String) {
     init {
         require(fleetNodeId.matches(node) && diagnosticSourceId.matches(source) && diagnosticChargerId.matches(charger))
