@@ -148,3 +148,29 @@ class DiagnosticProgressContractTest {
         }
     }
 }
+
+class DiagnosticLabIdentityTest {
+    private fun row(op:String,scope:String="gway:read",node:String="gway-001",source:String="ocpp_controller") =
+        """{"name":"ocpp_controller__$op","source":"$source","required_scope":"$scope","nodes":["$node"]}"""
+    private val reads=listOf("diagnostic_targets","diagnostic_history","diagnostic_analysis").map { row(it) }
+    private fun catalog(rows:List<String>)=JSONObject("{\"tools\":["+rows.joinToString(",")+"]}")
+    @Test fun labRequiresExactSelfIdentityAndReadRoutes() {
+        val identity=row("diagnostic_identity")
+        assertTrue(diagnosticLabAdvertised(catalog(reads+identity)))
+        assertFalse(diagnosticLabAdvertised(catalog(reads)))
+        assertFalse(diagnosticLabAdvertised(catalog(reads+row("diagnostic_identity","gway:execute"))))
+        assertFalse(diagnosticLabAdvertised(catalog(reads+row("diagnostic_identity",node="gway-005"))))
+        assertFalse(diagnosticLabAdvertised(catalog(reads+identity+identity)))
+        assertFalse(diagnosticLabAdvertised(catalog(reads.dropLast(1)+identity)))
+    }
+    @Test fun identityOnlyAcceptsExactReadResponse() {
+        val owner="a".repeat(24)
+        fun result()=JSONObject("""{"schema":"ocpp-controller/diagnostic-identity/v1","node":"gway-001","principal_id":"$owner","scope":"read"}""")
+        assertEquals(owner,parseDiagnosticIdentity(result()).principal)
+        for (bad in listOf(result().put("node","gway-005"),result().put("scope","execute"),
+            result().put("principal_id","bad"),result().put("token","private"),
+            result().put("schema","other"))) {
+            assertTrue(runCatching { parseDiagnosticIdentity(bad) }.isFailure)
+        }
+    }
+}

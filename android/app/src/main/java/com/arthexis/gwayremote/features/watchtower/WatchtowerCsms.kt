@@ -58,6 +58,7 @@ internal fun WatchtowerCsms(session: WatchtowerSession, localEndpoint: String, l
         onRefresh = { if (!discoveryBusy) refresh++ }, modifier = Modifier.fillMaxSize()) {
         ModulePage {
             ModuleHeader("OCPP CSMS")
+            key(account, refresh) { DiagnosticLabEntry(fleet, refresh) }
             ModuleActions {
                 sites.sorted().forEach { node ->
                     FilterChip(selected = selected == node, onClick = { chosen = node; localReport = false },
