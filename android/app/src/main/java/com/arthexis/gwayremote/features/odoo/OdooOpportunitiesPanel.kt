@@ -21,7 +21,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.arthexis.gwayremote.ApiClient
 import com.arthexis.gwayremote.ui.components.ModulePage
-import com.arthexis.gwayremote.ui.components.ModuleHeader
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -126,7 +125,6 @@ fun OdooOpportunitiesPanel(
     PullToRefreshBox(isRefreshing = loading, onRefresh = ::reload,
         modifier = Modifier.fillMaxSize().testTag("odoo-opportunities-refresh")) {
         ModulePage {
-            ModuleHeader("Oportunidades · Odoo", "Pendientes hasta enviar la cotización. Desliza hacia abajo para actualizar.")
             ModuleNotice(error, isError = true)
             ModuleNotice(linkError, isError = true)
             if (!loading && error.isEmpty() && records.isEmpty())
