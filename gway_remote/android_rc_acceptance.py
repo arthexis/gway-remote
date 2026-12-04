@@ -216,6 +216,40 @@ class PhysicalSmoke:
         require(tagged_rows(state["elements"], "rc-deploy-submit")[0].get("enabled") is False,
                 "deployment_guard_unverified")
 
+    def check_current_assignments(self):
+        """Exercise the two receipt tabs and first issue page, never dispatch."""
+        route = "agent-ops"
+        toggle = "assignment-open"
+        for attempt in range(4):
+            tree = self.observe()
+            require(self.on_screen(tree, route), "assignment_screen_unconfirmed")
+            if tagged_control_ready(tree["elements"], toggle):
+                break
+            require(attempt < 3, "assignment_toggle_not_visible")
+            w, h = self.dimensions
+            require(self.device.serial() == self.serial, "usb_identity_changed")
+            self.device.adb(self.serial, "shell", "input", "swipe", w * 3 // 4,
+                            h * 3 // 4, w * 3 // 4, h * 2 // 5, 450)
+            self.pause(0.4)
+
+        def selected(tree, tab):
+            rows = tagged_rows(tree["elements"], "assignment-tab-" + tab)
+            return self.on_screen(tree, route) and len(rows) == 1 and rows[0].get("selected") is True
+
+        self.tap("resource_id", toggle)
+        self.wait(lambda tree: selected(tree, "active"))
+        self.tap("resource_id", "assignment-tab-finished")
+        self.wait(lambda tree: selected(tree, "finished"))
+        self.tap("resource_id", "assignment-tab-available")
+        try:
+            self.wait(lambda tree: selected(tree, "available")
+                      and len(tagged_rows(tree["elements"], "assignment-available-loaded")) == 1
+                      and not tagged_rows(tree["elements"], "assignment-available-error"))
+        except ValueError as exc:
+            if str(exc) != "physical_observation_unconfirmed":
+                raise
+            raise ValueError("assignment_available_page_unconfirmed") from exc
+
     def run_current(self, candidate):
         """V2 layout: visit every drawer route and the two moved subpages.
         The unchanged receipt shape retains legacy promotion compatibility;
@@ -239,6 +273,8 @@ class PhysicalSmoke:
                 self.wait(lambda t: self.has(t, "LCD · Línea 1") and self.has(t, "Cancelar"))
                 self.tap("text", "Cancelar")
                 self.wait(lambda t: self.on_screen(t, "system"))
+            elif route == "agent-ops":
+                self.check_current_assignments()
             elif route == "deployments":
                 self.check_current_deployments()
                 checks["deployment_controls_visible"] = "pass"
