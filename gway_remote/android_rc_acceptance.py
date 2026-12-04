@@ -1,4 +1,5 @@
 """Candidate-bound physical evidence. No secrets, customer text or raw trees in receipts."""
+import re
 import time
 from gway_remote.android_release_candidate import PACKAGE, SignedArtifact, require
 from gway_remote.android_rc_health import MENU, CLOSE_MENU, _snapshot, _point, fresh_health
@@ -23,6 +24,56 @@ def tagged_rows(rows, tag):
 def tagged_control_ready(rows, tag):
     matches = tagged_rows(rows, tag)
     return len(matches) == 1 and matches[0].get("enabled") is True
+
+
+ASSIGNMENT_LABELS = {
+    "active": "Enviados y en curso", "finished": "Terminados", "available": "Disponibles",
+}
+
+
+def _bounds(row):
+    match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", row.get("bounds", ""))
+    return tuple(map(int, match.groups())) if match else None
+
+
+def assignment_target(rows, tag, label):
+    # Prefer the exact resource ID. A duplicate or disabled exact ID must
+    # never fall through to another control.
+    tagged = tagged_rows(rows, tag)
+    if tagged:
+        return tagged[0] if len(tagged) == 1 and tagged[0].get("enabled") is True else None
+    # Some versions of UiAutomator export only child text for Compose
+    # controls. Select the unique clickable ancestor, not an equal header.
+    indexed = {row["node_index"]: row for row in rows if type(row.get("node_index")) is int}
+    matches = {}
+    for leaf in rows:
+        if leaf.get("text") != label or leaf.get("enabled") is not True:
+            continue
+        control = next((r for r in (leaf, *(indexed.get(n, {}) for n in leaf.get("ancestors", ())))
+                        if r.get("clickable") is True), None)
+        if not control or control.get("enabled") is not True or control.get("resource_id", "").startswith("rc-"):
+            continue
+        box, text_box = _bounds(control), _bounds(leaf)
+        if not box or not text_box or not (box[0] <= text_box[0] < text_box[2] <= box[2]
+                                          and box[1] <= text_box[1] < text_box[3] <= box[3]):
+            continue
+        matches[control["node_index"]] = control
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def assignment_page_ready(rows):
+    if tagged_rows(rows, "assignment-available-error"):
+        return False
+    if len(tagged_rows(rows, "assignment-available-loaded")) == 1:
+        return True
+    texts = {r.get("text") or "" for r in rows}
+    if any(t.startswith(("No se pudieron cargar", "No se pudo cargar")) for t in texts):
+        return False
+    # The visible empty state is emitted only after the page resolves.
+    if "No hay issues disponibles." in texts:
+        return True
+    issue = any(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+", t) for t in texts)
+    return (issue and "Enviar" in texts) or "Cargar más" in texts
 
 
 def verify_deployment_guard(tree):
@@ -216,14 +267,73 @@ class PhysicalSmoke:
         require(tagged_rows(state["elements"], "rc-deploy-submit")[0].get("enabled") is False,
                 "deployment_guard_unverified")
 
+    def observe_assignments(self):
+        return _snapshot(self.device, self.serial, self.rotation, self.dimensions,
+                         include_app_controls=True)
+
+    def assignment_control(self, tree, tag, label):
+        if not self.on_screen(tree, "agent-ops"):
+            return None
+        return assignment_target(tree["elements"], tag, label)
+
+    def tap_assignment(self, tag, label):
+        first = self.assignment_control(self.observe_assignments(), tag, label)
+        require(first is not None, "assignment_control_unconfirmed")
+        point = _point(first, self.dimensions)
+        again = self.assignment_control(self.observe_assignments(), tag, label)
+        require(again is not None and _point(again, self.dimensions) == point,
+                "physical_target_moved")
+        require(self.device.serial() == self.serial, "usb_identity_changed")
+        self.device.adb(self.serial, "shell", "input", "tap", point["x"], point["y"])
+        self.pause(0.4)
+
+    def wait_assignments(self, predicate):
+        for _ in range(8):
+            tree = self.observe_assignments()
+            if predicate(tree):
+                return tree
+            self.pause(1)
+        raise ValueError("physical_observation_unconfirmed")
+
+    def reveal_assignment_tabs(self, tree):
+        rows = tree["elements"]
+        labels = [r for r in rows if r.get("text") in ASSIGNMENT_LABELS.values()]
+        by_index = {r.get("node_index"): r for r in rows if type(r.get("node_index")) is int}
+        require(self.on_screen(tree, "agent-ops") and len(labels) >= 2, "assignment_tab_strip_unconfirmed")
+        common = set(labels[0].get("ancestors", ()))
+        for r in labels[1:]:
+            common.intersection_update(r.get("ancestors", ()))
+        containers = [by_index[i] for i in common if by_index.get(i, {}).get("scrollable") is True]
+        require(containers, "assignment_tab_strip_unconfirmed")
+        # Nearest shared nested scroll container, not the module's vertical list.
+        box = next((_bounds(by_index[i]) for i in labels[0].get("ancestors", ())
+                    if by_index.get(i) in containers), None)
+        w, h = self.dimensions
+        require(box is not None and 0 <= box[0] < box[2] <= w and 0 <= box[1] < box[3] <= h
+                and box[2] - box[0] > 2 * (box[3] - box[1]), "assignment_tab_strip_unconfirmed")
+        x1, y1, x2, y2 = box
+        require(self.device.serial() == self.serial, "usb_identity_changed")
+        self.device.adb(self.serial, "shell", "input", "swipe", x1 + 4 * (x2-x1)//5, (y1+y2)//2,
+                        x1 + (x2-x1)//5, (y1+y2)//2, 450)
+        self.pause(0.4)
+
     def check_current_assignments(self):
-        """Exercise the two receipt tabs and first issue page, never dispatch."""
-        route = "agent-ops"
-        toggle = "assignment-open"
+        """Exercise only visible receipt tabs and data; never send a GitHub issue."""
+        def selected(tree, tab):
+            row = self.assignment_control(tree, "assignment-tab-" + tab, ASSIGNMENT_LABELS[tab])
+            return row is not None and row.get("selected") is True
+
         for attempt in range(4):
-            tree = self.observe()
-            require(self.on_screen(tree, route), "assignment_screen_unconfirmed")
-            if tagged_control_ready(tree["elements"], toggle):
+            tree = self.observe_assignments()
+            require(self.on_screen(tree, "agent-ops"), "assignment_screen_unconfirmed")
+            active = self.assignment_control(tree, "assignment-tab-active", ASSIGNMENT_LABELS["active"])
+            if active is not None:
+                # Reopening the route may preserve an expanded section.
+                if not selected(tree, "active"):
+                    self.tap_assignment("assignment-tab-active", ASSIGNMENT_LABELS["active"])
+                break
+            if self.assignment_control(tree, "assignment-open", "Asignaciones") is not None:
+                self.tap_assignment("assignment-open", "Asignaciones")
                 break
             require(attempt < 3, "assignment_toggle_not_visible")
             w, h = self.dimensions
@@ -232,19 +342,14 @@ class PhysicalSmoke:
                             h * 3 // 4, w * 3 // 4, h * 2 // 5, 450)
             self.pause(0.4)
 
-        def selected(tree, tab):
-            rows = tagged_rows(tree["elements"], "assignment-tab-" + tab)
-            return self.on_screen(tree, route) and len(rows) == 1 and rows[0].get("selected") is True
-
-        self.tap("resource_id", toggle)
-        self.wait(lambda tree: selected(tree, "active"))
-        self.tap("resource_id", "assignment-tab-finished")
-        self.wait(lambda tree: selected(tree, "finished"))
-        self.tap("resource_id", "assignment-tab-available")
+        self.wait_assignments(lambda t: selected(t, "active"))
+        self.tap_assignment("assignment-tab-finished", ASSIGNMENT_LABELS["finished"])
+        tree = self.wait_assignments(lambda t: selected(t, "finished"))
+        if self.assignment_control(tree, "assignment-tab-available", ASSIGNMENT_LABELS["available"]) is None:
+            self.reveal_assignment_tabs(tree)
+        self.tap_assignment("assignment-tab-available", ASSIGNMENT_LABELS["available"])
         try:
-            self.wait(lambda tree: selected(tree, "available")
-                      and len(tagged_rows(tree["elements"], "assignment-available-loaded")) == 1
-                      and not tagged_rows(tree["elements"], "assignment-available-error"))
+            self.wait_assignments(lambda t: selected(t, "available") and assignment_page_ready(t["elements"]))
         except ValueError as exc:
             if str(exc) != "physical_observation_unconfirmed":
                 raise
