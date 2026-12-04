@@ -39,7 +39,8 @@ internal object OperatorRequestNotifications {
     fun schedule(context: Context) {
         if (context.packageName != PRODUCTION_PACKAGE) return
         val manager = WorkManager.getInstance(context)
-        if (!validRequestToken(SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) })) {
+        val token = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
+        if (!validRequestToken(token)) {
             manager.cancelUniqueWork(PERIODIC)
             manager.cancelUniqueWork(NOW)
             clear(context)
@@ -52,8 +53,19 @@ internal object OperatorRequestNotifications {
         val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         manager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<OperatorRequestWorker>(15, TimeUnit.MINUTES).setConstraints(constraints).build())
-        manager.enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP,
+        invalidate(context, requestNoticeBinding(token))
+    }
+
+    // Local, transport-neutral wake adapter. A future authenticated receiver may
+    // invoke this with its registered local binding; no exported receiver or payload.
+    internal fun invalidate(context: Context, expectedBinding: String): Boolean {
+        if (context.packageName != PRODUCTION_PACKAGE) return false
+        val token = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
+        if (!acceptsRequestInvalidation(expectedBinding, token)) return false
+        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<OperatorRequestWorker>().setConstraints(constraints).build())
+        return true
     }
 
     fun clear(context: Context) {
@@ -101,7 +113,7 @@ class OperatorRequestWorker(context: Context, params: WorkerParameters) : Corout
         val token = SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) }
         if (!validRequestToken(token)) return@withLock Result.success()
         try {
-            val binding = requestHash("operator-notice-v1\n$REQUEST_ORIGIN\n$token")
+            val binding = requestNoticeBinding(token)
             val prefs = context.getSharedPreferences("operator_request_notice_cursor", Context.MODE_PRIVATE)
             val savedBinding = prefs.getString("binding", null)
             val resume = if (savedBinding == binding) prefs.getLong("resume", 0L).coerceAtLeast(0L) else 0L
@@ -112,14 +124,19 @@ class OperatorRequestWorker(context: Context, params: WorkerParameters) : Corout
                 RequestNoticeDecision.IGNORE -> Unit
                 RequestNoticeDecision.CLEAR -> OperatorRequestNotifications.clear(context)
                 RequestNoticeDecision.SHOW -> {
-                    val saved = prefs.getStringSet("ids", emptySet())?.toSet() ?: emptySet()
-                    val claims = requestNoticeClaims(savedBinding, binding, saved, scan.items.map { it.id })
+                    val same = savedBinding == binding
+                    val previous = if (same) NoticeLedger(prefs.getLong("floor", 0L),
+                        decodeNoticeClaims(prefs.getStringSet("claims_v2", emptySet())?.toSet() ?: emptySet()))
+                        else NoticeLedger()
+                    val legacy = if (same) prefs.getStringSet("ids", emptySet())?.toSet() ?: emptySet() else emptySet()
+                    val update = updateNoticeLedger(previous, legacy, scan.items)
                     if (OperatorRequestNotifications.enabled(context)) {
-                        // Claim before posting: a crash may miss an alert, but cannot replay it.
+                        // Persist atomically before posting; a crash can miss one alert.
                         if (!prefs.edit().putString("binding", binding).putLong("resume", scan.resume)
-                                .putStringSet("ids", claims ?: if (savedBinding == binding) saved else emptySet()).commit())
-                            return@withLock Result.retry()
-                        if (claims != null && SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) } == token)
+                                .putLong("floor", update.ledger.floor)
+                                .putStringSet("claims_v2", encodeNoticeClaims(update.ledger.claims))
+                                .remove("ids").commit()) return@withLock Result.retry()
+                        if (update.alert && SecretStore(context).let { mobileRequestToken(it.endpoint, it.token) } == token)
                             OperatorRequestNotifications.show(context)
                     }
                 }

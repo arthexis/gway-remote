@@ -25,7 +25,7 @@ internal data class RequestChoice(val id: String, val label: String)
 internal data class OperatorRequest(
     val seq: Long, val id: String, val task: String, val title: String, val question: String,
     val choices: List<RequestChoice>, val multiple: Boolean, val allowText: Boolean,
-    val expires: String, val state: String, val answerId: String? = null
+    val expires: String, val state: String, val answerId: String? = null, val createdAt: String? = null
 ) {
     fun canAnswer(selected: Set<String>, text: String): Boolean =
         state == "pending" && selected.all { id -> choices.any { it.id == id } } &&
@@ -75,7 +75,9 @@ internal fun parseOperatorRequest(row: JSONObject): OperatorRequest {
     require(state in setOf("pending", "answered", "cancelled", "expired"))
     val answerId = if (state == "answered") row.getJSONObject("answer").getString("id")
         .also { require(it.matches(requestIdPattern)) } else null
-    return OperatorRequest(seq, id, task, title, question, choices, multiple, allowText, expiry, state, answerId)
+    val createdAt = row.optString("created_at", "").takeIf { it.isNotBlank() }
+    if (createdAt != null) require(Instant.parse(createdAt) < Instant.parse(expiry))
+    return OperatorRequest(seq, id, task, title, question, choices, multiple, allowText, expiry, state, answerId, createdAt)
 }
 
 internal data class RequestPage(val items: List<OperatorRequest>, val next: Long, val more: Boolean)
@@ -103,16 +105,52 @@ internal fun nextRequestPollFailures(previous: Int, outcome: Boolean?): Int = wh
 internal fun requestPollDelayMs(failures: Int): Long =
     (10_000L * (1L shl failures.coerceIn(0, 3))).coerceAtMost(60_000L)
 
-// Stable identities, not server sequence numbers: safe across database restoration.
-// Bound by the store's maximum row count. Fail closed rather than evict live receipts.
-internal fun requestNoticeClaims(savedBinding: String?, binding: String, saved: Set<String>, ids: List<String>): Set<String>? {
-    val previous = if (savedBinding == binding) saved else emptySet()
-    val next = previous + ids.map { requestHash(it) }
-    require(next.size <= 4096)
-    return next.takeIf { it != previous }
-}
-
 internal const val REQUEST_POLL_MAX_PAGES = 5
 internal fun requestPollPages(loaded: Int): Int = loaded.coerceIn(1, REQUEST_POLL_MAX_PAGES)
 internal fun currentPending(items: List<OperatorRequest>, id: String): Boolean =
     items.any { it.id == id && it.state == "pending" }
+
+// Only authenticated store-created timestamps can advance this conservative floor.
+// Empty pages and the phone wall clock provide no time evidence.
+internal const val NOTICE_GRACE_SECONDS = 86400L
+internal data class NoticeLedger(val floor: Long = 0, val claims: Map<String, Long> = emptyMap())
+internal data class NoticeUpdate(val ledger: NoticeLedger, val alert: Boolean)
+internal fun requestNoticeBinding(token: String) = requestHash("operator-notice-v1\n$REQUEST_ORIGIN\n$token")
+internal fun acceptsRequestInvalidation(expectedBinding: String, token: String): Boolean =
+    validRequestToken(token) && expectedBinding == requestNoticeBinding(token)
+
+internal fun updateNoticeLedger(previous: NoticeLedger, legacy: Set<String>, rows: List<OperatorRequest>): NoticeUpdate {
+    val floor = maxOf(previous.floor, rows.mapNotNull { it.createdAt?.let { stamp -> Instant.parse(stamp).epochSecond } }.maxOrNull() ?: 0L)
+    val claims = previous.claims.filterValues { it > floor }.toMutableMap()
+    // A creation timestamp is only a lower bound, not the migration time.
+    // Unknown legacy receipts cannot safely acquire deadlines until reobserved.
+    legacy.forEach { claims.putIfAbsent(it, Long.MAX_VALUE) }
+    var alert = false
+    for (row in rows) {
+        val instant = Instant.parse(row.expires)
+        if (row.state != "pending" || !instant.isAfter(Instant.ofEpochSecond(floor)) || row.createdAt == null) continue
+        val expires = instant.epochSecond + if (instant.nano == 0) 0L else 1L
+        val key = requestHash(row.id)
+        if (!claims.containsKey(key)) alert = true
+        val retained = claims[key]?.takeUnless { it == Long.MAX_VALUE } ?: 0L
+        claims[key] = maxOf(retained, expires + NOTICE_GRACE_SECONDS)
+    }
+    require(claims.size <= 4096) { "operator notice ledger capacity" }
+    return NoticeUpdate(NoticeLedger(floor, claims), alert)
+}
+
+// Preferences store only hashed IDs and integer deadlines, never question data.
+internal fun encodeNoticeClaims(claims: Map<String, Long>): Set<String> =
+    claims.map { (key, expiry) -> "$key:$expiry" }.toSet()
+internal fun decodeNoticeClaims(encoded: Set<String>): Map<String, Long> {
+    require(encoded.size <= 4096)
+    val claims = encoded.associate { value ->
+        val key = value.substringBefore(':')
+        require(key.matches(Regex("[a-f0-9]{64}")))
+        val expiry = value.substringAfter(':', "").toLong()
+        require(expiry > 0)
+        key to expiry
+    }
+    require(claims.size == encoded.size)
+    return claims
+}
