@@ -127,6 +127,13 @@ class PushImpactTests(unittest.TestCase):
         self.assertEqual(classify_paths([*POLICY_PATHS, "deploy.sh"]), "deploy")
         self.assertFalse(SAFE_PATHS & POLICY_PATHS)
 
+    def test_odoocommerce_navigation_cache_is_client_only(self):
+        paths = deploy_impact.ANDROID_ODOO_NAVIGATION_PATHS
+        self.assertEqual(classify_paths(sorted(paths | POLICY_PATHS)), "skip")
+        for runtime in ("gway_remote/mobile_odoo_opportunities.py",
+                        "gway_remote/mobile_odoo_quotations.py", "gway_remote/api.py"):
+            self.assertEqual(classify_paths(sorted(paths | POLICY_PATHS | {runtime})), "deploy")
+
     def test_missing_or_malformed_evidence_fails_closed(self):
         for paths in ([], (), ["", "docs/development-evidence-v1.md"],
                       ["/docs/development-evidence-v1.md"], ["bad\x00name"]):
@@ -392,6 +399,9 @@ class OdooReadNodeOnlyTests(unittest.TestCase):
 
     def test_opportunities_exact_push_on_001(self):
         self.check_exact_push("_OPPORTUNITIES_NODE")
+
+    def test_odoocopy_navigation_exact_push_on_001(self):
+        self.check_exact_push("_ODOO_COPY_NAV_NODE")
 
     def test_quotations_exact_push_on_001(self):
         self.check_exact_push("_QUOTATIONS_NODE")

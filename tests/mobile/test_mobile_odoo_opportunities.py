@@ -6,6 +6,26 @@ from unittest.mock import patch
 from gway_remote import mobile_odoo_opportunities as m
 
 class OpportunityTests(unittest.TestCase):
+    def test_legacy_porsche_vehicle_phrase_requires_exact_import_identity(self):
+        from gway_remote.mobile_odoo_opportunities import _description_metadata
+        description = "Porsche Example Sport, versión base modelo 2026. Nota de prueba."
+        self.assertEqual(_description_metadata(description)[1], "")
+        self.assertEqual(_description_metadata(description, porsche_import=True)[1],
+                         "Porsche Example Sport")
+        self.assertEqual(_description_metadata(
+            description + "\nModelo: Etiqueta preferida", porsche_import=True,
+        )[1], "Etiqueta preferida")
+
+    def test_exact_installation_prose_identifies_type_and_address_without_guessing_vin(self):
+        from gway_remote.mobile_odoo_opportunities import _description_metadata
+        fixture = ("<p>Porsche Ticket: 123</p>"
+                   "<p>Solicitud de instalación nueva (instalación estándar), prioridad urgente.</p>"
+                   "<p>Vehículo: Roadster edición de prueba</p>"
+                   "<p>Domicilio de instalación: Dirección de prueba 10</p>")
+        self.assertEqual(_description_metadata(fixture),
+                         ("new", "Roadster edición de prueba", "", "Dirección de prueba 10"))
+
+
     def setUp(self):
         p = patch.object(m, '_consent_bindings', return_value={})
         p.start()
@@ -23,6 +43,43 @@ class OpportunityTests(unittest.TestCase):
         self.assertEqual(m._request_type("<p>Urgente - Nueva - Model</p>"), "new")
         self.assertEqual(m._request_type("Alta - Desmontado y Montado - Model"), "remove_and_install")
         self.assertEqual(m._request_type("unverified Nueva"), "")
+
+    def test_exact_lead_copy_metadata_in_one_query(self):
+        lead = {"id": 17, "order_ids": [], "partner_name": "Cliente de prueba",
+                "priority": "3", "mobile": "555", "city": "Ciudad",
+                "description": "<p>Porsche Ticket: 44</p>"
+                "<p>La solicitud es Nueva, con prioridad Alta.</p>"
+                "<p>El modelo del vehículo es Model 5.</p>"
+                "<p>Domicilio de instalación: Avenida de prueba 10, Ciudad</p>"
+                "<p>VIN: 1hgcm82633a004352</p>"}
+        with patch.object(m, "_query", return_value=[lead]) as query:
+            row = m.search({})["opportunities"][0]
+        query.assert_called_once()
+        self.assertEqual(query.call_args.args[0], "crm.lead")
+        self.assertEqual((row["request_type"], row["vehicle_model"], row["priority"]),
+                         ("new", "Model 5", "Urgente"))
+        self.assertEqual((row["vin"], row["complete_address"], row["phone"]),
+                         ("1HGCM82633A004352", "Avenida de prueba 10, Ciudad", "555"))
+
+    def test_description_conflicts_unlabeled_fields_and_native_address(self):
+        self.assertEqual(m._description_metadata(
+            "Solicitud: Nueva\nTipo de solicitud: Desmontado y Montado\n"
+            "Modelo: Uno\nModelo del vehículo: Dos\n"
+            "VIN: 1HGCM82633A004352\nVIN: inválido\n"
+            "Domicilio de instalación: Calle 5\nDomicilio de instalación: Calle 6"),
+            ("", "", "", ""))
+        self.assertEqual(m._description_metadata(
+            "1HGCM82633A004352\nDirección del cliente: Calle 10\n"
+            "Se recibió nueva documentación del vehículo."),
+            ("", "", "", ""))
+        self.assertEqual(m._description_metadata("VIN: 1HGCMI2633A004352")[2], "")
+        self.assertEqual(m._description_metadata(
+            "<p>VIN: 1HGCM82633A004352<br>VIN: 1HGCM82633A004352</p>")[2],
+            "1HGCM82633A004352")
+        self.assertEqual(m._installation_address(
+            {"street": "Calle local", "city": "Ciudad", "country_id": [1, "País"]},
+            "Avenida alternativa"), "Calle local, Ciudad, País")
+        self.assertEqual(m._installation_address({"city": "Ciudad"}, ""), "")
 
     def test_pagination_and_native_link(self):
         def query(model, domain, fields, limit, offset=0):
@@ -91,8 +148,8 @@ class OpportunityTests(unittest.TestCase):
         self.assertEqual(rows[0]["quotation_name"], "S00002")
         self.assertIsNotNone(rows[0]["consent_url"])
         self.assertIsNone(rows[1]["consent_url"])
-        self.assertNotIn("vin", rows[0])
-        self.assertNotIn("vehicle_model", rows[0])
+        self.assertEqual(rows[0]["vin"], "")
+        self.assertEqual(rows[0]["vehicle_model"], "")
         self.assertFalse(result["has_next"])
 
     def test_no_related_quotes_uses_only_leads(self):

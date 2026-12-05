@@ -23,10 +23,14 @@ internal data class Opportunity(
     val title: String = "",
     val stageSince: String? = null,
     val stageAgeSeconds: Long? = null,
-    val quotationUrl: String? = null
+    val quotationUrl: String? = null,
+    val vehicleModel: String = "",
+    val vin: String = "",
 ) {
     val copyValues: List<String> get() = listOf(
-        customer, phone, address, listOf(priority, requestType).filter(String::isNotBlank).joinToString(" - ")
+        customer, phone, address,
+        listOf(priority, requestType, vehicleModel).filter(String::isNotBlank).joinToString(" - "),
+        vin,
     )
     val status: String get() = stageName?.takeIf { it.isNotBlank() } ?: "Etapa no disponible"
     val hasQuotation: Boolean get() = quotationState == "draft"
@@ -107,7 +111,9 @@ internal fun parseOpportunityPage(response: JSONObject): OpportunityPage {
             quotationUrl = if (state == "draft")
                 (row.opt("quotation_id") as? Number)?.toInt()?.takeIf { it > 0 }?.let {
                     validOdooRecordLink(value("quotation_url"), it)
-                } else null)
+                } else null,
+            vehicleModel = value("vehicle_model").takeIf { it.length <= 100 && it.none(Char::isISOControl) }.orEmpty(),
+            vin = value("vin").takeIf { Regex("[A-HJ-NPR-Z0-9]{17}").matches(it) }.orEmpty())
     }
     return OpportunityPage(rows, result.getBoolean("has_next"))
 }

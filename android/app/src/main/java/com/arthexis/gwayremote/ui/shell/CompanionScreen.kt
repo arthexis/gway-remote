@@ -11,6 +11,7 @@ import com.arthexis.gwayremote.features.benchmark.BenchmarkModule
 import com.arthexis.gwayremote.features.deployments.DeploymentsPanel
 import com.arthexis.gwayremote.features.odoo.OdooQuotationsPanel
 import com.arthexis.gwayremote.features.odoo.OdooOpportunitiesPanel
+import com.arthexis.gwayremote.features.odoo.OdooScreenReadCache
 import com.arthexis.gwayremote.features.liturgia.LiturgiaPanel
 import com.arthexis.gwayremote.features.liturgia.AuthenticatedLiturgiaSource
 import com.arthexis.gwayremote.features.updates.rememberAppUpdateController
@@ -108,6 +109,10 @@ internal fun CompanionScreen(
             @Suppress("DEPRECATION")
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
         }.getOrDefault("unknown")
+    }
+
+    val odooPages = remember(settings.endpoint.trim(), settings.token) {
+        OdooScreenReadCache(settings.endpoint, settings.token)
     }
 
     ModalNavigationDrawer(
@@ -208,9 +213,9 @@ internal fun CompanionScreen(
                         TextButton(onClick = { navigate(ModuleRegistry.SETTINGS) }) { Text("Volver a Configuración") }
                         BenchmarkModule(feedConnection.first, feedConnection.second)
                     }
-                    "odoo-opportunities" -> OdooOpportunitiesPanel(settings.endpoint, settings.token)
+                    "odoo-opportunities" -> OdooOpportunitiesPanel(settings.endpoint, settings.token, cachedPages = odooPages)
                     "liturgia" -> LiturgiaPanel(remember(settings.endpoint, settings.token) { AuthenticatedLiturgiaSource(settings.endpoint, settings.token) })
-                    "odoo-quotations" -> OdooQuotationsPanel(settings.endpoint, settings.token)
+                    "odoo-quotations" -> OdooQuotationsPanel(settings.endpoint, settings.token, cachedPages = odooPages)
                     "deployments" -> DeploymentsPanel(feedConnection.first, feedConnection.second, watchtower)
                     "system" -> if (watchtower == null) {
                         OperationModulePage(selectedModuleId, feedConnection.first, feedConnection.second)
