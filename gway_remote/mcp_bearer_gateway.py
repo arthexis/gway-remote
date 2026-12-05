@@ -912,9 +912,20 @@ class Handler(BaseHTTPRequestHandler):
                 if type(arguments) is not dict:
                     return self.reject(400)
                 resolver = getattr(type(self.server.federation), "discover_for_call", None)
-                _, routes = (self.server.federation.discover_for_call(name) if callable(resolver)
-                             else self.server.federation.discover())
-                if name in routes and routes[name][3] == "execute" and not has_exec:
+                if "node" in arguments:
+                    node = arguments["node"]
+                    if type(node) is not str or not callable(resolver):
+                        return self.reject(403, reason="federated_invalid_request")
+                    _, routes = self.server.federation.discover_for_call(name, node=node)
+                else:
+                    _, routes = (self.server.federation.discover_for_call(name) if callable(resolver)
+                                 else self.server.federation.discover())
+                unavailable_scope = getattr(routes, "unavailable_scope", None)
+                if not has_exec and (
+                    (name in routes and routes[name][3] == "execute")
+                    or ("node" in arguments and callable(unavailable_scope)
+                        and unavailable_scope(name, arguments) == "execute")
+                ):
                     return self.reject(401, scope="gway:execute")
                 unavailable = getattr(routes, "temporarily_unavailable", None)
                 if callable(unavailable) and unavailable(name, arguments, has_exec=has_exec):
