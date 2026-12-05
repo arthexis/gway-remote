@@ -41,6 +41,33 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertNotIn("systemctl restart", mode)
         self.assertNotIn("RequestLedger", probe)
 
+    def test_fresh_ssh_measures_phases_without_logging_raw_trace(self):
+        import os
+        import selectors
+        import time
+        shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
+        probe = shell.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        func = next(n for n in ast.parse(probe).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "timed_ssh")
+        ns = dict(os=os, selectors=selectors, time=time, subprocess=subprocess, phase_samples=[])
+        exec(compile(ast.Module(body=[func], type_ignores=[]), "timing fixture", "exec"), ns)
+        fake = ("import sys,time;"
+                "sys.stdin.buffer.read();"
+                "print('debug1: Connection established.',file=sys.stderr,flush=True);"
+                "time.sleep(.02);"
+                "print('Authenticated to private-label',file=sys.stderr,flush=True);"
+                "time.sleep(.03);"
+                "print('opaque response',flush=True)")
+        result = ns["timed_ssh"]([sys.executable, "-c", fake], input=b"{}", timeout=2,
+                                 capture_output=True, check=True)
+        self.assertEqual(result.stdout, b"opaque response\n")
+        self.assertEqual(result.stderr, b"")
+        timings, = ns["phase_samples"]
+        self.assertGreaterEqual(timings["handshake_auth_ms"], 0)
+        self.assertGreaterEqual(timings["auth_to_first_reply_ms"], 0)
+        self.assertEqual(set(timings), {"connect_ms", "handshake_auth_ms",
+                                       "auth_to_first_reply_ms", "reply_to_exit_ms"})
+
     def test_warmup_matches_the_real_agentops_provider_selection_contract(self):
         shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
         probe = shell.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
