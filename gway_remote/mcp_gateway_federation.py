@@ -121,6 +121,7 @@ class FederatedProviders:
         self.nodes = nodes
         self.canonical = canonical
         self.legacy_aliases = legacy_aliases
+        self.agentops_status_channel = None
         self._prior = {}
         self._prior_lock = threading.Lock()
 
@@ -270,6 +271,15 @@ class FederatedProviders:
         node = "gway-001"
         if not self.canonical or node not in self.nodes():
             raise FederationError("unknown_node")
+        from .mcp_principal_admission import owner_bound
+        if owner_bound("agentops"):
+            raise PermissionError("principal_bound_transport_required")
+        if self.agentops_status_channel is not None:
+            from .agentops_status_channel import NotDispatched
+            try:
+                return self.agentops_status_channel.call()
+            except NotDispatched:
+                pass  # No work was handed to 001; the pinned SSH path is safe.
         return self.transport.invoke(
             node, {"operation": "provider_read", "provider": "agentops",
                    "tool": "status", "arguments": {}}, trusted_scope="read")

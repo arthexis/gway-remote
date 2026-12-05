@@ -1329,7 +1329,14 @@ def main():
 
     signal.signal(signal.SIGTERM, terminate)
     started = None
+    outbound = None
     try:
+        if os.environ.get("GWAY_AGENTOPS_STATUS_CHANNEL", "0") != "0":
+            from .agentops_status_channel import start_listener
+            try:
+                outbound = start_listener(federation)
+            except (KeyError, ValueError, OSError):
+                print("agentops_status_channel_unavailable", file=sys.stderr, flush=True)
         # Keep SIGTERM pending until the newly created bridge has a cleanup owner.
         # The pending signal is delivered only after 'started' is assigned.
         previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
@@ -1348,6 +1355,11 @@ def main():
                          health_probe_enabled=os.environ.get("GWAY_MCP_HEALTH_PROBE_ENABLED")=="1", artifact_api=artifact_api, operator_requests=operator_requests, **options) as service:
             service.serve_forever()
     finally:
+        if outbound is not None:
+            listener, thread = outbound
+            listener.shutdown()
+            listener.server_close()
+            thread.join(timeout=5)
         if started is not None:
             bridge, thread, _, transport = started
             bridge.shutdown()
