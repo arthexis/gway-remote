@@ -88,3 +88,12 @@ def command_environment(user=None):
         except FileNotFoundError:
             pass
     return env
+
+
+def require_account(user=None):
+    """Only the root-configured per-node account may run the protocol."""
+    chosen = selected_user()
+    if user is not None and user != chosen:
+        raise PermissionError("executor identity mismatch")
+    if os.geteuid() != pwd.getpwnam(chosen).pw_uid:
+        raise PermissionError("executor effective user mismatch")

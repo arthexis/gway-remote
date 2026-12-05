@@ -12,10 +12,12 @@ import subprocess
 import sys
 import time
 
-from .node_exec_worker import Jobs, configured_max_active, require_account, validate_request_id
-from .node_exec_contract import (validate_command, RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS,
-                                 validate_abb_relay_request, abb_ocpp_registration,
-                                 abb_ocpp_catalog_allowed)
+from .node_exec_identity import require_account
+from .node_exec_internal_wire import COORDINATION_OPS, OWNER_FIELDS, OWNER_OPS
+from .node_exec_contract import (ABB_PROVIDER_READ_OPERATIONS, RELAY_ONLY_NODE,
+                                 abb_ocpp_catalog_allowed, abb_ocpp_registration,
+                                 validate_abb_relay_request, validate_command,
+                                 validate_request_id)
 
 MAX_REQUEST_BYTES = 65536
 OPERATIONS = {
@@ -52,9 +54,7 @@ OPERATIONS = {
 }
 
 
-from .mcp_owner_bound_wire import OPS as OWNER_OPS, FIELDS as OWNER_FIELDS
 OPERATIONS.update({op: frozenset(OWNER_FIELDS) for op in OWNER_OPS})
-from .agentops_coordination import OPS as COORDINATION_OPS
 OPERATIONS.update(COORDINATION_OPS)
 
 def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
@@ -218,9 +218,13 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                                         (time.monotonic() - started) * 1000)
         return {"node": host, "request_id": rid, "result": result}
     if op == "limits":
+        from .node_exec_worker import configured_max_active
+
         return {"node": host, "request_id": rid,
                 "concurrent_jobs_per_node": configured_max_active()}
     if jobs is None:
+        from .node_exec_worker import Jobs
+
         jobs = Jobs()
     if op in ('periodic_health_submit', 'periodic_health_result'):
         from .periodic_health_contract import COMMAND, validate_probe

@@ -21,9 +21,9 @@ import subprocess
 import sys
 import time
 
-from .node_exec_contract import DEFAULT_LIMITS, validate_command, validate_transition
+from .node_exec_contract import DEFAULT_LIMITS, validate_command, validate_request_id, validate_transition
 from .node_exec_identity import (DEFAULT_USER, command_environment,
-                                 executor_path, selected_user, state_dir)
+                                 executor_path, require_account, selected_user, state_dir)
 
 ACCOUNT = DEFAULT_USER
 DEFAULT_STATE = Path("/var/lib/gway-exec/jobs.sqlite3")
@@ -39,15 +39,6 @@ JOB_TIMEOUT = DEFAULT_LIMITS["job_timeout_seconds"]
 
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
-
-
-def require_account(user=None):
-    """Only the root-configured per-node account may run the protocol."""
-    chosen = selected_user()
-    if user is not None and user != chosen:
-        raise PermissionError("executor identity mismatch")
-    if os.geteuid() != pwd.getpwnam(chosen).pw_uid:
-        raise PermissionError("executor effective user mismatch")
 
 
 def user_manager_env():
@@ -114,13 +105,6 @@ def configured_max_active(path=EXECUTOR_CONFIG):
     if type(value) is not int or not 1 <= value <= MAX_ACTIVE_CEILING:
         raise ValueError("invalid executor concurrency")
     return value
-
-
-def validate_request_id(request_id):
-    if (type(request_id) is not str or len(request_id) != 32
-            or any(c not in "0123456789abcdef" for c in request_id)):
-        raise ValueError("invalid request ID")
-    return request_id
 
 
 def unit_name(job_id):

@@ -11,8 +11,8 @@ from pathlib import Path
 from .mcp_federated_auth_context import arguments_sha256
 from .mcp_principal_admission import owner_bound,validate_principal,validate_owner_arguments
 
-OPS={"provider_owner_read":"read","provider_owner_execute":"execute"}
-FIELDS={"operation","node","request_id","provider","tool","arguments","principal","issued_at","arguments_sha256"}
+from .node_exec_internal_wire import OWNER_FIELDS as FIELDS, OWNER_OPS as OPS
+
 TTL=90
 CAP=4096
 
