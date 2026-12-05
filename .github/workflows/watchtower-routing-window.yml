@@ -6,12 +6,20 @@ on:
       operation:
         description: Bounded diagnostic mode
         type: choice
-        options: [routing_window, ssh_compare, ssh_reuse_trial, ssh_warm_status_trial, ssh_warm_navigation_trial]
+        options: [routing_window, ssh_compare, ssh_reuse_trial, ssh_warm_status_trial, ssh_warm_navigation_trial, status_concurrency]
         default: routing_window
       deployed_sha:
         description: Exact GWay Remote SHA currently installed on Watchtower
         type: string
         required: true
+      window_end_epoch:
+        description: UTC Unix second at the end of a passive report window
+        required: false
+        type: string
+      window_seconds:
+        description: Passive report span (300 to 86400 seconds)
+        required: false
+        type: string
       request_id:
         description: Unique benchmark correlation ID
         type: string
@@ -77,3 +85,16 @@ jobs:
           [[ "$(id -un)" == arthe && "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
             gelectriic.com "sh -s -- ssh_compare $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
+
+      - name: Read aggregate AgentOps status concurrency
+        if: inputs.operation == 'status_concurrency'
+        env:
+          WINDOW_END: ${{ inputs.window_end_epoch }}
+          WINDOW_SECONDS: ${{ inputs.window_seconds }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(id -un)" == arthe && "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$WINDOW_END" =~ ^[0-9]{10}$ && "$WINDOW_SECONDS" =~ ^[0-9]{3,5}$ ]]
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+            gelectriic.com "sh -s -- status_concurrency $DEPLOYED_SHA $GITHUB_RUN_ID $WINDOW_END $WINDOW_SECONDS" < scripts/watchtower-routing-window.sh

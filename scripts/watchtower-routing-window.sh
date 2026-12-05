@@ -10,9 +10,14 @@ case "$run" in *[!0-9]*|'') exit 2 ;; esac
 [ "${#run}" -le 20 ] || exit 2
 cleanup=gway-mcp-routing-benchmark-$run
 marker="# gway-routing-benchmark:$run"
-case "$mode" in start|start_reuse|start_warm|start_navigation|report|stop|ssh_compare) ;; *) exit 2 ;; esac
+case "$mode" in start|start_reuse|start_warm|start_navigation|report|stop|ssh_compare|status_concurrency) ;; *) exit 2 ;; esac
 case "$sha" in *[!0-9a-f]*|'') exit 2 ;; esac
-[ "$#" -eq 3 ] && [ "${#sha}" -eq 40 ] && [ "$(id -un)" = ubuntu ] || exit 2
+[ "${#sha}" -eq 40 ] && [ "$(id -un)" = ubuntu ] || exit 2
+if [ "$mode" != status_concurrency ]; then
+  [ "$#" -eq 3 ] || exit 2
+else
+  [ "$#" -eq 5 ] || exit 2
+fi
 
 health() {
   systemctl is-active --quiet "$unit"
@@ -51,7 +56,12 @@ if [ "$mode" = stop ]; then
   exit 0
 fi
 
-[ "$(readlink /opt/gway-mcp/current)" = "releases/$sha" ] || exit 3
+# The passive report reads a versioned journal schema across service revisions.
+# All active diagnostics still require the exact installed revision.
+if [ "$mode" != status_concurrency ]; then
+  [ "$(readlink /opt/gway-mcp/current)" = "releases/$sha" ] || exit 3
+fi
+
 
 if [ "$mode" = ssh_compare ]; then
   health
@@ -302,6 +312,127 @@ print("watchtower_ssh_comparison=" + json.dumps({
     "reused_median_ms": statistics.median(p["reused_ms"] for p in pairs),
     "median_paired_delta_ms": statistics.median(p["fresh_ms"] - p["reused_ms"] for p in pairs),
 }, sort_keys=True))
+PY
+  exit 0
+fi
+
+
+if [ "$mode" = status_concurrency ]; then
+  # Read only the existing service journal; do not output raw trace records.
+  python3 -I - "$4" "$5" <<'PY'
+import json
+from itertools import groupby
+import re
+import subprocess
+import sys
+import time
+
+MAX_ROWS = 20001
+MAX_BYTES = 16 * 1024 * 1024
+PADDING = 120
+PREFIX = '{"schema":"agentops-mcp-trace/v1",'
+
+
+def summarize(lines, start, end):
+    entries = {}
+    rows = size = malformed = 0
+    for line in lines:
+        rows += 1
+        size += len(line)
+        if rows >= MAX_ROWS or size > MAX_BYTES:
+            raise ValueError("passive journal window exceeds collection limit")
+        row = json.loads(line)
+        raw = row.get("MESSAGE")
+        if not isinstance(raw, str) or not raw.startswith(PREFIX):
+            continue
+        try:
+            trace = json.loads(raw)
+            if trace.get("node") != "gway-001" or trace.get("tool") != "status":
+                continue
+            stage = trace["stage"]
+            if stage == "transport" and trace.get("scope") != "read":
+                continue
+            if stage not in ("transport", "returned", "uncertain"):
+                continue
+            ident = trace["trace_id"]
+            stamp = int(row["__REALTIME_TIMESTAMP"])
+            if not re.fullmatch(r"[0-9a-f]{32}", ident) or not (start - PADDING) * 1000000 <= stamp <= (end + PADDING) * 1000000:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            malformed += 1
+            continue
+        slot = entries.setdefault(ident, [[], []])
+        slot[0 if stage == "transport" else 1].append((stamp, stage))
+
+    a, b = start * 1000000, end * 1000000
+    started = matched = incomplete = conflict = uncertain = 0
+    events = [(a, 0)]
+    for starts, terminals in entries.values():
+        starts_in_window = [v for v in starts if a <= v[0] < b]
+        started += len(starts_in_window)
+        if len(starts) != 1 or len(terminals) != 1:
+            incomplete += len(starts_in_window)
+            if len(starts) > 1 or len(terminals) > 1:
+                conflict += 1
+            continue
+        (left, _), (right, outcome) = starts[0], terminals[0]
+        if right < left or right - left > PADDING * 1000000:
+            incomplete += bool(starts_in_window)
+            conflict += 1
+            continue
+        if starts_in_window:
+            matched += 1
+            uncertain += outcome == "uncertain"
+        if left < b and right >= a:
+            events.append((left, 1))
+            events.append((max(right, left + 1), -1))
+
+    active = peak = 0
+    histogram = {"1": 0, "2_to_4": 0, "5_or_more": 0}
+    for stamp, batch in groupby(sorted(events), key=lambda item: item[0]):
+        arrivals = 0
+        for _, delta in batch:
+            active += delta
+            arrivals += delta == 1
+        if a <= stamp < b:
+            if arrivals:
+                bucket = "1" if active == 1 else ("2_to_4" if active <= 4 else "5_or_more")
+                histogram[bucket] += arrivals
+            peak = max(peak, active)
+    return {"window_start": start, "window_end": end, "journal_rows": rows,
+            "started": started, "matched": matched, "incomplete": incomplete,
+            "ambiguous": conflict, "malformed": malformed, "uncertain": uncertain,
+            "arrival_concurrency": histogram, "peak_observed": peak}
+
+
+def main():
+    try:
+        end, span = map(int, sys.argv[1:])
+        now = int(time.time())
+        if not 300 <= span <= 86400 or not now - 9 * 86400 <= end <= now - PADDING:
+            raise ValueError
+        start = end - span
+    except ValueError:
+        raise SystemExit("invalid passive concurrency window") from None
+    argv = ["/usr/bin/timeout", "35", "/usr/bin/sudo", "-n", "/usr/bin/journalctl",
+            "--quiet", "--no-pager", "--unit=gway-mcp-gateway.service", "-o", "json",
+            "--output-fields=MESSAGE,__REALTIME_TIMESTAMP", "-n", str(MAX_ROWS),
+            "--since=@" + str(start - PADDING), "--until=@" + str(end + PADDING)]
+    try:
+        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+            try:
+                result = summarize(proc.stdout, start, end)
+            finally:
+                proc.stdout.close()
+            if proc.wait() != 0:
+                raise OSError
+    except (OSError, ValueError, TypeError):
+        raise SystemExit("passive journal report unavailable or incomplete") from None
+    print("watchtower_status_concurrency=" + json.dumps(result, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()
 PY
   exit 0
 fi
