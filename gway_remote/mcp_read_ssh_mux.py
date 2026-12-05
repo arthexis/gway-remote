@@ -70,7 +70,7 @@ class _Session:
             raise
         if self.binding is not None and self.binding != binding:
             self.close()
-            raise PermissionError("SSH pin changed during read request")
+            raise ValueError("SSH pin changed during read request")
         self.binding = binding
         args = argv[:1] + ["-o", "ControlMaster=auto",
                           "-o", f"ControlPersist={_IDLE}s",
