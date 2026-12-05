@@ -128,7 +128,7 @@ class WebOSDeployScriptTests(unittest.TestCase):
         assert not (state / "tv-installed-sha").exists()
         assert not (self.temp_path / "calls").exists()
 
-    def test_timer_and_trigger_contract_are_scoped_to_gway001(self):
+    def test_on_demand_contract_disables_automatic_triggers(self):
         root = SOURCE.parents[1]
         service = (root / "deploy/systemd/gway-webos-auto-deploy.service").read_text()
         timer = (root / "deploy/systemd/gway-webos-auto-deploy.timer").read_text()
@@ -139,8 +139,12 @@ class WebOSDeployScriptTests(unittest.TestCase):
         assert "OnCalendar=*-*-* *:0/5:00" in timer
         assert "gway-webos-auto-deploy.timer" in tasks
         assert "ansible_hostname | default('')) == 'gway-001'" in tasks
-        assert "workflows: [Deploy GWay Remote backend]" in workflow
-        assert "github.event.workflow_run.conclusion == 'success'" in workflow
+        assert "workflow_dispatch:" in workflow
+        assert "workflow_run:" not in workflow
+        assert "schedule:" not in workflow
+        task = tasks.split("- name: Disable the legacy gway-001 webOS retry timer", 1)[1].split("\n- name:", 1)[0]
+        assert "state: stopped" in task
+        assert "enabled: false" in task
 
     def test_missing_or_failed_exact_sha_ci_never_runs_any_deployment(self):
         tmp_path = self.temp_path
@@ -151,4 +155,4 @@ class WebOSDeployScriptTests(unittest.TestCase):
         assert "CI not successful" in result.stdout
         assert not state.exists()
         assert not (tmp_path / "calls").exists()
-    
+
