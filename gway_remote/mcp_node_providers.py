@@ -133,7 +133,7 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
     live_catalog = (required_android_scope is not None
                     or (registration.source_id == "android" and tool == "release_status"
                         and not arguments and authorized_scope == "read")
-                    or (registration.source_id == "agentops" and tool in ("status", "issues")
+                    or (registration.source_id == "agentops" and tool in ("status", "issues", "assignment_candidates")
                         and authorized_scope == "read")
                     or registration.source_id in ("ocpp", "repo", "webos")
                     or (registration.source_id == "odoo" and tool in (
