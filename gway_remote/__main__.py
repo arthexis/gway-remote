@@ -127,7 +127,7 @@ def deploy_reports(sha: str) -> None:
         subprocess.run(["bash", "./deploy.sh", "--" + role], cwd=source, check=True, timeout=900)
 
 
-def deploy_agent_ops(sha: str) -> None:
+def deploy_agent_ops(sha: str, *, before_install=None) -> None:
     """Deploy pinned Agent Ops through its canonical, owner-managed wrapper.
 
     Remote does not build virtualenvs or switch the agent executable. The owner
@@ -147,6 +147,8 @@ def deploy_agent_ops(sha: str) -> None:
             raise ValueError("Agent Ops checkout SHA mismatch")
         if not (source / "deploy.sh").is_file():
             raise RuntimeError("Agent Ops canonical deploy.sh unavailable")
+        if before_install is not None:
+            before_install()
         subprocess.run(["sh", "./deploy.sh", "--expected-sha", sha.lower()],
                        cwd=source, check=True, timeout=600)
         entry = _verify_agent_ops_release(sha, Path.home())

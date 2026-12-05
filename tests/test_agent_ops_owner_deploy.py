@@ -65,6 +65,27 @@ class AgentOpsOwnerDelegationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "lacks a verified executable"):
                 remote._verify_agent_ops_release(sha, home)
 
+    def test_final_fence_runs_after_checkout_and_before_owner_installer(self):
+        sha = "a" * 40
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv[:2])
+            if argv[:2] == ["git", "clone"]:
+                (Path(argv[-1]) / "deploy.sh").parent.mkdir(parents=True)
+                (Path(argv[-1]) / "deploy.sh").touch()
+            return subprocess.CompletedProcess(argv, 0)
+
+        def fence():
+            self.assertEqual(calls, [["git", "clone"], ["git", "-C"]])
+            raise RuntimeError("superseded")
+
+        with patch.object(remote.subprocess, "run", side_effect=run), \
+             patch.object(remote.subprocess, "check_output", return_value=sha+"\n"):
+            with self.assertRaisesRegex(RuntimeError, "superseded"):
+                remote.deploy_agent_ops(sha, before_install=fence)
+        self.assertEqual(calls, [["git", "clone"], ["git", "-C"]])
+
     def test_missing_owner_wrapper_fails_closed(self):
         sha = "a" * 40
         def run(argv, **kwargs):

@@ -27,3 +27,9 @@ CI approval and the latest successful AgentOps Python workflow for the same
 main commit. It rechecks main after evaluating CI and returns superseded if
 it moved. The caller still owns locking, deduplication and post-install
 acceptance. The check does not schedule or invoke an installation.
+
+The installer adapter shares the appliance attempt ledger and lock with manual
+deployment. It delegates only to the canonical AgentOps installer and rechecks
+upstream main after preparing its exact checkout. Before a trigger may use
+this adapter, supply the real MCP acceptance transaction: matching live
+revision on success, structured failure and restoration on failed health.

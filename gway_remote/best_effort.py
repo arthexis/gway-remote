@@ -162,18 +162,23 @@ def manual_execute(client, name, sha, installer, directory=DEFAULT_DIR):
             raise ValueError("manual SHA requires successful main CI")
         if attempted_shas(directory).get(name, "").lower() == sha.lower():
             return {"decision": "idle", "reason": "SHA already attempted"}
-        filename = log_filename(name, sha)
-        mark(name, sha, "started", directory, log=filename)
-        notify = DeploymentSound(name, revision=sha)
-        notify("deploy-started")
-        try:
-            with capture_log(directory, filename):
-                installer(sha)
-        except Exception as exc:
-            notify("deploy-failed")
-            mark(name, sha, "failed", directory, error=exc, log=filename)
-            raise
-        installation_finished(notify, name, sha)
-        outcome = "staged" if name == "gway-bastion" else "installed"
-        mark(name, sha, outcome, directory, log=filename)
-        return {"decision": "completed", "name": name, "sha": sha, "status": outcome}
+        return _run_locked_attempt(name, sha, installer, directory)
+
+
+def _run_locked_attempt(name, sha, installer, directory):
+    """Persist one exact installation attempt under the existing appliance lock."""
+    filename = log_filename(name, sha)
+    mark(name, sha, "started", directory, log=filename)
+    notify = DeploymentSound(name, revision=sha)
+    notify("deploy-started")
+    try:
+        with capture_log(directory, filename):
+            installer(sha)
+    except Exception as exc:
+        notify("deploy-failed")
+        mark(name, sha, "failed", directory, error=exc, log=filename)
+        raise
+    installation_finished(notify, name, sha)
+    outcome = "staged" if name == "gway-bastion" else "installed"
+    mark(name, sha, outcome, directory, log=filename)
+    return {"decision": "completed", "name": name, "sha": sha, "status": outcome}
