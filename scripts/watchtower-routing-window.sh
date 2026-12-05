@@ -62,6 +62,7 @@ from contextlib import redirect_stderr
 import os
 from pathlib import Path
 import re
+import selectors
 import stat
 import statistics
 import subprocess
@@ -78,7 +79,8 @@ sys.path.insert(0, str(release))
 from gway_remote.mcp_provider_transport import ProviderTransport
 from gway_remote.mcp_read_ssh_mux import read_request_scope, _SCOPE
 from gway_remote.watchtower_exec_service import CONFIG, CheckedNodeTransport
-from gway_remote.watchtower_exec_transport import MultiNodeTransport
+from gway_remote.watchtower_exec_transport import MultiNodeTransport, SSHTransport
+import gway_remote.watchtower_exec_service as transport_service
 
 NODE = "gway-001"
 fields = {"node", "address", "ssh_host_alias", "known_hosts",
@@ -119,12 +121,82 @@ def call():
     require_status(result)
     return round((end - start) / 1e6)
 
+phase_samples = []
+
+def timed_ssh(argv, *, input, capture_output, timeout, check):
+    # Run the same pinned SSH argv with local debug enabled. Only numeric
+    # timings escape this process; stdout remains the checked broker reply.
+    args = [argv[0], "-v", *argv[1:]]
+    start = time.monotonic_ns()
+    deadline = time.monotonic() + timeout
+    connected = authenticated = first_reply = None
+    output, pending = bytearray(), bytearray()
+    stderr_size = 0
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc, selectors.DefaultSelector() as sel:
+        try:
+            proc.stdin.write(input)
+            proc.stdin.close()
+            sel.register(proc.stdout, selectors.EVENT_READ, "reply")
+            sel.register(proc.stderr, selectors.EVENT_READ, "trace")
+            while sel.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("pinned SSH phase probe timed out")
+                for key, _ in sorted(sel.select(remaining), key=lambda event: event[0].data == "reply"):
+                    chunk = os.read(key.fd, 4096)
+                    stamp = time.monotonic_ns()
+                    if not chunk:
+                        sel.unregister(key.fileobj)
+                        continue
+                    if key.data == "reply":
+                        if first_reply is None:
+                            first_reply = stamp
+                        output.extend(chunk)
+                        if len(output) > 131072:
+                            raise ValueError("SSH phase probe reply too large")
+                        continue
+                    stderr_size += len(chunk)
+                    if stderr_size > 65536:
+                        raise ValueError("SSH phase probe trace too large")
+                    pending.extend(chunk)
+                    lines = pending.split(b"\n")
+                    pending = bytearray(lines.pop())
+                    for line in lines:
+                        if line == b"debug1: Connection established." and connected is None:
+                            connected = stamp
+                        if line.startswith(b"Authenticated to ") and authenticated is None:
+                            authenticated = stamp
+            code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+            if code:
+                raise subprocess.CalledProcessError(code, "pinned-ssh")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    end = time.monotonic_ns()
+    if not (connected and authenticated and first_reply and
+            start <= connected <= authenticated <= first_reply <= end):
+        raise ValueError("SSH phase markers unavailable or unordered")
+    def ms(a, b):
+        return round((b - a) / 1e6)
+    phase_samples.append({"connect_ms": ms(start, connected),
+                          "handshake_auth_ms": ms(connected, authenticated),
+                          "auth_to_first_reply_ms": ms(authenticated, first_reply),
+                          "reply_to_exit_ms": ms(first_reply, end)})
+    return subprocess.CompletedProcess("pinned-ssh", code, bytes(output), b"")
+
 def fresh():
     global stage
     stage = "fresh_read"
     if _SCOPE.get() is not None:
         raise RuntimeError("Unexpected SSH master on fresh probe")
-    return call()
+    original = transport_service.SSHTransport
+    try:
+        transport_service.SSHTransport = lambda node: SSHTransport(node, run=timed_ssh)
+        return call()
+    finally:
+        transport_service.SSHTransport = original
 
 def assert_master():
     session = _SCOPE.get()
@@ -173,6 +245,7 @@ except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError
                      (message if message in safe else type(exc).__name__)) from None
 print("watchtower_ssh_comparison=" + json.dumps({
     "pairs": pairs,
+    "fresh_phases": phase_samples,
     "fresh_median_ms": statistics.median(p["fresh_ms"] for p in pairs),
     "reused_median_ms": statistics.median(p["reused_ms"] for p in pairs),
     "median_paired_delta_ms": statistics.median(p["fresh_ms"] - p["reused_ms"] for p in pairs),
