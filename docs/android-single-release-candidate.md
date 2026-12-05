@@ -360,3 +360,26 @@ artifact, never Gradle or its cache. No extra cache-warming build is scheduled.
 A cache hit can still lack a particular dependency or its repository metadata.
 Compare Gradle restore size/time and dependency-resolution failures across actual
 release builds before attributing savings or declaring rate limits resolved.
+
+
+### Explicit emulator and exact-CI reuse
+
+The emulator workflow, `Android Compose UI Tests`, is manual only. It is not
+started by APK preparation, physical-only smoke, or the release coordinator.
+For an explicitly requested full acceptance, dispatch the emulator workflow
+yourself on the reviewed revision and pass its phone-profile run ID via
+`--full-acceptance --compose-run RUN_ID`. The owner coordinator validates it
+before requesting any additional hosted CI and preserves all receipt checks.
+
+Before starting checks, look for a queued, running, or already successful
+run for the same workflow, event and exact SHA. Do not reopen a PR or trigger
+another run while GitHub is processing the existing one. The owner coordinator
+rechecks exact main CI while holding its dispatch reservation; a newly visible
+run is adopted rather than duplicated. This does not replace required PR CI,
+and a previously failed or uncertain run is not silently replayed.
+
+The normal unsigned build writes Gradle cache-restore state, assemble duration,
+and exit status to its run summary, including on a Gradle failure. Compare
+with the existing cache restore bytes/timing in job logs; a restored Gradle
+home is not proof that every dependency was present. No warm-up or benchmark
+workflow runs are needed.

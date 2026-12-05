@@ -93,6 +93,33 @@ class CandidateTests(unittest.TestCase):
         self.assertNotIn("setup-gradle", sign)
         self.assertNotIn("actions/cache", sign)
 
+    def test_cache_summary_records_one_gradle_invocation_and_preserves_exit(self):
+        import os
+        import subprocess
+        import tempfile
+        import textwrap
+        from pathlib import Path
+
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/android-release-candidate.yml"
+        text = workflow.read_text()
+        end = 'if ((result != 0)); then exit "$result"; fi'
+        start = text.index("          started=$SECONDS")
+        block = textwrap.dedent(text[start:text.index(end, start) + len(end)])
+        fake_gradle = 'gradle() { printf "%s\\n" "$*" >> "$INVOCATIONS"; return "$FAKE_EXIT"; }\n'
+        for code, restored in ((0, "true"), (7, "unexpected")):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
+                summary = Path(tmp) / "summary"
+                calls = Path(tmp) / "calls"
+                env = {**os.environ, "GITHUB_STEP_SUMMARY": str(summary),
+                       "INVOCATIONS": str(calls), "FAKE_EXIT": str(code),
+                       "GRADLE_BUILD_ACTION_CACHE_RESTORED": restored}
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", fake_gradle + block],
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(calls.read_text().splitlines(), [":app:assembleRelease --no-daemon"])
+                expected = restored if restored == "true" else "unknown"
+                self.assertRegex(summary.read_text(), rf"Gradle home restored: {expected}; assembleRelease: \d+ s; exit: {code}")
+
     def test_durable_ledger(self):
         import tempfile
         from pathlib import Path

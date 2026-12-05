@@ -97,7 +97,16 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
-          gradle :app:assembleRelease --no-daemon
+          # Record this normal invocation only; never run Gradle to warm or measure the cache.
+          started=$SECONDS
+          case "${GRADLE_BUILD_ACTION_CACHE_RESTORED:-}" in
+            true|false) restored=$GRADLE_BUILD_ACTION_CACHE_RESTORED ;;
+            *) restored=unknown ;;
+          esac
+          if gradle :app:assembleRelease --no-daemon; then result=0; else result=$?; fi
+          printf 'Gradle home restored: %s; assembleRelease: %s s; exit: %s\n' \
+            "$restored" "$((SECONDS - started))" "$result" >> "$GITHUB_STEP_SUMMARY"
+          if ((result != 0)); then exit "$result"; fi
           APK=app/build/outputs/apk/release/app-release-unsigned.apk
           test -s "$APK"
           DEST="$RUNNER_TEMP/unsigned-release-candidate"
