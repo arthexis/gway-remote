@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock
 
 from gway_remote.agentops_release_transaction import (
-    ReleaseActions, ReleaseRecoveryError, deploy_agentops,
+    ReleaseActions, ReleaseRecoveryError, ReleaseDeploymentError, deploy_agentops,
 )
 
 
@@ -75,3 +75,27 @@ class AgentOpsReleaseTransactionTests(unittest.TestCase):
         self.assertEqual(events, [
             "stage", "activate", "restore", "renew", "probe"
         ])
+
+    def test_rollback_failure_exposes_unknown_critical_duration(self):
+        events = []
+        with self.assertRaises(ReleaseRecoveryError) as caught:
+            deploy_agentops(actions(events, probe_results=(False, False)))
+        receipt = caught.exception.receipt
+        self.assertIsNotNone(receipt["total_seconds"])
+        self.assertIsNone(receipt["critical_seconds"])
+        self.assertEqual(receipt["critical_status"], "unknown")
+
+    def test_restored_previous_release_exposes_recovery_receipt(self):
+        events = []
+        with self.assertRaises(ReleaseDeploymentError) as caught:
+            deploy_agentops(actions(events, probe_results=(False, True)))
+        receipt = caught.exception.receipt
+        self.assertIsNotNone(receipt["total_seconds"])
+        self.assertEqual(receipt["critical_status"], "recovered")
+
+    def test_staging_failure_exposes_total_without_critical(self):
+        with self.assertRaises(ReleaseDeploymentError) as caught:
+            deploy_agentops(actions([], fail_at="stage"))
+        receipt = caught.exception.receipt
+        self.assertIsNotNone(receipt["total_seconds"])
+        self.assertIsNone(receipt["critical_seconds"])
