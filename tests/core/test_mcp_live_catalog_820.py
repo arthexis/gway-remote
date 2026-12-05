@@ -27,6 +27,17 @@ class LiveCatalogTests(unittest.TestCase):
                 old.assert_not_called()
                 factory.assert_called_once()
 
+    def test_combined_repo_context_has_a_bounded_read_only_deadline(self):
+        reg = replace(REG, source_id="repo")
+        for tool, scope, expected in (("context", "read", 18), ("context", "execute", None),
+                                      ("github_workflow_runs", "read", None)):
+            with self.subTest(tool=tool, scope=scope), \
+                 patch("gway_remote.mcp_node_providers._node_registration", side_effect=lambda r: r), \
+                 patch("gway_remote.mcp_node_providers.call_source_tool", return_value={}) as invoke:
+                provider_call([reg], provider="repo", tool=tool, arguments={},
+                              authorized_scope=scope)
+                self.assertEqual(invoke.call_args.kwargs.get("timeout"), expected)
+
     def test_single_session_validates_and_invokes(self):
         self.assertEqual(self.call("customer_search"), {"content": []})
         self.session.initialize.assert_called_once()

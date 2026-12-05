@@ -316,21 +316,52 @@ class FederatedProviders:
                     and ("cursor" not in keys or (type(cursor) is str
                          and re.fullmatch(r"[A-Za-z0-9_-]{1,768}", cursor)))):
                 return None if owner_bound("agentops") else "agentops"
-        if name in {"repo__github_workflow_status", "repo__github_commit_checks"}:
+        def matching(key, pattern):
+            value = arguments.get(key)
+            return type(value) is str and re.fullmatch(pattern, value) is not None
+
+        if name in {"repo__github_workflow_status", "repo__github_commit_checks",
+                    "repo__github_workflow_runs", "repo__github_branch_effective_rules", "repo__context"}:
             repository = arguments.get("repository")
             if not (type(repository) is str and len(repository) <= 200
                     and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)):
                 return None
             if name == "repo__github_workflow_status":
                 valid = keys == {"repository", "run_id"} and integer("run_id", 1, 10**18)
+            elif name == "repo__github_commit_checks":
+                valid = keys == {"repository", "sha"} and matching("sha", r"[0-9a-f]{40}")
+            elif name == "repo__context":
+                valid = ({"repository", "number"} <= keys <= {"repository", "number", "include_workflow_jobs"}
+                         and integer("number", 1, 2**31 - 1)
+                         and ("include_workflow_jobs" not in keys
+                              or type(arguments["include_workflow_jobs"]) is bool))
+            elif name == "repo__github_branch_effective_rules":
+                branch = arguments.get("branch")
+                valid = (keys == {"repository", "branch"} and matching("branch", r"[A-Za-z0-9_./-]{1,200}")
+                         and ".." not in branch and not branch.startswith(("/", ".")))
             else:
-                sha = arguments.get("sha")
-                valid = keys == {"repository", "sha"} and type(sha) is str and bool(re.fullmatch(r"[0-9a-f]{40}", sha))
+                valid = (keys <= {"repository", "branch", "event", "status", "limit", "page", "workflow_id"}
+                         and integer("limit", 1, 20, 10) and integer("page", 1, 50, 1)
+                         and ("workflow_id" not in keys or integer("workflow_id", 1, 10**18))
+                         and all(key not in keys or matching(key, r"[A-Za-z0-9_./-]{1,100}")
+                                 for key in ("branch", "event"))
+                         and ("status" not in keys or matching("status",
+                              r"queued|in_progress|completed|success|failure|cancelled|timed_out|neutral")))
             if valid:
                 return None if owner_bound("repo") else "repo"
         elif name == "odoo__crm_stage_list":
             if (keys <= {"limit", "offset"} and integer("limit", 1, 50, 20)
                     and integer("offset", 0, 200, 0)):
+                return None if owner_bound("odoo") else "odoo"
+        elif name == "odoo__crm_opportunity_search":
+            query = arguments.get("query")
+            if (keys <= {"limit", "offset", "partner_id", "stage_id", "team_id", "query", "porsche_ticket"}
+                    and integer("limit", 1, 50, 20) and integer("offset", 0, 200, 0)
+                    and all(key not in keys or integer(key, 1, 2**31 - 1)
+                            for key in ("partner_id", "stage_id", "team_id"))
+                    and ("query" not in keys or (type(query) is str and 1 <= len(query) <= 120
+                         and query.strip() and not any(ord(char) < 32 for char in query)))
+                    and ("porsche_ticket" not in keys or matching("porsche_ticket", r"[0-9]{1,12}"))):
                 return None if owner_bound("odoo") else "odoo"
         elif name == "odoo__quotation_search":
             query = arguments.get("query")
