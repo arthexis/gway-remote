@@ -111,7 +111,7 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/watchtower-routing-window.yml").read_text()
         shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
         self.assertIn("ssh_reuse_trial) action=start_reuse", workflow)
-        self.assertIn("always() && (inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial')",
+        self.assertIn("always() && (inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial')",
                       workflow)
         self.assertIn('if [ "$mode" = start_reuse ]; then', shell)
         self.assertEqual(shell.count("Environment=GWAY_MCP_READ_SSH_MUX_001=1"), 1)
@@ -119,6 +119,31 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
                         shell.index("Environment=GWAY_MCP_READ_SSH_MUX_001=1"))
         self.assertIn("watchtower_read_ssh_reuse_trial=ready", shell)
         self.assertIn("DropInPaths", shell)
+
+    def test_warm_window_is_manual_and_aggregates_proven_reuse(self):
+        workflow = (ROOT / ".github/workflows/watchtower-routing-window.yml").read_text()
+        script = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
+        self.assertIn("ssh_warm_status_trial) action=start_warm", workflow)
+        self.assertLess(script.index("--on-active=180s"),
+                        script.index("Environment=GWAY_MCP_WARM_AGENTOPS_STATUS_001=1"))
+        parser = script.split("python3 -c '\n")[-1].rsplit("\n'\n", 1)[0]
+        samples = [
+            ("gway_mcp_directed_timing ", {"discovery_ms": 0, "forwarding_ms": 30,
+                                          "outcome": "forwarded"}),
+            ("gway_mcp_warm_status_ssh ", {"mode": "reused", "outcome": "ok",
+                                          "setup_ms": 2, "elapsed_ms": 30}),
+            ("gway_mcp_warm_status_ssh ", {"mode": "reused", "outcome": "error",
+                                          "setup_ms": 1, "elapsed_ms": 31}),
+            ("gway_mcp_warm_status_ssh ", {"mode": "unknown", "outcome": "ok",
+                                          "setup_ms": 0, "elapsed_ms": 0}),
+        ]
+        out = subprocess.run([sys.executable, "-c", parser],
+                             input="\n".join(p + json.dumps(e) for p, e in samples),
+                             text=True, capture_output=True, check=True).stdout
+        self.assertEqual(json.loads(out.split("=", 1)[1])["warm_status"], {
+            "reused": {"ok": 1, "error": 1, "median_ms": 30,
+                       "max_ms": 30, "setup_median_ms": 2},
+        })
 
     def test_report_prints_only_aggregates(self):
         script = (ROOT / "scripts/watchtower-routing-window.sh").read_text()

@@ -376,8 +376,12 @@ class SSHTransport:
             timeout = SSH_SECONDS
         try:
             from .mcp_read_ssh_mux import run_ssh
-            completed = run_ssh(self.node, payload["operation"], argv, self._run,
-                                input=raw,capture_output=True,timeout=timeout,check=True)
+            from .mcp_warm_status_ssh import applies, run as warm_status_run
+            options = {"input": raw, "capture_output": True, "timeout": timeout, "check": True}
+            if applies(self.node, payload):
+                completed = warm_status_run(self.node, argv, self._run, **options)
+            else:
+                completed = run_ssh(self.node, payload["operation"], argv, self._run, **options)
         except OSError:
             # Local SSH invocation failed; never classify a remote exit code.
             raise SSHTransportFailure("ssh transport unavailable") from None
