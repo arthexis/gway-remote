@@ -384,6 +384,10 @@ class CanonicalHTTPTests(unittest.TestCase):
         routes = (
             ("repo__github_workflow_status", "repo", {"repository": "arthexis/gway-remote", "run_id": 55}),
             ("repo__github_commit_checks", "repo", {"repository": "arthexis/gway-remote", "sha": "a" * 40}),
+            ("repo__context", "repo", {"repository": "arthexis/gway-remote", "number": 928, "include_workflow_jobs": False}),
+            ("repo__github_workflow_runs", "repo", {"repository": "arthexis/gway-remote", "limit": 5, "page": 1, "workflow_id": 379902233, "event": "pull_request"}),
+            ("repo__github_branch_effective_rules", "repo", {"repository": "arthexis/gway-remote", "branch": "main"}),
+            ("odoo__crm_opportunity_search", "odoo", {"limit": 3, "offset": 0, "query": "synthetic"}),
             ("agentops__issues", "agentops", {}),
             ("agentops__assignment_candidates", "agentops", {"limit": 25, "cursor": "next-page"}),
             ("android__release_status", "android", {}),
