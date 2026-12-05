@@ -90,10 +90,10 @@ class DiscoveryRoutes(dict):
         self.prior = prior
         self.canonical = canonical
 
-    def temporarily_unavailable(self, name, arguments, *, has_exec=False):
+    def unavailable_scope(self, name, arguments):
         node = arguments.get('node', 'gway-001')
         if type(node) is not str:
-            return False
+            return None
         if 'node' not in arguments and name not in self.prior.get(node, {}):
             matches = [n for n, names in self.prior.items()
                        if name in names and name.startswith(n.replace('-', '_') + '_')]
@@ -102,9 +102,14 @@ class DiscoveryRoutes(dict):
         scope = self.prior.get(node, {}).get(name)
         if (scope == 'execute' and self.canonical and 'node' not in arguments
                 and not name.startswith(node.replace('-', '_') + '_')):
-            return False
-        return (self.health.get(node, {}).get('state') == 'unavailable'
-                and (scope == 'read' or (scope == 'execute' and has_exec)))
+            return None
+        if self.health.get(node, {}).get('state') == 'unavailable':
+            return scope
+        return None
+
+    def temporarily_unavailable(self, name, arguments, *, has_exec=False):
+        scope = self.unavailable_scope(name, arguments)
+        return scope == 'read' or (scope == 'execute' and has_exec)
 
 
 class FederatedProviders:
@@ -165,17 +170,23 @@ class FederatedProviders:
     def discover(self, builtins=()):
         return self._discover(builtins=builtins)
 
-    def discover_for_call(self, name):
-        """Read fresh selected catalogs on every admitted node; never dispatch a cached route."""
+    def discover_for_call(self, name, *, node=None):
+        """Read fresh declarations from the explicit target, or discover across the fleet."""
         from .mcp_provider_selection import source_candidates
-        nodes = tuple(self.nodes())
-        selection = source_candidates(name, nodes)
+        enrolled = tuple(self.nodes())
+        if node is not None and (type(node) is not str or node not in enrolled):
+            raise FederationError("unknown_node")
+        nodes = enrolled if node is None else (node,)
+        selection = source_candidates(name, enrolled)
         hint = name.split("__", 1)[1] if selection == ("odoo",) else None
-        return self._discover(nodes=nodes, selection=selection, requested_tool=hint)
+        return self._discover(nodes=nodes, enrolled=enrolled, selection=selection,
+                              requested_tool=hint)
 
-    def _discover(self, builtins=(), *, nodes=None, selection=None, requested_tool=None):
+    def _discover(self, builtins=(), *, nodes=None, enrolled=None,
+                  selection=None, requested_tool=None):
         replies, health = {}, {}
         nodes = tuple(self.nodes()) if nodes is None else nodes
+        enrolled = nodes if enrolled is None else enrolled
         now = time.monotonic()
         with self._prior_lock:
             supported = {n for n, seen in self._select_support.items()
@@ -219,9 +230,9 @@ class FederatedProviders:
         now = time.monotonic()
         with self._prior_lock:
             self._select_support = {n: stamp for n, stamp in self._select_support.items()
-                                    if n in nodes and now - stamp <= 300}
+                                    if n in enrolled and now - stamp <= 300}
             self._select_tool_support = {n: stamp for n, stamp in self._select_tool_support.items()
-                                         if n in nodes and now - stamp <= 300}
+                                         if n in enrolled and now - stamp <= 300}
             for node, response in replies.items():
                 providers = response["providers"]
                 if selection is None or "odoo" in selection:
@@ -236,7 +247,7 @@ class FederatedProviders:
                 else:
                     self._select_support.pop(node, None)
             self._prior = {n: entry for n, entry in self._prior.items()
-                           if n in nodes and now-entry[0] <= 300}
+                           if n in enrolled and now-entry[0] <= 300}
             for node in replies if selection is None else ():
                 names = {name: route[3] for name, route in routes.items()
                          if node in (route[5] if len(route) > 5 else (route[0],))}
