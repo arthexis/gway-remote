@@ -355,6 +355,52 @@ class CanonicalHTTPTests(unittest.TestCase):
         self.assertFalse(legacy.can_direct_android_status("android__status", exact))
         self.assertEqual((transport.sent, transport.probes), ([], []))
 
+    def test_repo_and_odoo_exact_reads_skip_discovery_for_both_bearer_scopes(self):
+        routes = (
+            ("repo__github_workflow_status", "repo", {"repository": "arthexis/gway-remote", "run_id": 55}),
+            ("odoo__crm_stage_list", "odoo", {"limit": 3}),
+            ("odoo__quotation_search", "odoo", {"query": "Porsche", "limit": 1}),
+        )
+        transport = Transport()
+        federation = FederatedProviders(transport=transport, nodes=lambda: ("gway-001",), canonical=True)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            read = registry.issue()
+            parent = registry.issue(scope="gway:execute", operator_approved=True)
+            execute = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                try:
+                    for name, provider, args in routes:
+                        payload = mcp_call(name, {"node": "gway-001", **args})
+                        with self.assertRaises(HTTPError) as denied:
+                            urlopen(bearer_post(endpoint, payload, "bad-credential"), timeout=3)
+                        self.assertEqual(denied.exception.code, 401)
+                        denied.exception.close()
+                        before = len(transport.sent)
+                        for token in (read, execute):
+                            with urlopen(bearer_post(endpoint, payload, token), timeout=3) as response:
+                                self.assertEqual(response.status, 200)
+                                response.read()
+                        self.assertEqual(transport.sent[before:], [("gway-001", {
+                            "operation": "provider_read", "provider": provider,
+                            "tool": name.split("__", 1)[1], "arguments": args,
+                        }, "read")] * 2)
+                    transport.offline.add("gway-001")
+                    before = len(transport.sent)
+                    with self.assertRaises(HTTPError) as failed:
+                        urlopen(bearer_post(endpoint, payload, read), timeout=3)
+                    self.assertEqual(failed.exception.code, 503)
+                    failed.exception.close()
+                    self.assertEqual(len(transport.sent), before + 1)
+                    self.assertEqual(transport.probes, [])
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
     def test_alias_retirement(self):
         federation = FederatedProviders(transport=Transport(),
             nodes=lambda: ("gway-001", "gway-004"), canonical=True, legacy_aliases=False)
