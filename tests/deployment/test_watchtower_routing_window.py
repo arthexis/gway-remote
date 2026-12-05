@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock
 
 from gway_remote.mcp_provider_transport import ProviderTransport
+from gway_remote.android_path_timing import paired_status_phases
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -49,7 +50,8 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         probe = shell.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         func = next(n for n in ast.parse(probe).body
                     if isinstance(n, ast.FunctionDef) and n.name == "timed_ssh")
-        ns = dict(os=os, selectors=selectors, time=time, subprocess=subprocess, phase_samples=[])
+        ns = dict(os=os, selectors=selectors, time=time, subprocess=subprocess, phase_samples=[],
+                  paired_status_phases=paired_status_phases)
         exec(compile(ast.Module(body=[func], type_ignores=[]), "timing fixture", "exec"), ns)
         fake = ("import sys,time;"
                 "sys.stdin.buffer.read();"
@@ -66,7 +68,8 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertGreaterEqual(timings["handshake_auth_ms"], 0)
         self.assertGreaterEqual(timings["auth_to_first_reply_ms"], 0)
         self.assertEqual(set(timings), {"connect_ms", "handshake_auth_ms",
-                                       "auth_to_first_reply_ms", "reply_to_exit_ms"})
+                                       "auth_to_first_reply_ms", "reply_to_exit_ms", "paired_001"})
+        self.assertIsNone(timings["paired_001"])
         ns["timed_ssh"]([sys.executable, "-c", "print('opaque response')"],
                         input=b"{}", timeout=2, capture_output=True, check=True)
         sample = ns["phase_samples"][-1]

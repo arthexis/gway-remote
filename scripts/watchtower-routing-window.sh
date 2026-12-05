@@ -77,6 +77,7 @@ if Path("/opt/gway-mcp/current").resolve(strict=True) != release:
     raise SystemExit("Installed revision moved")
 sys.path.insert(0, str(release))
 from gway_remote.mcp_provider_transport import ProviderTransport
+from gway_remote.android_path_timing import paired_status_phases
 from gway_remote.mcp_read_ssh_mux import read_request_scope, _SCOPE
 from gway_remote.watchtower_exec_service import CONFIG, CheckedNodeTransport
 from gway_remote.watchtower_exec_transport import MultiNodeTransport, SSHTransport
@@ -180,10 +181,13 @@ def timed_ssh(argv, *, input, capture_output, timeout, check):
         if a is None or b is None or b < a:
             return None
         return round((b - a) / 1e6)
+    post_auth_ms = ms(authenticated, first_reply)
+    paired = paired_status_phases(input, output, post_auth_ms)
     phase_samples.append({"connect_ms": ms(start, connected),
                           "handshake_auth_ms": ms(connected, authenticated),
-                          "auth_to_first_reply_ms": ms(authenticated, first_reply),
-                          "reply_to_exit_ms": ms(first_reply, end)})
+                          "auth_to_first_reply_ms": post_auth_ms,
+                          "reply_to_exit_ms": ms(first_reply, end),
+                          "paired_001": paired})
     return subprocess.CompletedProcess("pinned-ssh", code, bytes(output), b"")
 
 def fresh():
@@ -244,6 +248,8 @@ except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError
     message = str(exc)
     raise SystemExit(f"Paired pinned transport probe failed at {stage}: " +
                      (message if message in safe else type(exc).__name__)) from None
+if len(phase_samples) != len(pairs) or any(p["paired_001"] is None for p in phase_samples):
+    raise SystemExit("Missing or invalid paired 001 status timings")
 print("watchtower_ssh_comparison=" + json.dumps({
     "pairs": pairs,
     "fresh_phases": phase_samples,
