@@ -30,6 +30,8 @@ class Transport:
                 raise TimeoutError("offline")
             return reply(node)
         self.sent.append((node, request, trusted_scope))
+        if node in self.offline:
+            raise TimeoutError("offline")
         return {"ok": True, "node": node}
 
 
@@ -70,6 +72,13 @@ class CanonicalHTTPTests(unittest.TestCase):
                             exc.close()
                             return code, None
                     transport.probes.clear()
+                    for token in (read, execute):
+                        before = len(transport.sent)
+                        self.assertEqual(call("agentops__status", {"node": "gway-001"}, token)[0], 200)
+                        self.assertEqual(transport.probes, [])
+                        self.assertEqual(transport.sent[before:], [("gway-001", {
+                            "operation": "provider_read", "provider": "agentops",
+                            "tool": "status", "arguments": {}}, "read")])
                     self.assertEqual(call("agentops__status", {"node": "gway-004"}, read)[0], 200)
                     self.assertEqual(transport.probes, ["gway-004"])
                     self.assertEqual(transport.sent[-1], ("gway-004", {
@@ -138,21 +147,25 @@ class CanonicalHTTPTests(unittest.TestCase):
                         transport.probes.clear()
                         with urlopen(request, timeout=3) as response:
                             self.assertEqual(response.status, 200)
-                        self.assertEqual(transport.probes, ["gway-001"])
+                        self.assertEqual(transport.probes, [])
                         transport.offline.add("gway-001")
+                        sent_before = len(transport.sent)
                         with self.assertRaises(HTTPError) as error:
                             urlopen(request, timeout=3)
-                        self.assertEqual(error.exception.code, 403)
+                        self.assertEqual(error.exception.code, 503)
                         error.exception.close()
+                        self.assertEqual(transport.probes, [])
+                        self.assertEqual(len(transport.sent), sent_before + 1)
                     rows = [json.loads(line.split(" ", 1)[1]) for line in stderr.getvalue().splitlines()
                             if line.startswith("gway_mcp_directed_timing ")]
                     success, blocked = rows
                     self.assertEqual(set(success), {"discovery_ms", "forwarding_ms", "outcome"})
                     self.assertEqual(success["outcome"], "forwarded")
-                    self.assertGreaterEqual(success["discovery_ms"], 0)
+                    self.assertEqual(success["discovery_ms"], 0)
                     self.assertGreaterEqual(success["forwarding_ms"], 0)
-                    self.assertEqual(blocked["outcome"], "not_forwarded")
-                    self.assertIsNone(blocked["forwarding_ms"])
+                    self.assertEqual(blocked["outcome"], "forwarding_failed")
+                    self.assertEqual(blocked["discovery_ms"], 0)
+                    self.assertGreaterEqual(blocked["forwarding_ms"], 0)
                 finally:
                     gateway.shutdown()
                     thread.join()
