@@ -140,3 +140,19 @@ overlap and must not be added. The exact one-trip status request reports zero
 discovery time and no separate catalog probe. An older receiver may omit node details. The
 report has counts, medians and maxima, not request arguments, identities or
 screen content. The existing warm SSH flags are independent of these timings.
+
+Android status keeps device selection fresh and batches the five fixed snapshot
+probes over one non-interactive USB shell. The fast path therefore uses two ADB
+invocations including enumeration, down from six. An unavailable optional
+observation stays unknown; a failed, unsupported or malformed batch uses the
+existing individual reads after a bounded attempt. Navigation preflight never
+uses the batch or cached screen/lock state.
+
+Do not cache provider admission or USB authorization. On 001 with #919, five
+isolated catalog-only samples gave medians of 7 ms for installed manifests,
+244 ms for provider spawn and handshake, and 1 ms for the tool list exchange
+(no phone access). Caching the manifest or tool list would save little and
+cannot replace fresh admission. Compare `usb_calls`, `usb_ms`, and the same
+end-to-end status test after deploying the batch. Revisit persistent transport
+and provider workers in #918 only if timed results still show material startup
+or transport cost, or unacceptable higher-percentile latency under concurrency.

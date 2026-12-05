@@ -28,6 +28,30 @@ FFMPEG = "/usr/bin/ffmpeg"
 MAX_IMAGE = 140_000
 MAX_RAW_IMAGE = 6_000_000
 MAX_XML = 256_000
+_STATUS_FRAME_LIMIT = 256_000
+_STATUS_SECTIONS = ("size", "model", "power", "trust", "input")
+_STATUS_FRAME_MARKER = rb"(?m)^__GWAY_STATUS_V1__ (size|model|power|trust|input|end) (ok|unavailable)\r?\n"
+# Fixed read-only program: no request parameters, files, state changes, or
+# device-supplied strings used as commands. Keep the existing per-probe output cap.
+_STATUS_SNAPSHOT = r"""
+probe() {
+    section=$1
+    shift
+    if output=$("$@" 2>/dev/null); then
+        printf '__GWAY_STATUS_V1__ %s ok\n' "$section"
+        printf '%s' "$output" | head -c 256000 || exit 1
+        printf '\n'
+    else
+        printf '__GWAY_STATUS_V1__ %s unavailable\n' "$section"
+    fi
+}
+probe size wm size
+probe model getprop ro.product.model
+probe power dumpsys power
+probe trust dumpsys trust
+probe input dumpsys input
+printf '__GWAY_STATUS_V1__ end ok\n'
+"""
 
 
 class AndroidError(ValueError):
@@ -139,6 +163,52 @@ def _ancestors(node, parents):
         node = parents.get(node)
 
 
+def _snapshot_sections(raw):
+    if len(raw) > len(_STATUS_SECTIONS) * (_STATUS_FRAME_LIMIT + 64) + 64:
+        raise AndroidError("status_snapshot_too_large")
+    frames = list(re.finditer(_STATUS_FRAME_MARKER, raw))
+    if (len(frames) != len(_STATUS_SECTIONS) + 1
+            or frames[0].start() != 0 or frames[-1].groups() != (b"end", b"ok")
+            or frames[-1].end() != len(raw)):
+        raise AndroidError("invalid_status_snapshot")
+    sections = {}
+    for key, mark, following in zip(_STATUS_SECTIONS, frames, frames[1:]):
+        if mark.group(1) != key.encode():
+            raise AndroidError("invalid_status_snapshot")
+        data = raw[mark.end():following.start()]
+        if mark.group(2) == b"ok":
+            if not data.endswith(b"\n") or len(data) > _STATUS_FRAME_LIMIT + 2:
+                raise AndroidError("invalid_status_snapshot")
+            sections[key] = data[:_STATUS_FRAME_LIMIT].decode("utf-8", "replace")
+        elif data or key in ("size", "model"):
+            raise AndroidError("invalid_status_snapshot")
+        else:
+            sections[key] = ""
+    return sections
+
+
+def _parse_size(output):
+    dimensions = re.findall(r"(?:Physical|Override) size:\s*(\d+)x(\d+)", output)
+    if not dimensions:
+        raise AndroidError("screen_dimensions_unknown")
+    width, height = map(int, dimensions[-1])
+    if not (0 < width <= 4096 and 0 < height <= 4096):
+        raise AndroidError("screen_dimensions_invalid")
+    return width, height
+
+
+def _parse_screen_state(power, trust, controls):
+    display = re.search(r"Display Power:\s*state=(ON|OFF|DOZE|DOZE_SUSPEND)\b", power)
+    screen_on = (display.group(1) == "ON") if display else None
+    current = re.search(
+        r"(?m)^.*\(current\):[^\n]*\bdeviceLocked=(0|1|true|false)\b",
+        trust, re.IGNORECASE)
+    locked = (current.group(1).lower() in ("1", "true")) if current else None
+    orientation = re.search(r"\bSurfaceOrientation:\s*([0-3])\b", controls)
+    rotation = (int(orientation.group(1)) * 90) if orientation else None
+    return {"screen_on": screen_on, "locked": locked, "rotation": rotation}
+
+
 class Device:
     def __init__(self, run=subprocess.run):
         self.run = run
@@ -193,41 +263,38 @@ class Device:
 
     def size(self, serial):
         output = self.adb(serial, "shell", "wm", "size").decode("utf-8", "replace")
-        dimensions = re.findall(r"(?:Physical|Override) size:\s*(\d+)x(\d+)", output)
-        if not dimensions:
-            raise AndroidError("screen_dimensions_unknown")
-        width, height = map(int, dimensions[-1])
-        if not (0 < width <= 4096 and 0 < height <= 4096):
-            raise AndroidError("screen_dimensions_invalid")
-        return width, height
+        return _parse_size(output)
 
     def screen_state(self, serial):
-        """Best-effort display/lock/rotation observations, never an unlock action.
+        """Best-effort display/lock/rotation observations, never an unlock action."""
 
-        Unknown values remain null; the established model/size response survives
-        a dumpsys denial or vendor-specific output variation.
-        """
         def dump(service):
             try:
                 return self.adb(serial, "shell", "dumpsys", service, timeout=6).decode(
-                    "utf-8", "replace")[:256_000]
+                    "utf-8", "replace")[:_STATUS_FRAME_LIMIT]
             except AndroidError:
                 return ""
 
-        power = dump("power")
-        display = re.search(r"Display Power:\s*state=(ON|OFF|DOZE|DOZE_SUSPEND)\b", power)
-        screen_on = (display.group(1) == "ON") if display else None
+        return _parse_screen_state(dump("power"), dump("trust"), dump("input"))
 
-        trust = dump("trust")
-        current = re.search(
-            r"(?m)^.*\(current\):[^\n]*\bdeviceLocked=(0|1|true|false)\b",
-            trust, re.IGNORECASE)
-        locked = (current.group(1).lower() in ("1", "true")) if current else None
-
-        controls = dump("input")
-        orientation = re.search(r"\bSurfaceOrientation:\s*([0-3])\b", controls)
-        rotation = (int(orientation.group(1)) * 90) if orientation else None
-        return {"screen_on": screen_on, "locked": locked, "rotation": rotation}
+    def status(self, serial):
+        # Only the read-only status endpoint uses a batch. All action preflight
+        # still uses independent fresh checks; nothing is cached across calls.
+        try:
+            snapshot = _snapshot_sections(self.adb(
+                serial, "shell", "-T", _STATUS_SNAPSHOT, timeout=2))
+            width, height = _parse_size(snapshot["size"])
+            model = snapshot["model"].strip()[:80]
+            screen = _parse_screen_state(snapshot["power"], snapshot["trust"], snapshot["input"])
+        except AndroidError:
+            # Older/incompatible devices keep the previous behavior. The
+            # speculative probe has a bounded two-second host timeout.
+            width, height = self.size(serial)
+            model = self.adb(serial, "shell", "getprop", "ro.product.model").decode(
+                "utf-8", "replace").strip()[:80]
+            screen = self.screen_state(serial)
+        return {"usb": "authorized", "width": width, "height": height,
+                "model": model, **screen}
 
     def wake_if_needed(self, *, serial=None):
         """Wake one authorized USB device at most once; never unlock it.
@@ -408,11 +475,7 @@ class Device:
             return scenarios.run(arguments["scenario_id"], device=self)
         serial = self.serial()
         if name == "status":
-            width, height = self.size(serial)
-            model = self.adb(serial, "shell", "getprop", "ro.product.model").decode(
-                "utf-8", "replace").strip()[:80]
-            return {"usb": "authorized", "width": width, "height": height,
-                    "model": model, **self.screen_state(serial)}
+            return self.status(serial)
         if name == "ui_tree":
             return self.ui_tree(serial)
         if name == "navigation_model":
