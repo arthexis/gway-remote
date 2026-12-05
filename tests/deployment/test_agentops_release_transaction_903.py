@@ -64,7 +64,7 @@ class AgentOpsReleaseTransactionTests(unittest.TestCase):
 
     def test_stage_failure_never_touches_live_release(self):
         events = []
-        with self.assertRaisesRegex(RuntimeError, "stage"):
+        with self.assertRaisesRegex(RuntimeError, "staging failed"):
             deploy_agentops(actions(events, fail_at="stage"))
         self.assertEqual(events, ["stage"])
 
