@@ -67,3 +67,32 @@ Streamable HTTP protocol suitable for single JSON-RPC messages and read-only
 tools; it does not implement batches, streaming, session resumption, SSE or
 OAuth/OIDC. Validate the actual connected client's interoperability before
 claiming a successful plugin installation.
+
+### Watchtower warm-SSH status pilot
+
+The owner-only **Watchtower MCP routing benchmark** workflow has a manual
+`ssh_warm_status_trial` mode. Use it only on an installed, exact revision
+containing the pilot. It briefly opts in a single Watchtower process using an
+ephemeral systemd drop-in, then restores the previous environment. The existing
+cleanup timer is armed before activation. Opening and closing the window each
+restart the gateway briefly.
+
+The pilot only applies to the authenticated canonical `agentops__status` request
+with exactly `{"node":"gway-001"}`. It keeps one pinned OpenSSH master between
+requests, allows up to four active pilot channels, expires after 30 seconds
+idle, and stops assigning new channels to a master after two minutes. HTTP
+admission, live tool checks, and response correlation are unchanged. Other
+requests do not join this master. The channel client cannot fall back to a
+different transport; after an attempted RPC failure, the next independent
+request may recover, but the failed call is not replayed. The original pinned
+fresh path is available only before any attempted dispatch.
+
+For field acceptance, use the same read-only call before and during the window:
+compare serial and four-at-once wall times, success rates, p50 and p95, and
+check the workflow report for successful `reused` samples (not just SSH attempts
+or socket existence). Let the master go idle for more than 30 seconds and test
+two more calls: the first must authenticate again and the second should reuse.
+Keep a live configuration only if it improves both the latency distribution
+and reliability on a representative sample. Do not simulate failure by taking
+001 offline. The automatic cleanup and the authenticated gateway check must
+pass before closing the field test.

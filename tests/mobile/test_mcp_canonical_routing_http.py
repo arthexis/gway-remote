@@ -123,6 +123,47 @@ class CanonicalHTTPTests(unittest.TestCase):
                     gateway.shutdown()
                     thread.join()
 
+    def test_only_authorized_direct_http_route_enters_warm_scope(self):
+        from types import SimpleNamespace
+
+        from gway_remote import mcp_warm_status_ssh as warm
+        transport = Transport()
+        observed = []
+        original = transport.invoke
+
+        def capture(node, request, *, trusted_scope):
+            observed.append(warm.applies(SimpleNamespace(node=node), {"node": node, **request}))
+            return original(node, request, trusted_scope=trusted_scope)
+
+        transport.invoke = capture
+        federation = FederatedProviders(transport=transport,
+            nodes=lambda: ("gway-001", "gway-004"), canonical=True)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+                "os.environ", {warm._FLAG: "1"}):
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            token = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    url = f"http://127.0.0.1:{gateway.server_port}/mcp"
+                    direct = mcp_call("agentops__status", {"node": "gway-001"})
+                    with self.assertRaises(HTTPError) as exc:
+                        urlopen(bearer_post(url, direct, "invalid-fixture"), timeout=3)
+                    exc.exception.close()
+                    self.assertEqual(observed, [])
+                    with urlopen(bearer_post(url, direct, token), timeout=3) as response:
+                        self.assertEqual(response.status, 200)
+                    self.assertEqual(observed, [True])
+                    other = mcp_call("agentops__status", {"node": "gway-004"})
+                    with urlopen(bearer_post(url, other, token), timeout=3) as response:
+                        self.assertEqual(response.status, 200)
+                    self.assertEqual(observed, [True, False, False])
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
     def test_directed_route_timings_are_opt_in_and_redacted(self):
         transport = Transport()
         federation = FederatedProviders(transport=transport,
