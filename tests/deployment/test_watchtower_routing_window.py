@@ -110,6 +110,52 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertIsNone(sample["ssh_exec"])
         self.assertGreaterEqual(sample["reply_to_exit_ms"], 0)
 
+    def test_passive_concurrency_counts_overlaps_without_exporting_trace_ids(self):
+        from itertools import groupby
+        import re
+        shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
+        block = shell.split('if [ "$mode" = status_concurrency ]; then', 1)[1]
+        probe = block.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        ns = {"json": json, "groupby": groupby, "re": re, "__name__": "fixture"}
+        exec(compile(probe, "passive concurrency fixture", "exec"), ns)
+        def row(second, key, stage, tool="status", scope="read"):
+            event = {"schema": "agentops-mcp-trace/v1", "stage": stage,
+                     "node": "gway-001", "tool": tool, "scope": scope,
+                     "trace_id": f"{key:032x}", "principal": "private-fixture"}
+            return json.dumps({"MESSAGE": json.dumps(event, separators=(",", ":")),
+                               "__REALTIME_TIMESTAMP": str(second * 1000000)}).encode()
+
+        rows = [row(999, 1, "transport"), row(1001, 2, "transport"),
+                row(1002, 3, "transport"), row(1003, 4, "transport"),
+                row(1004, 5, "transport"), row(1006, 1, "returned"),
+                row(1006, 2, "returned"), row(1007, 3, "returned"),
+                row(1008, 4, "uncertain"), row(1009, 5, "returned"),
+                row(1010, 6, "transport"), row(1011, 6, "returned"),
+                row(1012, 7, "transport"), row(1013, 8, "transport", tool="tasks"),
+                row(1013, 9, "transport", scope="execute"),
+                row(1014, 9, "returned"), row(1020, 10, "transport"),
+                row(1020, 10, "transport"), row(1021, 10, "returned")]
+        result = ns["summarize"](reversed(rows), 1000, 1300)
+        self.assertEqual(result["arrival_concurrency"], {"1": 1, "2_to_4": 3, "5_or_more": 1})
+        self.assertEqual(result["peak_observed"], 5)
+        self.assertEqual((result["started"], result["matched"], result["incomplete"]), (8, 5, 3))
+        self.assertEqual(result["uncertain"], 1)
+        self.assertEqual(result["ambiguous"], 1)
+        self.assertNotIn("private-fixture", json.dumps(result))
+        self.assertNotIn("trace_id", json.dumps(result))
+        self.assertEqual(ns["summarize"](rows[:1] + rows[5:6], 1000, 1300)["peak_observed"], 1)
+        ns["MAX_ROWS"] = 2
+        with self.assertRaisesRegex(ValueError, "collection limit"):
+            ns["summarize"](rows[:2], 1000, 1300)
+
+    def test_passive_mode_has_no_restart_or_cleanup_step(self):
+        workflow = (ROOT / ".github/workflows/watchtower-routing-window.yml").read_text()
+        self.assertEqual(workflow.count("if: inputs.operation == 'status_concurrency'"), 1)
+        step = workflow.split("      - name: Read aggregate AgentOps status concurrency", 1)[1]
+        self.assertIn("StrictHostKeyChecking=yes", step)
+        self.assertNotIn("report $DEPLOYED_SHA", step)
+        self.assertNotIn("systemctl", step)
+
     def test_warmup_matches_the_real_agentops_provider_selection_contract(self):
         shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
         probe = shell.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
