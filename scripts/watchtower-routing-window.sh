@@ -127,10 +127,13 @@ phase_samples = []
 def timed_ssh(argv, *, input, capture_output, timeout, check):
     # Run the same pinned SSH argv with local debug enabled. Only numeric
     # timings escape this process; stdout remains the checked broker reply.
-    args = [argv[0], "-v", *argv[1:]]
+    args = [argv[0], "-vv", *argv[1:]]
     start = time.monotonic_ns()
     deadline = time.monotonic() + timeout
     connected = authenticated = first_reply = None
+    exec_channel = exec_sent = exec_accepted = None
+    request_marker = re.compile(rb"debug2: channel ([0-9]{1,5}): request exec confirm 1")
+    accept_marker = re.compile(rb"debug2: exec request accepted on channel ([0-9]{1,5})")
     output, pending = bytearray(), bytearray()
     stderr_size = 0
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -164,11 +167,17 @@ def timed_ssh(argv, *, input, capture_output, timeout, check):
                     lines = pending.split(b"\n")
                     pending = bytearray(lines.pop())
                     for line in lines:
-                        message = line.strip().removeprefix(b"debug1: ")
+                        line = line.strip()
+                        message = line.removeprefix(b"debug1: ")
                         if message == b"Connection established." and connected is None:
                             connected = stamp
                         if message.startswith((b"Authenticated to ", b"Authentication succeeded (")) and authenticated is None:
                             authenticated = stamp
+                        if exec_channel is None and (mark := request_marker.fullmatch(line)):
+                            exec_channel, exec_sent = mark[1], stamp
+                        if (exec_channel is not None and exec_accepted is None
+                                and (mark := accept_marker.fullmatch(line)) and mark[1] == exec_channel):
+                            exec_accepted = stamp
             code = proc.wait(timeout=max(0, deadline - time.monotonic()))
             if code:
                 raise subprocess.CalledProcessError(code, "pinned-ssh")
@@ -183,11 +192,20 @@ def timed_ssh(argv, *, input, capture_output, timeout, check):
         return round((b - a) / 1e6)
     post_auth_ms = ms(authenticated, first_reply)
     paired = paired_status_phases(input, output, post_auth_ms)
+    # An ACK marks a channel reply at the SSH client, not an exact timestamp
+    # for the server's fork or the start of the Python process. If a build
+    # omits these events, or pipe readiness obscures order, don't estimate.
+    exec_phases = None
+    events = (authenticated, exec_sent, exec_accepted, first_reply)
+    if all(event is not None for event in events) and list(events) == sorted(events):
+        exec_phases = {"auth_to_exec_request_ms": ms(authenticated, exec_sent),
+                       "exec_request_to_ack_ms": ms(exec_sent, exec_accepted),
+                       "exec_ack_to_first_reply_ms": ms(exec_accepted, first_reply)}
     phase_samples.append({"connect_ms": ms(start, connected),
                           "handshake_auth_ms": ms(connected, authenticated),
                           "auth_to_first_reply_ms": post_auth_ms,
                           "reply_to_exit_ms": ms(first_reply, end),
-                          "paired_001": paired})
+                          "paired_001": paired, "ssh_exec": exec_phases})
     return subprocess.CompletedProcess("pinned-ssh", code, bytes(output), b"")
 
 def fresh():
