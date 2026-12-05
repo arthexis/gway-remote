@@ -911,47 +911,49 @@ class Handler(BaseHTTPRequestHandler):
                 arguments = payload["params"].get("arguments", {})
                 if type(arguments) is not dict:
                     return self.reject(400)
-                resolver = getattr(type(self.server.federation), "discover_for_call", None)
-                if "node" in arguments:
-                    node = arguments["node"]
-                    if type(node) is not str or not callable(resolver):
-                        return self.reject(403, reason="federated_invalid_request")
-                    _, routes = self.server.federation.discover_for_call(name, node=node)
-                else:
-                    _, routes = (self.server.federation.discover_for_call(name) if callable(resolver)
-                                 else self.server.federation.discover())
-                unavailable_scope = getattr(routes, "unavailable_scope", None)
-                if not has_exec and (
-                    (name in routes and routes[name][3] == "execute")
-                    or ("node" in arguments and callable(unavailable_scope)
-                        and unavailable_scope(name, arguments) == "execute")
-                ):
-                    return self.reject(401, scope="gway:execute")
-                unavailable = getattr(routes, "temporarily_unavailable", None)
-                if callable(unavailable) and unavailable(name, arguments, has_exec=has_exec):
-                    return self.reject(503, failure_code="federation_unavailable")
-                if name not in routes:
-                    return self.reject(403, reason="federated_route_missing")
-                if routes[name][1] == INTERNAL_SOURCE or (getattr(self.server, "artifact_api", None)
-                        is not None and routes[name][1:3] == ("desktop", "capture")):
-                    return self.reject(403, reason="internal_artifact_route")
-                if routes[name][3] == "execute" and not has_exec:
-                    return self.reject(401, scope="gway:execute")
-                # Reuse the same authenticated route snapshot used for
-                # OAuth admission. A second discovery would introduce a
-                # transient availability/classification race inside one call.
-                from .mcp_principal_admission import owner_bound, verify_admission
-                scope = "execute" if has_exec else "read"
-                options = {}
-                if owner_bound(routes[name][1]):
-                    options["verified_principal"] = verify_admission(
-                        self.server.registry, token, scope)
-                from .agentops_invocation_trace import ingress
-                with ingress(routes[name][1], registry=self.server.registry,
-                             credential=token, scope=scope, rpc_id=payload.get("id")):
-                    selected = self.server.federation.call(
-                        name, arguments, authorized_scope=scope,
-                        routes=routes, **options)
+                from .mcp_read_ssh_mux import read_request_scope
+                with read_request_scope(arguments):
+                    resolver = getattr(type(self.server.federation), "discover_for_call", None)
+                    if "node" in arguments:
+                        node = arguments["node"]
+                        if type(node) is not str or not callable(resolver):
+                            return self.reject(403, reason="federated_invalid_request")
+                        _, routes = self.server.federation.discover_for_call(name, node=node)
+                    else:
+                        _, routes = (self.server.federation.discover_for_call(name) if callable(resolver)
+                                     else self.server.federation.discover())
+                    unavailable_scope = getattr(routes, "unavailable_scope", None)
+                    if not has_exec and (
+                        (name in routes and routes[name][3] == "execute")
+                        or ("node" in arguments and callable(unavailable_scope)
+                            and unavailable_scope(name, arguments) == "execute")
+                    ):
+                        return self.reject(401, scope="gway:execute")
+                    unavailable = getattr(routes, "temporarily_unavailable", None)
+                    if callable(unavailable) and unavailable(name, arguments, has_exec=has_exec):
+                        return self.reject(503, failure_code="federation_unavailable")
+                    if name not in routes:
+                        return self.reject(403, reason="federated_route_missing")
+                    if routes[name][1] == INTERNAL_SOURCE or (getattr(self.server, "artifact_api", None)
+                            is not None and routes[name][1:3] == ("desktop", "capture")):
+                        return self.reject(403, reason="internal_artifact_route")
+                    if routes[name][3] == "execute" and not has_exec:
+                        return self.reject(401, scope="gway:execute")
+                    # Reuse the same authenticated route snapshot used for
+                    # OAuth admission. A second discovery would introduce a
+                    # transient availability/classification race inside one call.
+                    from .mcp_principal_admission import owner_bound, verify_admission
+                    scope = "execute" if has_exec else "read"
+                    options = {}
+                    if owner_bound(routes[name][1]):
+                        options["verified_principal"] = verify_admission(
+                            self.server.registry, token, scope)
+                    from .agentops_invocation_trace import ingress
+                    with ingress(routes[name][1], registry=self.server.registry,
+                                 credential=token, scope=scope, rpc_id=payload.get("id")):
+                        selected = self.server.federation.call(
+                            name, arguments, authorized_scope=scope,
+                            routes=routes, **options)
                 from .mcp_gateway_federation import federated_tool_result
                 result = federated_tool_result(selected)
                 body = json.dumps({"jsonrpc": "2.0", "id": payload.get("id"),
