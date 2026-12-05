@@ -1335,7 +1335,7 @@ def main():
             from .agentops_status_channel import start_listener
             try:
                 outbound = start_listener(federation)
-            except (KeyError, ValueError, OSError):
+            except (KeyError, ValueError, OSError, subprocess.SubprocessError):
                 print("agentops_status_channel_unavailable", file=sys.stderr, flush=True)
         # Keep SIGTERM pending until the newly created bridge has a cleanup owner.
         # The pending signal is delivered only after 'started' is assigned.

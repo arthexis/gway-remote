@@ -63,7 +63,7 @@ class ProviderTransport:
         rid = (current_id() if traced else None) or secrets.token_hex(16)
         payload = {"operation": operation, "node": node, "request_id": rid}
         if traced:
-            event("transport", rid, node=node, tool=request["tool"], scope=trusted_scope)
+            event("transport", rid, node=node, tool=request["tool"], scope=trusted_scope, transport="ssh")
         if operation in ("provider_call", "provider_read"):
             payload.update({key: request[key] for key in ("provider", "tool", "arguments")})
         if operation in ("provider_select", "provider_select_tool"):
