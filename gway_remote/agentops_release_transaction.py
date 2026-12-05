@@ -23,6 +23,14 @@ class ReleaseRecoveryError(RuntimeError):
     """Deployment failed and recovery could not be confirmed."""
 
 
+class ReleaseDeploymentError(RuntimeError):
+    """Deployment failed; carries timing evidence even after rollback."""
+
+    def __init__(self, message, *, receipt):
+        super().__init__(message)
+        self.receipt = receipt
+
+
 def deploy_agentops(actions: ReleaseActions, *, timing=None):
     """Run the transaction without touching unrelated MCP sessions.
 
@@ -44,8 +52,8 @@ def deploy_agentops(actions: ReleaseActions, *, timing=None):
         return {"status": "deployed", "timing": _finish(timer)}
     except Exception as original:
         if not activated:
-            _finish(timer)
-            raise
+            receipt = _finish(timer)
+            raise ReleaseDeploymentError("AgentOps staging failed", receipt=receipt) from original
         try:
             actions.restore_previous()
             if timer.critical_started_monotonic is None:
@@ -55,12 +63,16 @@ def deploy_agentops(actions: ReleaseActions, *, timing=None):
                 raise RuntimeError("previous AgentOps release did not recover")
             timer.confirm_recovered(healthy=True)
         except Exception as recovery:
-            _finish(timer)
-            raise ReleaseRecoveryError(
+            receipt = _finish(timer)
+            failure = ReleaseRecoveryError(
                 "AgentOps deployment failed and rollback health is unconfirmed"
-            ) from recovery
-        _finish(timer)
-        raise RuntimeError("AgentOps deployment failed; previous release restored") from original
+            )
+            failure.receipt = receipt
+            raise failure from recovery
+        receipt = _finish(timer)
+        raise ReleaseDeploymentError(
+            "AgentOps deployment failed; previous release restored", receipt=receipt
+        ) from original
 
 
 def _finish(timer):
