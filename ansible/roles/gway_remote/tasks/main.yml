@@ -359,9 +359,7 @@
   when: not github_health_token_config.stat.exists
 
 
-# The local systemd timer is deliberate: GitHub schedule runs can be delayed
-# for hours. This retries the *same* verified SHA when the TV powers back on.
-# Do not add credentials, accounts, sockets, or a second deployment algorithm.
+# Keep the CI-gated deployment available on demand and retire automatic retries.
 - name: Install gway-001 CI-gated webOS retry executable
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/../scripts/deploy-webos-tv.sh"
@@ -391,9 +389,9 @@
     - (ansible_hostname | default('')) == 'gway-001'
     - gway_webos_retry_units.changed | default(false)
 
-- name: Enable only the gway-001 webOS retry timer
+- name: Disable the legacy gway-001 webOS retry timer
   ansible.builtin.systemd:
     name: gway-webos-auto-deploy.timer
-    state: started
-    enabled: true
+    state: stopped
+    enabled: false
   when: (ansible_hostname | default('')) == 'gway-001'

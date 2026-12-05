@@ -9,14 +9,14 @@ checkout="/home/arthe/Repos/gway-webos-tv"
 main_sha="$(gh api repos/arthexis/gway-webos-tv/branches/main --jq '.commit.sha')"
 [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid main SHA" >&2; exit 1; }
 # Verify CI for the exact current main commit. A pending/failed run is
-# not deployable; the next scheduled check will try again.
+# not deployable; the operator must request a new run after successful CI.
 ci_state="$(gh api "repos/arthexis/gway-webos-tv/actions/workflows/tests.yml/runs?head_sha=$main_sha&event=push&per_page=20" --jq '[.workflow_runs[] | select(.head_sha == "'$main_sha'")] | sort_by(.created_at) | last | if . == null then "missing" else (.status + ":" + (.conclusion // "pending")) end')"
 if [[ "$ci_state" != "completed:success" ]]; then
-  echo "::notice::webOS main CI not successful ($ci_state); will retry"
+  echo "::notice::webOS main CI not successful ($ci_state); no deployment performed. Run again manually after CI passes."
   exit 0
 fi
 state_dir="/home/arthe/.local/state/gway-webos-tv"
-# The node-local timer and GitHub scheduled job must never install the same
+# The operator-started systemd service and GitHub workflow must never install the same
 # revision concurrently. Lock the entire CI-check → node → TV transaction.
 [[ ! -L "$state_dir" ]] || { echo "Unsafe deployment state directory" >&2; exit 2; }
 mkdir -p "$state_dir"
@@ -25,7 +25,7 @@ auto_lock="$state_dir/auto-deploy.lock"
 (umask 077; : >> "$auto_lock")
 exec 8<>"$auto_lock"
 if ! flock -n 8; then
-  echo "::notice::webOS deploy already running; next timer tick will retry"
+  echo "::notice::webOS deployment already running; this run took no action. Check the active run before requesting another."
   exit 0
 fi
 # Legacy auto-deployed-sha may represent a node-only deployment while the TV
@@ -34,7 +34,7 @@ tv_marker="$state_dir/tv-installed-sha"
 git -C "$checkout" fetch --quiet origin main
 tip="$(git -C "$checkout" rev-parse refs/remotes/origin/main)"
 if [[ "$tip" != "$main_sha" ]]; then
-  echo "::notice::main advanced during check; retry later"
+  echo "::notice::webOS main advanced during check; no deployment performed. Run again manually after CI passes for the new revision."
   exit 0
 fi
 git -C "$checkout" switch main
@@ -53,7 +53,7 @@ fi
 if ( cd "$checkout" && python3 scripts/auto-tv-deploy.py --require-online ); then
   # No receipt if main advanced while the TV was being updated.
   if [[ "$(gh api repos/arthexis/gway-webos-tv/branches/main --jq '.commit.sha')" != "$main_sha" ]]; then
-    echo "::warning::webOS main changed during TV update; not recording TV receipt"
+    echo "::warning::webOS main changed during TV update; installation was not verified and no TV receipt was recorded. Run again manually after CI passes for the new revision."
     exit 0
   fi
   temp="$state_dir/.tv-installed-sha.$$"
@@ -63,11 +63,11 @@ if ( cd "$checkout" && python3 scripts/auto-tv-deploy.py --require-online ); the
 else
   rc=$?
   if [[ "$rc" -eq 10 ]]; then
-    echo "::warning::webOS node ready at $main_sha; TV power/network unavailable, installation deferred for automatic retry"
+    echo "::warning::webOS node ready at $main_sha; TV not updated (TV power/network unavailable). Run again manually when the TV is reachable."
     exit 0
   fi
   if [[ "$rc" -eq 11 ]]; then
-    echo "::warning::webOS node ready at $main_sha; TV reachable but Developer Mode SSH unavailable, installation deferred (check developer session)"
+    echo "::warning::webOS node ready at $main_sha; TV not updated (Developer Mode SSH unavailable). Restore the Developer Mode session, then run again manually."
     exit 0
   fi
   echo "::error::webOS TV installation failed (exit $rc); receipt unchanged"
