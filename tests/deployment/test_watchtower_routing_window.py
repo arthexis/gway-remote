@@ -31,6 +31,69 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertIn('grep -Fxq "$marker"', content)
         self.assertIn('systemctl restart "$unit"', content)
 
+    def test_https_pilot_requires_client_cert_and_fixed_read(self):
+        import contextlib
+        import http.client
+        import ssl
+        import tempfile
+        import threading
+        from unittest.mock import patch
+
+        shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
+        code = shell.split("<<'PY_HTTPS_PILOT'\n", 1)[1].split("\nPY_HTTPS_PILOT\n", 1)[0]
+        compile(code, "HTTPS pilot", "exec")
+        definition = code.split("try:\n    ip, peer = private_endpoints()", 1)[0]
+        ns = {}
+        with patch.object(sys, "argv", ["pilot", "a" * 40]), patch.object(sys, "path", list(sys.path)):
+            exec(compile(definition, "HTTPS pilot fixtures", "exec"), ns)
+        compile(ns["REMOTE"], "Watchtower HTTPS pilot", "exec")
+        with self.assertRaises(ValueError):
+            ns["private_v4"]("8.8.8.8")
+        self.assertEqual(ns["private_v4"]("10.8.0.2"), "10.8.0.2")
+        provider = Mock(return_value={"content": [{"type": "text", "text": '{"active":false}'}]})
+        ns["provider_call"] = provider
+        ns["discover_installed_providers"] = lambda: ()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            ns["create_certificates"](path, "127.0.0.1")
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(path / "server.pem", path / "server.key")
+            tls.load_verify_locations(path / "ca.pem")
+            tls.verify_mode = ssl.CERT_REQUIRED
+            with ns["PilotServer"](("127.0.0.1", 0), ns["Handler"]) as server:
+                server.peer, server.tls = "127.0.0.1", tls
+                server.slots, server.guard, server.remaining = threading.BoundedSemaphore(8), threading.Lock(), 2
+                worker = threading.Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                client_tls = ssl.create_default_context(cafile=str(path / "ca.pem"))
+                try:
+                    with contextlib.closing(http.client.HTTPSConnection("127.0.0.1", server.server_port,
+                                                                         timeout=2, context=client_tls)) as conn:
+                        with self.assertRaises((ssl.SSLError, ConnectionResetError, BrokenPipeError)):
+                            conn.request("GET", "/agentops/status")
+                            conn.getresponse()
+                    provider.assert_not_called()
+                    client_tls.load_cert_chain(path / "client.pem", path / "client.key")
+                    with contextlib.closing(http.client.HTTPSConnection("127.0.0.1", server.server_port,
+                                                                         timeout=2, context=client_tls)) as conn:
+                        conn.request("POST", "/agentops/status")
+                        rejected = conn.getresponse()
+                        self.assertEqual(rejected.status, 501)
+                        rejected.read()
+                        provider.assert_not_called()
+                        conn.connect()
+                        socket = conn.sock
+                        conn.request("GET", "/agentops/status")
+                        result = conn.getresponse()
+                        self.assertEqual(result.status, 200)
+                        self.assertIs(conn.sock, socket)
+                        self.assertEqual(json.loads(result.read()), provider.return_value)
+                    provider.assert_called_once_with((), provider="agentops", tool="status",
+                                                       arguments={}, authorized_scope="read")
+                finally:
+                    server.shutdown()
+                    worker.join(timeout=2)
+
     def test_ssh_compare_uses_fixed_paired_reads_without_restarting(self):
         shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
         mode = shell.split('if [ "$mode" = ssh_compare ]; then', 1)[1].split('if [ "$mode" = start ] ||', 1)[0]

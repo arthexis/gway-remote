@@ -10,6 +10,306 @@ case "$run" in *[!0-9]*|'') exit 2 ;; esac
 [ "${#run}" -le 20 ] || exit 2
 cleanup=gway-mcp-routing-benchmark-$run
 marker="# gway-routing-benchmark:$run"
+# Owner-only diagnostic launched on 001 by the existing reviewed workflow.
+if [ "$mode" = https_pilot_local ]; then
+  [ "$#" -eq 3 ] && [ "$(id -un)" = arthe ] && [ "$(hostname -s)" = gway-001 ] || exit 2
+  [ "$(readlink /opt/gway-mcp/current)" = "releases/$sha" ] || exit 3
+  exec python3 - "$sha" <<'PY_HTTPS_PILOT'
+import base64
+from contextlib import redirect_stderr
+import http.server
+import ipaddress
+import json
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+sha = sys.argv[1]
+sys.path.insert(0, str(Path("/opt/gway-mcp/releases") / sha))
+from gway_remote.mcp_installed_providers import discover_installed_providers
+from gway_remote.mcp_node_providers import provider_call
+
+def ip_json(*args):
+    return json.loads(subprocess.check_output(["ip", "-j", *args], timeout=3))
+
+def private_v4(value):
+    address = ipaddress.IPv4Address(value)
+    if not any(address in ipaddress.ip_network(cidr)
+               for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise ValueError("expected RFC1918 address")
+    return str(address)
+
+def private_endpoints():
+    links = ip_json("-details", "link", "show", "dev", "gway")
+    if len(links) != 1 or "UP" not in links[0]["flags"] or links[0]["linkinfo"]["info_kind"] != "wireguard":
+        raise ValueError("WireGuard interface is not active")
+    ip, = [private_v4(e["local"]) for row in ip_json("-4", "addr", "show", "dev", "gway")
+           for e in row["addr_info"] if e["family"] == "inet"]
+    route, = ip_json("-4", "route", "show", "dev", "gway")
+    network = ipaddress.IPv4Network(route["dst"])
+    if network.prefixlen != 32:
+        raise ValueError("expected pinned WireGuard peer route")
+    peer = private_v4(str(network.network_address))
+    if ip == peer:
+        raise ValueError("invalid WireGuard peer")
+    return ip, peer
+
+def create_certificates(path, ip):
+    def openssl(*args):
+        subprocess.run(["openssl", *args], cwd=path, check=True, timeout=10,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-nodes", "-days", "1", "-subj", "/CN=GWay HTTPS read pilot",
+            "-keyout", "ca.key", "-out", "ca.pem")
+    for role, extension in (("server", f"extendedKeyUsage=serverAuth\nsubjectAltName=IP:{ip}\n"),
+                            ("client", "extendedKeyUsage=clientAuth\n")):
+        openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                "-nodes", "-subj", "/CN=GWay pilot " + role, "-keyout", role + ".key", "-out", role + ".csr")
+        (path / "extension").write_text(extension)
+        openssl("x509", "-req", "-in", role + ".csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+                "-CAcreateserial", "-days", "1", "-extfile", "extension", "-out", role + ".pem")
+
+class PilotServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 16
+
+    def verify_request(self, request, address):
+        return address[0] == self.peer
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, socket, address):
+        try:
+            socket.settimeout(12)
+            with self.tls.wrap_socket(socket, server_side=True) as secured:
+                self.finish_request(secured, address)
+        except (OSError, ValueError):
+            pass
+        finally:
+            socket.close()
+            self.slots.release()
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if (self.path != "/agentops/status" or self.headers.get("Content-Length") not in (None, "0")
+                or self.headers.get("Transfer-Encoding") is not None):
+            self.send_error(404)
+            return
+        with self.server.guard:
+            if self.server.remaining <= 0:
+                self.send_error(429)
+                return
+            self.server.remaining -= 1
+        t = time.monotonic_ns()
+        try:
+            value = provider_call(discover_installed_providers(), provider="agentops", tool="status",
+                                  arguments={}, authorized_scope="read")
+            limit = json.dumps(value, separators=(",", ":")).encode()
+            if len(limit) > 16384 or value.get("isError", False):
+                raise ValueError("invalid result")
+        except (OSError, RuntimeError, ValueError):
+            self.send_error(503)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(limit)))
+        self.send_header("X-Pilot-Provider-Ms", str(round((time.monotonic_ns() - t) / 1e6)))
+        self.end_headers()
+        self.wfile.write(limit)
+
+REMOTE = r"""
+import base64
+import concurrent.futures as futures
+import contextlib
+import http.client
+import ipaddress
+import json
+import math
+import os
+from pathlib import Path
+import ssl
+import stat
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+sha, ip, port = sys.argv[1:]
+release = Path("/opt/gway-mcp/releases") / sha
+if Path("/opt/gway-mcp/current").resolve(strict=True) != release:
+    raise SystemExit("Watchtower revision moved")
+address = ipaddress.IPv4Address(ip)
+if not any(address in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+    raise SystemExit("HTTPS destination is not private")
+route, = json.loads(subprocess.check_output(["ip", "-j", "route", "get", ip], timeout=3))
+if route.get("dev") != "gway":
+    raise SystemExit("Watchtower has no matching private WireGuard route")
+
+sys.path.insert(0, str(release))
+from gway_remote.mcp_provider_transport import ProviderTransport
+from gway_remote.watchtower_exec_service import CONFIG, CheckedNodeTransport
+from gway_remote.watchtower_exec_transport import MultiNodeTransport
+NODE = "gway-001"
+info = CONFIG.lstat()
+if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 4096:
+    raise SystemExit("Untrusted pinned node configuration")
+cfg = json.loads(CONFIG.read_text())
+fields = {"node", "address", "ssh_host_alias", "known_hosts",
+          "identity_file", "host_key_sha256", "remote_user"}
+entries = cfg.get("nodes", [{k: cfg.get(k) for k in fields}])
+entry, = [r for r in entries if type(r) is dict and set(r) == fields and r["node"] == r["ssh_host_alias"] == NODE]
+if cfg.get("enabled") is not True:
+    raise SystemExit("Pinned SSH transport disabled")
+for flag in ("GWAY_MCP_READ_SSH_MUX_001", "GWAY_MCP_WARM_STATUS_001", "GWAY_MCP_WARM_NAVIGATION_001"):
+    os.environ.pop(flag, None)
+adapter = ProviderTransport(MultiNodeTransport({NODE: CheckedNodeTransport(entry)}))
+request = {"operation": "provider_read", "provider": "agentops", "tool": "status", "arguments": {}}
+
+def status(reply):
+    if reply.get("isError", False) or type(json.loads(reply["content"][0]["text"]).get("active")) is not bool:
+        raise ValueError("not a successful status reply")
+
+def elapsed(t):
+    return (time.monotonic_ns() - t) / 1e6
+
+def measurement(kind, context):
+    if kind == "ssh_fresh":
+        t = time.monotonic_ns()
+        status(adapter.invoke(NODE, request, trusted_scope="read"))
+        return elapsed(t), None
+    conn = http.client.HTTPSConnection(ip, int(port), timeout=10, context=context)
+    try:
+        original = None
+        if kind == "https_warm":
+            conn.connect()
+            original = conn.sock
+            if original is None:
+                raise ValueError("missing established TLS socket")
+        t = time.monotonic_ns()
+        conn.request("GET", "/agentops/status")
+        response = conn.getresponse()
+        payload = response.read(16385)
+        if response.status != 200 or len(payload) > 16384:
+            raise ValueError("invalid bounded HTTPS reply")
+        status(json.loads(payload))
+        if original is not None and conn.sock is not original:
+            raise ValueError("TLS socket was not reused")
+        provider_ms = int(response.getheader("X-Pilot-Provider-Ms"))
+        return elapsed(t), provider_ms
+    finally:
+        conn.close()
+
+def summary(values):
+    x = sorted(values)
+    return {"n": len(x), "p50_ms": round(statistics.median(x)),
+            "p95_ms": round(x[math.ceil(.95*len(x))-1])}
+
+os.umask(0o077)
+with tempfile.TemporaryDirectory(prefix="gway-pilot-client-") as directory:
+    path = Path(directory)
+    for name in ("ca.pem", "client.pem", "client.key"):
+        (path / name).write_bytes(base64.b64decode(bundle[name], validate=True))
+    anon = ssl.create_default_context(cafile=str(path / "ca.pem"))
+    with contextlib.closing(http.client.HTTPSConnection(ip, int(port), timeout=5, context=anon)) as conn:
+        try:
+            conn.request("GET", "/agentops/status")
+            conn.getresponse()
+        except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+            pass
+        else:
+            raise SystemExit("Uncredentialed HTTPS unexpectedly answered")
+    context = ssl.create_default_context(cafile=str(path / "ca.pem"))
+    context.load_cert_chain(path / "client.pem", path / "client.key")
+    report = {"anonymous_denied": True, "same_pinned_ip": entry["address"] == ip, "loads": {}}
+    kinds = ("ssh_fresh", "https_cold", "https_warm")
+    for concurrency, repetitions in ((1, 5), (4, 2), (8, 2)):
+        samples = {key: [] for key in kinds}
+        for j in range(repetitions):
+            for kind in (kinds if j % 2 == 0 else kinds[::-1]):
+                with futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+                    jobs = [pool.submit(measurement, kind, context) for _ in range(concurrency)]
+                    for job in jobs:
+                        try:
+                            samples[kind].append(job.result())
+                        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError):
+                            samples[kind].append(None)
+        row = {}
+        for kind, values in samples.items():
+            good = [x for x in values if x is not None]
+            row[kind] = {"attempted": len(values), "failed": len(values) - len(good),
+                         **(summary([x[0] for x in good]) if good else {})}
+            if kind != "ssh_fresh" and good:
+                row[kind]["provider"] = summary([x[1] for x in good])
+        report["loads"][str(concurrency)] = row
+    print("watchtower_https_pilot=" + json.dumps(report, separators=(",", ":")))
+"""
+
+try:
+    ip, peer = private_endpoints()
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="gway-pilot-server-") as directory:
+        path = Path(directory)
+        create_certificates(path, ip)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(path / "server.pem", path / "server.key")
+        context.load_verify_locations(path / "ca.pem")
+        context.verify_mode = ssl.CERT_REQUIRED
+        with PilotServer((ip, 0), Handler) as server:
+            server.peer, server.tls = peer, context
+            server.slots = threading.BoundedSemaphore(8)
+            server.guard = threading.Lock()
+            server.remaining = 58
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                bundle = {name: base64.b64encode((path / name).read_bytes()).decode()
+                          for name in ("ca.pem", "client.pem", "client.key")}
+                # Credentials are short-lived, pilot-only, and travel solely in
+                # the encrypted stdin of the existing operator control path.
+                program = "bundle = " + repr(bundle) + "\n" + REMOTE
+                remote = ("sudo -n -u gway-mcp-gateway -g gway-mcp-read "
+                          f"/usr/bin/python3 -I - {sha} {ip} {server.server_port}")
+                result = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes",
+                                         "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8",
+                                         "gelectriic.com", remote], input=program,
+                                        text=True, capture_output=True, timeout=145)
+                safe_status = [row for row in result.stdout.splitlines()
+                               if row.startswith("watchtower_https_pilot=")]
+                if result.returncode or len(safe_status) != 1:
+                    # Do not print arbitrary stderr or generated key material.
+                    message = result.stderr.strip().splitlines()[-1:] or [""]
+                    safe = {"Watchtower has no matching private WireGuard route",
+                            "Watchtower revision moved", "Uncredentialed HTTPS unexpectedly answered",
+                            "Untrusted pinned node configuration", "Pinned SSH transport disabled"}
+                    raise SystemExit("HTTPS pilot stopped: " + (message[0] if message[0] in safe
+                                                                  else "private path or client preflight failed"))
+                print(safe_status[0])
+            finally:
+                server.shutdown()
+                worker.join(timeout=3)
+except (OSError, ValueError, subprocess.SubprocessError, KeyError) as e:
+    raise SystemExit("HTTPS pilot unavailable: " + type(e).__name__) from None
+PY_HTTPS_PILOT
+fi
+
 case "$mode" in start|start_reuse|start_warm|start_navigation|report|stop|ssh_compare|status_concurrency) ;; *) exit 2 ;; esac
 case "$sha" in *[!0-9a-f]*|'') exit 2 ;; esac
 [ "${#sha}" -eq 40 ] && [ "$(id -un)" = ubuntu ] || exit 2

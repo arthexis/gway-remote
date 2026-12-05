@@ -6,7 +6,7 @@ on:
       operation:
         description: Bounded diagnostic mode
         type: choice
-        options: [routing_window, ssh_compare, ssh_reuse_trial, ssh_warm_status_trial, ssh_warm_navigation_trial, status_concurrency]
+        options: [routing_window, ssh_compare, ssh_reuse_trial, ssh_warm_status_trial, ssh_warm_navigation_trial, status_concurrency, https_compare]
         default: routing_window
       deployed_sha:
         description: Exact GWay Remote SHA currently installed on Watchtower
@@ -98,3 +98,11 @@ jobs:
           [[ "$WINDOW_END" =~ ^[0-9]{10}$ && "$WINDOW_SECONDS" =~ ^[0-9]{3,5}$ ]]
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
             gelectriic.com "sh -s -- status_concurrency $DEPLOYED_SHA $GITHUB_RUN_ID $WINDOW_END $WINDOW_SECONDS" < scripts/watchtower-routing-window.sh
+
+      - name: Compare private mTLS and fresh SSH for AgentOps status
+        if: inputs.operation == 'https_compare'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(id -un)" == arthe && "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          /usr/bin/timeout -k 5 180 sh scripts/watchtower-routing-window.sh https_pilot_local "$DEPLOYED_SHA" "$GITHUB_RUN_ID"
