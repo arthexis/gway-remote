@@ -33,3 +33,13 @@ deployment. It delegates only to the canonical AgentOps installer and rechecks
 upstream main after preparing its exact checkout. Before a trigger may use
 this adapter, supply the real MCP acceptance transaction: matching live
 revision on success, structured failure and restoration on failed health.
+
+The automatic installer requests `--verify-live-mcp` from the owner wrapper.
+Before committing publication, the existing manifest playbook opens a fresh
+stdio process from the newly published executable as its non-root owner,
+checks its protocol handshake, the full SHA of its installed package, and a
+read-only ping. A failed check restores the prior manifest inside Ansible and
+the owner installer then restores its activation links while still locked.
+The adapter accepts only an exact `live_mcp_sha` in the successful owner
+receipt. This does not yet measure Watchtower end-to-end downtime or enable an
+automatic trigger.

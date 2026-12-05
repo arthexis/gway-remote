@@ -127,7 +127,7 @@ def deploy_reports(sha: str) -> None:
         subprocess.run(["bash", "./deploy.sh", "--" + role], cwd=source, check=True, timeout=900)
 
 
-def deploy_agent_ops(sha: str, *, before_install=None) -> None:
+def deploy_agent_ops(sha: str, *, before_install=None, verify_live=False) -> str | None:
     """Deploy pinned Agent Ops through its canonical, owner-managed wrapper.
 
     Remote does not build virtualenvs or switch the agent executable. The owner
@@ -149,13 +149,25 @@ def deploy_agent_ops(sha: str, *, before_install=None) -> None:
             raise RuntimeError("Agent Ops canonical deploy.sh unavailable")
         if before_install is not None:
             before_install()
-        subprocess.run(["sh", "./deploy.sh", "--expected-sha", sha.lower()],
-                       cwd=source, check=True, timeout=600)
+        command = ["sh", "./deploy.sh", "--expected-sha", sha.lower()]
+        if verify_live:
+            evidence = subprocess.run(command + ["--verify-live-mcp"], cwd=source,
+                                      check=True, timeout=600, stdout=subprocess.PIPE, text=True)
+            try:
+                receipt = json.loads(evidence.stdout)
+                if (not isinstance(receipt, dict) or receipt.get("installed_sha") != sha.lower()
+                        or receipt.get("live_mcp_sha") != sha.lower()):
+                    raise ValueError("wrong release")
+            except ValueError as exc:
+                raise RuntimeError("AgentOps MCP active revision not verified") from exc
+        else:
+            subprocess.run(command, cwd=source, check=True, timeout=600)
         entry = _verify_agent_ops_release(sha, Path.home())
         for option in ("--help", "--version"):
             subprocess.run([str(entry), option], check=True, timeout=30,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+        return sha.lower() if verify_live else None
 
 def _verify_agent_ops_release(sha: str, home: Path) -> Path:
     """Check owner-managed activation without changing either release pointer."""
