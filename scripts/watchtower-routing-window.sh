@@ -98,13 +98,23 @@ adapter = ProviderTransport(MultiNodeTransport({NODE: CheckedNodeTransport(candi
 read = {"operation": "provider_read", "provider": "agentops", "tool": "status", "arguments": {}}
 prime = {"operation": "provider_select_tool", "providers": ["agentops"], "tool": "status"}
 
+def require_status(reply):
+    if not isinstance(reply, dict) or reply.get("isError", False) is not False:
+        raise ValueError("invalid AgentOps status envelope")
+    content = reply.get("content")
+    if (not isinstance(content, list) or len(content) != 1
+            or not isinstance(content[0], dict) or content[0].get("type") != "text"):
+        raise ValueError("invalid AgentOps status content")
+    payload = json.loads(content[0].get("text", ""))
+    if not isinstance(payload, dict) or type(payload.get("active")) is not bool:
+        raise ValueError("invalid AgentOps status response")
+
 def call():
     start = time.monotonic_ns()
     with open(os.devnull, "w") as silence, redirect_stderr(silence):
         result = adapter.invoke(NODE, read, trusted_scope="read")
     end = time.monotonic_ns()
-    if not isinstance(result, dict) or type(result.get("active")) is not bool:
-        raise RuntimeError("AgentOps status probe failed")
+    require_status(result)
     return round((end - start) / 1e6)
 
 def fresh():
@@ -144,8 +154,14 @@ try:
         else:
             cold, reuse = fresh(), warm()
         pairs.append({"fresh_ms": cold, "reused_ms": reuse})
-except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-    raise SystemExit("Paired pinned transport probe failed: " + type(exc).__name__) from None
+except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+    safe = {"Unexpected SSH master on fresh probe", "No request-local SSH master",
+            "Invalid SSH master socket", "SSH master not available",
+            "SSH master changed during the probe", "invalid AgentOps status envelope",
+            "invalid AgentOps status content", "invalid AgentOps status response"}
+    message = str(exc)
+    raise SystemExit("Paired pinned transport probe failed: " +
+                     (message if message in safe else type(exc).__name__)) from None
 print("watchtower_ssh_comparison=" + json.dumps({
     "pairs": pairs,
     "fresh_median_ms": statistics.median(p["fresh_ms"] for p in pairs),

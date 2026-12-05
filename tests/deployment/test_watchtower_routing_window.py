@@ -1,4 +1,5 @@
 """Offline guards for the bounded owner-operated benchmark."""
+import ast
 import json
 from pathlib import Path
 import subprocess
@@ -36,6 +37,22 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertIn('"-O", "check"', probe)
         self.assertNotIn("systemctl restart", mode)
         self.assertNotIn("RequestLedger", probe)
+
+    def test_status_probe_decodes_the_real_stdio_mcp_envelope(self):
+        shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
+        mode = shell.split('if [ "$mode" = ssh_compare ]; then', 1)[1].split('if [ "$mode" = start ]; then', 1)[0]
+        probe = mode.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        parser = next(n for n in ast.parse(probe).body
+                      if isinstance(n, ast.FunctionDef) and n.name == "require_status")
+        ns = {"json": json}
+        exec(compile(ast.Module(body=[parser], type_ignores=[]), "status fixture", "exec"), ns)
+        decode = ns["require_status"]
+        good = {"content": [{"type": "text", "text": '{"active":false,"budget":{}}'}]}
+        self.assertIsNone(decode(good))
+        for bad in ({**good, "isError": True}, {"active": False}, {"content": []},
+                    {"content": [{"type": "text", "text": '{"active":"false"}'}]}):
+            with self.subTest(reply=bad), self.assertRaises(ValueError):
+                decode(bad)
 
     def test_report_prints_only_aggregates(self):
         script = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
