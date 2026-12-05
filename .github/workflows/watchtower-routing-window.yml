@@ -1,0 +1,55 @@
+name: Watchtower MCP routing benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployed_sha:
+        description: Exact GWay Remote SHA currently installed on Watchtower
+        type: string
+        required: true
+      request_id:
+        description: Unique benchmark correlation ID
+        type: string
+        required: true
+
+run-name: Watchtower routing benchmark · ${{ inputs.request_id }}
+permissions:
+  contents: read
+concurrency:
+  group: gway-001-appliance-report
+  cancel-in-progress: false
+
+jobs:
+  timing:
+    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 5
+    env:
+      DEPLOYED_SHA: ${{ inputs.deployed_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Open short timing window
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(id -un)" == arthe && "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+            gelectriic.com "sh -s -- start $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
+      - name: Collect routing phase summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          sleep 105
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+            gelectriic.com "sh -s -- report $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
+      - name: Restore gateway and verify health
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+            gelectriic.com "sh -s -- stop $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
