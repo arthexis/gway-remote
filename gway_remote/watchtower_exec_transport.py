@@ -375,7 +375,9 @@ class SSHTransport:
             from .android_execution_contract import SSH_SECONDS
             timeout = SSH_SECONDS
         try:
-            completed = self._run(argv,input=raw,capture_output=True,timeout=timeout,check=True)
+            from .mcp_read_ssh_mux import run_ssh
+            completed = run_ssh(self.node, payload["operation"], argv, self._run,
+                                input=raw,capture_output=True,timeout=timeout,check=True)
         except OSError:
             # Local SSH invocation failed; never classify a remote exit code.
             raise SSHTransportFailure("ssh transport unavailable") from None
