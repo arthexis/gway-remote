@@ -1,10 +1,13 @@
 """Hermetic Android MCP provider contracts: no connected phone or node required."""
 import base64
 import json
+import os
+from pathlib import Path
+import tempfile
 import subprocess
 import unittest
 
-from gway_remote.mcp_android import AndroidError, Device, TOOLS, call_tool, handle_rpc
+from gway_remote.mcp_android import AndroidError, Device, TOOLS, _STATUS_SNAPSHOT, call_tool, handle_rpc
 from gway_remote.mcp_gateway_federation import federated_tool_result
 from gway_remote.mcp_tool_scope import required_scope
 
@@ -54,6 +57,85 @@ class DeviceContracts(unittest.TestCase):
         self.assertEqual((result["screen_on"], result["locked"], result["rotation"]),
                          (True, False, 90))
         self.assertNotIn("SERIAL123", json.dumps(result))
+
+    def test_status_batches_five_fresh_read_probes_on_one_usb_shell(self):
+        class ScriptedRunner(FakeRun):
+            def __init__(self, env):
+                super().__init__()
+                self.env = env
+                self.batches = 0
+
+            def __call__(self, argv, **kwargs):
+                if argv[3:] != ["shell", "-T", _STATUS_SNAPSHOT]:
+                    return super().__call__(argv, **kwargs)
+                self.commands.append(list(argv))
+                self.batches += 1
+                self_timeout = kwargs.get("timeout")
+                assert self_timeout == 2
+                return subprocess.run(["sh", "-c", argv[-1]], env=self.env,
+                                      capture_output=True, timeout=2, check=False)
+
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            for file, script in {
+                "wm": 'test "$*" = size; printf "Physical size: 1440x2960\nOverride size: 1080x2220\n"',
+                "getprop": 'test "$*" = ro.product.model; echo SM-G950F',
+                "dumpsys": 'case "$1" in\n'
+                           'power) printf "Display Power: state=%s\n" "$POWER";;\n'
+                           'trust) printf "User (current): deviceLocked=%s\n" "$LOCKED";;\n'
+                           'input) if [ "$ROTATION" = denied ]; then exit 1; fi; '
+                           'printf "SurfaceOrientation: %s\n" "$ROTATION";;\n'
+                           '*) exit 2;; esac',
+            }.items():
+                (tmp / file).write_text("#!/bin/sh\nset -eu\n" + script + "\n")
+                (tmp / file).chmod(0o700)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}",
+                       POWER="OFF", LOCKED="1", ROTATION="3")
+            runner = ScriptedRunner(env)
+            device = Device(runner)
+            result = device.invoke("status", {})
+            self.assertEqual(result, {"usb": "authorized", "width": 1080, "height": 2220,
+                                      "model": "SM-G950F", "screen_on": False,
+                                      "locked": True, "rotation": 270})
+            self.assertEqual(len(runner.commands), 2)
+            self.assertEqual(runner.batches, 1)
+            env.update(POWER="ON", LOCKED="0", ROTATION="denied")
+            second = device.invoke("status", {})
+            self.assertEqual((second["screen_on"], second["locked"], second["rotation"]),
+                             (True, False, None))
+            self.assertEqual(len(runner.commands), 4)
+            self.assertEqual(runner.batches, 2)
+
+    def test_status_falls_back_once_on_truncated_frame_or_timeout(self):
+        for timed_out in (False, True):
+            with self.subTest(timed_out=timed_out):
+                class RejectBatch(FakeRun):
+                    def __call__(self, argv, **kwargs):
+                        if argv[3:] != ["shell", "-T", _STATUS_SNAPSHOT]:
+                            return super().__call__(argv, **kwargs)
+                        self.commands.append(list(argv))
+                        if timed_out:
+                            raise subprocess.TimeoutExpired(argv, 2)
+                        return subprocess.CompletedProcess(
+                            argv, 0, b"__GWAY_STATUS_V1__ size ok\nPhysical size: 1x1\n", b"")
+
+                runner = RejectBatch()
+                result = Device(runner).invoke("status", {})
+                self.assertEqual((result["width"], result["height"], result["model"]),
+                                 (1080, 2220, "SM-G950F"))
+                self.assertEqual(len(runner.commands), 7)
+                self.assertEqual(sum(argv[3:] == ["shell", "-T", _STATUS_SNAPSHOT]
+                                     for argv in runner.commands), 1)
+                self.assertFalse(any("input" in argv and "keyevent" in argv for argv in runner.commands))
+
+    def test_status_does_not_batch_untrusted_usb_selection_or_write_path(self):
+        denied = FakeRun(b"List of devices attached\nSERIAL123 unauthorized usb:1-1\n")
+        with self.assertRaises(AndroidError):
+            Device(denied).invoke("status", {})
+        self.assertEqual(len(denied.commands), 1)
+        normal = FakeRun()
+        Device(normal).invoke("tap", {"x": 2, "y": 3})
+        self.assertFalse(any(_STATUS_SNAPSHOT in argv for argv in normal.commands))
 
     def test_unknown_screen_state_is_null_not_guessed(self):
         class UnknownDump(FakeRun):
