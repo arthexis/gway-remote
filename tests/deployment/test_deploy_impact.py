@@ -23,6 +23,11 @@ class PushImpactTests(unittest.TestCase):
                      "gway_remote/development_evidence.py/extra"):
             self.assertEqual(classify_paths([*SAFE_PATHS, path]), "deploy")
 
+    def test_watchtower_timing_manual_workflow_does_not_redeploy_services(self):
+        reviewed = deploy_impact.WATCHTOWER_TIMING_OPERATOR_PATHS | POLICY_PATHS
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_bearer_gateway.py"})), "deploy")
+
     def test_android_delivery_only_and_mixed_paths(self):
         self.assertEqual(classify_paths(sorted(ANDROID_DELIVERY_PATHS)), "skip")
         self.assertEqual(classify_paths([".github/workflows/android-release-candidate-install.yml"]), "skip")
