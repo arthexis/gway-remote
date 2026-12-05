@@ -273,6 +273,26 @@ class FederatedProviders:
             node, {"operation": "provider_read", "provider": "agentops",
                    "tool": "status", "arguments": {}}, trusted_scope="read")
 
+    def can_direct_android_status(self, name, arguments):
+        """Only the canonical, explicitly addressed Android observation on 001."""
+        from .mcp_principal_admission import owner_bound
+        return (self.canonical and name == "android__status"
+                and arguments == {"node": "gway-001"} and not owner_bound("android"))
+
+    def direct_android_status(self):
+        node = "gway-001"
+        if not self.canonical or node not in self.nodes():
+            raise FederationError("unknown_node")
+        from .mcp_principal_admission import owner_bound
+        if owner_bound("android"):
+            raise PermissionError("principal_bound_transport_required")
+        # Always use the read verb, even if the client has execute scope. 001
+        # validates its installed provider and current read declaration in the
+        # same session as #916; no catalog cache, alternate node or write fallback.
+        return self.transport.invoke(
+            node, {"operation": "provider_read", "provider": "android",
+                   "tool": "status", "arguments": {}}, trusted_scope="read")
+
     def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
         """Dispatch a route already authenticated and classified by the gateway.
 

@@ -936,10 +936,14 @@ class Handler(BaseHTTPRequestHandler):
                         android_path["kind"] = "status" if tool == "status" else "navigation"
                 from .mcp_read_ssh_mux import read_request_scope
                 with read_request_scope(arguments):
-                    can_direct = getattr(type(self.server.federation), "can_direct_agentops_status", None)
-                    direct_status = callable(can_direct) and can_direct(self.server.federation, name, arguments)
-                    if direct_status:
-                        provider, scope, options = "agentops", "read", {}
+                    direct_provider = None
+                    source = {"agentops__status": "agentops", "android__status": "android"}.get(name)
+                    if source:
+                        can_direct = getattr(type(self.server.federation), f"can_direct_{source}_status", None)
+                        if callable(can_direct) and can_direct(self.server.federation, name, arguments):
+                            direct_provider = source
+                    if direct_provider:
+                        provider, scope, options = direct_provider, "read", {}
                         discovery_ms = 0 if measure else None
                     else:
                         resolver = getattr(type(self.server.federation), "discover_for_call", None)
@@ -997,10 +1001,12 @@ class Handler(BaseHTTPRequestHandler):
                             phase = "forwarding"
                             phase_start = time.monotonic_ns()
                             outcome = "forwarding_failed"
-                        if direct_status:
+                        if direct_provider == "agentops":
                             from .mcp_warm_status_ssh import status_scope
                             with status_scope():
                                 selected = self.server.federation.direct_agentops_status()
+                        elif direct_provider == "android":
+                            selected = self.server.federation.direct_android_status()
                         else:
                             from .mcp_warm_navigation_ssh import navigation_scope
                             with navigation_scope(name, arguments, routes, authorized_scope=scope):

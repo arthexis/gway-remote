@@ -88,6 +88,14 @@ class AndroidPathTests(unittest.TestCase):
                 _, calls, _ = self.exchange({}, tool="status", scope=scope)
                 self.assertEqual(calls, ["spawn", "initialize", "tools/list", "tools/call"])
 
+    def test_android_status_never_calls_a_missing_or_write_declaration(self):
+        write = {**STATUS, "annotations": {"readOnlyHint": False}}
+        for catalog in ([KEY], [write], [STATUS, STATUS]):
+            with self.subTest(catalog=catalog):
+                exc, calls, _ = self.exchange({}, tool="status", scope="read", catalog=catalog)
+                self.assertIsInstance(exc, NodeProviderError)
+                self.assertEqual(calls, ["spawn", "initialize", "tools/list"])
+
     def test_denies_read_key_before_start_even_if_misdeclared(self):
         forged = {**KEY, "annotations": {"readOnlyHint": True}}
         exc, calls, _ = self.exchange({"key": "HOME"}, scope="read", catalog=[forged])
