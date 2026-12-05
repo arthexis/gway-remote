@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import textwrap
 import time
 
 sha = sys.argv[1]
@@ -152,14 +153,17 @@ import sys
 import tempfile
 import time
 
-sha, ip, port = sys.argv[1:]
+stage = "runtime"
+sha = sys.argv[1]
+ip, port = destination
 release = Path("/opt/gway-mcp/releases") / sha
 if Path("/opt/gway-mcp/current").resolve(strict=True) != release:
     raise SystemExit("Watchtower revision moved")
 address = ipaddress.IPv4Address(ip)
 if not any(address in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
     raise SystemExit("HTTPS destination is not private")
-route, = json.loads(subprocess.check_output(["ip", "-j", "route", "get", ip], timeout=3))
+stage = "private_route"
+route, = json.loads(subprocess.check_output(["/usr/sbin/ip", "-j", "route", "get", ip], timeout=3))
 if route.get("dev") != "gway":
     raise SystemExit("Watchtower has no matching private WireGuard route")
 
@@ -168,6 +172,7 @@ from gway_remote.mcp_provider_transport import ProviderTransport
 from gway_remote.watchtower_exec_service import CONFIG, CheckedNodeTransport
 from gway_remote.watchtower_exec_transport import MultiNodeTransport
 NODE = "gway-001"
+stage = "pinned_ssh"
 info = CONFIG.lstat()
 if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 4096:
     raise SystemExit("Untrusted pinned node configuration")
@@ -222,11 +227,13 @@ def summary(values):
     return {"n": len(x), "p50_ms": round(statistics.median(x)),
             "p95_ms": round(x[math.ceil(.95*len(x))-1])}
 
+stage = "client_certificates"
 os.umask(0o077)
 with tempfile.TemporaryDirectory(prefix="gway-pilot-client-") as directory:
     path = Path(directory)
     for name in ("ca.pem", "client.pem", "client.key"):
         (path / name).write_bytes(base64.b64decode(bundle[name], validate=True))
+    stage = "private_tls_probe"
     anon = ssl.create_default_context(cafile=str(path / "ca.pem"))
     with contextlib.closing(http.client.HTTPSConnection(ip, int(port), timeout=5, context=anon)) as conn:
         try:
@@ -238,6 +245,7 @@ with tempfile.TemporaryDirectory(prefix="gway-pilot-client-") as directory:
             raise SystemExit("Uncredentialed HTTPS unexpectedly answered")
     context = ssl.create_default_context(cafile=str(path / "ca.pem"))
     context.load_cert_chain(path / "client.pem", path / "client.key")
+    stage = "benchmark"
     report = {"anonymous_denied": True, "same_pinned_ip": entry["address"] == ip, "loads": {}}
     kinds = ("ssh_fresh", "https_cold", "https_warm")
     for concurrency, repetitions in ((1, 5), (4, 2), (8, 2)):
@@ -284,9 +292,16 @@ try:
                           for name in ("ca.pem", "client.pem", "client.key")}
                 # Credentials are short-lived, pilot-only, and travel solely in
                 # the encrypted stdin of the existing operator control path.
-                program = "bundle = " + repr(bundle) + "\n" + REMOTE
+                program = ("bundle = " + repr(bundle) + "\ndestination = " +
+                           repr((ip, server.server_port)) + "\ntry:\n" +
+                           textwrap.indent(REMOTE.strip(), "    ") +
+                           "\nexcept Exception as exc:\n"
+                           "    print('https_pilot_stage=' + stage + ':' + type(exc).__name__, file=sys.stderr)\n"
+                           "    raise SystemExit(3) from None\n")
+                # Same exact interpreter/argument contract as the existing
+                # Watchtower benchmark. Pass transport data on stdin only.
                 remote = ("sudo -n -u gway-mcp-gateway -g gway-mcp-read "
-                          f"/usr/bin/python3 -I - {sha} {ip} {server.server_port}")
+                          f"/usr/bin/python3 -I - {sha}")
                 result = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes",
                                          "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8",
                                          "gelectriic.com", remote], input=program,
@@ -299,8 +314,18 @@ try:
                     safe = {"Watchtower has no matching private WireGuard route",
                             "Watchtower revision moved", "Uncredentialed HTTPS unexpectedly answered",
                             "Untrusted pinned node configuration", "Pinned SSH transport disabled"}
-                    raise SystemExit("HTTPS pilot stopped: " + (message[0] if message[0] in safe
-                                                                  else "private path or client preflight failed"))
+                    if result.returncode == 255:
+                        reason = "existing operator control connection failed"
+                    elif message[0] in safe:
+                        reason = message[0]
+                    elif __import__("re").fullmatch(
+                            r"https_pilot_stage=(runtime|private_route|pinned_ssh|client_certificates|private_tls_probe|benchmark):[A-Za-z]{1,50}", message[0]):
+                        reason = message[0]
+                    elif result.stderr.startswith("sudo:"):
+                        reason = "operator preflight refused the diagnostic interpreter"
+                    else:
+                        reason = "private path or client preflight failed"
+                    raise SystemExit("HTTPS pilot stopped: " + reason)
                 print(safe_status[0])
             finally:
                 server.shutdown()
