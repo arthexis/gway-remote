@@ -47,12 +47,12 @@ def private(value):
     return str(addr)
 
 
-def verify_runtime(role):
+def verify_runtime(role, runtime=RUNTIME):
     if pwd.getpwuid(os.geteuid()).pw_name != ROLE[role] or os.geteuid() == 0:
         raise PermissionError("wrong operator account")
     if (run("/bin/hostname", "-s").decode().strip() == NODE) != (role == "node"):
         raise PermissionError("wrong host")
-    if os.readlink(STAGED) != "releases/" + RUNTIME:
+    if os.readlink(STAGED) != "releases/" + runtime:
         raise ValueError("unexpected active release")
 
 
@@ -191,12 +191,12 @@ def worker_exec():
             "agentops_status_channel")
 
 
-def remote(phase, spec=None):
-    if phase not in ("watchtower", "watchtower-evidence"):
+def remote(phase, spec=None, runtime=RUNTIME):
+    if phase not in ("watchtower", "watchtower-evidence", "watchtower-stage-v2", "watchtower-verify-v2"):
         raise ValueError("unreviewed Watchtower operation")
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
     script = "SPEC = " + repr(spec) + "\n" + Path(__file__).read_text()
-    command = 'test "$(id -un)" = ubuntu && /usr/bin/python3 -I - ' + phase + " " + RUNTIME
+    command = 'test "$(id -un)" = ubuntu && /usr/bin/python3 -I - ' + phase + " " + runtime
     return run(*SSH, command, data=script.encode(), limit=55)
 
 
@@ -260,9 +260,81 @@ def activate_node(workspace):
     print("cutover_worker=started_not_enabled", flush=True)
 
 
+V2_FLAG = b"GWAY_AGENTOPS_STATUS_EXTENDED_READS=1"
+_V2_ENVS = {
+    "node": ("worker.env", "arthe", {
+        b"GWAY_AGENTOPS_STATUS_ORIGIN", b"GWAY_AGENTOPS_STATUS_LOCAL_WG",
+    }),
+    "watchtower": ("watchtower.env", "gway-mcp-read", {
+        b"GWAY_AGENTOPS_STATUS_CHANNEL", b"GWAY_AGENTOPS_STATUS_BIND",
+        b"GWAY_AGENTOPS_STATUS_NODE_PEER", b"GWAY_AGENTOPS_STATUS_SERVER_CERT",
+        b"GWAY_AGENTOPS_STATUS_SERVER_KEY", b"GWAY_AGENTOPS_STATUS_CLIENT_CA",
+        b"GWAY_AGENTOPS_STATUS_CLIENT_PIN",
+    }),
+}
+
+
+def v2_environment(raw, role):
+    """Preserve exact existing values and reject overrides or unexpected settings."""
+    _, _, expected = _V2_ENVS[role]
+    if not 0 < len(raw) < 4096 or not raw.endswith(b"\n"):
+        raise ValueError("invalid dedicated environment")
+    rows = raw.splitlines()
+    if len(rows) != len(set(row.partition(b"=")[0] for row in rows)):
+        raise ValueError("duplicate environment key")
+    for row in rows:
+        if not re.fullmatch(rb"[A-Z0-9_]+=[A-Za-z0-9_./:-]+", row):
+            raise ValueError("unexpected environment entry")
+    keys = set(row.partition(b"=")[0] for row in rows)
+    if keys == expected:
+        return raw + V2_FLAG + b"\n"
+    if keys == expected | {V2_FLAG.partition(b"=")[0]} and V2_FLAG in rows:
+        return raw
+    raise ValueError("unexpected environment keys or existing override")
+
+
+def read_v2_config(role):
+    name, group, _ = _V2_ENVS[role]
+    target = ROOT / name
+    meta = admin("/usr/bin/stat", "--format=%F:%u:%G:%a", "--", str(target))
+    if meta.strip() != f"regular file:0:{group}:640".encode():
+        raise ValueError("unexpected dedicated environment ownership")
+    return target, group, admin("/usr/bin/cat", "--", str(target))
+
+
+def stage_v2(role):
+    verify_runtime(role)
+    target, group, raw = read_v2_config(role)
+    payload = v2_environment(raw, role)
+    if payload != raw:
+        next_file = target.with_name(target.name + ".v2-next")
+        require_absent(next_file)
+        with tempfile.TemporaryDirectory(prefix="gway-status-v2-") as directory:
+            local_file = put(Path(directory), target.name, payload)
+            install_file(local_file, next_file, group, "0640")
+        admin("/usr/bin/mv", "-T", "--", str(next_file), str(target))
+    print(f"cutover_v2_staged={role}", flush=True)
+
+
+def verify_v2(runtime):
+    verify_runtime("watchtower", runtime)
+    journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
+                    "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+    counts = {"android_status": 0, "github_workflow_status": 0}
+    for line in journal.decode(errors="replace").splitlines():
+        match = re.fullmatch(r"gway_outbound_read operation=(android_status|github_workflow_status) "
+                             r"outcome=returned elapsed_ms=[0-9]{1,5}", line)
+        if match:
+            counts[match[1]] += 1
+    print("cutover_v2_evidence=" + json.dumps(counts, sort_keys=True), flush=True)
+
+
+
 def main():
     phase, runtime = sys.argv[1:]
-    if runtime != RUNTIME:
+    v2_current = ("restart-v2", "verify-v2", "watchtower-verify-v2")
+    if (not re.fullmatch(r"[0-9a-f]{40}", runtime)
+            or (phase not in v2_current and runtime != RUNTIME)):
         raise ValueError("unreviewed runtime")
     if phase in ("watchtower", "activate"):
         os.umask(0o077)
@@ -273,6 +345,34 @@ def main():
                 activate_node(Path(directory))
     elif phase == "watchtower-evidence":
         watchtower_evidence()
+    elif phase == "watchtower-stage-v2":
+        stage_v2("watchtower")
+    elif phase == "stage-v2":
+        verify_runtime("node")
+        if b"cutover_v2_staged=watchtower" not in remote("watchtower-stage-v2").splitlines():
+            raise RuntimeError("no Watchtower staging receipt")
+        stage_v2("node")
+    elif phase == "restart-v2":
+        verify_runtime("node", runtime)
+        _, _, raw = read_v2_config("node")
+        if V2_FLAG not in raw.splitlines() or v2_environment(raw, "node") != raw:
+            raise ValueError("expected staged v2 flag")
+        systemctl("is-enabled", "--quiet", WORKER)
+        systemctl("restart", WORKER)
+        systemctl("is-active", "--quiet", WORKER)
+        print("cutover_v2_worker=restarted", flush=True)
+    elif phase == "watchtower-verify-v2":
+        verify_v2(runtime)
+    elif phase == "verify-v2":
+        verify_runtime("node", runtime)
+        out = remote("watchtower-verify-v2", runtime=runtime)
+        prefix = b"cutover_v2_evidence="
+        only, = [line[len(prefix):] for line in out.splitlines() if line.startswith(prefix)]
+        counts = json.loads(only)
+        if (set(counts) != {"android_status", "github_workflow_status"}
+                or any(type(value) is not int or not 1 <= value <= 600 for value in counts.values())):
+            raise RuntimeError("both HTTPS reads not verified")
+        print("cutover_v2_evidence=" + json.dumps(counts, sort_keys=True), flush=True)
     elif phase == "verify-enable":
         verify_runtime("node")
         systemctl("is-active", "--quiet", WORKER)

@@ -4,7 +4,7 @@ on:
     inputs:
       phase:
         type: choice
-        options: [activate, verify-enable, stop-worker, start-worker]
+        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2]
         required: true
       runtime:
         type: string
@@ -15,6 +15,7 @@ on:
 run-name: AgentOps status HTTPS · ${{ inputs.phase }} · ${{ inputs.request_id }}
 permissions:
   contents: read
+  pull-requests: read
 concurrency:
   group: gway-001-appliance-report
   cancel-in-progress: false
@@ -36,5 +37,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')" = "$GITHUB_SHA"
+          case "$PHASE" in
+            restart-v2|verify-v2)
+              sha="$(gh api repos/arthexis/gway-remote/pulls/936 --jq 'select(.merged == true) | .merge_commit_sha')"
+              test "$sha" = "$RUNTIME"
+              ;;
+          esac
           unset GH_TOKEN
           /usr/bin/timeout -k 5 150 /usr/bin/python3 -I scripts/agentops-status-https-cutover.py "$PHASE" "$RUNTIME"
