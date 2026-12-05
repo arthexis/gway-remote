@@ -255,7 +255,8 @@ def list_source_tools(registration, timeout=10, *, requested_tool=None):
 
 
 def call_source_tool(registration, name, arguments, declared_tool, *, authorized_scope="read",
-                     timeout=10, invocation_id=None, verified_principal=None, live_catalog=False):
+                     timeout=10, invocation_id=None, verified_principal=None,
+                     live_catalog=False, expected_scope=None):
     """Execute only the currently declared tool under the caller's scope.
 
     Re-discovery in the same stdio session prevents a provider from changing
@@ -263,6 +264,8 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
     """
     if (type(name) is not str or type(arguments) is not dict
             or type(live_catalog) is not bool
+            or (expected_scope is not None
+                and (not live_catalog or expected_scope not in ("read", "execute")))
             or (live_catalog and declared_tool is not None)
             or (not live_catalog and type(declared_tool) is not dict)):
         raise SourceProtocolError("invalid tool call")
@@ -292,10 +295,17 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
     options = {}
     if verified_principal is not None:
         options = {"verified_principal": verified_principal, "authorized_scope": authorized_scope}
+    from . import android_path_timing as timing
+    started = time.monotonic_ns()
     with _Session(registration, timeout, **options) as session:
         session.initialize()
+        if expected_scope is not None:
+            timing.record("provider_initialize_ms", timing.elapsed(started))
+        started = time.monotonic_ns()
         from .mcp_provider_selection import catalog_params
         current = _check_tool_list(session.request(2, "tools/list", catalog_params(registration, name)))
+        if expected_scope is not None:
+            timing.record("provider_list_ms", timing.elapsed(started))
         matching = [tool for tool in current if tool.get("name") == name]
         if live_catalog:
             # Validate the entire live catalog exactly as node discovery does.
@@ -312,9 +322,23 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
                 raise SourceProtocolError("tool_not_found", stage="discovery")
         elif len(matching) != 1 or matching[0] != declared_tool:
             raise SourceProtocolError("tool_declaration_changed")
-        if required_scope(matching[0]) == "execute" and authorized_scope != "execute":
+        scope = required_scope(matching[0])
+        if scope == "execute" and authorized_scope != "execute":
             raise SourceProtocolError("permission_denied")
+        if expected_scope is not None and scope != expected_scope:
+            raise SourceProtocolError("tool_declaration_changed")
+        started = time.monotonic_ns()
         result = session.request(rpc_id, "tools/call", {"name": name, "arguments": arguments})
+        if registration.source_id == "android":
+            meta = result.get("_meta")
+            if type(meta) is dict and "gway.android_path_timing" in meta:
+                raw = meta.pop("gway.android_path_timing")
+                if not meta:
+                    result.pop("_meta")
+                if expected_scope is not None:
+                    timing.merge(raw, timing.USB_FIELDS)
+        if expected_scope is not None:
+            timing.record("provider_handler_ms", timing.elapsed(started))
         if type(result.get("content")) is not list:
             raise SourceProtocolError("invalid tool result")
         return result

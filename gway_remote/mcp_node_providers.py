@@ -108,7 +108,7 @@ def provider_list(registrations, *, node_id, selection=None, requested_tool=None
 
 
 def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
-                  invocation_id=None, verified_principal=None):
+                  invocation_id=None, verified_principal=None, android_single_session=False):
     """Revalidate a declaration and enforce permissions on the owning node."""
     if authorized_scope not in ("read", "execute"):
         raise NodeProviderError("permission_denied", provider=provider)
@@ -123,10 +123,16 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
     elif verified_principal is not None:
         raise NodeProviderError("unexpected_provider_principal", provider=provider)
     registration = _registration(registrations, provider)
-    # First rollout: measured slow providers without owner-bound identity,
-    # invocation receipts or special Android uncertainty semantics.
-    live_catalog = ((registration.source_id == "agentops" and tool == "status"
-                     and authorized_scope == "read")
+    from .android_path_timing import expected_scope as android_scope
+    required_android_scope = (android_scope(tool, arguments)
+                              if android_single_session and provider == "android" else None)
+    if required_android_scope == "execute" and authorized_scope != "execute":
+        raise NodeProviderError("permission_denied", provider=provider)
+    # Keep sensitive Android scenarios and other mutations on the original
+    # two-session path. Simple status/navigation has one fresh live catalog.
+    live_catalog = (required_android_scope is not None
+                    or (registration.source_id == "agentops" and tool == "status"
+                        and authorized_scope == "read")
                     or registration.source_id in ("ocpp", "repo", "webos")
                     or (registration.source_id == "odoo" and tool in (
                         "crm_stage_list", "crm_team_list", "crm_opportunity_get",
@@ -154,6 +160,8 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
         options = {"authorized_scope": authorized_scope}
         if live_catalog:
             options["live_catalog"] = True
+        if required_android_scope is not None:
+            options["expected_scope"] = required_android_scope
         if verified_principal is not None:
             options["verified_principal"] = verified_principal
         if registration.source_id in ("android", "agentops") and invocation_id is not None:
@@ -225,6 +233,8 @@ def dispatch_node_provider_request(registrations, request, *, node_id, trusted_s
         if set(request) != {"operation", "provider", "tool", "arguments"}:
             raise NodeProviderError("invalid_request")
         options = {"authorized_scope": trusted_scope}
+        if node_id == "gway-001" and request["provider"] == "android":
+            options["android_single_session"] = True
         if invocation_id is not None and request["provider"] in ("android", "agentops"):
             options["invocation_id"] = invocation_id
         return provider_call(registrations, provider=request["provider"],

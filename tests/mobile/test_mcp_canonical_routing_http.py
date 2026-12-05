@@ -211,6 +211,63 @@ class CanonicalHTTPTests(unittest.TestCase):
                     gateway.shutdown()
                     thread.join()
 
+    def test_android_route_phase_log_is_opt_in_and_private(self):
+        from gway_remote import android_path_timing as timing
+        from gway_remote.mcp_android import TOOLS
+
+        class AndroidTransport(Transport):
+            def invoke(self, node, request, *, trusted_scope):
+                if request["operation"] in ("provider_list", "provider_select"):
+                    self.probes.append(node)
+                    result = reply(node, source="android", tools=TOOLS)
+                    result["providers"][0]["discovery_ms"] = 210
+                    return result
+                self.sent.append((node, request, trusted_scope))
+                timing.record("usb_input_ms", 231)
+                return {"content": [{"type": "text", "text": "{}"}]}
+
+        transport = AndroidTransport()
+        federation = FederatedProviders(transport=transport,
+            nodes=lambda: ("gway-001", "gway-004"), canonical=True)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            read = registry.issue()
+            parent = registry.issue(scope="gway:execute", operator_approved=True)
+            execute = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                stderr = io.StringIO()
+                args = {"node": "gway-001", "key": "WAKEUP"}
+                payload = mcp_call("android__key", args)
+                try:
+                    with redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="0"):
+                        with urlopen(bearer_post(endpoint, payload, execute), timeout=3) as response:
+                            self.assertNotIn("android_path", str(response.read()))
+                    self.assertNotIn("gway_mcp_directed_timing ", stderr.getvalue())
+                    with redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="1"):
+                        with self.assertRaises(HTTPError) as error:
+                            urlopen(bearer_post(endpoint, payload, read), timeout=3)
+                        self.assertEqual(error.exception.code, 401)
+                        error.exception.close()
+                        self.assertEqual(len(transport.sent), 1)
+                        with urlopen(bearer_post(endpoint, payload, execute), timeout=3) as response:
+                            self.assertNotIn("usb_input_ms", str(response.read()))
+                    logs = [line for line in stderr.getvalue().splitlines()
+                            if line.startswith("gway_mcp_directed_timing ")]
+                    blocked, success = [json.loads(line.split(" ", 1)[1]) for line in logs]
+                    self.assertNotIn("usb_input_ms", blocked["android_path"])
+                    self.assertEqual(success["android_path"], {
+                        "kind": "navigation", "discovery_provider_ms": 210, "usb_input_ms": 231})
+                    self.assertTrue(all("WAKEUP" not in line and "gway-001" not in line for line in logs))
+                    self.assertEqual(transport.probes, ["gway-001"] * 3)
+                    self.assertEqual(len(transport.sent), 2)
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
     def test_alias_retirement(self):
         federation = FederatedProviders(transport=Transport(),
             nodes=lambda: ("gway-001", "gway-004"), canonical=True, legacy_aliases=False)

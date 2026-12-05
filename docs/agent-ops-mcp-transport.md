@@ -115,3 +115,22 @@ enabled; if a response is lost, inspect device state instead of retrying input.
 Check the `warm_navigation` aggregate for actual reuse and verify the
 diagnostic restored the gateway. Do not use writes against a live device
 merely to warm the connection.
+
+### Android provider timings on 001
+
+Watchtower still uses a fresh route lookup for explicitly targeted Android
+status and navigation. On 001, status and BACK, HOME or WAKEUP perform fresh
+declaration validation and invocation in the same provider process. The node
+still requires execute scope for navigation and rejects a missing, duplicate,
+malformed or differently classified declaration. Other keys and operations keep
+their existing path. Only the release-status handler loads the release dashboard.
+
+With the existing temporary route-timing window enabled, the report includes
+`android_path.status` and `android_path.navigation` aggregates. Discovery reports
+the time spent on the Android provider's catalog; forwarding distinguishes SSH
+round trip, node dispatch, provider initialization, list and handler durations.
+USB time includes device enumeration and other device commands; the separate
+`usb_input_ms` field measures the navigation input process. These nested timings
+overlap and must not be added. An older receiver may omit node details. The
+report has counts, medians and maxima, not request arguments, identities or
+screen content. The existing warm SSH flags are independent of these timings.

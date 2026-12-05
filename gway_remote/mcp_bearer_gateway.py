@@ -315,11 +315,13 @@ def inspect_rpc(raw, approved_sources=()):
                 (type(params.get("name")) is str and SOURCE_TOOL_NAME.fullmatch(params["name"]) is not None))
     return True
 
-def _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome):
-    """Record phase timing only; never include the caller, target, tool or arguments."""
-    print("gway_mcp_directed_timing " + json.dumps({
-        "discovery_ms": discovery_ms, "forwarding_ms": forwarding_ms, "outcome": outcome,
-    }, separators=(",", ":")), file=sys.stderr, flush=True)
+def _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome, *, android_path=None):
+    """Record phase timings only; Android details use bounded operation classes."""
+    row = {"discovery_ms": discovery_ms, "forwarding_ms": forwarding_ms, "outcome": outcome}
+    if android_path is not None:
+        row["android_path"] = android_path
+    print("gway_mcp_directed_timing " + json.dumps(row, separators=(",", ":")),
+          file=sys.stderr, flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -919,11 +921,19 @@ class Handler(BaseHTTPRequestHandler):
             phase_start = None
             phase = "discovery"
             outcome = "not_forwarded"
+            android_path, timing_token = None, None
             try:
                 name = payload["params"]["name"]
                 arguments = payload["params"].get("arguments", {})
                 if type(arguments) is not dict:
                     return self.reject(400)
+                if measure and name in ("android__status", "android__key"):
+                    from . import android_path_timing as path_timing
+                    tool = name.split("__", 1)[1]
+                    tool_args = {key: value for key, value in arguments.items() if key != "node"}
+                    if path_timing.targeted(arguments.get("node"), "android", tool, tool_args):
+                        android_path, timing_token = path_timing.start()
+                        android_path["kind"] = "status" if tool == "status" else "navigation"
                 from .mcp_read_ssh_mux import read_request_scope
                 with read_request_scope(arguments):
                     can_direct = getattr(type(self.server.federation), "can_direct_agentops_status", None)
@@ -943,6 +953,13 @@ class Handler(BaseHTTPRequestHandler):
                             if measure:
                                 discovery_ms = (time.monotonic_ns() - phase_start) // 1_000_000
                                 phase_start = None
+                            if android_path is not None:
+                                provider_timings = getattr(routes, "health", {}).get(node, {}).get(
+                                    "provider_timings", ())
+                                for entry in provider_timings:
+                                    if entry.get("provider") == "android" and entry.get("state") == "available":
+                                        path_timing.record("discovery_provider_ms", entry.get("elapsed_ms"))
+                                        break
                         else:
                             _, routes = (self.server.federation.discover_for_call(name) if callable(resolver)
                                          else self.server.federation.discover())
@@ -1019,6 +1036,8 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError, KeyError):
                 return self.reject(403, reason="federated_invalid_request")
             finally:
+                if timing_token is not None:
+                    path_timing.stop(timing_token)
                 if measure:
                     if phase_start is not None:
                         elapsed = (time.monotonic_ns() - phase_start) // 1_000_000
@@ -1028,7 +1047,8 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             forwarding_ms = elapsed
                     try:
-                        _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome)
+                        _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome,
+                                                     android_path=android_path)
                     except OSError:
                         pass  # diagnostics must never change request behavior
         # Forward only to a fixed private endpoint; never forward client headers.
