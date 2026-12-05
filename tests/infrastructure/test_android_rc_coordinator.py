@@ -31,9 +31,23 @@ class CoordinatorTests(unittest.TestCase):
                 "head_sha":self.c.source_sha,"actor":{"login":"arthexis"},"triggering_actor":{"login":"arthexis"}}
     def step(self,adopt=None):
         return workflow_step(self.l,self.c,self.g,"ci",CI,self.c.source_sha,{},adopt=adopt)
+    def remember_run(self, run_id=11, *, status="in_progress", conclusion=None, listed=False):
+        run = self.run_data(run_id, status, conclusion)
+        self.runs[run_id] = run
+        if listed:
+            self.rows.append(run)
+        return run
+
+    def record_artifacts(self, *, signed_id=13, artifact_id=12):
+        from gway_remote.android_release_candidate import SignedArtifact
+        self.l.record(self.c.candidate_id, "built", {"run_id": 10})
+        self.l.record(self.c.candidate_id, "signed", {
+            "run_id": signed_id, "artifact_id": artifact_id, "apk_sha256": "c"*64,
+        })
+        return SignedArtifact(self.c, "c"*64, "d"*64, artifact_id, signed_id)
+
     def install_recovery_fixture(self):
-        self.l.record(self.c.candidate_id,"built",{"run_id":10})
-        self.l.record(self.c.candidate_id,"signed",{"run_id":13})
+        self.record_artifacts()
         inputs={"source_sha":self.c.source_sha,"source_tree":self.c.source_tree,
                 "version_code":"800","mode":"install","artifact_id":"12",
                 "apk_sha256":"c"*64,"certificate_sha256":"d"*64,
@@ -107,11 +121,12 @@ class CoordinatorTests(unittest.TestCase):
         self.g.create_run.assert_called_once()
 
     def test_resume_exact_dispatch_and_terminal(self):
-        self.g.create_run.return_value=11;self.runs[11]=self.run_data()
+        self.g.create_run.return_value = 11
+        self.remember_run()
         self.assertEqual(self.step()[1]["status"],"waiting")
         self.l.close();self.l=CandidateLedger(self.path);setup_ledger(self.l)
         self.assertEqual(self.step()[0],11)
-        self.runs[11]=self.run_data(status="completed",conclusion="success")
+        self.remember_run(status="completed", conclusion="success")
         self.assertEqual(self.step(),(11,None));self.g.create_run.assert_called_once_with(CI)
     def test_unknown_dispatch_never_replayed(self):
         self.g.create_run.side_effect=RuntimeError("lost response")
@@ -120,12 +135,48 @@ class CoordinatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"dispatch_uncertain"):self.step()
         self.g.create_run.assert_called_once()
     def test_reuse_existing_and_no_retry_failed(self):
-        self.runs[11]=self.run_data(status="completed",conclusion="failure");self.rows=[self.runs[11]]
+        self.remember_run(status="completed", conclusion="failure", listed=True)
         for _ in range(2):
             with self.assertRaisesRegex(ValueError,"failed_review"):self.step()
         self.g.create_run.assert_not_called()
+    def test_ci_run_appearing_after_reservation_is_reused(self):
+        run = self.remember_run()
+        listings = iter(([], [run]))
+
+        def api(path):
+            if path.startswith("actions/workflows/"):
+                rows = next(listings)
+                return {"total_count": len(rows), "workflow_runs": rows}
+            return self.api(path)
+
+        self.g.api.side_effect = api
+        run_id, result = self.step()
+        self.assertEqual(run_id, 11)
+        self.assertEqual(result["status"], "waiting")
+        self.assertEqual(tracked(self.l, self.c, "ci")[1], 11)
+        self.g.create_run.assert_not_called()
+        self.g.await_dispatch_visibility.assert_not_called()
+
+    def test_full_acceptance_without_manual_emulator_creates_no_run(self):
+        with self.assertRaisesRegex(ValueError, "manual_emulator_run_required"):
+            advance(self.l, self.c, self.g, Path(self.tmp.name), revision=self.c.source_sha)
+        self.assertIsNone(tracked(self.l, self.c, "compose"))
+        self.assertIsNone(tracked(self.l, self.c, "ci"))
+        self.g.create_run.assert_not_called()
+
+    def test_manual_emulator_run_is_adopted_and_never_dispatched(self):
+        self.remember_run(12)
+        run_id, result = workflow_step(
+            self.l, self.c, self.g, "compose", COMPOSE, self.c.source_sha,
+            {"profile": "phone"}, adopt=12,
+        )
+        self.assertEqual(run_id, 12)
+        self.assertEqual(result["status"], "waiting")
+        self.assertEqual(tracked(self.l, self.c, "compose")[1], 12)
+        self.g.create_run.assert_not_called()
+
     def test_existing_acceptance_requires_explicit_adoption(self):
-        self.runs[11]=self.run_data();self.rows=[self.runs[11]]
+        self.remember_run(listed=True)
         with self.assertRaisesRegex(ValueError,"explicit_adoption"):
             pick_run(self.g,ACCEPT,self.c.source_sha)
         self.assertEqual(pick_run(self.g,ACCEPT,self.c.source_sha,adopt=11),11)
@@ -154,10 +205,7 @@ class CoordinatorTests(unittest.TestCase):
         self.g.create_run.assert_not_called()
 
     def test_successful_active_path_records_exact_receipt_without_publication(self):
-        from gway_remote.android_release_candidate import SignedArtifact
-        a=SignedArtifact(self.c,"c"*64,"d"*64,12,13)
-        self.l.record(self.c.candidate_id,"built",{"run_id":10})
-        self.l.record(self.c.candidate_id,"signed",{"run_id":13})
+        a = self.record_artifacts()
         self.l.record(self.c.candidate_id,"installed",{"install_run_id":14})
         self.l.db.execute("INSERT INTO dispatch_intent VALUES (?,?,?,?)",(self.c.candidate_id,"installed",self.l.encode({"workflow_sha":self.c.source_sha}),14))
         receipt={"run_id":15,"hosted_evidence":{"ci_run":11,"compose_run":12}}
@@ -165,22 +213,21 @@ class CoordinatorTests(unittest.TestCase):
              patch("gway_remote.android_rc_coordinator.identity",return_value=a), \
              patch("gway_remote.android_rc_coordinator.reconcile") as rec, \
              patch("gway_remote.android_rc_coordinator.successful_run"), \
-             patch("gway_remote.android_rc_coordinator.workflow_step",side_effect=[(11,None),(12,None),(15,None)]) as step, \
+             patch("gway_remote.android_rc_coordinator.workflow_step",side_effect=[(12,None),(11,None),(15,None)]) as step, \
              patch("gway_remote.android_rc_coordinator.read_full_receipt",return_value=receipt):
-            result=advance(self.l,self.c,self.g,Path(self.tmp.name),revision=self.c.source_sha)
+            result = advance(self.l, self.c, self.g, Path(self.tmp.name),
+                             revision=self.c.source_sha, compose_run=12)
             self.assertEqual(result["status"],"accepted")
             self.assertFalse(result["publication_admission"])
             self.assertEqual(self.l.read(self.c.candidate_id)["accepted"],receipt)
-            self.assertEqual([call.args[3] for call in step.call_args_list],["ci","compose","acceptance"])
+            self.assertEqual([call.args[3] for call in step.call_args_list],["compose","ci","acceptance"])
+            self.assertEqual(step.call_args_list[0].kwargs["adopt"], 12)
             rec.assert_called_once()
         self.g.create_run.assert_not_called()
         self.assertNotIn("published",self.l.read(self.c.candidate_id))
 
     def test_signed_review_only_never_dispatches_tests_or_physical(self):
-        from gway_remote.android_release_candidate import SignedArtifact
-        self.l.record(self.c.candidate_id,"built",{"run_id":10})
-        self.l.record(self.c.candidate_id,"signed",{"run_id":13,"artifact_id":12,"apk_sha256":"c"*64})
-        a=SignedArtifact(self.c,"c"*64,"d"*64,12,13)
+        a = self.record_artifacts()
         evidence={"ci_run":11,"build_run":10,"emulator":"not_run","physical":"not_run"}
         with patch("gway_remote.android_rc_coordinator.local_artifact",return_value=a), \
              patch("gway_remote.android_rc_coordinator.protected_review_main"), \

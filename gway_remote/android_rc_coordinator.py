@@ -130,6 +130,9 @@ def pick_run(gate,workflow,revision,*,title=None,adopt=None,exclude=()):
     return None
 
 def workflow_step(ledger,candidate,gate,stage,workflow,revision,inputs,*,adopt=None,title=None,exclude=()):
+    # Compose may only be adopted from an explicit operator dispatch.
+    if workflow == COMPOSE:
+        require(type(adopt) is int and adopt > 0, "manual_emulator_run_required")
     spec={"workflow":workflow,"revision":revision,"inputs":inputs}
     old=tracked(ledger,candidate,stage)
     if old:
@@ -148,9 +151,15 @@ def workflow_step(ledger,candidate,gate,stage,workflow,revision,inputs,*,adopt=N
         new,run_id=reserve(ledger,candidate,stage,spec,run_id)
         if new and run_id is None:
             require(gate.api("branches/main")["commit"]["sha"]==revision,"candidate_superseded")
-            run_id=gate.create_run(workflow,**inputs)
-            bind(ledger,candidate,stage,spec,run_id)
-            gate.await_dispatch_visibility(workflow,run_id,revision)
+            # A manual CI run may have appeared between discovery and reservation.
+            if workflow == CI:
+                run_id=pick_run(gate,workflow,revision,title=title,exclude=exclude)
+            if run_id is not None:
+                bind(ledger,candidate,stage,spec,run_id)
+            else:
+                run_id=gate.create_run(workflow,**inputs)
+                bind(ledger,candidate,stage,spec,run_id)
+                gate.await_dispatch_visibility(workflow,run_id,revision)
     require(run_id is not None,"dispatch_uncertain_reconcile_before_retry")
     run=verified_run(gate,workflow,run_id,revision)
     require(title is None or run.get("display_title")==title,"workflow_title_mismatch")
@@ -662,10 +671,11 @@ def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_ru
         premerge_review(gate,candidate)
         ci=compose=None
     else:
-        # Explicit full diagnostic acceptance retains its independent evidence.
-        ci,wait=workflow_step(ledger,candidate,gate,"ci",CI,original,{},adopt=ci_run)
-        if wait: return wait
+        # Full acceptance can adopt a manually launched emulator run, never start one.
+        # Validate it before requesting any other hosted work.
         compose,wait=workflow_step(ledger,candidate,gate,"compose",COMPOSE,original,{"profile":"phone"},adopt=compose_run)
+        if wait: return wait
+        ci,wait=workflow_step(ledger,candidate,gate,"ci",CI,original,{},adopt=ci_run)
         if wait: return wait
     with measure(gate,"build"):
         wait=artifact_step(ledger,candidate,gate,"built",revision,artifact_dir,compatible_review=compatible_review and review_only)
@@ -790,6 +800,8 @@ def main():
     p.add_argument("--wait-seconds",type=int,default=3600)
     p.add_argument("--require-review-ready",action="store_true",help="Return nonzero when the requested owner continuation is incomplete")
     args=p.parse_args()
+    if args.execute and args.full_acceptance and not (args.compose_run and args.compose_run > 0):
+        p.error("--full-acceptance needs --compose-run from a manually dispatched Android Compose UI Tests run")
     c=Candidate(args.sha,args.tree,args.version,f"0.2.{args.version}")
     require(0<=args.wait_seconds<=5400,"invalid_wait_budget")
     require(args.ledger.is_absolute() and args.ledger.is_file() and not args.ledger.is_symlink()
