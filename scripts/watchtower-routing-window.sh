@@ -28,6 +28,14 @@ raise SystemExit("Watchtower gateway loopback health check failed")
 '
 }
 
+wait_health() {
+  i=0
+  until health; do
+    i=$((i+1)); [ "$i" -lt 5 ] || return 4
+    sleep 1
+  done
+}
+
 if [ "$mode" = stop ]; then
   # Fixed filename belongs only to this diagnostic; no other units are touched.
   if [ -f "$dropin" ]; then
@@ -38,7 +46,7 @@ if [ "$mode" = stop ]; then
     fi
   fi
   [ ! -e "$dropin" ] && [ ! -L "$dropin" ]
-  health
+  wait_health
   printf 'watchtower_routing_timers=restored\n'
   exit 0
 fi
@@ -64,11 +72,7 @@ if [ "$mode" = start ]; then
     sudo -n tee "$dropin" >/dev/null
   sudo -n systemctl daemon-reload
   sudo -n systemctl restart "$unit"
-  i=0
-  until health; do
-    i=$((i+1)); [ "$i" -lt 5 ] || exit 4
-    sleep 1
-  done
+  wait_health
   printf 'watchtower_routing_timers=ready\n'
   exit 0
 fi
