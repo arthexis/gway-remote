@@ -3,6 +3,7 @@ import json
 from contextlib import redirect_stderr
 import io
 from pathlib import Path
+from queue import Queue
 import tempfile
 import threading
 import unittest
@@ -10,11 +11,24 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
+from gway_remote import mcp_bearer_gateway
 from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier
 from gway_remote.mcp_bearer_gateway import make_server, effective_catalog, federated_source_status
 from gway_remote.mcp_gateway_federation import FederatedProviders
 from tests.helpers.mcp_http import bearer_post, mcp_call
 from tests.test_mcp_multinode_federation import reply
+
+
+def _timing_events():
+    # The client can read the response before the handler's finally logs it.
+    logged = Queue()
+    emit = mcp_bearer_gateway._log_directed_routing_timing
+
+    def recording(*args, **kwargs):
+        emit(*args, **kwargs)
+        logged.put(None)
+
+    return patch.object(mcp_bearer_gateway, "_log_directed_routing_timing", recording), logged
 
 
 class Transport:
@@ -179,15 +193,18 @@ class CanonicalHTTPTests(unittest.TestCase):
                 endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
                 request = bearer_post(endpoint, mcp_call("agentops__status", {"node": "gway-001"}), token)
                 stderr = io.StringIO()
+                record_timing, logged = _timing_events()
                 try:
                     with redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="0"):
                         with urlopen(request, timeout=3) as response:
                             self.assertEqual(response.status, 200)
                     self.assertNotIn("gway_mcp_directed_timing ", stderr.getvalue())
-                    with redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="1"):
+                    with (redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="1"),
+                          record_timing):
                         transport.probes.clear()
                         with urlopen(request, timeout=3) as response:
                             self.assertEqual(response.status, 200)
+                        logged.get(timeout=3)
                         self.assertEqual(transport.probes, [])
                         transport.offline.add("gway-001")
                         sent_before = len(transport.sent)
@@ -195,6 +212,7 @@ class CanonicalHTTPTests(unittest.TestCase):
                             urlopen(request, timeout=3)
                         self.assertEqual(error.exception.code, 503)
                         error.exception.close()
+                        logged.get(timeout=3)
                         self.assertEqual(transport.probes, [])
                         self.assertEqual(len(transport.sent), sent_before + 1)
                     rows = [json.loads(line.split(" ", 1)[1]) for line in stderr.getvalue().splitlines()
@@ -240,6 +258,7 @@ class CanonicalHTTPTests(unittest.TestCase):
                 thread.start()
                 endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
                 stderr = io.StringIO()
+                record_timing, logged = _timing_events()
                 args = {"node": "gway-001", "key": "WAKEUP"}
                 payload = mcp_call("android__key", args)
                 try:
@@ -247,14 +266,17 @@ class CanonicalHTTPTests(unittest.TestCase):
                         with urlopen(bearer_post(endpoint, payload, execute), timeout=3) as response:
                             self.assertNotIn("android_path", str(response.read()))
                     self.assertNotIn("gway_mcp_directed_timing ", stderr.getvalue())
-                    with redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="1"):
+                    with (redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="1"),
+                          record_timing):
                         with self.assertRaises(HTTPError) as error:
                             urlopen(bearer_post(endpoint, payload, read), timeout=3)
                         self.assertEqual(error.exception.code, 401)
                         error.exception.close()
+                        logged.get(timeout=3)
                         self.assertEqual(len(transport.sent), 1)
                         with urlopen(bearer_post(endpoint, payload, execute), timeout=3) as response:
                             self.assertNotIn("usb_input_ms", str(response.read()))
+                        logged.get(timeout=3)
                     logs = [line for line in stderr.getvalue().splitlines()
                             if line.startswith("gway_mcp_directed_timing ")]
                     blocked, success = [json.loads(line.split(" ", 1)[1]) for line in logs]
@@ -298,9 +320,10 @@ class CanonicalHTTPTests(unittest.TestCase):
                 endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
                 payload = mcp_call("android__status", {"node": "gway-001"})
                 stderr = io.StringIO()
+                record_timing, logged = _timing_events()
                 try:
                     with (redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="1"),
-                          patch("gway_remote.mcp_warm_status_ssh.status_scope",
+                          record_timing, patch("gway_remote.mcp_warm_status_ssh.status_scope",
                                 side_effect=AssertionError("wrong warm pool"))):
                         with self.assertRaises(HTTPError) as error:
                             urlopen(bearer_post(endpoint, payload, "bad-credential"), timeout=3)
@@ -312,11 +335,13 @@ class CanonicalHTTPTests(unittest.TestCase):
                                 outer = json.loads(response.read())
                                 result = json.loads(outer["result"]["content"][0]["text"])
                                 self.assertIn("authorized", result["content"][0]["text"])
+                            logged.get(timeout=3)
                         transport.offline.add("gway-001")
                         with self.assertRaises(HTTPError) as error:
                             urlopen(bearer_post(endpoint, payload, read), timeout=3)
                         self.assertEqual(error.exception.code, 503)
                         error.exception.close()
+                        logged.get(timeout=3)
                     call = ("gway-001", {"operation": "provider_read", "provider": "android",
                                          "tool": "status", "arguments": {}}, "read")
                     self.assertEqual(transport.sent, [call] * 3)
