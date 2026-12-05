@@ -3,6 +3,11 @@ name: Watchtower MCP routing benchmark
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Bounded diagnostic mode
+        type: choice
+        options: [routing_window, ssh_compare]
+        default: routing_window
       deployed_sha:
         description: Exact GWay Remote SHA currently installed on Watchtower
         type: string
@@ -31,6 +36,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Open short timing window
+        if: inputs.operation == 'routing_window'
         shell: bash
         run: |
           set -euo pipefail
@@ -38,6 +44,7 @@ jobs:
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
             gelectriic.com "sh -s -- start $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
       - name: Collect routing phase summary
+        if: inputs.operation == 'routing_window'
         shell: bash
         run: |
           set -euo pipefail
@@ -46,10 +53,18 @@ jobs:
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
             gelectriic.com "sh -s -- report $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
       - name: Restore gateway and verify health
-        if: always()
+        if: always() && inputs.operation == 'routing_window'
         shell: bash
         run: |
           set -euo pipefail
           [[ "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
             gelectriic.com "sh -s -- stop $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
+      - name: Compare fresh and reused pinned SSH from Watchtower
+        if: inputs.operation == 'ssh_compare'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(id -un)" == arthe && "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+            gelectriic.com "sh -s -- ssh_compare $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh

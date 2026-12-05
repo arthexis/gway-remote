@@ -10,7 +10,7 @@ case "$run" in *[!0-9]*|'') exit 2 ;; esac
 [ "${#run}" -le 20 ] || exit 2
 cleanup=gway-mcp-routing-benchmark-$run
 marker="# gway-routing-benchmark:$run"
-case "$mode" in start|report|stop) ;; *) exit 2 ;; esac
+case "$mode" in start|report|stop|ssh_compare) ;; *) exit 2 ;; esac
 case "$sha" in *[!0-9a-f]*|'') exit 2 ;; esac
 [ "$#" -eq 3 ] && [ "${#sha}" -eq 40 ] && [ "$(id -un)" = ubuntu ] || exit 2
 
@@ -52,6 +52,109 @@ if [ "$mode" = stop ]; then
 fi
 
 [ "$(readlink /opt/gway-mcp/current)" = "releases/$sha" ] || exit 3
+
+if [ "$mode" = ssh_compare ]; then
+  health
+  # Execute only fixed reads as the gateway service user, without changing it.
+  sudo -n -u gway-mcp-gateway -g gway-mcp-read /usr/bin/python3 -I - "$sha" <<'PY'
+import json
+from contextlib import redirect_stderr
+import os
+from pathlib import Path
+import re
+import stat
+import statistics
+import subprocess
+import sys
+import time
+
+sha = sys.argv[1]
+if not re.fullmatch("[a-f0-9]{40}", sha):
+    raise SystemExit("Invalid installed revision")
+release = Path("/opt/gway-mcp/releases") / sha
+if Path("/opt/gway-mcp/current").resolve(strict=True) != release:
+    raise SystemExit("Installed revision moved")
+sys.path.insert(0, str(release))
+from gway_remote.mcp_provider_transport import ProviderTransport
+from gway_remote.mcp_read_ssh_mux import read_request_scope, _SCOPE
+from gway_remote.watchtower_exec_service import CONFIG, CheckedNodeTransport
+from gway_remote.watchtower_exec_transport import MultiNodeTransport
+
+NODE = "gway-001"
+fields = {"node", "address", "ssh_host_alias", "known_hosts",
+          "identity_file", "host_key_sha256", "remote_user"}
+info = CONFIG.lstat()
+if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 4096:
+    raise SystemExit("Untrusted pinned node configuration")
+config = json.loads(CONFIG.read_text())
+if config.get("enabled") is not True:
+    raise SystemExit("Pinned transport disabled")
+entries = config.get("nodes", [{k: config.get(k) for k in fields}])
+candidates = [r for r in entries if isinstance(r, dict) and set(r) == fields
+              and r["node"] == NODE and r["ssh_host_alias"] == NODE]
+if len(candidates) != 1:
+    raise SystemExit("Expected one pinned gway-001 transport")
+adapter = ProviderTransport(MultiNodeTransport({NODE: CheckedNodeTransport(candidates[0])}))
+read = {"operation": "provider_read", "provider": "agentops", "tool": "status", "arguments": {}}
+prime = {"operation": "provider_select_tool", "providers": ["agentops"], "tool": "status"}
+
+def call():
+    start = time.monotonic_ns()
+    with open(os.devnull, "w") as silence, redirect_stderr(silence):
+        result = adapter.invoke(NODE, read, trusted_scope="read")
+    end = time.monotonic_ns()
+    if not isinstance(result, dict) or type(result.get("active")) is not bool:
+        raise RuntimeError("AgentOps status probe failed")
+    return round((end - start) / 1e6)
+
+def fresh():
+    if _SCOPE.get() is not None:
+        raise RuntimeError("Unexpected SSH master on fresh probe")
+    return call()
+
+def assert_master():
+    session = _SCOPE.get()
+    if session is None or session.last is None:
+        raise RuntimeError("No request-local SSH master")
+    before = os.stat(session.path, follow_symlinks=False)
+    if not stat.S_ISSOCK(before.st_mode):
+        raise RuntimeError("Invalid SSH master socket")
+    args = session.last
+    check = subprocess.run(args[:-2] + ["-O", "check", args[-2]], timeout=3,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if check.returncode:
+        raise RuntimeError("SSH master not available")
+    return (before.st_dev, before.st_ino)
+
+def warm():
+    with read_request_scope({"node": NODE}):
+        adapter.invoke(NODE, prime, trusted_scope="read")
+        before = assert_master()
+        elapsed = call()
+        if assert_master() != before:
+            raise RuntimeError("SSH master changed during the probe")
+        return elapsed
+
+os.environ["GWAY_MCP_READ_SSH_MUX_001"] = "1"  # isolated benchmark process only
+pairs = []
+try:
+    for i in range(4):
+        if i % 2:
+            reuse, cold = warm(), fresh()
+        else:
+            cold, reuse = fresh(), warm()
+        pairs.append({"fresh_ms": cold, "reused_ms": reuse})
+except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+    raise SystemExit("Paired pinned transport probe failed: " + type(exc).__name__) from None
+print("watchtower_ssh_comparison=" + json.dumps({
+    "pairs": pairs,
+    "fresh_median_ms": statistics.median(p["fresh_ms"] for p in pairs),
+    "reused_median_ms": statistics.median(p["reused_ms"] for p in pairs),
+    "median_paired_delta_ms": statistics.median(p["fresh_ms"] - p["reused_ms"] for p in pairs),
+}, sort_keys=True))
+PY
+  exit 0
+fi
 
 if [ "$mode" = start ]; then
   health

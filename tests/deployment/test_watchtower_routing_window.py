@@ -26,6 +26,17 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertIn('grep -Fxq "$marker"', content)
         self.assertIn('systemctl restart "$unit"', content)
 
+    def test_ssh_compare_uses_fixed_paired_reads_without_restarting(self):
+        shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
+        mode = shell.split('if [ "$mode" = ssh_compare ]; then', 1)[1].split('if [ "$mode" = start ]; then', 1)[0]
+        probe = mode.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        compile(probe, "read-only benchmark", "exec")
+        self.assertIn('"operation": "provider_read"', probe)
+        self.assertIn('for i in range(4)', probe)
+        self.assertIn('"-O", "check"', probe)
+        self.assertNotIn("systemctl restart", mode)
+        self.assertNotIn("RequestLedger", probe)
+
     def test_report_prints_only_aggregates(self):
         script = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
         parser = script.split("python3 -c '\n")[-1].rsplit("\n'\n", 1)[0]
