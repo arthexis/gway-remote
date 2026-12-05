@@ -310,6 +310,12 @@ class FederatedProviders:
             return None if owner_bound("android") else "android"
         if name == "agentops__issues" and not keys:
             return None if owner_bound("agentops") else "agentops"
+        if name == "agentops__assignment_candidates":
+            cursor = arguments.get("cursor")
+            if (keys <= {"limit", "cursor"} and integer("limit", 1, 50, 25)
+                    and ("cursor" not in keys or (type(cursor) is str
+                         and re.fullmatch(r"[A-Za-z0-9_-]{1,768}", cursor)))):
+                return None if owner_bound("agentops") else "agentops"
         if name in {"repo__github_workflow_status", "repo__github_commit_checks"}:
             repository = arguments.get("repository")
             if not (type(repository) is str and len(repository) <= 200

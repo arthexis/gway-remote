@@ -15,6 +15,7 @@ ROUTES = (
     ("repo__github_workflow_status", "repo", {"repository": "arthexis/gway-remote", "run_id": 55}),
     ("repo__github_commit_checks", "repo", {"repository": "arthexis/gway-remote", "sha": "a" * 40}),
     ("agentops__issues", "agentops", {}),
+    ("agentops__assignment_candidates", "agentops", {"limit": 25, "cursor": "next-page"}),
     ("android__release_status", "android", {}),
     ("odoo__crm_stage_list", "odoo", {"limit": 3, "offset": 0}),
     ("odoo__quotation_search", "odoo", {"query": "Porsche", "limit": 1}),
@@ -112,6 +113,9 @@ class BoundedReadTests(unittest.TestCase):
         for name, args in (("odoo__quotation_create", {"query": "Porsche"}),
                            ("repo__github_workflow_dispatch", {"run_id": 55}),
                            ("android__release_status", {"path": "/tmp/untrusted"}),
+                           ("agentops__assignment_candidates", {"limit": True}),
+                           ("agentops__assignment_candidates", {"cursor": "bad/cursor"}),
+                           ("agentops__assignment_candidates", {"limit": 51}),
                            ("repo__github_workflow_status", {"repository": "owner/repo", "run_id": True}),
                            ("repo__github_commit_checks", {"repository": "owner/repo", "sha": "main"}),
                            ("odoo__quotation_search", {"query": "Porsche\n", "limit": 1})):
