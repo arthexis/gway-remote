@@ -83,7 +83,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
-          cache-read-only: true
+          # Only the owner-dispatched unsigned build on protected main may refresh dependencies.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || github.event_name != 'workflow_dispatch' || github.actor != 'arthexis' || github.triggering_actor != 'arthexis' || github.run_attempt != '1' }}
+          gradle-home-cache-includes: |
+            caches/modules-2
+          gradle-home-cache-excludes: |
+            caches/modules-2/modules-2.lock
+            caches/modules-2/gc.properties
+          cache-cleanup: on-success
       - name: Build unsigned distribution APK
         working-directory: android
         shell: bash

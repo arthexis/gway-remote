@@ -70,6 +70,29 @@ class CandidateTests(unittest.TestCase):
         self.assertIn("RC_REFERENCE_APK_SHA256", sign)
         self.assertLess(sign.index("Verify explicit candidate authorization"), sign.index("secrets.GWAY_APK_KEYSTORE_BASE64"))
 
+    def test_unsigned_release_cache_is_dependency_only_and_owner_main_writable(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[2] / ".github/workflows"
+        build = (root / "android-release-candidate.yml").read_text()
+        pr = (root / "android.yml").read_text()
+        sign = (root / "android-release-candidate-sign.yml").read_text()
+        cache = build.split("uses: gradle/actions/setup-gradle@", 1)[1].split(
+            "      - name: Build unsigned distribution APK", 1)[0]
+        condition = next(line for line in cache.splitlines() if "cache-read-only:" in line)
+        for restriction in (
+            "github.ref != 'refs/heads/main'", "github.event_name != 'workflow_dispatch'",
+            "github.actor != 'arthexis'", "github.triggering_actor != 'arthexis'",
+            "github.run_attempt != '1'",
+        ):
+            self.assertIn(restriction, condition)
+        self.assertIn("gradle-home-cache-includes: |\n            caches/modules-2\n"
+                      "          gradle-home-cache-excludes: |", cache)
+        self.assertIn("cache-cleanup: on-success", cache)
+        self.assertNotIn("cache-overwrite-existing", cache)
+        self.assertIn("cache-read-only: ${{ github.event_name == 'pull_request' }}", pr)
+        self.assertNotIn("setup-gradle", sign)
+        self.assertNotIn("actions/cache", sign)
+
     def test_durable_ledger(self):
         import tempfile
         from pathlib import Path
