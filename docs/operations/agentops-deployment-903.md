@@ -21,3 +21,9 @@ Installer/path evidence is not canary acceptance. Keep automatic admission off
 until the owner lifecycle and live health check are wired into the same
 locked operation, including a tested restoration on failed health and a
 structured receipt for success, failure, and unknown interruption.
+
+The read-only AgentOps admission check requires both the canonical merged-PR
+CI approval and the latest successful AgentOps Python workflow for the same
+main commit. It rechecks main after evaluating CI and returns superseded if
+it moved. The caller still owns locking, deduplication and post-install
+acceptance. The check does not schedule or invoke an installation.
