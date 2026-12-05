@@ -94,6 +94,25 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
                     server.shutdown()
                     worker.join(timeout=2)
 
+    def test_outbound_canary_reuses_fixed_owner_workflow_and_installed_channel(self):
+        workflow = (ROOT / ".github/workflows/watchtower-routing-window.yml").read_text()
+        shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
+        code = shell.split("<<'PY_HTTPS_PILOT'\n", 1)[1].split("\nPY_HTTPS_PILOT\n", 1)[0]
+        parsed = ast.parse(code)
+        constants = {node.targets[0].id: ast.literal_eval(node.value)
+                     for node in parsed.body if isinstance(node, ast.Assign)
+                     and isinstance(node.targets[0], ast.Name) and node.targets[0].id in ("REMOTE", "OUTBOUND")}
+        common = constants["REMOTE"].split('stage = "client_certificates"', 1)[0]
+        compile(common + constants["OUTBOUND"], "bounded Watchtower canary", "exec")
+        self.assertIn("outbound_https_canary", workflow)
+        self.assertIn("outbound_canary_local", workflow)
+        self.assertIn("channel.make_listener((bind, 0)", constants["OUTBOUND"])
+        self.assertIn("address[0] == ip", constants["OUTBOUND"])
+        self.assertIn("signal.alarm(128)", constants["OUTBOUND"])
+        self.assertIn("except channel.NotDispatched", constants["OUTBOUND"])
+        self.assertIn("worker_session(conn)", code)
+        self.assertNotIn("systemctl", code)
+
     def test_ssh_compare_uses_fixed_paired_reads_without_restarting(self):
         shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
         mode = shell.split('if [ "$mode" = ssh_compare ]; then', 1)[1].split('if [ "$mode" = start ] ||', 1)[0]

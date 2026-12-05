@@ -6,7 +6,7 @@ on:
       operation:
         description: Bounded diagnostic mode
         type: choice
-        options: [routing_window, ssh_compare, ssh_reuse_trial, ssh_warm_status_trial, ssh_warm_navigation_trial, status_concurrency, https_compare]
+        options: [routing_window, ssh_compare, ssh_reuse_trial, ssh_warm_status_trial, ssh_warm_navigation_trial, status_concurrency, https_compare, outbound_https_canary]
         default: routing_window
       deployed_sha:
         description: Exact GWay Remote SHA currently installed on Watchtower
@@ -106,3 +106,11 @@ jobs:
           set -euo pipefail
           [[ "$(id -un)" == arthe && "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
           /usr/bin/timeout -k 5 180 sh scripts/watchtower-routing-window.sh https_pilot_local "$DEPLOYED_SHA" "$GITHUB_RUN_ID"
+
+      - name: Canary the outbound AgentOps status channel from 001
+        if: inputs.operation == 'outbound_https_canary'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(id -un)" == arthe && "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          /usr/bin/timeout -k 5 160 sh scripts/watchtower-routing-window.sh outbound_canary_local "$DEPLOYED_SHA" "$GITHUB_RUN_ID"

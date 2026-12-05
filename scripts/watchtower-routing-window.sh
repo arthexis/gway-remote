@@ -11,10 +11,10 @@ case "$run" in *[!0-9]*|'') exit 2 ;; esac
 cleanup=gway-mcp-routing-benchmark-$run
 marker="# gway-routing-benchmark:$run"
 # Owner-only diagnostic launched on 001 by the existing reviewed workflow.
-if [ "$mode" = https_pilot_local ]; then
+if [ "$mode" = https_pilot_local ] || [ "$mode" = outbound_canary_local ]; then
   [ "$#" -eq 3 ] && [ "$(id -un)" = arthe ] && [ "$(hostname -s)" = gway-001 ] || exit 2
   [ "$(readlink /opt/gway-mcp/current)" = "releases/$sha" ] || exit 3
-  exec python3 - "$sha" <<'PY_HTTPS_PILOT'
+  exec python3 - "$sha" "$mode" <<'PY_HTTPS_PILOT'
 import base64
 from contextlib import redirect_stderr
 import http.server
@@ -270,11 +270,205 @@ with tempfile.TemporaryDirectory(prefix="gway-pilot-client-") as directory:
     print("watchtower_https_pilot=" + json.dumps(report, separators=(",", ":")))
 """
 
+OUTBOUND = r"""
+import hashlib
+import signal
+import threading
+from gway_remote import agentops_status_channel as channel
+
+def expire(signum, frame):
+    raise TimeoutError("canary window expired")
+
+signal.signal(signal.SIGALRM, expire)
+signal.alarm(128)
+stage = "private_bind"
+bind = route.get("prefsrc")
+if bind != bind_ip:
+    raise ValueError("operator path is not the expected reverse peer")
+os.umask(0o077)
+with tempfile.TemporaryDirectory(prefix="gway-outbound-canary-") as directory:
+    path = Path(directory)
+    for name in ("ca.pem", "server.pem", "server.key"):
+        (path / name).write_bytes(base64.b64decode(bundle[name], validate=True))
+    broker = channel.StatusChannel()
+    with channel.make_listener((bind, 0), broker, cert=path / "server.pem",
+                               key=path / "server.key", client_ca=path / "ca.pem",
+                               client_pin=client_pin) as listener:
+        listener.verify_request = lambda sock, address: address[0] == ip
+        thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        thread.start()
+        try:
+            print("outbound_canary_port=" + str(listener.server_port), flush=True)
+            stage = "verified_worker"
+            until = time.monotonic() + 9
+            while time.monotonic() < until:
+                with broker._lock:
+                    if len(broker._idle) == broker.workers:
+                        break
+                time.sleep(0.04)
+            else:
+                raise TimeoutError("worker did not reach authorized listener")
+
+            def measure(kind):
+                started = time.monotonic_ns()
+                path = "ssh"
+                try:
+                    if kind == "candidate":
+                        try:
+                            path = "https"
+                            value = broker.call()
+                        except channel.NotDispatched:
+                            path = "ssh_fallback"
+                            value = adapter.invoke(NODE, request, trusted_scope="read")
+                    else:
+                        value = adapter.invoke(NODE, request, trusted_scope="read")
+                    status(value)
+                    return path, elapsed(started)
+                except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, TypeError, KeyError):
+                    return path, None
+
+            stage = "compare"
+            report = {"mTLS_workers": broker.workers, "loads": {}}
+            kinds = ("baseline", "candidate")
+            for count, repeats in ((1, 5), (4, 2), (8, 2)):
+                rows = {key: [] for key in kinds}
+                for i in range(repeats):
+                    for kind in (kinds if i % 2 == 0 else kinds[::-1]):
+                        with futures.ThreadPoolExecutor(max_workers=count) as pool:
+                            rows[kind].extend(pool.map(measure, [kind] * count))
+                result = {}
+                for name, rows_for_name in rows.items():
+                    paths = ("ssh",) if name == "baseline" else ("https", "ssh_fallback")
+                    for selected in ("all", *paths):
+                        attempted = [ms for where, ms in rows_for_name if selected in ("all", where)]
+                        branch = [x for x in attempted if x is not None]
+                        result[name + "_" + selected] = {
+                            "attempted": len(attempted), "failed": len(attempted) - len(branch),
+                            **(summary(branch) if branch else {})}
+                report["loads"][str(count)] = result
+            print("outbound_canary_report=" + json.dumps(report, separators=(",", ":")), flush=True)
+        finally:
+            listener.shutdown()
+            thread.join(timeout=2)
+signal.alarm(0)
+"""
+
+
+def outbound_canary(path, ip, peer):
+    import concurrent.futures as futures
+    import contextlib
+    import hashlib
+    import http.client
+    import re
+    import selectors
+
+    from gway_remote.agentops_status_channel import worker_session
+
+    client_pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert((path / "client.pem").read_text())).hexdigest()
+    bundle = {name: base64.b64encode((path / name).read_bytes()).decode()
+              for name in ("ca.pem", "server.pem", "server.key")}
+    # Preserve the existing owner-reviewed SSH interpreter contract and use
+    # only its encrypted stdin; no key material appears in command args/logs.
+    preamble = f"bundle = {bundle!r}\ndestination = {(ip, 0)!r}\nbind_ip = {peer!r}\nclient_pin = {client_pin!r}\n"
+    adapter_code = REMOTE.split('stage = "client_certificates"', 1)[0].strip()
+    program = (preamble + "try:\n" + textwrap.indent(adapter_code + "\n" + OUTBOUND.strip(), "    ")
+               + "\nexcept Exception as exc:\n"
+                 "    print('outbound_canary_stage=' + stage + ':' + type(exc).__name__, flush=True)\n"
+                 "    raise SystemExit(3) from None\n")
+    remote = f"sudo -n -u gway-mcp-gateway -g gway-mcp-read /usr/bin/python3 -I - {sha}"
+    proc = subprocess.Popen(["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                             "-o", "ConnectTimeout=8", "gelectriic.com", remote],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    stage = "owner_control"
+    stopped = threading.Event()
+
+    def read_line(timeout):
+        end = time.monotonic() + timeout
+        line = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while len(line) < 8192:
+                if not selector.select(max(0, end - time.monotonic())):
+                    raise TimeoutError(stage)
+                c = os.read(proc.stdout.fileno(), 1)
+                if not c or c == b"\n":
+                    return line.decode("ascii")
+                line.extend(c)
+        raise ValueError("oversized diagnostic reply")
+
+    def check_stage(row):
+        if re.fullmatch(r"outbound_canary_stage=(runtime|private_route|pinned_ssh|private_bind|verified_worker|compare):[A-Za-z]{1,50}", row):
+            raise SystemExit("Canary stopped: " + row)
+
+    try:
+        proc.stdin.write(program.encode())
+        proc.stdin.close()
+        row = read_line(14)
+        check_stage(row)
+        port_match = re.fullmatch(r"outbound_canary_port=([0-9]{4,5})", row)
+        if not port_match or not 1024 <= int(port_match[1]) <= 65535:
+            raise ValueError("listener not ready")
+        port = int(port_match[1])
+        stage = "private_tls"
+        client = ssl.create_default_context(cafile=path / "ca.pem")
+        client.load_cert_chain(path / "client.pem", path / "client.key")
+        # Positively establish reachability with certificate validation before
+        # collecting samples. This opens a socket but sends no tool request.
+        with contextlib.closing(http.client.HTTPSConnection(peer, port, context=client, timeout=4)) as probe:
+            probe.connect()
+        stage = "workers"
+        def run_worker():
+            while not stopped.is_set():
+                with contextlib.closing(http.client.HTTPSConnection(peer, port, context=client, timeout=10)) as conn:
+                    try:
+                        worker_session(conn)
+                    except (OSError, ValueError, http.client.HTTPException):
+                        stopped.wait(0.2)
+        workers = [threading.Thread(target=run_worker, daemon=True) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        row = read_line(112)
+        check_stage(row)
+        marker = "outbound_canary_report="
+        if not row.startswith(marker) or proc.wait(timeout=5) != 0:
+            raise ValueError("no completed canary report")
+        value = json.loads(row[len(marker):])
+        if (set(value) != {"mTLS_workers", "loads"} or value["mTLS_workers"] != 2
+                or set(value["loads"]) != {"1", "4", "8"}):
+            raise ValueError("outbound report contract")
+        for group in value["loads"].values():
+            if set(group) != {"baseline_all", "baseline_ssh", "candidate_all",
+                              "candidate_https", "candidate_ssh_fallback"}:
+                raise ValueError("outbound report records")
+            for sample in group.values():
+                if (not {"attempted", "failed"} <= set(sample) <=
+                        {"attempted", "failed", "n", "p50_ms", "p95_ms"}
+                        or any(type(v) is not int or not 0 <= v <= 120000 for v in sample.values())):
+                    raise ValueError("outbound report values")
+        print(marker + json.dumps(value, separators=(",", ":")))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise SystemExit("Canary stopped: " + stage + ":" + type(exc).__name__) from None
+    finally:
+        stopped.set()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
+        proc.stdout.close()
+
+
 try:
     ip, peer = private_endpoints()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="gway-pilot-server-") as directory:
         path = Path(directory)
+        if sys.argv[2] == "outbound_canary_local":
+            create_certificates(path, peer)
+            outbound_canary(path, ip, peer)
+            raise SystemExit(0)
         create_certificates(path, ip)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(path / "server.pem", path / "server.key")
