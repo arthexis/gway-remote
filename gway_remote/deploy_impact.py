@@ -125,7 +125,13 @@ WATCHTOWER_TIMING_OPERATOR_PATHS = frozenset({
     "scripts/watchtower-routing-window.sh",
     "tests/deployment/test_watchtower_routing_window.py",
 })
-SAFE_PATHS = (WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+# Owner-dispatched activation only: a merge of these files cannot start the worker.
+_AGENTOPS_HTTPS_CUTOVER_PATHS = frozenset({
+    ".github/workflows/agentops-status-https-cutover.yml",
+    "scripts/agentops-status-https-cutover.py",
+    "tests/deployment/test_agentops_status_https_cutover.py",
+})
+SAFE_PATHS = (_AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS | ANDROID_ODOO_NAVIGATION_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a

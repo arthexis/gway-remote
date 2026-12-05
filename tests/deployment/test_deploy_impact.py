@@ -124,6 +124,16 @@ class PushImpactTests(unittest.TestCase):
                      "android/app/build.gradle.kts", "android/app/src/main/java/com/arthexis/gwayremote/Unknown.kt"):
             self.assertEqual(classify_paths(sorted(expected | POLICY_PATHS | {path})), "deploy")
 
+    def test_owner_only_https_cutover_tooling_is_not_a_push_deploy(self):
+        paths = {
+            "scripts/agentops-status-https-cutover.py",
+            ".github/workflows/agentops-status-https-cutover.yml",
+            "tests/deployment/test_agentops_status_https_cutover.py",
+        }
+        from gway_remote.deploy_impact import classify_paths
+        self.assertEqual(classify_paths(sorted(paths)), "skip")
+        self.assertEqual(classify_paths(sorted(paths | {"gway_remote/agentops_status_channel.py"})), "deploy")
+
     def test_policy_changes_require_paired_tests_and_no_runtime_paths(self):
         for path in POLICY_PATHS:
             self.assertEqual(classify_paths([path]), "deploy")

@@ -1,0 +1,40 @@
+name: AgentOps status HTTPS cutover
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [activate, verify-enable, stop-worker, start-worker]
+        required: true
+      runtime:
+        type: string
+        required: true
+      request_id:
+        type: string
+        required: true
+run-name: AgentOps status HTTPS · ${{ inputs.phase }} · ${{ inputs.request_id }}
+permissions:
+  contents: read
+concurrency:
+  group: gway-001-appliance-report
+  cancel-in-progress: false
+jobs:
+  cutover:
+    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run the reviewed private 001-only cutover
+        env:
+          PHASE: ${{ inputs.phase }}
+          RUNTIME: ${{ inputs.runtime }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')" = "$GITHUB_SHA"
+          unset GH_TOKEN
+          /usr/bin/timeout -k 5 150 /usr/bin/python3 -I scripts/agentops-status-https-cutover.py "$PHASE" "$RUNTIME"
