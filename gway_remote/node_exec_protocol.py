@@ -235,7 +235,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         envelope = {"node": host, "request_id": rid, "result": result}
         if android_timing:
             envelope["android_timing"] = android_timing
-        if agentops_timing:
+        if agentops_timing and set(agentops_timing) == timing.STATUS_FIELDS:
             envelope["agentops_status_timing"] = agentops_timing
         return envelope
     if op == "limits":
