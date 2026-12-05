@@ -132,6 +132,10 @@ def timed_ssh(argv, *, input, capture_output, timeout, check):
     deadline = time.monotonic() + timeout
     connected = authenticated = first_reply = None
     exec_channel = exec_sent = exec_accepted = None
+    channel_open = {}
+    channel_confirm = {}
+    open_marker = re.compile(rb"debug2: channel ([0-9]{1,5}): send open")
+    confirm_marker = re.compile(rb"debug2: channel ([0-9]{1,5}): open confirm rwindow [0-9]+ rmax [0-9]+")
     request_marker = re.compile(rb"debug2: channel ([0-9]{1,5}): request exec confirm 1")
     accept_marker = re.compile(rb"debug2: exec request accepted on channel ([0-9]{1,5})")
     output, pending = bytearray(), bytearray()
@@ -173,6 +177,10 @@ def timed_ssh(argv, *, input, capture_output, timeout, check):
                             connected = stamp
                         if message.startswith((b"Authenticated to ", b"Authentication succeeded (")) and authenticated is None:
                             authenticated = stamp
+                        if mark := open_marker.fullmatch(line):
+                            channel_open.setdefault(mark[1], stamp)
+                        if mark := confirm_marker.fullmatch(line):
+                            channel_confirm.setdefault(mark[1], stamp)
                         if exec_channel is None and (mark := request_marker.fullmatch(line)):
                             exec_channel, exec_sent = mark[1], stamp
                         if (exec_channel is not None and exec_accepted is None
@@ -201,11 +209,19 @@ def timed_ssh(argv, *, input, capture_output, timeout, check):
         exec_phases = {"auth_to_exec_request_ms": ms(authenticated, exec_sent),
                        "exec_request_to_ack_ms": ms(exec_sent, exec_accepted),
                        "exec_ack_to_first_reply_ms": ms(exec_accepted, first_reply)}
+    channel_phases = None
+    opened, confirmed = channel_open.get(exec_channel), channel_confirm.get(exec_channel)
+    channel_events = (authenticated, opened, confirmed, exec_sent)
+    if all(event is not None for event in channel_events) and list(channel_events) == sorted(channel_events):
+        channel_phases = {"auth_to_open_ms": ms(authenticated, opened),
+                          "open_to_confirm_ms": ms(opened, confirmed),
+                          "confirm_to_exec_ms": ms(confirmed, exec_sent)}
     phase_samples.append({"connect_ms": ms(start, connected),
                           "handshake_auth_ms": ms(connected, authenticated),
                           "auth_to_first_reply_ms": post_auth_ms,
                           "reply_to_exit_ms": ms(first_reply, end),
-                          "paired_001": paired, "ssh_exec": exec_phases})
+                          "paired_001": paired, "ssh_exec": exec_phases,
+                          "ssh_channel": channel_phases})
     return subprocess.CompletedProcess("pinned-ssh", code, bytes(output), b"")
 
 def fresh():
@@ -257,12 +273,21 @@ try:
         else:
             cold, reuse = fresh(), warm()
         pairs.append({"fresh_ms": cold, "reused_ms": reuse})
+    # The prior local benchmark master is scoped to warm() and closed on exit.
+    # Reconnect after an idle interval, without touching the production pool.
+    warm()
+    time.sleep(16)
+    reconnect_ms = fresh()
+    reconnect_phases = phase_samples.pop()
+    if any(reconnect_phases[k] is None for k in ("connect_ms", "handshake_auth_ms", "paired_001")):
+        raise ValueError("fresh reconnect evidence missing")
 except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
     safe = {"Unexpected SSH master on fresh probe", "No request-local SSH master",
             "Invalid SSH master socket", "SSH master not available",
             "SSH master changed during the probe", "invalid AgentOps status envelope",
             "invalid AgentOps status content", "invalid AgentOps status response",
-            "SSH phase probe reply too large", "SSH phase probe trace too large"}
+            "SSH phase probe reply too large", "SSH phase probe trace too large",
+            "fresh reconnect evidence missing"}
     message = str(exc)
     raise SystemExit(f"Paired pinned transport probe failed at {stage}: " +
                      (message if message in safe else type(exc).__name__)) from None
@@ -271,6 +296,8 @@ if len(phase_samples) != len(pairs) or any(p["paired_001"] is None for p in phas
 print("watchtower_ssh_comparison=" + json.dumps({
     "pairs": pairs,
     "fresh_phases": phase_samples,
+    "reconnect_after_idle": {"idle_seconds": 16, "elapsed_ms": reconnect_ms,
+                             "phases": reconnect_phases},
     "fresh_median_ms": statistics.median(p["fresh_ms"] for p in pairs),
     "reused_median_ms": statistics.median(p["reused_ms"] for p in pairs),
     "median_paired_delta_ms": statistics.median(p["fresh_ms"] - p["reused_ms"] for p in pairs),

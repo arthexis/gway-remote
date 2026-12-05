@@ -41,6 +41,8 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertIn('"-O", "check"', probe)
         self.assertNotIn("systemctl restart", mode)
         self.assertNotIn("RequestLedger", probe)
+        self.assertIn("time.sleep(16)", probe)
+        self.assertIn('"reconnect_after_idle"', probe)
 
     def test_fresh_ssh_measures_phases_without_logging_raw_trace(self):
         import os
@@ -60,6 +62,11 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
                 "time.sleep(.02);"
                 "print('debug1: Authentication succeeded (publickey).',file=sys.stderr,flush=True);"
                 "time.sleep(.03);"
+                "print('debug2: channel 0: send open',file=sys.stderr,flush=True);"
+                "print('debug2: channel 1: open confirm rwindow 0 rmax 32768',file=sys.stderr,flush=True);"
+                "time.sleep(.02);"
+                "print('debug2: channel 0: open confirm rwindow 0 rmax 32768',file=sys.stderr,flush=True);"
+                "time.sleep(.02);"
                 "print('debug2: channel 0: request exec confirm 1',file=sys.stderr,flush=True);"
                 "print('debug2: exec request accepted on channel 1',file=sys.stderr,flush=True);"
                 "time.sleep(.02);"
@@ -74,7 +81,11 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertGreaterEqual(timings["handshake_auth_ms"], 0)
         self.assertGreaterEqual(timings["auth_to_first_reply_ms"], 0)
         self.assertEqual(set(timings), {"connect_ms", "handshake_auth_ms",
-                                       "auth_to_first_reply_ms", "reply_to_exit_ms", "paired_001", "ssh_exec"})
+                                       "auth_to_first_reply_ms", "reply_to_exit_ms", "paired_001", "ssh_exec", "ssh_channel"})
+        self.assertEqual(set(timings["ssh_channel"]),
+                         {"auth_to_open_ms", "open_to_confirm_ms", "confirm_to_exec_ms"})
+        self.assertLessEqual(abs(sum(timings["ssh_channel"].values())
+                                 - timings["ssh_exec"]["auth_to_exec_request_ms"]), 2)
         self.assertEqual(set(timings["ssh_exec"]), {"auth_to_exec_request_ms",
                          "exec_request_to_ack_ms", "exec_ack_to_first_reply_ms"})
         self.assertLessEqual(abs(sum(timings["ssh_exec"].values())
@@ -84,6 +95,11 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         ns["timed_ssh"]([sys.executable, "-c", wrong_channel], input=b"{}", timeout=2,
                         capture_output=True, check=True)
         self.assertIsNone(ns["phase_samples"][-1]["ssh_exec"])
+        wrong_open = fake.replace(
+            "print('debug2: channel 0: open confirm rwindow 0 rmax 32768',file=sys.stderr,flush=True);", "")
+        ns["timed_ssh"]([sys.executable, "-c", wrong_open], input=b"{}", timeout=2,
+                        capture_output=True, check=True)
+        self.assertIsNone(ns["phase_samples"][-1]["ssh_channel"])
         self.assertIsNone(timings["paired_001"])
         ns["timed_ssh"]([sys.executable, "-c", "print('opaque response')"],
                         input=b"{}", timeout=2, capture_output=True, check=True)
