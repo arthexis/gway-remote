@@ -24,3 +24,13 @@ def test_agentops_revision_evidence_uses_active_link_not_checkout():
     assert row["installed_sha"] == "a" * 40
     assert row["evidence"] == "release-symlink"
     assert any(argv[-2:] == ["-f", ".local/share/gway-agent-ops/current"] for argv in calls)
+
+
+def test_agentops_mcp_cli_uses_stable_owner_release_path():
+    from pathlib import Path
+
+    inventory = Path(__file__).resolve().parents[1] / "ansible/inventory/deployment.yml"
+    declarations = [line.strip().split(": ", 1)[1]
+                    for line in inventory.read_text().splitlines()
+                    if line.strip().startswith("gway_agent_mcp_executable: ")]
+    assert declarations == ["/home/arthe/.local/share/gway-agent-ops/current/bin/agent"]

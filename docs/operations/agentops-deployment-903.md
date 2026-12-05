@@ -1,0 +1,23 @@
+# AgentOps deployment: compare with the existing appliance pattern
+
+| Responsibility | CSMS | AgentOps under #903 |
+| --- | --- | --- |
+| Admission and locking | GWay Remote's appliance runner checks the exact approved SHA and uses the appliance lock | Reuse those checks and the same lock; do not add an independent installer |
+| Installation | The repository's deploy.sh performs staging, checks and cutover | The AgentOps owner's deploy.sh already stages, verifies and atomically swaps current/previous; GWay Remote delegates to it |
+| Installed evidence | Verify the active service release separately from the source checkout | Verify current, the installed CLI, and the MCP executable all resolve to the same approved release |
+| Automatic admission precedent | OCPP Simulator checks exact upstream main push CI on GWay Remote's registered 001 runner | Reuse the exact-main, green-CI and supersession pattern, with appliance lock and per-revision deduplication |
+| Runtime acceptance | Health after service cutover, with rollback to last known good | A new read-only AgentOps MCP response must prove the active revision; an executable or CLI version alone is insufficient |
+| Timing | Separate deployment duration and the cutover/recovery window | Keep the same two measurements; an unmeasured MCP interruption remains unknown |
+
+Do not use a developer checkout as runtime evidence. The provider manifest and
+CLI launch policy resolve through the owner-managed current release.
+The AgentOps stdio path in GWay Remote opens a process per invocation. Verify
+that the first new invocation uses the new release and distinguish that from
+in-flight work on the previous release or a longer-lived AgentOps execution
+session. Do not restart the node or other MCP providers to manufacture
+a recovery interval.
+
+Installer/path evidence is not canary acceptance. Keep automatic admission off
+until the owner lifecycle and live health check are wired into the same
+locked operation, including a tested restoration on failed health and a
+structured receipt for success, failure, and unknown interruption.
