@@ -3,6 +3,7 @@
 The caller supplies a transport that is already bound to attested node IDs.
 """
 from .mcp_federated_catalog import catalog_from_nodes, route_provider_call, FederationError
+import re
 from concurrent.futures import Future, ThreadPoolExecutor
 import subprocess
 import logging
@@ -292,6 +293,50 @@ class FederatedProviders:
         return self.transport.invoke(
             node, {"operation": "provider_read", "provider": "android",
                    "tool": "status", "arguments": {}}, trusted_scope="read")
+
+    def bounded_read_provider(self, name, arguments):
+        """Exact direct-read allowlist; the receiver still authorizes the tool."""
+        from .mcp_principal_admission import owner_bound
+
+        if not self.canonical or type(arguments) is not dict or arguments.get("node") != "gway-001":
+            return None
+        keys = set(arguments) - {"node"}
+
+        def integer(key, low, high, default=None):
+            value = arguments.get(key, default)
+            return type(value) is int and low <= value <= high
+
+        if name == "repo__github_workflow_status":
+            repository = arguments.get("repository")
+            if (keys == {"repository", "run_id"} and type(repository) is str
+                    and len(repository) <= 200 and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
+                    and integer("run_id", 1, 10**18)):
+                return None if owner_bound("repo") else "repo"
+        elif name == "odoo__crm_stage_list":
+            if (keys <= {"limit", "offset"} and integer("limit", 1, 50, 20)
+                    and integer("offset", 0, 200, 0)):
+                return None if owner_bound("odoo") else "odoo"
+        elif name == "odoo__quotation_search":
+            query = arguments.get("query")
+            if (keys in ({"query"}, {"query", "limit"}) and type(query) is str
+                    and 1 <= len(query) <= 120 and query.strip()
+                    and not any(ord(c) < 32 for c in query) and integer("limit", 1, 50, 20)):
+                return None if owner_bound("odoo") else "odoo"
+        return None
+
+    def direct_bounded_read(self, name, arguments):
+        provider = self.bounded_read_provider(name, arguments)
+        node = "gway-001"
+        if provider is None or node not in self.nodes():
+            raise FederationError("invalid_direct_read")
+        # Reuse the pinned read transport. 001 freshly classifies the exact
+        # installed declaration, then validates the unmodified provider args.
+        # No cache, fallback, extra discovery or write retry after dispatch.
+        return self.transport.invoke(node, {
+            "operation": "provider_read", "provider": provider,
+            "tool": name.split("__", 1)[1],
+            "arguments": {key: val for key, val in arguments.items() if key != "node"},
+        }, trusted_scope="read")
 
     def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
         """Dispatch a route already authenticated and classified by the gateway.

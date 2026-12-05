@@ -942,6 +942,10 @@ class Handler(BaseHTTPRequestHandler):
                         can_direct = getattr(type(self.server.federation), f"can_direct_{source}_status", None)
                         if callable(can_direct) and can_direct(self.server.federation, name, arguments):
                             direct_provider = source
+                    if direct_provider is None:
+                        bounded = getattr(type(self.server.federation), "bounded_read_provider", None)
+                        if callable(bounded):
+                            direct_provider = bounded(self.server.federation, name, arguments)
                     if direct_provider:
                         provider, scope, options = direct_provider, "read", {}
                         discovery_ms = 0 if measure else None
@@ -1007,6 +1011,8 @@ class Handler(BaseHTTPRequestHandler):
                                 selected = self.server.federation.direct_agentops_status()
                         elif direct_provider == "android":
                             selected = self.server.federation.direct_android_status()
+                        elif direct_provider is not None:
+                            selected = self.server.federation.direct_bounded_read(name, arguments)
                         else:
                             from .mcp_warm_navigation_ssh import navigation_scope
                             with navigation_scope(name, arguments, routes, authorized_scope=scope):
