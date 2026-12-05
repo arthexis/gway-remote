@@ -268,6 +268,93 @@ class CanonicalHTTPTests(unittest.TestCase):
                     gateway.shutdown()
                     thread.join()
 
+    def test_exact_android_status_uses_one_read_rpc_without_discovery_or_fallback(self):
+        from gway_remote import android_path_timing as timing
+        from gway_remote.mcp_android import TOOLS
+
+        class AndroidTransport(Transport):
+            def invoke(self, node, request, *, trusted_scope):
+                if request["operation"] in ("provider_list", "provider_select"):
+                    self.probes.append(node)
+                    return reply(node, source="android", tools=TOOLS)
+                self.sent.append((node, request, trusted_scope))
+                if node in self.offline:
+                    raise TimeoutError("offline")
+                timing.record("node_dispatch_ms", 320)
+                return {"content": [{"type": "text", "text": '{"usb":"authorized"}'}]}
+
+        transport = AndroidTransport()
+        federation = FederatedProviders(transport=transport,
+            nodes=lambda: ("gway-001", "gway-004"), canonical=True)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            read = registry.issue()
+            parent = registry.issue(scope="gway:execute", operator_approved=True)
+            execute = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                payload = mcp_call("android__status", {"node": "gway-001"})
+                stderr = io.StringIO()
+                try:
+                    with (redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="1"),
+                          patch("gway_remote.mcp_warm_status_ssh.status_scope",
+                                side_effect=AssertionError("wrong warm pool"))):
+                        with self.assertRaises(HTTPError) as error:
+                            urlopen(bearer_post(endpoint, payload, "bad-credential"), timeout=3)
+                        self.assertEqual(error.exception.code, 401)
+                        error.exception.close()
+                        self.assertEqual((transport.sent, transport.probes), ([], []))
+                        for token in (read, execute):
+                            with urlopen(bearer_post(endpoint, payload, token), timeout=3) as response:
+                                outer = json.loads(response.read())
+                                result = json.loads(outer["result"]["content"][0]["text"])
+                                self.assertIn("authorized", result["content"][0]["text"])
+                        transport.offline.add("gway-001")
+                        with self.assertRaises(HTTPError) as error:
+                            urlopen(bearer_post(endpoint, payload, read), timeout=3)
+                        self.assertEqual(error.exception.code, 503)
+                        error.exception.close()
+                    call = ("gway-001", {"operation": "provider_read", "provider": "android",
+                                         "tool": "status", "arguments": {}}, "read")
+                    self.assertEqual(transport.sent, [call] * 3)
+                    self.assertEqual(transport.probes, [])
+                    rows = [json.loads(line.split(" ", 1)[1]) for line in stderr.getvalue().splitlines()
+                            if line.startswith("gway_mcp_directed_timing ")]
+                    self.assertEqual([row["discovery_ms"] for row in rows], [0, 0, 0])
+                    self.assertEqual(rows[0]["android_path"], {"kind": "status", "node_dispatch_ms": 320})
+                    self.assertEqual(rows[-1]["outcome"], "forwarding_failed")
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
+    def test_android_direct_allowlist_rejects_aliases_other_nodes_and_extras(self):
+        from gway_remote.mcp_federated_catalog import FederationError
+
+        transport = Transport()
+        enrolled = FederatedProviders(transport=transport, nodes=lambda: ("gway-001", "gway-004"),
+                                     canonical=True)
+        exact = {"node": "gway-001"}
+        self.assertTrue(enrolled.can_direct_android_status("android__status", exact))
+        for name, args in (
+            ("gway_001_android__status", exact), ("android__release_status", exact),
+            ("android__key", {**exact, "key": "WAKEUP"}), ("android__status", {}),
+            ("android__status", {"node": "gway-004"}), ("android__status", {**exact, "extra": True}),
+        ):
+            self.assertFalse(enrolled.can_direct_android_status(name, args))
+        with patch("gway_remote.mcp_principal_admission.owner_bound", return_value=True):
+            self.assertFalse(enrolled.can_direct_android_status("android__status", exact))
+            with self.assertRaises(PermissionError):
+                enrolled.direct_android_status()
+        absent = FederatedProviders(transport=transport, nodes=lambda: ("gway-004",), canonical=True)
+        with self.assertRaises(FederationError):
+            absent.direct_android_status()
+        legacy = FederatedProviders(transport=transport, nodes=lambda: ("gway-001",), canonical=False)
+        self.assertFalse(legacy.can_direct_android_status("android__status", exact))
+        self.assertEqual((transport.sent, transport.probes), ([], []))
+
     def test_alias_retirement(self):
         federation = FederatedProviders(transport=Transport(),
             nodes=lambda: ("gway-001", "gway-004"), canonical=True, legacy_aliases=False)

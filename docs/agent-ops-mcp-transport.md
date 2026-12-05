@@ -118,9 +118,14 @@ merely to warm the connection.
 
 ### Android provider timings on 001
 
-Watchtower still uses a fresh route lookup for explicitly targeted Android
-status and navigation. On 001, status and BACK, HOME or WAKEUP perform fresh
-declaration validation and invocation in the same provider process. The node
+For exactly `android__status` with `{"node":"gway-001"}`, Watchtower sends one
+pinned read RPC after OAuth admission, including for callers with execute
+scope. The enrolled receiver validates the installed provider and fresh
+read-only declaration before invoking it. Missing/changed declarations or an
+unreachable node do not fall back to discovery, other nodes or an execute RPC.
+Catalogs, aliases, other nodes and navigation still use fresh route lookup.
+On 001, status and BACK, HOME or WAKEUP validate the declaration and invoke
+in the same provider process. The node
 still requires execute scope for navigation and rejects a missing, duplicate,
 malformed or differently classified declaration. Other keys and operations keep
 their existing path. Only the release-status handler loads the release dashboard.
@@ -131,6 +136,7 @@ the time spent on the Android provider's catalog; forwarding distinguishes SSH
 round trip, node dispatch, provider initialization, list and handler durations.
 USB time includes device enumeration and other device commands; the separate
 `usb_input_ms` field measures the navigation input process. These nested timings
-overlap and must not be added. An older receiver may omit node details. The
+overlap and must not be added. The exact one-trip status request reports zero
+discovery time and no separate catalog probe. An older receiver may omit node details. The
 report has counts, medians and maxima, not request arguments, identities or
 screen content. The existing warm SSH flags are independent of these timings.
