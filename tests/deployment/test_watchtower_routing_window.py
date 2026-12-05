@@ -5,6 +5,9 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import Mock
+
+from gway_remote.mcp_provider_transport import ProviderTransport
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -37,6 +40,22 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertIn('"-O", "check"', probe)
         self.assertNotIn("systemctl restart", mode)
         self.assertNotIn("RequestLedger", probe)
+
+    def test_warmup_matches_the_real_agentops_provider_selection_contract(self):
+        shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
+        probe = shell.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        prime = next(node.value for node in ast.parse(probe).body
+                     if isinstance(node, ast.Assign)
+                     and any(isinstance(t, ast.Name) and t.id == "prime" for t in node.targets))
+        request = ast.literal_eval(prime)
+        pinned = Mock()
+        pinned.node.node = "gway-001"
+        pinned.invoke.return_value = {"result": {"providers": []}}
+        ProviderTransport(pinned).invoke("gway-001", request, trusted_scope="read")
+        payload = pinned.invoke.call_args.args[0]
+        self.assertEqual(payload["operation"], "provider_select")
+        self.assertEqual(payload["providers"], ["agentops"])
+        self.assertNotIn("tool", payload)
 
     def test_status_probe_decodes_the_real_stdio_mcp_envelope(self):
         shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()

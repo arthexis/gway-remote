@@ -96,7 +96,9 @@ if len(candidates) != 1:
     raise SystemExit("Expected one pinned gway-001 transport")
 adapter = ProviderTransport(MultiNodeTransport({NODE: CheckedNodeTransport(candidates[0])}))
 read = {"operation": "provider_read", "provider": "agentops", "tool": "status", "arguments": {}}
-prime = {"operation": "provider_select_tool", "providers": ["agentops"], "tool": "status"}
+# provider_select_tool is an Odoo-only extension. Use standard AgentOps discovery.
+prime = {"operation": "provider_select", "providers": ["agentops"]}
+stage = "preflight"
 
 def require_status(reply):
     if not isinstance(reply, dict) or reply.get("isError", False) is not False:
@@ -118,6 +120,8 @@ def call():
     return round((end - start) / 1e6)
 
 def fresh():
+    global stage
+    stage = "fresh_read"
     if _SCOPE.get() is not None:
         raise RuntimeError("Unexpected SSH master on fresh probe")
     return call()
@@ -137,10 +141,15 @@ def assert_master():
     return (before.st_dev, before.st_ino)
 
 def warm():
+    global stage
     with read_request_scope({"node": NODE}):
+        stage = "warm_discovery"
         adapter.invoke(NODE, prime, trusted_scope="read")
+        stage = "master_before_read"
         before = assert_master()
+        stage = "reused_read"
         elapsed = call()
+        stage = "master_after_read"
         if assert_master() != before:
             raise RuntimeError("SSH master changed during the probe")
         return elapsed
@@ -160,7 +169,7 @@ except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError
             "SSH master changed during the probe", "invalid AgentOps status envelope",
             "invalid AgentOps status content", "invalid AgentOps status response"}
     message = str(exc)
-    raise SystemExit("Paired pinned transport probe failed: " +
+    raise SystemExit(f"Paired pinned transport probe failed at {stage}: " +
                      (message if message in safe else type(exc).__name__)) from None
 print("watchtower_ssh_comparison=" + json.dumps({
     "pairs": pairs,
