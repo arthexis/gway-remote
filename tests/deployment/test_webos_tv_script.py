@@ -76,7 +76,7 @@ class WebOSDeployScriptTests(unittest.TestCase):
     def tearDown(self):
         self._temporary.cleanup()
 
-    def test_offline_defer_does_not_set_tv_receipt_and_recovers_without_new_commit(self):
+    def test_offline_defer_requires_manual_rerun_without_new_commit(self):
         tmp_path = self.temp_path
         script, state, env = fixture(tmp_path)
         state.mkdir()
@@ -84,6 +84,9 @@ class WebOSDeployScriptTests(unittest.TestCase):
         result = run(script, env)
         assert result.returncode == 0, result.stderr
         assert "TV power/network unavailable" in result.stdout
+        assert "TV not updated" in result.stdout
+        assert "Run again manually when the TV is reachable" in result.stdout
+        assert "automatic retry" not in result.stdout
         assert not (state / "tv-installed-sha").exists()
         assert (tmp_path / "calls").read_text().splitlines() == [
             "node:" + SHA, "tv:scripts/auto-tv-deploy.py --require-online"]
@@ -96,8 +99,7 @@ class WebOSDeployScriptTests(unittest.TestCase):
         calls = (tmp_path / "calls").read_text().splitlines()
         assert calls.count("node:" + SHA) == 3
         assert calls.count("tv:scripts/auto-tv-deploy.py --require-online") == 2
-    
-    
+
     def test_real_tv_failure_does_not_claim_receipt(self):
         tmp_path = self.temp_path
         script, state, env = fixture(tmp_path)
@@ -106,25 +108,28 @@ class WebOSDeployScriptTests(unittest.TestCase):
         assert result.returncode == 1
         assert "TV installation failed" in result.stdout
         assert not (state / "tv-installed-sha").exists()
-    
-    
+
     def test_developer_access_unavailable_has_distinct_deferred_status(self):
         script, state, env = fixture(self.temp_path)
         env["MOCK_TV_EXIT"] = "11"
         result = run(script, env)
         assert result.returncode == 0, result.stderr
         assert "Developer Mode SSH unavailable" in result.stdout
+        assert "TV not updated" in result.stdout
+        assert "then run again manually" in result.stdout
         assert not (state / "tv-installed-sha").exists()
         env["MOCK_TV_EXIT"] = "0"
         assert run(script, env).returncode == 0
         assert (state / "tv-installed-sha").read_text().strip() == SHA
 
-    def test_parallel_timer_and_workflow_invocations_share_lock(self):
+    def test_manual_service_and_workflow_invocations_share_lock(self):
         script, state, env = fixture(self.temp_path)
         executable(self.temp_path / "bin" / "flock", "exit 1\n")
         result = run(script, env)
         assert result.returncode == 0, result.stderr
         assert "already running" in result.stdout
+        assert "this run took no action" in result.stdout
+        assert "next timer tick" not in result.stdout
         assert not (state / "tv-installed-sha").exists()
         assert not (self.temp_path / "calls").exists()
 
@@ -153,6 +158,8 @@ class WebOSDeployScriptTests(unittest.TestCase):
         result = run(script, env)
         assert result.returncode == 0
         assert "CI not successful" in result.stdout
+        assert "no deployment performed" in result.stdout
+        assert "Run again manually after CI passes" in result.stdout
         assert not state.exists()
         assert not (tmp_path / "calls").exists()
 

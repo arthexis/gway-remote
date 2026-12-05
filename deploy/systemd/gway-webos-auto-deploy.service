@@ -1,5 +1,5 @@
 [Unit]
-Description=CI-gated webOS TV automatic installation retry
+Description=CI-gated webOS TV on-demand deployment
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/home/arthe/Repos/gway-webos-tv/.git
