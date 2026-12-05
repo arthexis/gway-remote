@@ -6,7 +6,7 @@ on:
       operation:
         description: Bounded diagnostic mode
         type: choice
-        options: [routing_window, ssh_compare]
+        options: [routing_window, ssh_compare, ssh_reuse_trial]
         default: routing_window
       deployed_sha:
         description: Exact GWay Remote SHA currently installed on Watchtower
@@ -36,15 +36,22 @@ jobs:
         with:
           persist-credentials: false
       - name: Open short timing window
-        if: inputs.operation == 'routing_window'
+        if: inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial'
+        env:
+          MODE: ${{ inputs.operation }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$(id -un)" == arthe && "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          case "$MODE" in
+            routing_window) action=start ;;
+            ssh_reuse_trial) action=start_reuse ;;
+            *) exit 2 ;;
+          esac
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
-            gelectriic.com "sh -s -- start $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
+            gelectriic.com "sh -s -- $action $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
       - name: Collect routing phase summary
-        if: inputs.operation == 'routing_window'
+        if: inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial'
         shell: bash
         run: |
           set -euo pipefail
@@ -53,7 +60,7 @@ jobs:
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
             gelectriic.com "sh -s -- report $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
       - name: Restore gateway and verify health
-        if: always() && inputs.operation == 'routing_window'
+        if: always() && (inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial')
         shell: bash
         run: |
           set -euo pipefail
