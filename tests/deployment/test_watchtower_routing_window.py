@@ -177,3 +177,25 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
             "forwarding_ms": {"median": 10, "max": 12},
             "forwarded": 2, "incomplete": 1,
         })
+
+    def test_android_summary_keeps_status_and_navigation_separate(self):
+        script = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
+        parser = script.split("python3 -c '\n")[-1].rsplit("\n'\n", 1)[0]
+        prefix = "gway_mcp_directed_timing "
+        fixture = [
+            {"discovery_ms": 4, "forwarding_ms": 8, "outcome": "forwarded",
+             "android_path": {"kind": "status", "usb_ms": 5, "usb_calls": 17}},
+            {"discovery_ms": 6, "forwarding_ms": 8, "outcome": "forwarded",
+             "android_path": {"kind": "navigation", "usb_ms": 3, "usb_calls": 2,
+                              "usb_input_ms": 2, "sensitive": "must not appear"}},
+        ]
+        out = subprocess.run([sys.executable, "-c", parser],
+                             input="\n".join(prefix + json.dumps(row) for row in fixture),
+                             text=True, capture_output=True, check=True).stdout
+        self.assertNotIn("sensitive", out)
+        result = json.loads(out.split("=", 1)[1])
+        self.assertEqual(result["forwarded"], 2)
+        samples = result["android_path"]
+        self.assertNotIn("usb_calls", samples["status"])
+        self.assertEqual(samples["status"]["usb_ms"], {"samples": 1, "median": 5, "max": 5})
+        self.assertEqual(samples["navigation"]["usb_input_ms"]["median"], 2)

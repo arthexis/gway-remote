@@ -97,6 +97,12 @@ class ProviderTransport:
             code = ("transport_timeout" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))
                     else "transport_execution_uncertain")
             return uncertain_result(request["arguments"], payload["request_id"], code)
+        if request.get("provider") == "android":
+            from . import android_path_timing as timing
+            if (timing.targeted(node, "android", request.get("tool"), request.get("arguments"))
+                    and response.get("node") == node and response.get("request_id") == rid):
+                timing.record("forward_transport_ms", int((time.monotonic() - started) * 1000))
+                timing.merge(response.get("android_timing"), timing.NODE_FIELDS)
         if request.get("provider") == "android" and request.get("tool") == "scenario_run":
             from .android_invocation_trace import annotate_transport
             # The pinned transport already authenticates node and request ID.

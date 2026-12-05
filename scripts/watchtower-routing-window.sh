@@ -309,7 +309,12 @@ import json, statistics, sys
 phases = {"discovery_ms": [], "forwarding_ms": []}
 prefix = "gway_mcp_directed_timing "
 count, incomplete = 0, 0
-warm = {}
+warm, android = {}, {}
+android_limits = {k: 120000 for k in (
+    "discovery_provider_ms", "forward_transport_ms", "node_dispatch_ms",
+    "provider_initialize_ms", "provider_list_ms", "provider_handler_ms", "usb_ms",
+    "usb_input_ms")}
+android_limits["usb_calls"] = 16
 warm_prefixes = {"gway_mcp_warm_status_ssh ": "warm_status",
                  "gway_mcp_warm_navigation_ssh ": "warm_navigation"}
 for line in sys.stdin:
@@ -340,7 +345,8 @@ for line in sys.stdin:
         continue
     try:
         event = json.loads(line[len(prefix):])
-        if not isinstance(event, dict) or set(event) != set(phases) | {"outcome"}:
+        if not isinstance(event, dict) or set(event) not in (
+                set(phases) | {"outcome"}, set(phases) | {"outcome", "android_path"}):
             continue
         if event["outcome"] != "forwarded":
             incomplete += 1
@@ -350,6 +356,15 @@ for line in sys.stdin:
         for p in phases:
             phases[p].append(event[p])
         count += 1
+        details = event.get("android_path")
+        if type(details) is dict and details.get("kind") in ("status", "navigation"):
+            lane = android.setdefault(details["kind"], {})
+            for key in phases:
+                lane.setdefault(key, []).append(event[key])
+            for k, limit in android_limits.items():
+                value = details.get(k)
+                if type(value) is int and 0 <= value <= limit:
+                    lane.setdefault(k, []).append(value)
     except ValueError:
         continue
 result = {"forwarded": count, "incomplete": incomplete}
@@ -362,6 +377,12 @@ for lane, modes in warm.items():
                "max_ms": max(row["ok"]) if row["ok"] else None,
                "setup_median_ms": statistics.median(row["setup_ms"]) if row["ok"] else None}
         for mode, row in modes.items()
+    }
+if android:
+    result["android_path"] = {
+        kind: {key: {"samples": len(values), "median": statistics.median(values),
+                     "max": max(values)} for key, values in lane.items()}
+        for kind, lane in android.items()
     }
 print("watchtower_routing_summary=" + json.dumps(result, sort_keys=True))
 if not count:

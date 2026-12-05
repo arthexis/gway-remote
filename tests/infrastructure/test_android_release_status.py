@@ -159,7 +159,7 @@ class ReleaseStatusTests(unittest.TestCase):
         with patch.object(mcp_android, "_device_session", side_effect=AssertionError("USB lock")), \
              patch.object(mcp_android.diagnostics, "invocation", side_effect=AssertionError("trace")), \
              patch.object(mcp_android.Device, "invoke", side_effect=AssertionError("ADB")), \
-             patch.object(mcp_android.releases, "release_status", return_value={"schema": "fixture"}) as read:
+             patch("gway_remote.android_release_status.release_status", return_value={"schema": "fixture"}) as read:
             response = mcp_android.call_tool("release_status", {})
             self.assertEqual(json.loads(response["content"][0]["text"]), {"schema": "fixture"})
             self.assertTrue(mcp_android.call_tool("release_status", {"path": "/tmp/other"})["isError"])
