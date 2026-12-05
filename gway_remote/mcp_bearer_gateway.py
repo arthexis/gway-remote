@@ -315,6 +315,13 @@ def inspect_rpc(raw, approved_sources=()):
                 (type(params.get("name")) is str and SOURCE_TOOL_NAME.fullmatch(params["name"]) is not None))
     return True
 
+def _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome):
+    """Record phase timing only; never include the caller, target, tool or arguments."""
+    print("gway_mcp_directed_timing " + json.dumps({
+        "discovery_ms": discovery_ms, "forwarding_ms": forwarding_ms, "outcome": outcome,
+    }, separators=(",", ":")), file=sys.stderr, flush=True)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -906,6 +913,12 @@ class Handler(BaseHTTPRequestHandler):
                 payload.get("params", {}).get("name", "")):
             if self.server.federation is None:
                 return self.reject(403, reason="federation_disabled")
+            measure = os.environ.get("GWAY_MCP_ROUTE_TIMING") == "1" and isinstance(
+                payload["params"].get("arguments"), dict) and "node" in payload["params"]["arguments"]
+            discovery_ms = forwarding_ms = None
+            phase_start = None
+            phase = "discovery"
+            outcome = "not_forwarded"
             try:
                 name = payload["params"]["name"]
                 arguments = payload["params"].get("arguments", {})
@@ -918,7 +931,12 @@ class Handler(BaseHTTPRequestHandler):
                         node = arguments["node"]
                         if type(node) is not str or not callable(resolver):
                             return self.reject(403, reason="federated_invalid_request")
+                        if measure:
+                            phase_start = time.monotonic_ns()
                         _, routes = self.server.federation.discover_for_call(name, node=node)
+                        if measure:
+                            discovery_ms = (time.monotonic_ns() - phase_start) // 1_000_000
+                            phase_start = None
                     else:
                         _, routes = (self.server.federation.discover_for_call(name) if callable(resolver)
                                      else self.server.federation.discover())
@@ -951,9 +969,17 @@ class Handler(BaseHTTPRequestHandler):
                     from .agentops_invocation_trace import ingress
                     with ingress(routes[name][1], registry=self.server.registry,
                                  credential=token, scope=scope, rpc_id=payload.get("id")):
+                        if measure:
+                            phase = "forwarding"
+                            phase_start = time.monotonic_ns()
+                            outcome = "forwarding_failed"
                         selected = self.server.federation.call(
                             name, arguments, authorized_scope=scope,
                             routes=routes, **options)
+                        if measure:
+                            forwarding_ms = (time.monotonic_ns() - phase_start) // 1_000_000
+                            phase_start = None
+                            outcome = "forwarded"
                 from .mcp_gateway_federation import federated_tool_result
                 result = federated_tool_result(selected)
                 body = json.dumps({"jsonrpc": "2.0", "id": payload.get("id"),
@@ -978,6 +1004,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reject(403, reason="federated_transport_failure")
             except (ValueError, TypeError, KeyError):
                 return self.reject(403, reason="federated_invalid_request")
+            finally:
+                if measure:
+                    if phase_start is not None:
+                        elapsed = (time.monotonic_ns() - phase_start) // 1_000_000
+                        if phase == "discovery":
+                            discovery_ms = elapsed
+                            outcome = "discovery_failed"
+                        else:
+                            forwarding_ms = elapsed
+                    try:
+                        _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome)
+                    except OSError:
+                        pass  # diagnostics must never change request behavior
         # Forward only to a fixed private endpoint; never forward client headers.
         headers = {"Authorization": "Bearer " + self.server.backend_token,
                    "X-Gway-Caller-Scope": "execute" if has_exec else "read",

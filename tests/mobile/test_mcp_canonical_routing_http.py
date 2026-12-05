@@ -1,9 +1,12 @@
 """Loopback-only acceptance with synthetic providers."""
 import json
+from contextlib import redirect_stderr
+import io
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -107,6 +110,49 @@ class CanonicalHTTPTests(unittest.TestCase):
                     transport.offline.clear()
                     self.assertEqual(call("agentops__status", {"node": "gway-004"}, read)[0], 200)
                     self.assertEqual(transport.sent[-1][0], "gway-004")
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
+    def test_directed_route_timings_are_opt_in_and_redacted(self):
+        transport = Transport()
+        federation = FederatedProviders(transport=transport,
+            nodes=lambda: ("gway-001", "gway-004"), canonical=True)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            token = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic",
+                    federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                request = bearer_post(endpoint, mcp_call("agentops__status", {"node": "gway-001"}), token)
+                stderr = io.StringIO()
+                try:
+                    with redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="0"):
+                        with urlopen(request, timeout=3) as response:
+                            self.assertEqual(response.status, 200)
+                    self.assertNotIn("gway_mcp_directed_timing ", stderr.getvalue())
+                    with redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="1"):
+                        transport.probes.clear()
+                        with urlopen(request, timeout=3) as response:
+                            self.assertEqual(response.status, 200)
+                        self.assertEqual(transport.probes, ["gway-001"])
+                        transport.offline.add("gway-001")
+                        with self.assertRaises(HTTPError) as error:
+                            urlopen(request, timeout=3)
+                        self.assertEqual(error.exception.code, 403)
+                        error.exception.close()
+                    rows = [json.loads(line.split(" ", 1)[1]) for line in stderr.getvalue().splitlines()
+                            if line.startswith("gway_mcp_directed_timing ")]
+                    success, blocked = rows
+                    self.assertEqual(set(success), {"discovery_ms", "forwarding_ms", "outcome"})
+                    self.assertEqual(success["outcome"], "forwarded")
+                    self.assertGreaterEqual(success["discovery_ms"], 0)
+                    self.assertGreaterEqual(success["forwarding_ms"], 0)
+                    self.assertEqual(blocked["outcome"], "not_forwarded")
+                    self.assertIsNone(blocked["forwarding_ms"])
                 finally:
                     gateway.shutdown()
                     thread.join()

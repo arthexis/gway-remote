@@ -14,6 +14,10 @@ on:
           - gway-002
           - gway-005
           - customer.gelectriic.com
+      agentops_ci_sha:
+        description: Exact AgentOps main SHA delivered by successful CI
+        required: false
+        type: string
       request_id:
         description: Optional dispatch correlation ID
         required: false
@@ -49,10 +53,14 @@ jobs:
         env:
           REQUESTED_NODE: ${{ inputs.node }}
           REQUESTED_REPOSITORY: ${{ inputs.repository }}
+          AGENTOPS_CI_SHA: ${{ inputs.agentops_ci_sha }}
+          REQUEST_REF: ${{ github.ref }}
+          AUTO_DEPLOY_ENABLED: ${{ vars.GWAY_AGENTOPS_AUTO_DEPLOY }}
           REQUEST_ACTOR: ${{ github.actor }}
         run: |
           python3 - <<'PY'
           import os
+          import re
           from gway_remote.deployment_policy import require_local_deployment
           if os.environ['REQUEST_ACTOR'] != 'arthexis':
               raise SystemExit('Unauthorized deployment actor')
@@ -60,6 +68,11 @@ jobs:
           repository = os.environ['REQUESTED_REPOSITORY']
           if node != 'gway-001':
               raise SystemExit('Node is not yet admitted for appliance deployments')
+          sha = os.environ.get("AGENTOPS_CI_SHA", "")
+          if sha and (repository != "gway-agent-ops" or not re.fullmatch(r"[0-9a-f]{40}", sha)
+                      or os.environ["REQUEST_REF"] != "refs/heads/main"
+                      or os.environ["AUTO_DEPLOY_ENABLED"] != "1"):
+              raise SystemExit("AgentOps automatic deployment disabled or invalid")
           require_local_deployment(
               None if repository == 'all' else repository,
               hostname=node,

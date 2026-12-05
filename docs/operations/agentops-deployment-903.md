@@ -43,3 +43,28 @@ the owner installer then restores its activation links while still locked.
 The adapter accepts only an exact `live_mcp_sha` in the successful owner
 receipt. This does not yet measure Watchtower end-to-end downtime or enable an
 automatic trigger.
+
+### CI event and latency evidence
+
+The AgentOps sender is a separate least-scope post-CI job: green push to the
+exact AgentOps main workflow, no checkout or artifacts, and a fixed dispatch
+to GWay Remote's existing Appliance Deploy. The receiving job accepts
+`agentops_ci_sha` only for AgentOps on 001, from the already admitted owner
+identity, on GWay Remote main and with the reviewed opt-in. It independently
+rechecks current AgentOps main and the latest matching CI, then runs the
+canonical adapter under the shared appliance lock. Manual dispatch is unchanged.
+
+The sender and receiver require `GWAY_AGENTOPS_AUTO_DEPLOY=1` in their own
+repositories. Keep both unset until the destination receives an isolated
+authorized event and capability of the existing owner dispatch credential is
+confirmed. The source uses `GWAY_REMOTE_DISPATCH_TOKEN` only if approved and
+available there; AgentOps' repository-scoped token cannot dispatch GWay
+Remote. Do not copy a broad token merely to enable the feature.
+
+For the latency investigation, set `GWAY_MCP_ROUTE_TIMING=1` only for a
+controlled Watchtower benchmark, then unset it. The journal event
+`gway_mcp_directed_timing` separates discovery (including its transport) from
+forwarding (including the backend call). It excludes node labels, caller,
+tool, RPC ID, and arguments, and a skipped phase is null, not zero. Neither
+metric measures raw SSH RTT or implies a latency improvement. Compare
+against the same end-to-end test with concurrency 1/2/4/8.

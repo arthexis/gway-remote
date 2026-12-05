@@ -37,3 +37,24 @@ def execute(client, sha, *, directory=DEFAULT_DIR):
 
         return {**_run_locked_attempt(name, sha, install_and_verify, directory),
                 "ci_run_id": admission["ci_run_id"]}
+
+
+def main(argv=None):
+    """Dedicated entry from the existing AgentOps Appliance Deploy job."""
+    import argparse
+    import json
+    from .github_state import GitHub
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sha")
+    args = parser.parse_args(argv)
+    try:
+        result = execute(GitHub(), args.sha)
+    except (OSError, RuntimeError, ValueError) as exc:
+        parser.exit(1, f"AgentOps automatic deployment refused: {exc}\n")
+    print(json.dumps(result, sort_keys=True))
+    return int(result["decision"] == "blocked" and result.get("status") != "superseded")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -82,3 +84,48 @@ class TestAgentOpsAutoInstall(TestCase):
                 with self.assertRaisesRegex(RuntimeError, "active revision not verified"):
                     auto.execute(github([workflow()]), SHA, directory=directory)
                 self.assertEqual(read_attempts(directory)["gway-agent-ops"]["status"], "failed")
+
+
+class TestApplianceAgentOpsCIEvent(TestCase):
+    def test_inactive_malformed_and_cross_target_events_never_reach_runner(self):
+        from textwrap import dedent
+        source = (Path(__file__).resolve().parents[2] / ".github/workflows/appliance-deploy.yml").read_text()
+        gate = source.split("      - name: Reject unapproved target before deployment jobs", 1)[1]
+        code = dedent(gate.split("python3 - <<'PY'\n", 1)[1].split("          PY", 1)[0])
+        cases = (
+            ("gway-agent-ops", SHA, "0", "refs/heads/main", "arthexis", "gway-001", False),
+            ("gway-agent-ops", "x", "1", "refs/heads/main", "arthexis", "gway-001", False),
+            ("all", SHA, "1", "refs/heads/main", "arthexis", "gway-001", False),
+            ("gway-agent-ops", SHA, "1", "refs/heads/other", "arthexis", "gway-001", False),
+            ("gway-agent-ops", SHA, "1", "refs/heads/main", "other-actor", "gway-001", False),
+            ("gway-agent-ops", SHA, "1", "refs/heads/main", "arthexis", "gway-002", False),
+            ("gway-agent-ops", SHA, "1", "refs/heads/main", "arthexis", "gway-001", True),
+            ("all", "", "", "refs/heads/main", "arthexis", "gway-001", True),
+        )
+        keys = ("REQUESTED_REPOSITORY", "AGENTOPS_CI_SHA", "AUTO_DEPLOY_ENABLED",
+                "REQUEST_REF", "REQUEST_ACTOR", "REQUESTED_NODE")
+        for *values, allowed in cases:
+            with (self.subTest(values=values),
+                  patch.dict("os.environ", dict(zip(keys, values))),
+                  patch("gway_remote.deployment_policy.require_local_deployment") as local,
+                  redirect_stdout(StringIO())):
+                if allowed:
+                    exec(compile(code, "appliance admission", "exec"), {})
+                    local.assert_called_once()
+                else:
+                    with self.assertRaises(SystemExit):
+                        exec(compile(code, "appliance admission", "exec"), {})
+                    local.assert_not_called()
+
+    def test_cli_event_never_treats_an_unverified_green_as_success(self):
+        for decision, rc in (
+            ({"decision": "completed"}, 0),
+            ({"decision": "idle"}, 0),
+            ({"decision": "blocked", "status": "superseded"}, 0),
+            ({"decision": "blocked", "status": "main_ci_not_green"}, 1),
+        ):
+            with (self.subTest(decision=decision), patch("gway_remote.github_state.GitHub"),
+                  patch.object(auto, "execute", return_value=decision) as install,
+                  redirect_stdout(StringIO())):
+                self.assertEqual(auto.main([SHA]), rc)
+                self.assertEqual(install.call_args.args[1], SHA)
