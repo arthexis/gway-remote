@@ -25,8 +25,8 @@ import com.arthexis.gwayremote.ApiClient
 import com.arthexis.gwayremote.ui.components.ModulePage
 import com.arthexis.gwayremote.ui.components.ModuleNotice
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 
 private fun copySensitive(context: Context, value: String) {
@@ -120,17 +120,20 @@ private fun OpportunityDetail(
 fun OdooOpportunitiesPanel(
     endpoint: String,
     token: String,
+    cachedPages: OdooScreenReadCache? = null,
     loadOpportunities: suspend (String, String, Int) -> JSONObject = { host, accessToken, page ->
-        withContext(Dispatchers.IO) {
-            ApiClient(host.trim(), accessToken).request("/api/v1/execute", "odoo-opportunities",
-                JSONObject().put("page", page).put("limit", 20), timeoutMs = 40000)
-        }
+        ApiClient(host.trim(), accessToken).requestOdooPage(
+            "odoo-opportunities", JSONObject().put("page", page).put("limit", 20)
+        )
     }
 ) {
     val context = LocalContext.current
-    var records by remember(endpoint, token) { mutableStateOf<List<Opportunity>>(emptyList()) }
-    var page by remember(endpoint, token) { mutableIntStateOf(1) }
-    var hasNext by remember(endpoint, token) { mutableStateOf(false) }
+    val fallback = remember(endpoint, token) { OdooScreenReadCache(endpoint, token) }
+    val cache = (cachedPages?.takeIf { it.matches(endpoint, token) } ?: fallback).opportunities
+    val cached = remember(cache) { cache.latest }
+    var records by remember(cache) { mutableStateOf(cached?.rows.orEmpty()) }
+    var page by remember(cache) { mutableIntStateOf(cached?.selection ?: 1) }
+    var hasNext by remember(cache) { mutableStateOf(cached?.hasNext ?: false) }
     var refresh by remember(endpoint, token) { mutableIntStateOf(0) }
     var loading by remember(endpoint, token) { mutableStateOf(true) }
     var error by remember(endpoint, token) { mutableStateOf("") }
@@ -145,9 +148,15 @@ fun OdooOpportunitiesPanel(
             loading = false
             return@LaunchedEffect
         }
+        val requestPage = page
+        val generation = refresh
+        fun current() = requestPage == page && generation == refresh
         loading = true
         try {
-            val result = parseOpportunityPage(loadOpportunities(endpoint, token, page))
+            val result = parseOpportunityPage(loadOpportunities(endpoint, token, requestPage))
+            currentCoroutineContext().ensureActive()
+            if (!current()) return@LaunchedEffect
+            cache.replace(requestPage, result.rows, result.hasNext)
             records = result.rows
             hasNext = result.hasNext
             if (records.none { it.id == selectedId }) selectedId = null
@@ -156,9 +165,13 @@ fun OdooOpportunitiesPanel(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            error = if (records.isEmpty()) "Oportunidades no disponibles. Verifica el acceso a CRM."
+            currentCoroutineContext().ensureActive()
+            if (current()) {
+                error = if (cache.forSelection(requestPage) == null)
+                    "Oportunidades no disponibles. Verifica el acceso a CRM."
                 else "No se pudo actualizar. Se muestran los últimos datos recibidos."
-        } finally { loading = false }
+            }
+        } finally { if (current()) loading = false }
     }
 
     fun reload() {
@@ -169,8 +182,9 @@ fun OdooOpportunitiesPanel(
             selectedId = null
             detailId = null
             loading = true
-            records = emptyList()
-            hasNext = false
+            val prior = cache.forSelection(next)
+            records = prior?.rows.orEmpty()
+            hasNext = prior?.hasNext ?: false
             page = next
         }
     }

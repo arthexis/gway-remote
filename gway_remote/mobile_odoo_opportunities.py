@@ -58,13 +58,84 @@ def _stage_timing(lead, now):
     return changed.isoformat(), int((now - changed).total_seconds())
 
 
-def _request_type(description):
-    # Imported CRM descriptions start with a verified normalized priority and type.
-    text = unescape(re.sub(r"<[^>]*>", "", description)).strip()
-    match = re.match(r"^(?:Urgente|Alta|Normal|Baja)\s+-\s+(Nueva|Desmontado y Montado)\s+-\s+", text, re.I)
-    if not match:
+_REQUEST_LABELS = "Nueva|Desmontado y Montado"
+_PRIORITY_LABELS = "Urgente|Alta|Normal|Baja"
+_VIN = re.compile(r"[A-HJ-NPR-Z0-9]{17}", re.ASCII)
+
+
+def _description_lines(description):
+    # Preserve HTML line boundaries so a label cannot consume the next field.
+    if len(description) > 32768:
+        return []
+    text = re.sub(r"<(?:br\b[^>]*|/(?:p|div|li)\s*)>", "\n", description, flags=re.I)
+    text = unescape(re.sub(r"<[^>]*>", "", text))
+    return [re.sub(r"[ \t\u00a0]+", " ", line.strip()) for line in text.splitlines()]
+
+
+def _unique_field(values, *, limit):
+    if not values or any(not v or len(v) > limit or not v.isprintable() for v in values):
         return ""
-    return "new" if match[1].lower() == "nueva" else "remove_and_install"
+    return values[0] if len({v.casefold() for v in values}) == 1 else ""
+
+
+def _description_metadata(description, *, porsche_import=False):
+    kinds, models, legacy_models, vins, addresses = [], [], [], [], []
+    for line in _description_lines(description):
+        request = (
+            re.match(rf"^(?:{_PRIORITY_LABELS})\s+-\s+({_REQUEST_LABELS})\s+-\s+", line, re.I)
+            or re.fullmatch(rf"(?:Tipo de solicitud|Solicitud):\s*({_REQUEST_LABELS})", line, re.I)
+            or re.fullmatch(
+                rf"Solicitud de instalaci[oó]n\s+({_REQUEST_LABELS})"
+                rf"(?:\s+\([^()\n]{{1,80}}\))?[,;]?\s+prioridad\s+(?:{_PRIORITY_LABELS})\.?",
+                line, re.I,
+            )
+            or re.fullmatch(
+                rf"(?:La solicitud (?:es|es de tipo)|Se trata de una solicitud)\s+"
+                rf"({_REQUEST_LABELS})(?:[,.]?\s+(?:con\s+|de\s+)?prioridad\s+(?:{_PRIORITY_LABELS}))?\.?",
+                line, re.I,
+            )
+        )
+        if request:
+            kinds.append("new" if request[1].lower() == "nueva" else "remove_and_install")
+        model = re.fullmatch(
+            r"(?:(?:Modelo(?: del veh[ií]culo)?|Veh[ií]culo):\s*|(?:El )?modelo(?: del veh[ií]culo)? "
+            r"(?:es|corresponde a)\s+)(.*)", line, re.I,
+        )
+        if model:
+            models.append(model[1].strip().removesuffix("."))
+        elif porsche_import:
+            # Older intake prose puts the make/model before a comma and a model
+            # year after it. Only accept this shape on an exact Porsche ticket.
+            legacy = re.match(
+                r"^(Porsche(?: [A-Za-z0-9-]{1,20}){1,5}),[^,.;]{0,48}\bmodelo\s+"
+                r"(?:19|20)\d{2}(?=\s|[.,;]|$)", line, re.I,
+            )
+            if legacy:
+                legacy_models.append(legacy[1])
+        vin = re.fullmatch(r"(?:VIN(?: del veh[ií]culo)?|N[uú]mero de (?:serie|identificaci[oó]n vehicular)):\s*(.*)", line, re.I)
+        if vin:
+            value = vin[1].upper()
+            vins.append(value if _VIN.fullmatch(value) else "")
+        address = re.fullmatch(r"Domicilio de instalaci[oó]n:\s*(.*)", line, re.I)
+        if address:
+            addresses.append(address[1])
+    return (_unique_field(kinds, limit=32), _unique_field(models or legacy_models, limit=100),
+            _unique_field(vins, limit=17), _unique_field(addresses, limit=240))
+
+
+def _request_type(description):
+    return _description_metadata(description)[0]
+
+
+def _installation_address(lead, fallback):
+    parts = [_text(lead, key) for key in ("street", "street2", "city", "zip")]
+    if not any(parts[:2]):
+        return fallback
+    for key in ("state_id", "country_id"):
+        value = lead.get(key)
+        if _rel(lead, key) and isinstance(value[1], str):
+            parts.append(value[1].strip())
+    return ", ".join(filter(None, parts))
 
 def _consent_bindings():
     """Operator-maintained evidence only; never infer consent from a customer."""
@@ -153,20 +224,18 @@ def search(arguments):
         order_id = order.get("id")
         if order and (type(order_id) is not int or order_id <= 0):
             raise RuntimeError("odoo_response_invalid")
-        address = [_text(lead, k) for k in ("street", "street2", "city", "zip")]
-        for key in ("state_id", "country_id"):
-            val = lead.get(key)
-            if isinstance(val, list) and len(val) == 2 and isinstance(val[1], str):
-                address.append(val[1])
+        request_type, vehicle_model, vin, address = _description_metadata(
+            _text(lead, "description"), porsche_import=ticket is not None,
+        )
         rows.append({"id": ident, "disposition": "pending",
                      "title": _text(lead, "name"),
                      "customer": _customer_name(lead),
                      "stage_id": _rel(lead, "stage_id"), "stage_name": _stage_name(lead),
                      "stage_since": stage_since, "stage_age_seconds": stage_age,
                      "phone": _text(lead, "phone") or _text(lead, "mobile"),
-                     "complete_address": ", ".join(filter(None, address)),
+                     "complete_address": _installation_address(lead, address),
                      "priority": {"3": "Urgente", "2": "Alta", "1": "Normal"}.get(_text(lead, "priority"), ""),
-                     "request_type": _request_type(_text(lead, "description")),
+                     "request_type": request_type, "vehicle_model": vehicle_model, "vin": vin,
                      "consent_url": _consent_url(bindings, ident, partner_id, ticket), "quotation_name": _text(order, "name") or None,
                      "quotation_state": state or None, "quotation_id": order_id,
                      "quotation_url": quotation_record_url(order_id, origin) if order_id is not None else None})

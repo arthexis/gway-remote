@@ -21,8 +21,19 @@ class OdooOpportunityTest {
     @Test fun copyValuesNeedNoVehicle() {
         val r = parseOpportunityPage(response(row())).rows.single()
         assertEquals(listOf("Cliente de prueba", "5550100000", "Calle de prueba 10, Ciudad",
-            "Urgente - Nueva"), r.copyValues)
+            "Urgente - Nueva", ""), r.copyValues)
         assertEquals("Etapa no disponible", r.status)
+    }
+
+    @Test fun modelAndVinFillDedicatedCopyPositions() {
+        val valid = row().put("vehicle_model", "Model 5").put("vin", "1HGCM82633A004352")
+        val fields = parseOpportunityPage(response(valid)).rows.single().copyValues
+        assertEquals("Urgente - Nueva - Model 5", fields[3])
+        assertEquals("1HGCM82633A004352", fields[4])
+        valid.put("vin", "1HGCMI2633A004352").put("vehicle_model", "Model\nExtra")
+        val malformed = parseOpportunityPage(response(valid)).rows.single().copyValues
+        assertEquals("Urgente - Nueva", malformed[3])
+        assertEquals("", malformed[4])
     }
 
     @Test fun stageNameIsDynamicAndBackwardCompatible() {

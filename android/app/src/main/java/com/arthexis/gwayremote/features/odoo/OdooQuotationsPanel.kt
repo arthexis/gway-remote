@@ -26,6 +26,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,7 +36,7 @@ import org.json.JSONObject
 internal fun quotationFooter(amount: String, date: String, state: String): String =
     "$amount · ${date.take(10)}" + if (state == "sent") " · Enviado" else ""
 
-private data class QuotationSummary(
+internal data class QuotationSummary(
     val id: Int, val name: String, val customer: String, val date: String,
     val state: String, val amount: String, val suggestedPdfFilename: String?,
     val brand: String?, val recordUrl: String?
@@ -63,21 +65,24 @@ internal fun localQuotationFilename(name: String, suggested: String?): String {
 fun OdooQuotationsPanel(
     endpoint: String,
     token: String,
+    cachedPages: OdooScreenReadCache? = null,
     loadQuotations: suspend (String, String, String, Int) -> JSONObject = { host, accessToken, query, page ->
-        withContext(Dispatchers.IO) {
-            ApiClient(host.trim(), accessToken).request("/api/v1/execute",
-                "odoo-quotations", JSONObject().put("query", query)
-                    .put("limit", 10).put("page", page).put("details", true), timeoutMs = 40000)
-        }
+        ApiClient(host.trim(), accessToken).requestOdooPage(
+            "odoo-quotations", JSONObject().put("query", query)
+                .put("limit", 10).put("page", page).put("details", true)
+        )
     }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var query by remember(endpoint, token) { mutableStateOf("") }
-    var submittedQuery by remember(endpoint, token) { mutableStateOf("") }
-    var page by remember(endpoint, token) { mutableIntStateOf(1) }
-    var hasNext by remember(endpoint, token) { mutableStateOf(false) }
-    var records by remember(endpoint, token) { mutableStateOf<List<QuotationSummary>>(emptyList()) }
+    val fallback = remember(endpoint, token) { OdooScreenReadCache(endpoint, token) }
+    val cache = (cachedPages?.takeIf { it.matches(endpoint, token) } ?: fallback).quotations
+    val cached = remember(cache) { cache.latest }
+    var query by remember(cache) { mutableStateOf(cached?.selection?.query.orEmpty()) }
+    var submittedQuery by remember(cache) { mutableStateOf(cached?.selection?.query.orEmpty()) }
+    var page by remember(cache) { mutableIntStateOf(cached?.selection?.page ?: 1) }
+    var hasNext by remember(cache) { mutableStateOf(cached?.hasNext ?: false) }
+    var records by remember(cache) { mutableStateOf(cached?.rows.orEmpty()) }
     var loading by remember(endpoint, token) { mutableStateOf(false) }
     var downloading by remember(endpoint, token) { mutableStateOf(false) }
     var status by remember(endpoint, token) { mutableStateOf("") }
@@ -119,11 +124,12 @@ fun OdooQuotationsPanel(
             loading = false
             return@LaunchedEffect
         }
+        val selection = QuotationSelection(submittedQuery, page)
+        val generation = refresh
+        fun current() = selection == QuotationSelection(submittedQuery, page) && generation == refresh
         loading = true
         try {
-            val requestQuery = submittedQuery
-            val requestPage = page
-            val response = loadQuotations(endpoint, token, requestQuery, requestPage)
+            val response = loadQuotations(endpoint, token, selection.query, selection.page)
             val result = response.getJSONObject("result")
             val rows = result.getJSONArray("quotations")
             val next = result.getBoolean("has_next")
@@ -140,14 +146,22 @@ fun OdooQuotationsPanel(
                     validOdooRecordLink(row.opt("odoo_record_url") as? String, id)
                 )
             }
+            currentCoroutineContext().ensureActive()
+            if (!current()) return@LaunchedEffect
+            cache.replace(selection, loadedRecords, next)
             records = loadedRecords
             hasNext = next
             status = if (records.isEmpty()) "No hay cotizaciones para esta búsqueda." else ""
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            status = "No se pudieron cargar las cotizaciones: ${e.message ?: "Error de conexión"}"
-        } finally { loading = false }
+            currentCoroutineContext().ensureActive()
+            if (current()) {
+                status = if (cache.forSelection(selection) != null)
+                    "No se pudieron actualizar las cotizaciones. Se muestran los últimos datos recibidos."
+                else "No se pudieron cargar las cotizaciones: ${e.message ?: "Error de conexión"}"
+            }
+        } finally { if (current()) loading = false }
     }
 
     fun reloadVisible() {
@@ -158,10 +172,15 @@ fun OdooQuotationsPanel(
     }
 
     fun changePage(newPage: Int, newQuery: String = submittedQuery) {
-        if (loading || downloading || pending != null) return
-        if (newPage != page || newQuery != submittedQuery) {
-            records = emptyList()
-            hasNext = false
+        if (downloading || pending != null || newPage < 1) return
+        val selection = QuotationSelection(newQuery, newPage)
+        val previous = QuotationSelection(submittedQuery, page)
+        if (loading && selection == previous) return
+        if (selection != previous) {
+            val cachedSelection = cache.forSelection(selection)
+            records = cachedSelection?.rows.orEmpty()
+            hasNext = cachedSelection?.hasNext ?: false
+            status = ""
         }
         submittedQuery = newQuery
         page = newPage
@@ -183,13 +202,15 @@ fun OdooQuotationsPanel(
         ModuleActions {
             Button(onClick = {
                 changePage(1, query.trim())
-            }, enabled = !loading && !downloading) {
-                Text(if (loading) "Buscando…" else "Buscar")
+            }, enabled = !downloading && pending == null &&
+                (!loading || query.trim() != submittedQuery || page != 1)) {
+                Text(if (loading && query.trim() == submittedQuery && page == 1) "Buscando…" else "Buscar")
             }
             OutlinedButton(onClick = {
                 query = ""
                 changePage(1, "")
-            }, enabled = !loading && !downloading) {
+            }, enabled = !downloading && pending == null &&
+                (!loading || submittedQuery.isNotEmpty() || page != 1)) {
                 Text("Recientes")
             }
         }

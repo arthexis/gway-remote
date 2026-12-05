@@ -110,8 +110,18 @@ ANDROID_FLEET_DESTINATION_PATHS = frozenset({
     "android/app/src/test/java/com/arthexis/gwayremote/WatchtowerLinkTest.kt",
     "tests/mobile/test_android_panel_host_structure.py",
 })
+ANDROID_ODOO_NAVIGATION_PATHS = frozenset({
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/OdooQuotationRefreshTest.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/ApiClient.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooOpportunitiesPanel.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooQuotationsPanel.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooScreenReadCache.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/ui/shell/CompanionScreen.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/OdooReadCacheTest.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/OdooReadCancellationTest.kt",
+})
 SAFE_PATHS = (ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
-              | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS)
+              | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS | ANDROID_ODOO_NAVIGATION_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a
 # runtime backend change. A policy-only change without tests remains deploy.
@@ -247,6 +257,29 @@ _QUOTATIONS_NODE_BLOB = (
     b"f9a02c92b1081cff025e079e117fff2aa3ed2474",
 )
 
+# The reviewed Odoo follow-up changes only the Mobile API on gway-001.
+# Pin the complete diff and exact runtime blobs; mixed pushes stay conservative.
+_ODOO_COPY_NAV_NODE_PATHS = POLICY_PATHS | frozenset({
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/OdooOpportunityCopyTest.kt",
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/OdooQuotationRefreshTest.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/ApiClient.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooOpportunitiesPanel.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooOpportunity.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooQuotationsPanel.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/odoo/OdooScreenReadCache.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/ui/shell/CompanionScreen.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/OdooOpportunityTest.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/OdooReadCacheTest.kt",
+    "android/app/src/test/java/com/arthexis/gwayremote/OdooReadCancellationTest.kt",
+    "gway_remote/mobile_odoo_opportunities.py",
+    "tests/mobile/test_mobile_odoo_opportunities.py",
+})
+_ODOO_COPY_NAV_NODE_BLOB = (
+    "gway_remote/mobile_odoo_opportunities.py",
+    b"11e26afbf09bc3ef8768d30235194eefb2f93ac0",
+    b"37e4a3df9095f63fed0bde7f7b066049773cc75f",
+)
+
 def classify_paths(paths):
     """Skip only explicitly reviewed non-runtime paths, never a directory prefix."""
     if not isinstance(paths, (tuple, list)) or not paths:
@@ -324,6 +357,9 @@ def classify_push(before, after, *, runner=subprocess.run):
         return "node-only"
     if (frozenset(paths) == _QUOTATIONS_NODE_PATHS
             and _matches_odooread_transition(git, before, after, _QUOTATIONS_NODE_BLOB)):
+        return "node-only"
+    if (frozenset(paths) == _ODOO_COPY_NAV_NODE_PATHS
+            and _matches_odooread_transition(git, before, after, _ODOO_COPY_NAV_NODE_BLOB)):
         return "node-only"
     # The only safe change to the legacy APK workflow is removal of the
     # exact publication hold comment; other edits still require deployment.

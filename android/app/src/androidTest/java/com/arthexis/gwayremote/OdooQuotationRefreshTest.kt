@@ -9,10 +9,14 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.arthexis.gwayremote.features.odoo.OdooQuotationsPanel
+import com.arthexis.gwayremote.features.odoo.OdooScreenReadCache
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -74,8 +78,39 @@ class OdooQuotationRefreshTest {
         swipeRefresh()
         rule.waitUntil(5000) { requests.size == 4 }
         rule.onNodeWithText("S201").assertExists()
-        rule.onNodeWithText("No se pudieron cargar las cotizaciones: Test connection failure").assertExists()
+        rule.onNodeWithText("No se pudieron actualizar las cotizaciones. Se muestran los últimos datos recibidos.").assertExists()
         assertEquals(listOf("" to 1, "Porsche" to 1, "Porsche" to 1, "Porsche" to 1), requests.toList())
+    }
+
+    @Test fun revisitingShowsCachedPageBeforeFreshDataArrives() {
+        val cache = OdooScreenReadCache("https://example.invalid", "test")
+        val requests = CopyOnWriteArrayList<Pair<String, Int>>()
+        val refreshGate = CompletableDeferred<Unit>()
+        var visiting by mutableStateOf(true)
+        rule.setContent {
+            MaterialTheme {
+                if (visiting) {
+                    OdooQuotationsPanel("https://example.invalid", "test", cachedPages = cache) { _, _, query, page ->
+                        requests.add(query to page)
+                        if (requests.size == 1) result("S100") else {
+                            refreshGate.await()
+                            result("S200")
+                        }
+                    }
+                }
+            }
+        }
+        rule.onNodeWithText("S100").assertExists()
+        rule.runOnIdle { visiting = false }
+        rule.onNodeWithText("S100").assertDoesNotExist()
+        rule.runOnIdle { visiting = true }
+        rule.waitUntil(5000) { requests.size == 2 }
+        rule.onNodeWithText("S100").assertExists()
+        rule.onNodeWithText("S200").assertDoesNotExist()
+        refreshGate.complete(Unit)
+        rule.onNodeWithText("S200").assertExists()
+        rule.onNodeWithText("S100").assertDoesNotExist()
+        assertEquals(listOf("" to 1, "" to 1), requests.toList())
     }
 
     @Test fun pagingAndRecentResetKeepCorrectQuery() {
