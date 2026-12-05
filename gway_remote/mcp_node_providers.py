@@ -5,7 +5,6 @@ node transport must supply the caller's effective scope; arguments cannot
 upgrade authorization. Provider registrations are operator-provisioned.
 """
 from .mcp_source_policy import classify_source_catalog
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import time
 import os
@@ -101,6 +100,8 @@ def provider_list(registrations, *, node_id, selection=None, requested_tool=None
     if len(enabled) <= 1:
         providers = [discover(registration) for registration in enabled]
     else:
+        from concurrent.futures import ThreadPoolExecutor
+
         with ThreadPoolExecutor(max_workers=min(3, len(enabled))) as pool:
             providers = list(pool.map(discover, enabled))
     return {"node": node_id, "providers": providers}

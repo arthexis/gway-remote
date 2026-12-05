@@ -181,3 +181,10 @@ def validate_result(result):
             except (TypeError, ValueError):
                 raise ValueError("invalid result timestamp") from None
     return result
+
+
+def validate_request_id(request_id):
+    if (type(request_id) is not str or len(request_id) != 32
+            or any(c not in "0123456789abcdef" for c in request_id)):
+        raise ValueError("invalid request ID")
+    return request_id

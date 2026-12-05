@@ -50,7 +50,7 @@ class EffectiveConcurrencyTests(unittest.TestCase):
         raw = json.dumps({"operation": "limits", "node": "gway-001",
                           "request_id": "a"*32}).encode()
         with patch("gway_remote.node_exec_protocol.require_account"), patch(
-            "gway_remote.node_exec_protocol.configured_max_active", return_value=3):
+            "gway_remote.node_exec_worker.configured_max_active", return_value=3):
             result = serve_one(raw, hostname="gway-001")
         self.assertEqual(result["concurrent_jobs_per_node"], 3)
         self.assertEqual(result["request_id"], "a"*32)

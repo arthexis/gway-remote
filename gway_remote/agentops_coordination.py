@@ -18,16 +18,14 @@ import stat
 import subprocess
 import time
 
+from .node_exec_internal_wire import COORDINATION_OPS as OPS
+
 HEX = re.compile(r"[a-f0-9]{64}\Z")
 TOKEN = re.compile(r"[a-f0-9]{32}\Z")
 NODE = re.compile(r"gway-[0-9]{3}\Z")
 MAX_HISTORY = 100000
 MAX_BATCH = 32
 QUOTA_BACKOFF = {'eligible': 60, 'denied': 300, 'unknown': 120}
-OPS = {"agentops_coordination_snapshot": frozenset({"operation","node","request_id","epoch"}),
-       "agentops_coordination_apply": frozenset({"operation","node","request_id","epoch","decisions"}),
-       "agentops_receipt_query": frozenset({"operation","node","request_id","epoch","watch_id","spec_digest"}),
-       "agentops_receipt_apply": frozenset({"operation","node","request_id","epoch","watch_id","spec_digest","receipt"})}
 CONFIG = Path("/etc/gway-mcp/agentops-coordination.json")
 DATABASE = Path("/var/lib/gway-mcp-exec/agentops-coordination.sqlite3")
 SEED = Path("/etc/gway-mcp/agentops-coordination-seed.json")
