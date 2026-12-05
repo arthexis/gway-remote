@@ -327,6 +327,9 @@ def deploy_lcd_sound(sha: str) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["agentops-status-channel"]:
+        from .agentops_status_channel import worker_main
+        raise SystemExit(worker_main(sys.argv[2:]))
     if sys.argv[1:2] == ["observer-renew"]:
         from .observer_provision import main as observer_renew
         raise SystemExit(observer_renew(sys.argv[2:]))
