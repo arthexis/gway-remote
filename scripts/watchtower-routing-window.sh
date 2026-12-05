@@ -163,9 +163,10 @@ def timed_ssh(argv, *, input, capture_output, timeout, check):
                     lines = pending.split(b"\n")
                     pending = bytearray(lines.pop())
                     for line in lines:
-                        if line == b"debug1: Connection established." and connected is None:
+                        message = line.strip().removeprefix(b"debug1: ")
+                        if message == b"Connection established." and connected is None:
                             connected = stamp
-                        if line.startswith(b"Authenticated to ") and authenticated is None:
+                        if message.startswith((b"Authenticated to ", b"Authentication succeeded (")) and authenticated is None:
                             authenticated = stamp
             code = proc.wait(timeout=max(0, deadline - time.monotonic()))
             if code:
@@ -175,10 +176,9 @@ def timed_ssh(argv, *, input, capture_output, timeout, check):
                 proc.kill()
                 proc.wait()
     end = time.monotonic_ns()
-    if not (connected and authenticated and first_reply and
-            start <= connected <= authenticated <= first_reply <= end):
-        raise ValueError("SSH phase markers unavailable or unordered")
     def ms(a, b):
+        if a is None or b is None or b < a:
+            return None
         return round((b - a) / 1e6)
     phase_samples.append({"connect_ms": ms(start, connected),
                           "handshake_auth_ms": ms(connected, authenticated),
@@ -239,7 +239,8 @@ except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError
     safe = {"Unexpected SSH master on fresh probe", "No request-local SSH master",
             "Invalid SSH master socket", "SSH master not available",
             "SSH master changed during the probe", "invalid AgentOps status envelope",
-            "invalid AgentOps status content", "invalid AgentOps status response"}
+            "invalid AgentOps status content", "invalid AgentOps status response",
+            "SSH phase probe reply too large", "SSH phase probe trace too large"}
     message = str(exc)
     raise SystemExit(f"Paired pinned transport probe failed at {stage}: " +
                      (message if message in safe else type(exc).__name__)) from None

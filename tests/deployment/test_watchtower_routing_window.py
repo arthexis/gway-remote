@@ -55,7 +55,7 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
                 "sys.stdin.buffer.read();"
                 "print('debug1: Connection established.',file=sys.stderr,flush=True);"
                 "time.sleep(.02);"
-                "print('Authenticated to private-label',file=sys.stderr,flush=True);"
+                "print('debug1: Authentication succeeded (publickey).',file=sys.stderr,flush=True);"
                 "time.sleep(.03);"
                 "print('opaque response',flush=True)")
         result = ns["timed_ssh"]([sys.executable, "-c", fake], input=b"{}", timeout=2,
@@ -67,6 +67,13 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertGreaterEqual(timings["auth_to_first_reply_ms"], 0)
         self.assertEqual(set(timings), {"connect_ms", "handshake_auth_ms",
                                        "auth_to_first_reply_ms", "reply_to_exit_ms"})
+        ns["timed_ssh"]([sys.executable, "-c", "print('opaque response')"],
+                        input=b"{}", timeout=2, capture_output=True, check=True)
+        sample = ns["phase_samples"][-1]
+        self.assertIsNone(sample["connect_ms"])
+        self.assertIsNone(sample["handshake_auth_ms"])
+        self.assertIsNone(sample["auth_to_first_reply_ms"])
+        self.assertGreaterEqual(sample["reply_to_exit_ms"], 0)
 
     def test_warmup_matches_the_real_agentops_provider_selection_contract(self):
         shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
