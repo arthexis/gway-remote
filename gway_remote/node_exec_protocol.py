@@ -59,6 +59,7 @@ OPERATIONS.update(COORDINATION_OPS)
 
 def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     """One message per process, no interactive shell or arbitrary Python calls."""
+    protocol_started = time.monotonic_ns()
     require_account()
     if type(raw) is not bytes or len(raw) > MAX_REQUEST_BYTES:
         raise ValueError("oversized request")
@@ -174,7 +175,9 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     if op in ("provider_list", "provider_select", "provider_select_tool", "provider_call", "provider_read"):
         from .mcp_node_providers import dispatch_node_provider_request
         from .mcp_installed_providers import discover_installed_providers
+        registry_started = time.monotonic_ns()
         registrations = discover_installed_providers()
+        registry_ms = (time.monotonic_ns() - registry_started) // 1_000_000
         if host == RELAY_ONLY_NODE:
             # No other installed provider, mutable mode or arbitrary argv may
             # acquire authority through this node's read-only extension.
@@ -204,11 +207,17 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         if android_call or request.get("provider") == "agentops":
             options["invocation_id"] = rid
         from . import android_path_timing as timing
-        android_timing = None
+        android_timing = agentops_timing = None
         if timing.targeted(host, request.get("provider"), request.get("tool"), request.get("arguments")):
             with timing.collect() as android_timing:
                 result = dispatch_node_provider_request(registrations, request, **options)
                 timing.record("node_dispatch_ms", timing.elapsed(started))
+        elif timing.agentops_status_targeted(host, op, request.get("provider"),
+                                             request.get("tool"), request.get("arguments")):
+            with timing.collect() as agentops_timing:
+                result = dispatch_node_provider_request(registrations, request, **options)
+                timing.record("node_registry_ms", registry_ms)
+                timing.record("node_protocol_ms", timing.elapsed(protocol_started))
         else:
             result = dispatch_node_provider_request(registrations, request, **options)
         if host == RELAY_ONLY_NODE and op == "provider_list":
@@ -226,6 +235,8 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         envelope = {"node": host, "request_id": rid, "result": result}
         if android_timing:
             envelope["android_timing"] = android_timing
+        if agentops_timing:
+            envelope["agentops_status_timing"] = agentops_timing
         return envelope
     if op == "limits":
         from .node_exec_worker import configured_max_active

@@ -296,15 +296,18 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
     if verified_principal is not None:
         options = {"verified_principal": verified_principal, "authorized_scope": authorized_scope}
     from . import android_path_timing as timing
+    measure = (expected_scope is not None or (registration.source_id == "agentops"
+               and name == "status" and authorized_scope == "read" and live_catalog
+               and not arguments))
     started = time.monotonic_ns()
     with _Session(registration, timeout, **options) as session:
         session.initialize()
-        if expected_scope is not None:
+        if measure:
             timing.record("provider_initialize_ms", timing.elapsed(started))
         started = time.monotonic_ns()
         from .mcp_provider_selection import catalog_params
         current = _check_tool_list(session.request(2, "tools/list", catalog_params(registration, name)))
-        if expected_scope is not None:
+        if measure:
             timing.record("provider_list_ms", timing.elapsed(started))
         matching = [tool for tool in current if tool.get("name") == name]
         if live_catalog:
@@ -337,7 +340,7 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
                     result.pop("_meta")
                 if expected_scope is not None:
                     timing.merge(raw, timing.USB_FIELDS)
-        if expected_scope is not None:
+        if measure:
             timing.record("provider_handler_ms", timing.elapsed(started))
         if type(result.get("content")) is not list:
             raise SourceProtocolError("invalid tool result")
