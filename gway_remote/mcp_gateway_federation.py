@@ -255,6 +255,24 @@ class FederatedProviders:
             prior = {n: entry[1] for n, entry in self._prior.items()}
         return tools, DiscoveryRoutes(routes, health, prior, canonical=self.canonical)
 
+    def can_direct_agentops_status(self, name, arguments):
+        """Only the fixed, explicitly addressed status read skips remote discovery."""
+        from .mcp_principal_admission import owner_bound
+        return (self.canonical and name == "agentops__status"
+                and arguments == {"node": "gway-001"} and not owner_bound("agentops"))
+
+    def direct_agentops_status(self):
+        # The existing pinned transport still checks enrollment and peer identity.
+        # The read verb makes the receiver check the registered provider and fresh
+        # live declaration in the same stdio session. Unsupported or changed
+        # declarations fail closed; never retry via provider_call or another node.
+        node = "gway-001"
+        if not self.canonical or node not in self.nodes():
+            raise FederationError("unknown_node")
+        return self.transport.invoke(
+            node, {"operation": "provider_read", "provider": "agentops",
+                   "tool": "status", "arguments": {}}, trusted_scope="read")
+
     def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
         """Dispatch a route already authenticated and classified by the gateway.
 
