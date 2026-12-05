@@ -358,6 +358,7 @@ class CanonicalHTTPTests(unittest.TestCase):
     def test_repo_and_odoo_exact_reads_skip_discovery_for_both_bearer_scopes(self):
         routes = (
             ("repo__github_workflow_status", "repo", {"repository": "arthexis/gway-remote", "run_id": 55}),
+            ("repo__github_commit_checks", "repo", {"repository": "arthexis/gway-remote", "sha": "a" * 40}),
             ("odoo__crm_stage_list", "odoo", {"limit": 3}),
             ("odoo__quotation_search", "odoo", {"query": "Porsche", "limit": 1}),
         )

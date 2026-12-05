@@ -13,6 +13,7 @@ from gway_remote.node_exec_protocol import serve_one
 NODE = "gway-001"
 ROUTES = (
     ("repo__github_workflow_status", "repo", {"repository": "arthexis/gway-remote", "run_id": 55}),
+    ("repo__github_commit_checks", "repo", {"repository": "arthexis/gway-remote", "sha": "a" * 40}),
     ("odoo__crm_stage_list", "odoo", {"limit": 3, "offset": 0}),
     ("odoo__quotation_search", "odoo", {"query": "Porsche", "limit": 1}),
 )
@@ -109,5 +110,6 @@ class BoundedReadTests(unittest.TestCase):
         for name, args in (("odoo__quotation_create", {"query": "Porsche"}),
                            ("repo__github_workflow_dispatch", {"run_id": 55}),
                            ("repo__github_workflow_status", {"repository": "owner/repo", "run_id": True}),
+                           ("repo__github_commit_checks", {"repository": "owner/repo", "sha": "main"}),
                            ("odoo__quotation_search", {"query": "Porsche\n", "limit": 1})):
             self.assertIsNone(fed.bounded_read_provider(name, {"node": NODE, **args}))
