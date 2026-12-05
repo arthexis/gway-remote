@@ -44,3 +44,11 @@ class AgentOpsDeploymentTimingTests(unittest.TestCase):
             timer.confirm_recovered(healthy=True, now=15.0)
         with self.assertRaises(ValueError):
             timer.finish(now=9.0)
+
+    def test_critical_cannot_start_before_deployment(self):
+        timer = DeploymentTiming(started_monotonic=10.0)
+        with self.assertRaises(ValueError):
+            timer.begin_critical(now=9.0)
+        self.assertIsNone(timer.receipt()["critical_started_at"])
+        timer.begin_critical(now=10.0, at="valid-start")
+        self.assertEqual(timer.receipt()["critical_started_at"], "valid-start")
