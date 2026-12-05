@@ -131,7 +131,7 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
     # Keep sensitive Android scenarios and other mutations on the original
     # two-session path. Simple status/navigation has one fresh live catalog.
     live_catalog = (required_android_scope is not None
-                    or (registration.source_id == "agentops" and tool == "status"
+                    or (registration.source_id == "agentops" and tool in ("status", "issues")
                         and authorized_scope == "read")
                     or registration.source_id in ("ocpp", "repo", "webos")
                     or (registration.source_id == "odoo" and tool in (

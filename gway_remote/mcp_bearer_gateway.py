@@ -1005,7 +1005,7 @@ class Handler(BaseHTTPRequestHandler):
                             phase = "forwarding"
                             phase_start = time.monotonic_ns()
                             outcome = "forwarding_failed"
-                        if direct_provider == "agentops":
+                        if direct_provider == "agentops" and name == "agentops__status":
                             from .mcp_warm_status_ssh import status_scope
                             with status_scope():
                                 selected = self.server.federation.direct_agentops_status()

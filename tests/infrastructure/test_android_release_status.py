@@ -3,6 +3,7 @@ import base64
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -113,6 +114,58 @@ class ReleaseStatusTests(unittest.TestCase):
         self.assertEqual(result["last_verified_installation"]["version_code"],799)
         self.assertNotIn("authenticated_acceptance_pending",result["blockers"])
         self.assertIn("publication_approval_pending",result["blockers"])
+
+    def test_independent_reads_overlap_with_two_worker_ceiling(self):
+        first = threading.Barrier(2, timeout=2)
+        second = threading.Barrier(2, timeout=2)
+        lock = threading.Lock()
+        active = peak = 0
+
+        def api(path, *, timeout):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                if path in {"releases/latest", "branches/main"}:
+                    first.wait()
+                if path.startswith(("contents/", "compare/")):
+                    second.wait()
+                return self.api(path, timeout=timeout)
+            finally:
+                with lock:
+                    active -= 1
+
+        result = release_status(ledger_path=self.path, api=api)
+        self.assertEqual(peak, 2)
+        self.assertIs(result["publication_hold"], False)
+        self.assertTrue(result["accumulated_android_changes"]["complete"])
+        self.assertEqual(len(self.calls), 5)
+
+    def test_queued_reads_respect_the_same_observation_deadline(self):
+        first = threading.Barrier(2, timeout=2)
+        lock = threading.Lock()
+        now = 0
+
+        def clock():
+            with lock:
+                return now
+
+        def api(path, *, timeout):
+            nonlocal now
+            if path not in {"releases/latest", "branches/main"}:
+                self.fail("API request dispatched after budget expiry")
+            first.wait()
+            with lock:
+                now = 11.75
+            return self.api(path, timeout=timeout)
+
+        result = release_status(ledger_path=self.path, api=api, clock=clock)
+        self.assertCountEqual(self.calls, ["releases/latest", "branches/main"])
+        self.assertIsNone(result["published"])
+        self.assertIsNotNone(result["main_sha"])
+        self.assertIsNone(result["publication_hold"])
+        self.assertIn("publication_policy_unverified", result["blockers"])
 
     def test_missing_ledger_does_not_create_it(self):
         missing = self.path.parent / "missing.sqlite"

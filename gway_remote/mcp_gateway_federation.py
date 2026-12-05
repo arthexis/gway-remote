@@ -306,11 +306,19 @@ class FederatedProviders:
             value = arguments.get(key, default)
             return type(value) is int and low <= value <= high
 
-        if name == "repo__github_workflow_status":
+        if name == "agentops__issues" and not keys:
+            return None if owner_bound("agentops") else "agentops"
+        if name in {"repo__github_workflow_status", "repo__github_commit_checks"}:
             repository = arguments.get("repository")
-            if (keys == {"repository", "run_id"} and type(repository) is str
-                    and len(repository) <= 200 and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
-                    and integer("run_id", 1, 10**18)):
+            if not (type(repository) is str and len(repository) <= 200
+                    and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)):
+                return None
+            if name == "repo__github_workflow_status":
+                valid = keys == {"repository", "run_id"} and integer("run_id", 1, 10**18)
+            else:
+                sha = arguments.get("sha")
+                valid = keys == {"repository", "sha"} and type(sha) is str and bool(re.fullmatch(r"[0-9a-f]{40}", sha))
+            if valid:
                 return None if owner_bound("repo") else "repo"
         elif name == "odoo__crm_stage_list":
             if (keys <= {"limit", "offset"} and integer("limit", 1, 50, 20)

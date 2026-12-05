@@ -6,6 +6,7 @@ or publication. GitHub GETs are fixed to the existing release repository.
 from dataclasses import asdict
 from pathlib import Path
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -146,6 +147,11 @@ def _snapshot(path):
 def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
     """Return sanitized independent observations; never publication admission."""
     started = clock()
+    with ThreadPoolExecutor(max_workers=2) as reads:
+        return _observe_release(ledger_path, api, clock, started, reads)
+
+
+def _observe_release(ledger_path, api, clock, started, reads):
     result = {"schema": SCHEMA, "published": None, "last_verified_installation": None,
               "latest_reserved": None, "active_candidate": None, "candidate_state": "unknown",
               "main_sha": None, "publication_hold": None, "accumulated_android_changes": None,
@@ -175,7 +181,7 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
         blockers.append("ledger_unavailable_or_invalid")
 
     errors = (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError)
-    try:
+    def read_published():
         release = get("releases/latest")
         m = TAG.fullmatch(release["tag_name"])
         require(m is not None and release.get("draft") is False
@@ -183,17 +189,28 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
         version = int(m.group(1))
         require(version <= 2100000000, "invalid_version")
         sha = valid_sha(get("commits/" + m.group(0))["sha"])
-        result["published"] = {"version": f"0.2.{version}", "version_code": version,
-                               "tag": m.group(0), "source_sha": sha, "evidence": "github_release_tag"}
+        return {"version": f"0.2.{version}", "version_code": version,
+                "tag": m.group(0), "source_sha": sha, "evidence": "github_release_tag"}
+
+    # No task waits on another worker. Each request checks the original budget
+    # when it starts, so queued work cannot reset or extend that deadline.
+    release_read = reads.submit(read_published)
+    main_read = reads.submit(get, "branches/main")
+    try:
+        result["published"] = release_read.result()
     except errors:
         blockers.append("published_release_unverified")
     try:
-        result["main_sha"] = valid_sha(get("branches/main")["commit"]["sha"])
+        result["main_sha"] = valid_sha(main_read.result()["commit"]["sha"])
     except errors:
         blockers.append("main_unverified")
 
     published = result["published"]
     main = result["main_sha"]
+    policy_read = reads.submit(get, f"contents/.github/workflows/android.yml?ref={main}") if main else None
+    base = published["source_sha"] if published else None
+    diff_read = (reads.submit(get, f"compare/{base}...{main}?per_page=1")
+                 if base and main and base != main else None)
     if ledger is not None:
         newest = ledger["latest"]
         local_published = ledger["published"]
@@ -216,6 +233,10 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
                 blockers.append("authenticated_acceptance_pending")
             if "approved" not in stages:
                 blockers.append("publication_approval_pending")
+            # Preserve ledger order and share the exact same observation if
+            # more than one stage refers to a given run in the snapshot.
+            run_reads = {run: reads.submit(get, "actions/runs/" + str(run))
+                         for run in dict.fromkeys(run for _, run in ledger["runs"] if run is not None)}
             for stage, run in ledger["runs"]:
                 item = {"stage": stage, "run_id": run, "status": "unverified"}
                 if run is None:
@@ -223,7 +244,7 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
                     blockers.append("dispatch_reconciliation_required")
                 else:
                     try:
-                        row = get("actions/runs/" + str(run))
+                        row = run_reads[run].result()
                         require(row.get("id") == run and
                                 (row.get("repository") or {}).get("full_name") == gate.REPO,
                                 "run_identity_invalid")
@@ -244,9 +265,9 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
         elif published and "published_ledger_mismatch" not in blockers:
             result["candidate_state"] = "idle"
 
-    if main:
+    if policy_read is not None:
         try:
-            row = get(f"contents/.github/workflows/android.yml?ref={main}")
+            row = policy_read.result()
             require(row.get("encoding") == "base64" and isinstance(row.get("content"), str)
                     and len(row["content"]) <= 100_000, "invalid_publication_policy")
             source = base64.b64decode(row["content"]).decode("utf-8")
@@ -257,10 +278,9 @@ def release_status(*, ledger_path=None, api=gate.api, clock=time.monotonic):
             blockers.append("publication_policy_unverified")
 
     if published and main:
-        base = published["source_sha"]
         try:
-            row = ({"status": "identical", "ahead_by": 0, "behind_by": 0, "files": []}
-                   if main == base else get(f"compare/{base}...{main}?per_page=1"))
+            row = (diff_read.result() if diff_read is not None else
+                   {"status": "identical", "ahead_by": 0, "behind_by": 0, "files": []})
             files = row["files"]
             require(isinstance(files, list) and len(files) <= 300, "invalid_compare_files")
             require(type(row["ahead_by"]) is int and row["ahead_by"] >= 0
