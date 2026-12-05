@@ -96,3 +96,22 @@ Keep a live configuration only if it improves both the latency distribution
 and reliability on a representative sample. Do not simulate failure by taking
 001 offline. The automatic cleanup and the authenticated gateway check must
 pass before closing the field test.
+
+### Non-read-only Android navigation pilot
+
+The same manual Watchtower diagnostic provides `ssh_warm_navigation_trial`.
+It is off by default and independent of the AgentOps status pilot. It shares
+one warm channel at a time only for OAuth-authorized canonical
+`android__key` requests to `gway-001` with `BACK`, `HOME`, or `WAKEUP`.
+The live catalog and the Android provider's device, key, and lock checks still
+run. Discovery retains its existing transport. The navigation master and its
+metrics are isolated from the read master, and uncertain calls are not replayed.
+
+A live trial requires separate approval for the transient gateway restarts and
+each physical test sequence on the authorized Galaxy. Check that the device is
+available, explicitly unlocked, and on a safe screen before any approved key
+presses. Compare the same deliberate actions with the pilot disabled and
+enabled; if a response is lost, inspect device state instead of retrying input.
+Check the `warm_navigation` aggregate for actual reuse and verify the
+diagnostic restored the gateway. Do not use writes against a live device
+merely to warm the connection.

@@ -6,7 +6,7 @@ on:
       operation:
         description: Bounded diagnostic mode
         type: choice
-        options: [routing_window, ssh_compare, ssh_reuse_trial, ssh_warm_status_trial]
+        options: [routing_window, ssh_compare, ssh_reuse_trial, ssh_warm_status_trial, ssh_warm_navigation_trial]
         default: routing_window
       deployed_sha:
         description: Exact GWay Remote SHA currently installed on Watchtower
@@ -36,7 +36,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Open short timing window
-        if: inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial'
+        if: inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial' || inputs.operation == 'ssh_warm_navigation_trial'
         env:
           MODE: ${{ inputs.operation }}
         shell: bash
@@ -47,12 +47,13 @@ jobs:
             routing_window) action=start ;;
             ssh_reuse_trial) action=start_reuse ;;
             ssh_warm_status_trial) action=start_warm ;;
+            ssh_warm_navigation_trial) action=start_navigation ;;
             *) exit 2 ;;
           esac
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
             gelectriic.com "sh -s -- $action $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
       - name: Collect routing phase summary
-        if: inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial'
+        if: inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial' || inputs.operation == 'ssh_warm_navigation_trial'
         shell: bash
         run: |
           set -euo pipefail
@@ -61,7 +62,7 @@ jobs:
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
             gelectriic.com "sh -s -- report $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
       - name: Restore gateway and verify health
-        if: always() && (inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial')
+        if: always() && (inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial' || inputs.operation == 'ssh_warm_navigation_trial')
         shell: bash
         run: |
           set -euo pipefail

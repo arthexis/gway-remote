@@ -1,4 +1,4 @@
-"""Opt-in, process-local OpenSSH master for the canonical AgentOps status read."""
+"""Bounded pinned OpenSSH master and opt-in AgentOps status lane."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
@@ -92,10 +92,11 @@ class _Master:
 
 
 class _Pool:
-    def __init__(self):
+    def __init__(self, *, metric="gway_mcp_warm_status_ssh", channels=4):
         self.master = None
         self.lock = Lock()
-        self.slots = BoundedSemaphore(4)
+        self.slots = BoundedSemaphore(channels)
+        self.metric = metric
 
     def _retire(self, current):
         if current is not None and self.master is current:
@@ -168,7 +169,7 @@ class _Pool:
                 if _binding(node) != master.binding:
                     with self.lock:
                         self._retire(master)
-                    raise PermissionError("SSH pin changed before status dispatch")
+                    raise PermissionError("SSH pin changed before warm dispatch")
                 try:
                     reply = master.dispatch(runner, **kwargs)
                 except (OSError, subprocess.SubprocessError) as exc:
@@ -185,7 +186,7 @@ class _Pool:
                 self.slots.release()
             # Fixed labels and timings only: no addresses, paths, tokens or arguments.
             try:
-                print("gway_mcp_warm_status_ssh " + json.dumps({
+                print(self.metric + " " + json.dumps({
                     "mode": mode, "outcome": outcome, "setup_ms": setup_ms,
                     "elapsed_ms": int((time.monotonic() - started) * 1000),
                 }, separators=(",", ":")), file=sys.stderr, flush=True)

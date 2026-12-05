@@ -985,9 +985,11 @@ class Handler(BaseHTTPRequestHandler):
                             with status_scope():
                                 selected = self.server.federation.direct_agentops_status()
                         else:
-                            selected = self.server.federation.call(
-                                name, arguments, authorized_scope=scope,
-                                routes=routes, **options)
+                            from .mcp_warm_navigation_ssh import navigation_scope
+                            with navigation_scope(name, arguments, routes, authorized_scope=scope):
+                                selected = self.server.federation.call(
+                                    name, arguments, authorized_scope=scope,
+                                    routes=routes, **options)
                         if measure:
                             forwarding_ms = (time.monotonic_ns() - phase_start) // 1_000_000
                             phase_start = None

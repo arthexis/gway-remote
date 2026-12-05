@@ -376,10 +376,12 @@ class SSHTransport:
             timeout = SSH_SECONDS
         try:
             from .mcp_read_ssh_mux import run_ssh
-            from .mcp_warm_status_ssh import applies, run as warm_status_run
+            from . import mcp_warm_navigation_ssh, mcp_warm_status_ssh
             options = {"input": raw, "capture_output": True, "timeout": timeout, "check": True}
-            if applies(self.node, payload):
-                completed = warm_status_run(self.node, argv, self._run, **options)
+            if mcp_warm_status_ssh.applies(self.node, payload):
+                completed = mcp_warm_status_ssh.run(self.node, argv, self._run, **options)
+            elif mcp_warm_navigation_ssh.applies(self.node, payload):
+                completed = mcp_warm_navigation_ssh.run(self.node, argv, self._run, **options)
             else:
                 completed = run_ssh(self.node, payload["operation"], argv, self._run, **options)
         except OSError:
