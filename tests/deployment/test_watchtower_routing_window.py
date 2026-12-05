@@ -32,7 +32,7 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
 
     def test_ssh_compare_uses_fixed_paired_reads_without_restarting(self):
         shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
-        mode = shell.split('if [ "$mode" = ssh_compare ]; then', 1)[1].split('if [ "$mode" = start ]; then', 1)[0]
+        mode = shell.split('if [ "$mode" = ssh_compare ]; then', 1)[1].split('if [ "$mode" = start ] ||', 1)[0]
         probe = mode.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         compile(probe, "read-only benchmark", "exec")
         self.assertIn('"operation": "provider_read"', probe)
@@ -59,7 +59,7 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
 
     def test_status_probe_decodes_the_real_stdio_mcp_envelope(self):
         shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
-        mode = shell.split('if [ "$mode" = ssh_compare ]; then', 1)[1].split('if [ "$mode" = start ]; then', 1)[0]
+        mode = shell.split('if [ "$mode" = ssh_compare ]; then', 1)[1].split('if [ "$mode" = start ] ||', 1)[0]
         probe = mode.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         parser = next(n for n in ast.parse(probe).body
                       if isinstance(n, ast.FunctionDef) and n.name == "require_status")
@@ -72,6 +72,19 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
                     {"content": [{"type": "text", "text": '{"active":"false"}'}]}):
             with self.subTest(reply=bad), self.assertRaises(ValueError):
                 decode(bad)
+
+    def test_pilot_only_sets_request_local_001_switch_in_transient_dropin(self):
+        workflow = (ROOT / ".github/workflows/watchtower-routing-window.yml").read_text()
+        shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
+        self.assertIn("ssh_reuse_trial) action=start_reuse", workflow)
+        self.assertIn("always() && (inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial')",
+                      workflow)
+        self.assertIn('if [ "$mode" = start_reuse ]; then', shell)
+        self.assertEqual(shell.count("Environment=GWAY_MCP_READ_SSH_MUX_001=1"), 1)
+        self.assertLess(shell.index("--on-active=180s"),
+                        shell.index("Environment=GWAY_MCP_READ_SSH_MUX_001=1"))
+        self.assertIn("watchtower_read_ssh_reuse_trial=ready", shell)
+        self.assertIn("DropInPaths", shell)
 
     def test_report_prints_only_aggregates(self):
         script = (ROOT / "scripts/watchtower-routing-window.sh").read_text()

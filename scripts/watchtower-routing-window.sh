@@ -10,7 +10,7 @@ case "$run" in *[!0-9]*|'') exit 2 ;; esac
 [ "${#run}" -le 20 ] || exit 2
 cleanup=gway-mcp-routing-benchmark-$run
 marker="# gway-routing-benchmark:$run"
-case "$mode" in start|report|stop|ssh_compare) ;; *) exit 2 ;; esac
+case "$mode" in start|start_reuse|report|stop|ssh_compare) ;; *) exit 2 ;; esac
 case "$sha" in *[!0-9a-f]*|'') exit 2 ;; esac
 [ "$#" -eq 3 ] && [ "${#sha}" -eq 40 ] && [ "$(id -un)" = ubuntu ] || exit 2
 
@@ -181,7 +181,7 @@ PY
   exit 0
 fi
 
-if [ "$mode" = start ]; then
+if [ "$mode" = start ] || [ "$mode" = start_reuse ]; then
   health
   [ ! -e "$dropin" ] && [ ! -L "$dropin" ] || exit 3
   if systemctl is-active --quiet "$cleanup.timer"; then
@@ -196,12 +196,21 @@ if [ "$mode" = start ]; then
         /bin/systemctl restart gway-mcp-gateway.service
       fi' sh "$marker"
   sudo -n install -d -m 0755 "/run/systemd/system/$unit.d"
-  printf '%s\n[Service]\nEnvironment=GWAY_MCP_ROUTE_TIMING=1\n' "$marker" |
-    sudo -n tee "$dropin" >/dev/null
+  {
+    printf '%s\n[Service]\nEnvironment=GWAY_MCP_ROUTE_TIMING=1\n' "$marker"
+    if [ "$mode" = start_reuse ]; then
+      printf '%s\n' 'Environment=GWAY_MCP_READ_SSH_MUX_001=1'
+    fi
+  } | sudo -n tee "$dropin" >/dev/null
   sudo -n systemctl daemon-reload
   sudo -n systemctl restart "$unit"
   wait_health
   printf 'watchtower_routing_timers=ready\n'
+  if [ "$mode" = start_reuse ]; then
+    # Confirm systemd loaded this run's own drop-in without exposing its environment.
+    systemctl show "$unit" --property=DropInPaths --value | tr ' ' '\n' | grep -Fxq "$dropin"
+    printf 'watchtower_read_ssh_reuse_trial=ready\n'
+  fi
   exit 0
 fi
 
