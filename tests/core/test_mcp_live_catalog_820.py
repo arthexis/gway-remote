@@ -134,7 +134,8 @@ class AgentOpsStatusLiveCatalogTests(unittest.TestCase):
             session.request.assert_called_once_with(2, "tools/list", {})
 
     def test_other_tools_and_execute_scope_retain_old_path(self):
-        for name, scope in (("status", "execute"), ("issues", "read"), ("submit", "execute")):
+        for name, scope in (("status", "execute"), ("issues", "execute"),
+                            ("task_status", "read"), ("submit", "execute")):
             with self.subTest(name=name, scope=scope), \
                  patch("gway_remote.mcp_node_providers._node_registration", side_effect=lambda r: r), \
                  patch("gway_remote.mcp_node_providers.list_source_tools",
