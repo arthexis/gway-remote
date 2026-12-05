@@ -306,6 +306,8 @@ class FederatedProviders:
             value = arguments.get(key, default)
             return type(value) is int and low <= value <= high
 
+        if name == "android__release_status" and not keys:
+            return None if owner_bound("android") else "android"
         if name == "agentops__issues" and not keys:
             return None if owner_bound("agentops") else "agentops"
         if name in {"repo__github_workflow_status", "repo__github_commit_checks"}:

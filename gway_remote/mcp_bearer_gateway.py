@@ -1009,7 +1009,7 @@ class Handler(BaseHTTPRequestHandler):
                             from .mcp_warm_status_ssh import status_scope
                             with status_scope():
                                 selected = self.server.federation.direct_agentops_status()
-                        elif direct_provider == "android":
+                        elif direct_provider == "android" and name == "android__status":
                             selected = self.server.federation.direct_android_status()
                         elif direct_provider is not None:
                             selected = self.server.federation.direct_bounded_read(name, arguments)
