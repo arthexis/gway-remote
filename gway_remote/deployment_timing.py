@@ -29,7 +29,10 @@ class DeploymentTiming:
             raise ValueError("critical interval already started")
         if self.finished_monotonic is not None:
             raise ValueError("deployment already finished")
-        self.critical_started_monotonic = time.monotonic() if now is None else now
+        start = time.monotonic() if now is None else now
+        if start < self.started_monotonic:
+            raise ValueError("critical interval precedes deployment start")
+        self.critical_started_monotonic = start
         self.critical_started_at = _stamp() if at is None else at
 
     def confirm_recovered(self, *, healthy, now=None, at=None):
