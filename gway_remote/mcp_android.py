@@ -21,7 +21,7 @@ from . import android_navigation_model as navigation
 from . import android_invocation_trace as diagnostics
 from . import android_execution_contract as execution
 from . import android_operation_journal as operations
-from . import android_release_status as releases
+from . import android_path_timing as path_timing
 
 ADB = "/usr/bin/adb"
 FFMPEG = "/usr/bin/ffmpeg"
@@ -155,6 +155,7 @@ class Device:
             if trace is not None:
                 trace.input_attempt(input_kind)
             timeout = execution.limit_timeout(timeout)
+        started = path_timing.usb_started()
         try:
             result = self.run(argv, input=data, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=timeout, check=False)
@@ -162,6 +163,8 @@ class Device:
             if input_kind is not None:
                 diagnostics.mark("input_error", kind=input_kind)
             raise AndroidError("adb_unavailable") from exc
+        finally:
+            path_timing.usb_finished(started, is_input=input_kind is not None)
         if result.returncode != 0:
             if input_kind is not None:
                 diagnostics.mark("input_error", kind=input_kind)
@@ -562,11 +565,15 @@ def call_tool(name, arguments, *, device=None, invocation_id=None):
         trace_scope = (diagnostics.invocation(invocation_id, name, scenarios._receipt_root())
                        if device is None and name not in ("scenario_preview", "scenario_result", "scenario_status", "release_status")
                        else nullcontext())
-        with trace_scope as trace, session:
+        timed = (device is None and diagnostics.valid_id(invocation_id)
+                 and path_timing.expected_scope(name, arguments) is not None)
+        timing_scope = path_timing.collect() if timed else nullcontext()
+        with timing_scope as timings, trace_scope as trace, session:
             if trace is not None:
                 trace.acquired()
             active_device = device or Device()
             if name == "release_status":
+                from . import android_release_status as releases
                 result = releases.release_status()
             elif name == "scenario_status":
                 result = operations.status(scenarios._receipt_root(), arguments["operation_id"])
@@ -591,7 +598,10 @@ def call_tool(name, arguments, *, device=None, invocation_id=None):
                 result = active_device.invoke(name, arguments)
         if name == "capture":
             return result
-        return {"content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}]}
+        response = {"content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}]}
+        if timings:
+            response["_meta"] = {"gway.android_path_timing": timings}
+        return response
     except (AndroidError, ValueError) as exc:
         code = str(exc) if isinstance(exc, (AndroidError, operations.OperationError)) else "invalid_arguments"
         if name == "scenario_run" and isinstance(arguments, dict) and execution.valid_id(arguments.get("operation_id")):

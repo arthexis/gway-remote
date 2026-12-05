@@ -200,10 +200,17 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             request["operation"] = "provider_call"
         options = {"node_id": host, "trusted_scope": scope}
         android_call = request.get("provider") == "android"
-        started = time.monotonic()
+        started = time.monotonic_ns()
         if android_call or request.get("provider") == "agentops":
             options["invocation_id"] = rid
-        result = dispatch_node_provider_request(registrations, request, **options)
+        from . import android_path_timing as timing
+        android_timing = None
+        if timing.targeted(host, request.get("provider"), request.get("tool"), request.get("arguments")):
+            with timing.collect() as android_timing:
+                result = dispatch_node_provider_request(registrations, request, **options)
+                timing.record("node_dispatch_ms", timing.elapsed(started))
+        else:
+            result = dispatch_node_provider_request(registrations, request, **options)
         if host == RELAY_ONLY_NODE and op == "provider_list":
             if not all(abb_ocpp_catalog_allowed(p) for p in result["providers"]):
                 raise PermissionError("ABB provider catalog denied")
@@ -215,8 +222,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         if android_call and request.get("tool") == "scenario_run":
             from .android_invocation_trace import annotate_transport
             result = annotate_transport(result, rid, "node_transport",
-                                        (time.monotonic() - started) * 1000)
-        return {"node": host, "request_id": rid, "result": result}
+                                        timing.elapsed(started))
+        envelope = {"node": host, "request_id": rid, "result": result}
+        if android_timing:
+            envelope["android_timing"] = android_timing
+        return envelope
     if op == "limits":
         from .node_exec_worker import configured_max_active
 
