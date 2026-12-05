@@ -10,7 +10,7 @@ case "$run" in *[!0-9]*|'') exit 2 ;; esac
 [ "${#run}" -le 20 ] || exit 2
 cleanup=gway-mcp-routing-benchmark-$run
 marker="# gway-routing-benchmark:$run"
-case "$mode" in start|start_reuse|start_warm|report|stop|ssh_compare) ;; *) exit 2 ;; esac
+case "$mode" in start|start_reuse|start_warm|start_navigation|report|stop|ssh_compare) ;; *) exit 2 ;; esac
 case "$sha" in *[!0-9a-f]*|'') exit 2 ;; esac
 [ "$#" -eq 3 ] && [ "${#sha}" -eq 40 ] && [ "$(id -un)" = ubuntu ] || exit 2
 
@@ -255,7 +255,7 @@ PY
   exit 0
 fi
 
-if [ "$mode" = start ] || [ "$mode" = start_reuse ] || [ "$mode" = start_warm ]; then
+if [ "$mode" = start ] || [ "$mode" = start_reuse ] || [ "$mode" = start_warm ] || [ "$mode" = start_navigation ]; then
   health
   [ ! -e "$dropin" ] && [ ! -L "$dropin" ] || exit 3
   if systemctl is-active --quiet "$cleanup.timer"; then
@@ -276,6 +276,8 @@ if [ "$mode" = start ] || [ "$mode" = start_reuse ] || [ "$mode" = start_warm ];
       printf '%s\n' 'Environment=GWAY_MCP_READ_SSH_MUX_001=1'
     elif [ "$mode" = start_warm ]; then
       printf '%s\n' 'Environment=GWAY_MCP_WARM_AGENTOPS_STATUS_001=1'
+    elif [ "$mode" = start_navigation ]; then
+      printf '%s\n' 'Environment=GWAY_MCP_WARM_ANDROID_NAVIGATION_001=1'
     fi
   } | sudo -n tee "$dropin" >/dev/null
   sudo -n systemctl daemon-reload
@@ -289,6 +291,9 @@ if [ "$mode" = start ] || [ "$mode" = start_reuse ] || [ "$mode" = start_warm ];
   elif [ "$mode" = start_warm ]; then
     systemctl show "$unit" --property=DropInPaths --value | tr ' ' '\n' | grep -Fxq "$dropin"
     printf 'watchtower_warm_status_trial=ready\n'
+  elif [ "$mode" = start_navigation ]; then
+    systemctl show "$unit" --property=DropInPaths --value | tr ' ' '\n' | grep -Fxq "$dropin"
+    printf 'watchtower_warm_navigation_trial=ready\n'
   fi
   exit 0
 fi
@@ -305,9 +310,11 @@ phases = {"discovery_ms": [], "forwarding_ms": []}
 prefix = "gway_mcp_directed_timing "
 count, incomplete = 0, 0
 warm = {}
-warm_prefix = "gway_mcp_warm_status_ssh "
+warm_prefixes = {"gway_mcp_warm_status_ssh ": "warm_status",
+                 "gway_mcp_warm_navigation_ssh ": "warm_navigation"}
 for line in sys.stdin:
-    if line.startswith(warm_prefix):
+    warm_prefix = next((p for p in warm_prefixes if line.startswith(p)), None)
+    if warm_prefix is not None:
         try:
             event = json.loads(line[len(warm_prefix):])
             if type(event) is not dict or set(event) != {"mode", "outcome", "setup_ms", "elapsed_ms"}:
@@ -319,7 +326,8 @@ for line in sys.stdin:
             if any(type(event[k]) is not int or not 0 <= event[k] <= 120000
                    for k in ("setup_ms", "elapsed_ms")):
                 continue
-            stats = warm.setdefault(mode, {"ok": [], "error": 0, "setup_ms": []})
+            lane = warm.setdefault(warm_prefixes[warm_prefix], {})
+            stats = lane.setdefault(mode, {"ok": [], "error": 0, "setup_ms": []})
             if outcome == "ok":
                 stats["ok"].append(event["elapsed_ms"])
                 stats["setup_ms"].append(event["setup_ms"])
@@ -347,13 +355,13 @@ for line in sys.stdin:
 result = {"forwarded": count, "incomplete": incomplete}
 for p, values in phases.items():
     result[p] = {"median": statistics.median(values), "max": max(values)} if values else None
-if warm:
-    result["warm_status"] = {
+for lane, modes in warm.items():
+    result[lane] = {
         mode: {"ok": len(row["ok"]), "error": row["error"],
                "median_ms": statistics.median(row["ok"]) if row["ok"] else None,
                "max_ms": max(row["ok"]) if row["ok"] else None,
                "setup_median_ms": statistics.median(row["setup_ms"]) if row["ok"] else None}
-        for mode, row in warm.items()
+        for mode, row in modes.items()
     }
 print("watchtower_routing_summary=" + json.dumps(result, sort_keys=True))
 if not count:
