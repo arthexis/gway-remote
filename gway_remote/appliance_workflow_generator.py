@@ -30,6 +30,7 @@ TEMPLATES = {
     "skeleton": "appliance-deploy.skeleton.yml.in",
     "first": "appliance-deploy.first.yml.in",
     "linked": "appliance-deploy.linked.yml.in",
+    "agentops": "appliance-deploy.agentops.yml.in",
     "bastion": "appliance-deploy.bastion.yml.in",
 }
 MARKERS = ("@@CHOICES@@", "@@DEPLOY_JOBS@@", "@@REPORT_NEEDS@@",
@@ -58,7 +59,7 @@ def _load_templates(directory: Path) -> dict[str, str]:
     for token in MARKERS:
         if skeleton.count(token) != 1:
             raise ValueError(f"unexpected skeleton slot {token}")
-    for key in ("first", "linked", "bastion"):
+    for key in ("first", "linked", "bastion", "agentops"):
         template = contents[key]
         if template.count("@@JOB@@") < 1 or template.count("@@TARGET@@") < 1:
             raise ValueError(f"missing mandatory job slot in {key}")
@@ -106,6 +107,7 @@ def render_workflow(*, catalog=None, template_dir=None) -> str:
         for index, name in enumerate(track):
             predecessor = track[index - 1] if index else None
             kind = ("bastion" if name == "gway-bastion" else
+                    "agentops" if name == "gway-agent-ops" else
                     "first" if index == 0 else "linked")
             if kind == "bastion" and predecessor is None:
                 raise ValueError("Bastion must have a reviewed predecessor")

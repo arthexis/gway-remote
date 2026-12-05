@@ -127,7 +127,7 @@ def deploy_reports(sha: str) -> None:
         subprocess.run(["bash", "./deploy.sh", "--" + role], cwd=source, check=True, timeout=900)
 
 
-def deploy_agent_ops(sha: str) -> None:
+def deploy_agent_ops(sha: str, *, before_install=None, verify_live=False) -> str | None:
     """Deploy pinned Agent Ops through its canonical, owner-managed wrapper.
 
     Remote does not build virtualenvs or switch the agent executable. The owner
@@ -147,16 +147,49 @@ def deploy_agent_ops(sha: str) -> None:
             raise ValueError("Agent Ops checkout SHA mismatch")
         if not (source / "deploy.sh").is_file():
             raise RuntimeError("Agent Ops canonical deploy.sh unavailable")
-        subprocess.run(["sh", "./deploy.sh", "--expected-sha", sha.lower()],
-                       cwd=source, check=True, timeout=600)
-        entry = Path.home() / ".local/bin/agent"
-        prefix = Path.home() / ".local/share/gway-agent-ops/releases"
-        expected = prefix / sha.lower() / "bin/agent"
-        if not entry.is_symlink() or entry.resolve(strict=True) != expected:
-            raise RuntimeError("Agent Ops installed command does not match approved SHA")
+        if before_install is not None:
+            before_install()
+        command = ["sh", "./deploy.sh", "--expected-sha", sha.lower()]
+        if verify_live:
+            evidence = subprocess.run(command + ["--verify-live-mcp"], cwd=source,
+                                      check=True, timeout=600, stdout=subprocess.PIPE, text=True)
+            try:
+                receipt = json.loads(evidence.stdout)
+                if (not isinstance(receipt, dict) or receipt.get("installed_sha") != sha.lower()
+                        or receipt.get("live_mcp_sha") != sha.lower()):
+                    raise ValueError("wrong release")
+            except ValueError as exc:
+                raise RuntimeError("AgentOps MCP active revision not verified") from exc
+        else:
+            subprocess.run(command, cwd=source, check=True, timeout=600)
+        entry = _verify_agent_ops_release(sha, Path.home())
         for option in ("--help", "--version"):
             subprocess.run([str(entry), option], check=True, timeout=30,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        return sha.lower() if verify_live else None
+
+def _verify_agent_ops_release(sha: str, home: Path) -> Path:
+    """Check owner-managed activation without changing either release pointer."""
+    root = home / ".local/share/gway-agent-ops"
+    active = root / "current"
+    release = root / "releases" / sha.lower()
+    entry = home / ".local/bin/agent"
+    try:
+        if release.is_symlink() or not release.is_dir():
+            raise RuntimeError("Agent Ops approved release is not an immutable directory")
+        if not active.is_symlink() or active.resolve(strict=True) != release:
+            raise RuntimeError("Agent Ops active release does not match approved SHA")
+        if not entry.is_symlink() or entry.resolve(strict=True) != release / "bin/agent":
+            raise RuntimeError("Agent Ops installed command does not match approved SHA")
+        for name in ("agent", "agent-mcp"):
+            exe = active / "bin" / name
+            if (exe.is_symlink() or not exe.is_file() or not os.access(exe, os.X_OK)
+                    or exe.resolve(strict=True) != release / "bin" / name):
+                raise RuntimeError("Agent Ops active release lacks a verified executable")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("Agent Ops active release could not be verified") from exc
+    return entry
 
 
 def deploy_ap_kiosk(sha: str) -> None:
