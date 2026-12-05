@@ -44,13 +44,14 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
 
     def test_fresh_ssh_measures_phases_without_logging_raw_trace(self):
         import os
+        import re
         import selectors
         import time
         shell = (ROOT / "scripts/watchtower-routing-window.sh").read_text()
         probe = shell.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         func = next(n for n in ast.parse(probe).body
                     if isinstance(n, ast.FunctionDef) and n.name == "timed_ssh")
-        ns = dict(os=os, selectors=selectors, time=time, subprocess=subprocess, phase_samples=[],
+        ns = dict(os=os, re=re, selectors=selectors, time=time, subprocess=subprocess, phase_samples=[],
                   paired_status_phases=paired_status_phases)
         exec(compile(ast.Module(body=[func], type_ignores=[]), "timing fixture", "exec"), ns)
         fake = ("import sys,time;"
@@ -59,6 +60,11 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
                 "time.sleep(.02);"
                 "print('debug1: Authentication succeeded (publickey).',file=sys.stderr,flush=True);"
                 "time.sleep(.03);"
+                "print('debug2: channel 0: request exec confirm 1',file=sys.stderr,flush=True);"
+                "print('debug2: exec request accepted on channel 1',file=sys.stderr,flush=True);"
+                "time.sleep(.02);"
+                "print('debug2: exec request accepted on channel 0',file=sys.stderr,flush=True);"
+                "time.sleep(.02);"
                 "print('opaque response',flush=True)")
         result = ns["timed_ssh"]([sys.executable, "-c", fake], input=b"{}", timeout=2,
                                  capture_output=True, check=True)
@@ -68,7 +74,16 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertGreaterEqual(timings["handshake_auth_ms"], 0)
         self.assertGreaterEqual(timings["auth_to_first_reply_ms"], 0)
         self.assertEqual(set(timings), {"connect_ms", "handshake_auth_ms",
-                                       "auth_to_first_reply_ms", "reply_to_exit_ms", "paired_001"})
+                                       "auth_to_first_reply_ms", "reply_to_exit_ms", "paired_001", "ssh_exec"})
+        self.assertEqual(set(timings["ssh_exec"]), {"auth_to_exec_request_ms",
+                         "exec_request_to_ack_ms", "exec_ack_to_first_reply_ms"})
+        self.assertLessEqual(abs(sum(timings["ssh_exec"].values())
+                                 - timings["auth_to_first_reply_ms"]), 2)
+        wrong_channel = fake.replace(
+            "print('debug2: exec request accepted on channel 0',file=sys.stderr,flush=True);", "")
+        ns["timed_ssh"]([sys.executable, "-c", wrong_channel], input=b"{}", timeout=2,
+                        capture_output=True, check=True)
+        self.assertIsNone(ns["phase_samples"][-1]["ssh_exec"])
         self.assertIsNone(timings["paired_001"])
         ns["timed_ssh"]([sys.executable, "-c", "print('opaque response')"],
                         input=b"{}", timeout=2, capture_output=True, check=True)
@@ -76,6 +91,7 @@ class WatchtowerRoutingWindowTests(unittest.TestCase):
         self.assertIsNone(sample["connect_ms"])
         self.assertIsNone(sample["handshake_auth_ms"])
         self.assertIsNone(sample["auth_to_first_reply_ms"])
+        self.assertIsNone(sample["ssh_exec"])
         self.assertGreaterEqual(sample["reply_to_exit_ms"], 0)
 
     def test_warmup_matches_the_real_agentops_provider_selection_contract(self):
