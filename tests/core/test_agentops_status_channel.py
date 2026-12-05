@@ -64,6 +64,25 @@ class RoutingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sc.start_listener(self.fed, {"GWAY_AGENTOPS_STATUS_CHANNEL": "1"})
 
+    def test_production_peer_requires_the_live_private_wireguard_route(self):
+        fixture = {
+            ("-details", "link", "show", "dev", "gway"): [
+                {"flags": ["UP"], "linkinfo": {"info_kind": "wireguard"}}],
+            ("-4", "addr", "show", "dev", "gway"): [
+                {"addr_info": [{"family": "inet", "local": "10.8.0.1"}]}],
+            ("-4", "route", "get", "10.8.0.2"): [
+                {"dev": "gway", "prefsrc": "10.8.0.1"}],
+        }
+        self.assertEqual(sc.private_wireguard_pair("10.8.0.1", "10.8.0.2",
+                         inspect=lambda *args: fixture[args]), "10.8.0.2")
+        for local, peer in (("192.0.2.1", "10.8.0.2"), ("10.8.0.1", "8.8.8.8"),
+                            ("10.8.0.1", "10.8.0.1"), ("10.8.0.1", "")):
+            with self.subTest(local=local, peer=peer), self.assertRaises(ValueError):
+                sc.private_wireguard_pair(local, peer, inspect=lambda *args: fixture[args])
+        fixture[("-4", "route", "get", "10.8.0.2")][0]["dev"] = "eth0"
+        with self.assertRaises(ValueError):
+            sc.private_wireguard_pair("10.8.0.1", "10.8.0.2", inspect=lambda *args: fixture[args])
+
     def test_worker_builds_only_the_existing_read_verb(self):
         rid = "a" * 32
         with patch("gway_remote.node_exec_protocol.serve_one",

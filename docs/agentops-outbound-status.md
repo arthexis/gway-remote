@@ -68,3 +68,51 @@ port on 001.
 
 The in-repo tests generate temporary loopback certificates. They do not add
 credentials, reach the Internet, configure Nginx or restart either host.
+
+## First live opt-in: 001 only
+
+The [canary](https://github.com/arthexis/gway-remote/actions/runs/47582250782)
+proved 001 could initiate a mutually authenticated connection to a temporary
+Watchtower listener on the existing private WireGuard path. It passed all 58
+reads with median fresh SSH / HTTPS-first times of 2.770 / 0.681 seconds at
+concurrency 1, 4.226 / 2.432 at 4, and 6.425 / 5.075 at 8. The last two include
+4 of 8 and 12 of 16 SSH fallbacks. Keep the initial cap at two HTTPS workers
+and monitor real overlap before changing it. Normal status traces label the
+chosen transport without adding arguments, credentials or result contents.
+
+For permanent opt-in, review a fixed Watchtower WireGuard IPv4 address and
+port 19443, restricted to the verified gway-001 WireGuard IPv4. Use the
+certificate's IP SAN for that exact private address. No listener is installed
+on 001, and no changes to routing, firewall, Nginx, public DNS or SSH are
+required if the existing route permits that port. Stop rather than widening
+network access if it does not. The gateway refuses a non-loopback bind unless
+it owns the private address on active WireGuard `gway`, and the return route
+to the peer uses the same address and interface. Connections from any other
+source are rejected independently of the certificate.
+
+- Stage the exact same released MCP runtime on both hosts. Operator-provisioned
+  TLS files live in separate root-controlled directories and must be readable
+  only as needed by the existing services. Confirm validity and the intended
+  address/SAN and peer pin before enabling. The Watchtower environment file
+  supplies the bind, `GWAY_AGENTOPS_STATUS_NODE_PEER`, certificate paths,
+  client leaf pin and `GWAY_AGENTOPS_STATUS_CHANNEL=1`.
+- The reference Watchtower drop-in and 001 service in `deploy/mcp-bearer/`
+  are **not installed by the normal deploy**. For the worker unit,
+  `worker.env` sets `GWAY_AGENTOPS_STATUS_ORIGIN=https://<private-IPv4>:19443`
+  and `GWAY_AGENTOPS_STATUS_LOCAL_WG=<001-private-IPv4>`. The unit starts
+  only on gway-001 and uses the existing `arthe` execution account.
+- In an approved gateway maintenance window, install the dedicated drop-in
+  and restart only the MCP gateway. Verify the existing authenticated Feed
+  and MCP health. On 001, run the same installed worker command with
+  `--probe` as the execution account for TCP/TLS preflight; the probe does
+  not invoke AgentOps. Start the worker without enabling it at boot, then
+  verify recent successful HTTPS AgentOps status and deliberately stop the
+  worker briefly to verify pre-dispatch SSH fallback. Enable the worker only
+  after restoring it and re-verifying status. Later code updates require a
+  controlled restart of the worker so it loads the active staged revision.
+- Emergency rollback: stop and disable the worker on 001. Watchtower falls
+  back to pinned SSH for new reads without a gateway restart. A read already
+  handed off may fail and is not replayed. To remove the private listener,
+  remove its dedicated drop-in and restart the gateway in the next approved
+  window, verify Feed and SSH, and retire the dedicated certificates. Never
+  remove unrelated drop-ins or rotate existing SSH credentials.

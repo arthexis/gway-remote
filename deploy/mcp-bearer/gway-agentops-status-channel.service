@@ -1,0 +1,24 @@
+# Reference unit for the separately approved gway-001 operator rollout.
+# Not installed or enabled by staging/deploy.sh.
+[Unit]
+Description=Outbound AgentOps status read worker on gway-001
+After=network-online.target
+Wants=network-online.target
+ConditionHost=gway-001
+
+[Service]
+Type=simple
+User=arthe
+EnvironmentFile=/etc/gway-agentops-status-channel/worker.env
+ExecStart=/usr/bin/python3 -I /opt/gway-mcp/current/run.py agentops_status_channel --origin ${GWAY_AGENTOPS_STATUS_ORIGIN} --local-wireguard-address ${GWAY_AGENTOPS_STATUS_LOCAL_WG} --server-ca /etc/gway-agentops-status-channel/server-ca.pem --cert /etc/gway-agentops-status-channel/node.pem --key /etc/gway-agentops-status-channel/node.key
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=15s
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+PrivateDevices=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

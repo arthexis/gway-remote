@@ -38,6 +38,8 @@ def event(stage, trace_id, **fields):
             data[key] = value
         elif key == "scope" and value in ("read", "execute"):
             data[key] = value
+        elif key == "transport" and value in ("ssh", "https"):
+            data[key] = value
         elif key in ("node", "tool") and type(value) is str and re.fullmatch(r"[a-z][a-z0-9_-]{0,127}", value):
             data[key] = value
     print(json.dumps(data, separators=(",", ":")), file=sys.stderr, flush=True)

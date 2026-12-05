@@ -13,12 +13,15 @@ import re
 import secrets
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
 from urllib.parse import urlsplit
 
 NODE = "gway-001"
+_PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
+                    ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PATH = "/internal/agentops-status/v1"
 MAX_BODY = 64 * 1024
 _ID = re.compile(r"[0-9a-f]{32}")
@@ -94,7 +97,7 @@ class StatusChannel:
 
             def trace(stage):
                 try:
-                    event(stage, request, node=NODE, tool="status", scope="read")
+                    event(stage, request, node=NODE, tool="status", scope="read", transport="https")
                 except OSError:
                     pass
 
@@ -199,14 +202,18 @@ class _TLSServer(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 8
 
-    def __init__(self, address, channel, context, client_pin):
+    def __init__(self, address, channel, context, client_pin, expected_peer=None):
         if not re.fullmatch(r"[0-9a-f]{64}", client_pin):
             raise ValueError("client leaf SHA-256 pin required")
         self.channel = channel
         self.context = context
         self.client_pin = client_pin
+        self.expected_peer = expected_peer
         self.slots = threading.BoundedSemaphore(8)
         super().__init__(address, _Handler)
+
+    def verify_request(self, request, address):
+        return self.expected_peer is None or address[0] == self.expected_peer
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
@@ -237,13 +244,36 @@ class _TLSServer(ThreadingHTTPServer):
         _LOG.warning("agentops_status_channel_connection_error")
 
 
-def make_listener(address, channel, *, cert, key, client_ca, client_pin):
+def make_listener(address, channel, *, cert, key, client_ca, client_pin, expected_peer=None):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_cert_chain(cert, key)
     context.load_verify_locations(cafile=client_ca)
-    return _TLSServer(address, channel, context, client_pin)
+    return _TLSServer(address, channel, context, client_pin, expected_peer)
+
+
+def _ip_json(*args):
+    return json.loads(subprocess.check_output(
+        ["/usr/sbin/ip", "-j", *args], stderr=subprocess.DEVNULL, timeout=3))
+
+
+def private_wireguard_pair(local, peer, *, inspect=_ip_json):
+    """Fail closed unless both endpoints use the existing private gway interface."""
+    local, peer = ipaddress.IPv4Address(local), ipaddress.IPv4Address(peer)
+    if local == peer or not all(any(ip in net for net in _PRIVATE_V4) for ip in (local, peer)):
+        raise ValueError("private distinct WireGuard addresses required")
+    link, = inspect("-details", "link", "show", "dev", "gway")
+    if (link.get("linkinfo", {}).get("info_kind") != "wireguard"
+            or "UP" not in link.get("flags", [])):
+        raise ValueError("active WireGuard link required")
+    local_addresses = [entry["local"] for interface in inspect("-4", "addr", "show", "dev", "gway")
+                       for entry in interface.get("addr_info", []) if entry.get("family") == "inet"]
+    route, = inspect("-4", "route", "get", str(peer))
+    if (str(local) not in local_addresses or route.get("dev") != "gway"
+            or route.get("prefsrc") != str(local)):
+        raise ValueError("expected private local and peer route")
+    return str(peer)
 
 
 def start_listener(federation, env=os.environ):
@@ -260,11 +290,15 @@ def start_listener(federation, env=os.environ):
     address = ipaddress.IPv4Address(host)
     if address.is_unspecified or address.is_multicast or not 1024 <= int(port) <= 65535:
         raise ValueError("explicit unprivileged listener address required")
+    expected_peer = None
+    if not address.is_loopback:
+        expected_peer = private_wireguard_pair(host, env.get("GWAY_AGENTOPS_STATUS_NODE_PEER", ""))
     channel = StatusChannel()
     listener = make_listener(
         (str(address), int(port)), channel,
         cert=env["GWAY_AGENTOPS_STATUS_SERVER_CERT"], key=env["GWAY_AGENTOPS_STATUS_SERVER_KEY"],
         client_ca=env["GWAY_AGENTOPS_STATUS_CLIENT_CA"], client_pin=env["GWAY_AGENTOPS_STATUS_CLIENT_PIN"],
+        expected_peer=expected_peer,
     )
     thread = threading.Thread(target=listener.serve_forever, daemon=True)
     try:
@@ -333,6 +367,10 @@ def worker_main(argv=None):
     parser.add_argument("--server-ca", required=True)
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
+    parser.add_argument("--local-wireguard-address",
+                        help="Require the private gway route to the configured IPv4 origin")
+    parser.add_argument("--probe", action="store_true",
+                        help="Verify TCP and TLS only, never request a status read")
     args = parser.parse_args(argv)
     target = urlsplit(args.origin)
     if (target.scheme != "https" or not target.hostname or target.username is not None
@@ -341,9 +379,20 @@ def worker_main(argv=None):
         parser.error("a fixed HTTPS origin and the canonical 001 hostname are required")
     from .node_exec_identity import require_account
     require_account()
+    if args.local_wireguard_address:
+        private_wireguard_pair(args.local_wireguard_address, target.hostname)
     context = ssl.create_default_context(cafile=args.server_ca)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(args.cert, args.key)
+    if args.probe:
+        from contextlib import closing
+        with closing(HTTPSConnection(target.hostname, target.port or 443, context=context, timeout=5)) as probe:
+            # Verify the server name and certificate with TLS. This is not
+            # proof of an authenticated application poll or successful read.
+            probe.connect()
+        print("agentops_status_tls=reachable")
+        return 0
+
     def loop():
         delay = 0.25
         while True:
@@ -361,3 +410,7 @@ def worker_main(argv=None):
     threading.Thread(target=loop, daemon=True).start()
     loop()
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(worker_main())
