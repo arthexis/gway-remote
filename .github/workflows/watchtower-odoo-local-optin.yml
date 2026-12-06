@@ -7,10 +7,10 @@ on:
         options: [prepare, reconcile, verify, upgrade]
         required: true
       odoo_revision:
-      description: Exact staged Odoo revision, required for upgrade
-      type: string
-      required: false
-    request_id:
+        description: Exact staged Odoo revision, required for upgrade
+        type: string
+        required: false
+      request_id:
         type: string
         required: true
 run-name: Watchtower Odoo read · ${{ inputs.phase }} · ${{ inputs.request_id }}
