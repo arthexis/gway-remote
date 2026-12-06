@@ -83,6 +83,43 @@ class RoutingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sc.private_wireguard_pair("10.8.0.1", "10.8.0.2", inspect=lambda *args: fixture[args])
 
+    def test_extended_reads_pre_dispatch_fallback_and_no_later_replay(self):
+        from gway_remote.mcp_https_read_contract import ANDROID, GITHUB
+        channel = self.fed.agentops_status_channel
+        repo = {"node": "gway-001", "repository": "arthexis/gway-remote", "run_id": 5}
+        channel.extended_reads = True
+        channel.call.side_effect = sc.NotDispatched
+        self.fed.direct_android_status()
+        channel.call.assert_called_with(ANDROID, {})
+        self.fed.direct_bounded_read("repo__github_workflow_status", repo)
+        channel.call.assert_called_with(GITHUB, {"repository": "arthexis/gway-remote", "run_id": 5})
+        self.assertEqual(self.ssh.invoke.call_count, 2)
+        self.ssh.invoke.reset_mock()
+        channel.call.side_effect = TimeoutError
+        for call in (self.fed.direct_android_status,
+                     lambda: self.fed.direct_bounded_read("repo__github_workflow_status", repo)):
+            with self.assertRaises(TimeoutError):
+                call()
+        self.ssh.invoke.assert_not_called()
+
+    def test_other_reads_never_use_extended_transport(self):
+        self.fed.agentops_status_channel.extended_reads = True
+        self.fed.direct_bounded_read("agentops__issues", {"node": "gway-001"})
+        self.fed.agentops_status_channel.call.assert_not_called()
+        self.ssh.invoke.assert_called_once()
+
+    def test_node_rejects_unlisted_or_untyped_operations_before_execution(self):
+        from gway_remote.mcp_https_read_contract import ANDROID, GITHUB
+        with patch("gway_remote.node_exec_protocol.serve_one") as run:
+            for op, args in (("repo__github_workflow_dispatch", {}),
+                             (ANDROID, {"wake_if_needed": True}),
+                             (GITHUB, {"repository": "arthexis/gway-remote", "run_id": True}),
+                             (GITHUB, {"repository": "../other", "run_id": 1}),
+                             (GITHUB, {"repository": "arthexis/remote", "run_id": 1, "scope": "execute"})):
+                with self.subTest(op=op, args=args), self.assertRaises(ValueError):
+                    sc._run_https_read(op, args, "1" * 32)
+            run.assert_not_called()
+
     def test_worker_builds_only_the_existing_read_verb(self):
         rid = "a" * 32
         with patch("gway_remote.node_exec_protocol.serve_one",
@@ -144,10 +181,53 @@ class LoopbackTLS(unittest.TestCase):
         self.addCleanup(connection.close)
         return connection
 
-    def exchange(self, connection, body):
-        connection.request("POST", sc.PATH, json.dumps(body).encode())
+    def exchange(self, connection, body, path=sc.PATH):
+        connection.request("POST", path, json.dumps(body).encode())
         with connection.getresponse() as reply:
             return reply.status, reply.read()
+
+    def test_v2_worker_negotiates_only_when_enabled(self):
+        until = self.connect()
+        with self.assertRaises(sc.UnsupportedWire):
+            sc.worker_session(until, extended_reads=True)
+        # The v1 socket remains compatible with a v2 gateway.
+        self.channel.extended_reads = True
+        c = self.connect()
+        with ThreadPoolExecutor() as pool:
+            pending = pool.submit(self.exchange, c, {"poll": True})
+            self.assertTrue(self.waiting.wait(2))
+            from gway_remote.mcp_https_read_contract import ANDROID
+            with self.assertRaises(sc.NotDispatched):
+                self.channel.call(ANDROID, {})
+            c_status = pool.submit(self.channel.call)
+            status, raw = pending.result(2)
+            self.assertEqual(status, 200)
+            self.assertEqual(set(json.loads(raw)), {"request"})
+            self.assertEqual(self.exchange(c, {"request": json.loads(raw)["request"],
+                                                "result": {"ok": True}}), (204, b""))
+            self.assertEqual(c_status.result(2), {"ok": True})
+
+    def test_v2_tls_delivers_exact_provider_payloads(self):
+        from gway_remote.mcp_https_read_contract import ANDROID, GITHUB
+        self.channel.extended_reads = True
+        for op, args in ((ANDROID, {}), (GITHUB, {"repository": "arthexis/gway-remote", "run_id": 13})):
+            c = self.connect()
+            entered = threading.Event()
+            self.waiting.clear()
+            def read(operation, arguments, request):
+                self.assertEqual((operation, arguments), (op, args))
+                self.assertEqual(len(request), 32)
+                entered.set()
+                return {"sample": "z" * (70_000 if op == GITHUB else 5)}
+            with ThreadPoolExecutor() as pool:
+                worker = pool.submit(sc.worker_session, c, extended_reads=True, read_extended=read,
+                                     clock=lambda: 60 if entered.is_set() else 0)
+                self.assertTrue(self.waiting.wait(2))
+                self.assertEqual(len(self.channel.call(op, args)["sample"]), 70_000 if op == GITHUB else 5)
+                worker.result(2)
+                c.close()
+            with self.channel._lock:
+                self.assertTrue(self.channel._lock.wait_for(lambda: not self.channel._active, timeout=2))
 
     def test_same_tls_connection_can_deliver_two_status_reads(self):
         c = self.connect()
