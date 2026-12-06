@@ -178,3 +178,30 @@ happens only when no eligible worker has been assigned the read.
 A rollout can stage the new tier before the approved Watchtower runtime
 restart and then restart only the 001 worker after both hosts verify. Keep
 the original tier for rollback; neither credentials nor routing change.
+
+### Exact AgentOps task receipt lookup (separate opt-in)
+
+`GWAY_AGENTOPS_STATUS_TASK_READS=1` adds `agentops__task_status` to v3 only when
+enabled on both Watchtower and the gway-001 worker. It is off by default.
+Use it only after verifying the installed AgentOps provider contains the
+non-creating task lookup in arthexis/gway-agent-ops#195. Deploying this
+gateway code does not enable the route or install the provider.
+
+The call must already be admitted by the normal provider catalog, be read
+scoped and explicitly name `gway-001`. The wire argument is only an exact
+lowercase 32-hex task ID. The ID is a locator, not an authorization token.
+The node still checks the installed provider's read declaration and invokes
+the same provider. Owner-bound routes, implicit nodes, other nodes, and
+execute-shaped calls keep their original transport. An unavailable v3 offer
+uses the original SSH read only before handoff; never replay after delivery.
+Only per-operation outcome and elapsed time are logged, not IDs or receipts.
+
+Before enabling: verify the exact installed provider revision and execution
+identity, including the same private task root and result visibility as SSH.
+Use the same explicitly targeted read-scoped request on both paths. Compare
+success and not-found envelopes locally with synthetic fixtures; run a live
+comparison only with an approved existing synthetic receipt, without creating
+tasks or logging receipt values. Report p50, p95 if the sample is large enough,
+errors and actual transport. A missing-ID-only test is not a success-path
+benchmark. Removing the task opt-in restores the original route without
+changing existing v3 operations.

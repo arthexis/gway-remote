@@ -421,9 +421,33 @@ class FederatedProviders:
         """
         if routes is None:
             _, routes = self.discover()
+        invoke = self.transport.invoke
+        channel = self.agentops_status_channel
+        if (self.canonical and name == "agentops__task_status"
+                and type(arguments) is dict and arguments.get("node") == "gway-001"
+                and channel is not None and getattr(channel, "task_reads", False) is True):
+            # Keep the normal catalog, node selection and principal/scope admission.
+            # Swap only the already-admitted, exact read's transport.
+            def invoke(node, request, *, trusted_scope):
+                from .agentops_status_channel import NotDispatched
+                from .mcp_https_read_contract import TASK_STATUS, read_request
+                if (node == "gway-001" and trusted_scope == "read"
+                        and request["operation"] == "provider_read"
+                        and (request["provider"], request["tool"]) == ("agentops", "task_status")):
+                    try:
+                        read_request(TASK_STATUS, request["arguments"])
+                    except ValueError:
+                        pass  # Preserve existing admission/errors for legacy inputs.
+                    else:
+                        try:
+                            return channel.call(TASK_STATUS, request["arguments"])
+                        except NotDispatched:
+                            pass  # Only before the worker received the call.
+                return self.transport.invoke(node, request, trusted_scope=trusted_scope)
+
         return route_provider_call(routes, name, arguments,
                                    authorized_scope=authorized_scope,
-                                   invoke=self.transport.invoke,
+                                   invoke=invoke,
                                    verified_principal=verified_principal,
                                    invoke_principal=getattr(self.transport, "invoke_principal", None))
 
