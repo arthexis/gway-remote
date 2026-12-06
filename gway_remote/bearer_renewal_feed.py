@@ -143,10 +143,8 @@ def run(entry, state_dir, *, runner=None, bastion=None, probe=False, force=False
         atomic(state, {'state': 'uncertain', 'stage': 'dispatch', 'started_at': started_at})
         try:
             result = runner(entry)
-        except Exception as exc:
+        except Exception:
             atomic(state, {'state': 'uncertain', 'stage': 'dispatch_or_receipt', 'started_at': started_at})
-            if probe:
-                raise RenewalUncertain('dispatch or receipt uncertain') from exc
             raise
         if result not in ('not_due', 'rotated'): raise RuntimeError('invalid renewal result')
         atomic(state, {'state': 'complete', 'result': result})

@@ -280,6 +280,8 @@ def cli(argv=None):
                 if isinstance(exc, RenewalUncertain):
                     hint = ('inspect status and reconcile' if name == 'probe' else 'review the prior operation')
                     print(name + ': previous renewal is uncertain; ' + hint + ' before retrying', file=sys.stderr)
+                elif name == 'probe':
+                    print('probe: renewal failed; inspect status before retrying', file=sys.stderr)
                 else:
                     print(name + ': blocked (' + type(exc).__name__ + ')', file=sys.stderr)
                 outcomes.append(False)
