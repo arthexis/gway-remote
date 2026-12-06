@@ -927,6 +927,24 @@ class Handler(BaseHTTPRequestHandler):
                 arguments = payload["params"].get("arguments", {})
                 if type(arguments) is not dict:
                     return self.reject(400)
+                if name == "odoo__crm_opportunity_search":
+                    from .watchtower_odoo_local import local_result
+                    selected = local_result(name, arguments, os.environ)
+                    if selected is not None:
+                        from .mcp_gateway_federation import federated_tool_result
+                        result = federated_tool_result(selected)
+                        if version == "2026-07-28":
+                            result = {"resultType": "complete", **result}
+                        body = json.dumps({"jsonrpc": "2.0", "id": payload.get("id"), "result": result},
+                                          separators=(",", ":")).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("MCP-Protocol-Version", version)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
                 if measure and name in ("android__status", "android__key"):
                     from . import android_path_timing as path_timing
                     tool = name.split("__", 1)[1]
