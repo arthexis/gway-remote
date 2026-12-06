@@ -17,6 +17,7 @@ STAGED = {
     "bin/odoo-mcp": "100755",
     "bin/odoo-watchtower-read": "100755",
     "bin/odoo-quotation-search": "100755",
+    "bin/odoo-blog": "100644",
     "deploy/gway-odoo-local-read.service": "100644",
     "deploy/gway-odoo-local-read.socket": "100644",
 }
