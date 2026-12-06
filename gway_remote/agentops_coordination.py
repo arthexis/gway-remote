@@ -275,8 +275,16 @@ def node_exchange(host,req,*,registrations=None,runner=subprocess.run):
     from .mcp_installed_providers import discover_installed_providers
     from .mcp_node_providers import _registration
     reg=_registration(discover_installed_providers() if registrations is None else registrations,"agentops")
-    expected=Path.home()/".local/share/gway-agent-ops/releases"/reg.revision/"bin"/"agent-mcp"
-    require(Path(reg.executable)==expected)
+    base=Path.home()/".local/share/gway-agent-ops"
+    # Accept the managed current entrypoint only when it resolves to the
+    # exact revision declared in the trusted provider manifest. Launch the
+    # immutable sibling, never the moving alias.
+    require(type(reg.revision) is str and re.fullmatch(r"[0-9a-f]{40}",reg.revision) is not None)
+    expected=base/"releases"/reg.revision/"bin"/"agent-mcp"
+    registered=Path(reg.executable)
+    require(registered in (expected,base/"current/bin/agent-mcp"))
+    require(expected.resolve(strict=True)==expected and registered.resolve(strict=True)==expected)
+    require(expected.is_file() and not expected.is_symlink() and os.access(expected,os.X_OK))
     exe=expected.with_name("agent")
     require(exe.is_file() and not exe.is_symlink() and os.access(exe,os.X_OK))
     if op in ("agentops_receipt_query","agentops_receipt_apply"):
