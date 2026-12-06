@@ -3,6 +3,7 @@
 import base64
 from contextlib import contextmanager
 import hashlib
+from http.client import HTTPConnection, HTTPException
 import ipaddress
 import json
 import os
@@ -202,7 +203,8 @@ def remote(phase, spec=None, runtime=RUNTIME):
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
     script = "SPEC = " + repr(spec) + "\n" + Path(__file__).read_text()
     command = 'test "$(id -un)" = ubuntu && /usr/bin/python3 -I - ' + phase + " " + runtime
-    return run(*SSH, command, data=script.encode(), limit=55)
+    limit = 100 if phase == "watchtower-enable-task-status" else 55
+    return run(*SSH, command, data=script.encode(), limit=limit)
 
 
 def watchtower_evidence():
@@ -345,14 +347,15 @@ def v3_drop(role):
     return UNITS / (service + ".d") / "97-agentops-page-reads.conf"
 
 
-def service_flag(service, flag):
-    pid = run("/usr/bin/systemctl", "show", "-p", "MainPID", "--value", service).strip()
+def service_flag(service, flag, pid=None):
+    if pid is None:
+        pid = run("/usr/bin/systemctl", "show", "-p", "MainPID", "--value", service).strip()
     if not re.fullmatch(rb"[1-9][0-9]{0,8}", pid):
         raise RuntimeError("expected active HTTPS service")
     result = subprocess.run(("/usr/bin/sudo", "-n", "/usr/bin/grep", "-zFxq",
                              flag.decode("ascii"), f"/proc/{pid.decode()}/environ"),
                             capture_output=True, timeout=5)
-    if result.returncode not in (0, 1):
+    if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr):
         raise PermissionError("could not verify HTTPS flag")
     return result.returncode == 0
 
@@ -453,6 +456,9 @@ def verify_v3(runtime):
 
 TASK_FLAG = b"GWAY_AGENTOPS_STATUS_TASK_READS=1"
 TASK_CONTENT = b"[Service]\nEnvironment=" + TASK_FLAG + b"\n"
+# The runner watchdog rollout updated 001 only; Watchtower retained #960.
+TASK_GATEWAY_RUNTIME = "3f31c892c6634f65fe2f37e4b0f4d2ad83a5fce5"
+TASK_NODE_RUNTIME = "945dce8f36813efba6ea90c0eaa467e14906133e"
 TASK_PROVIDER_SHA = "53e3dfd05745ff43f4829b84d79dff7021a8ded2"
 
 
@@ -460,7 +466,8 @@ TASK_STEPS = (
     "runtime", "prior-page-config", "prior-service-flags", "provider",
     "task-drop-check", "staging-path", "stage-install", "stage-rename",
     "stage-cleanup", "staged-drop-check", "remove-drop", "daemon-reload",
-    "restart-service", "verify-service-health", "rollback", "remote-receipt",
+    "restart-service", "verify-service-health", "verify-service-flags",
+    "verify-http-readiness", "rollback", "remote-receipt",
     "ssh-transport",
 )
 TASK_ERRORS = ("command-failed", "sudo-denied", "access-denied",
@@ -491,6 +498,8 @@ def task_step(role, step):
         raise TaskCutoverError(role, step, reason) from None
     except subprocess.TimeoutExpired:
         raise TaskCutoverError(role, step, "timeout") from None
+    except PermissionError:
+        raise TaskCutoverError(role, step, "access-denied") from None
     except OSError:
         raise TaskCutoverError(role, step, "io-error") from None
     except (KeyError, ValueError, RuntimeError):
@@ -543,21 +552,81 @@ def require_task_provider():
         raise RuntimeError("verified non-creating task status provider required")
 
 
-def check_task_service(role, runtime, enabled):
-    verify_runtime(role, runtime)
+def verify_task_runtime(role, gateway_runtime):
+    if gateway_runtime != TASK_GATEWAY_RUNTIME:
+        raise ValueError("unreviewed task status runtime")
+    verify_runtime(role, TASK_NODE_RUNTIME if role == "node" else gateway_runtime)
+
+
+def task_process(service):
+    raw = run("/usr/bin/systemctl", "show", "-p", "ActiveState", "-p", "InvocationID",
+              "-p", "MainPID", service, limit=3)
+    info = dict(line.split(b"=", 1) for line in raw.splitlines() if b"=" in line)
+    invocation = info.get(b"InvocationID", b"")
+    pid = info.get(b"MainPID", b"")
+    if (info.get(b"ActiveState") != b"active"
+            or not re.fullmatch(rb"[0-9a-f]{32}", invocation)
+            or invocation == b"0" * 32
+            or not re.fullmatch(rb"[1-9][0-9]{0,8}", pid)):
+        return None
+    return (invocation, pid)
+
+
+def task_http_ready():
+    # Fixed loopback endpoint. No redirects, proxies, or authenticated requests.
+    connection = HTTPConnection("127.0.0.1", 19010, timeout=1)
+    try:
+        connection.request("GET", "/mcp")
+        return connection.getresponse().status == 405
+    except (OSError, HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def check_task_service(role, runtime, enabled, previous=None):
+    with task_step(role, "runtime"):
+        verify_task_runtime(role, runtime)
     service = task_service(role)
-    systemctl("is-active", "--quiet", service)
-    if not (service_flag(service, V2_FLAG) and service_flag(service, V3_FLAG)):
-        raise RuntimeError("existing HTTPS flags must remain active")
-    if service_flag(service, TASK_FLAG) != enabled:
-        raise RuntimeError("unexpected task status flag state")
+    with task_step(role, "verify-service-flags"):
+        process = None
+        for _ in range(10):
+            current = task_process(service)
+            if (current and (previous is None or current[0] != previous[0])
+                    and service_flag(service, V2_FLAG, current[1])
+                    and service_flag(service, V3_FLAG, current[1])
+                    and service_flag(service, TASK_FLAG, current[1]) == enabled
+                    and task_process(service) == current):
+                process = current
+                break
+            time.sleep(0.4)
+        if process is None:
+            raise RuntimeError("no stable service with both existing flags and expected task flag")
     if role == "watchtower":
-        health()
+        with task_step(role, "verify-http-readiness"):
+            for _ in range(10):
+                if task_process(service) != process:
+                    raise RuntimeError("service invocation changed")
+                if task_http_ready() and task_process(service) == process:
+                    return
+                time.sleep(0.4)
+            raise RuntimeError("gateway did not become ready")
+
+
+def task_flag_policy(service):
+    process = task_process(service)
+    if process is None:
+        return False
+    check = subprocess.run(("/usr/bin/sudo", "-n", "-l", "--", "/usr/bin/grep",
+                            "-zFxq", TASK_FLAG.decode("ascii"),
+                            f"/proc/{process[1].decode()}/environ"),
+                           capture_output=True, timeout=6)
+    return check.returncode == 0
 
 
 def task_status_config(role, runtime, enable):
     with task_step(role, "runtime"):
-        verify_runtime(role, runtime)
+        verify_task_runtime(role, runtime)
     service = task_service(role)
     path = task_drop(role)
     with task_step(role, "prior-page-config"):
@@ -565,6 +634,10 @@ def task_status_config(role, runtime, enable):
     with task_step(role, "prior-service-flags"):
         if not (service_flag(service, V2_FLAG) and service_flag(service, V3_FLAG)):
             raise RuntimeError("existing v3 deployment required")
+    if enable:
+        with task_step(role, "verify-service-flags"):
+            if not task_flag_policy(service):
+                raise TaskCutoverError(role, "verify-service-flags", "sudo-denied")
     if enable and role == "node":
         with task_step(role, "provider"):
             require_task_provider()
@@ -599,22 +672,25 @@ def task_status_config(role, runtime, enable):
 
         with task_step(role, "verify-service-health"):
             restart = exists != enable or service_flag(service, TASK_FLAG) != enable
+        previous = None
         if restart:
+            with task_step(role, "verify-service-flags"):
+                previous = task_process(service)
             with task_step(role, "daemon-reload"):
                 systemctl("daemon-reload")
             with task_step(role, "restart-service"):
                 systemctl("restart", service)
-        with task_step(role, "verify-service-health"):
-            check_task_service(role, runtime, enable)
+        check_task_service(role, runtime, enable, previous=previous)
     except TaskCutoverError as exc:
         if installed_here:
             try:
                 with task_step(role, "rollback"):
                     exact_task_drop(path)
                     admin("/usr/bin/rm", "--", str(path))
+                    previous = task_process(service)
                     systemctl("daemon-reload")
                     systemctl("restart", service)
-                    check_task_service(role, runtime, False)
+                    check_task_service(role, runtime, False, previous=previous)
             except TaskCutoverError:
                 # Preserve the original step as well as the failed rollback.
                 print(f"task_status_rollback_failed host={role}", file=sys.stderr, flush=True)
@@ -628,13 +704,13 @@ def task_status_config(role, runtime, enable):
 TASK_INSPECT_LABELS = (
     "active", "page_drop", "extended_loaded", "pages_loaded", "task_drop",
     "task_loaded", "task_stage_present", "restart_policy", "reload_policy", "stage_policy", "rename_policy",
-    "remove_policy",
+    "remove_policy", "task_flag_read_policy",
 )
 
 
 def task_inspection(role, runtime):
     """Read only fixed service metadata and non-executing sudo policy matches."""
-    verify_runtime(role, runtime)
+    verify_task_runtime(role, runtime)
     service = task_service(role)
     path = task_drop(role)
     stale = path.with_suffix(".next")
@@ -671,6 +747,7 @@ def task_inspection(role, runtime):
                                   "/tmp/gway-status-task-inspect/" + path.name, str(stale))),
         probe(lambda: sudo_policy("/usr/bin/mv", "-T", "--", str(stale), str(path))),
         probe(lambda: sudo_policy("/usr/bin/rm", "--", str(path))),
+        probe(lambda: task_flag_policy(service)),
     )
     return " ".join(f"{key}={value}" for key, value in zip(TASK_INSPECT_LABELS, values))
 
@@ -723,7 +800,7 @@ def task_startup_summary(raw):
 
 
 def task_startup_evidence(runtime):
-    verify_runtime("watchtower", runtime)
+    verify_task_runtime("watchtower", runtime)
     raw = admin("/usr/bin/journalctl", "--no-pager", "-o", "json", "-u", GATEWAY,
                 "--since", TASK_EVIDENCE_START, "--until", TASK_EVIDENCE_END, "-n", "180")
     events = task_startup_summary(raw)
@@ -733,7 +810,7 @@ def task_startup_evidence(runtime):
 
 
 def inspect_task_startup(runtime):
-    verify_runtime("node", runtime)
+    verify_task_runtime("node", runtime)
     stdout = remote_task("watchtower-task-startup-evidence", runtime)
     rows = stdout.splitlines()
     if not 1 <= len(rows) <= 31 or rows[-1] != f"task_status_startup_count={len(rows)-1}".encode("ascii"):
@@ -782,10 +859,13 @@ def task_status_phase(phase, runtime):
         return
 
     with task_step("node", "runtime"):
-        verify_runtime("node", runtime)
+        verify_task_runtime("node", runtime)
     if phase == "enable-task-status":
         with task_step("node", "provider"):
             require_task_provider()
+        with task_step("node", "verify-service-flags"):
+            if not task_flag_policy(WORKER):
+                raise TaskCutoverError("node", "verify-service-flags", "sudo-denied")
         confirmed = remote_task("watchtower-enable-task-status", runtime).splitlines()
         if confirmed != [b"task_status_https_watchtower=enabled"]:
             raise TaskCutoverError("watchtower", "remote-receipt", "invalid-state")

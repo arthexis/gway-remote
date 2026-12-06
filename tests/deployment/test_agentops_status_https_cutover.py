@@ -20,14 +20,15 @@ class CutoverTests(unittest.TestCase):
               patch.object(cutover, "UNITS", Path(root)),
               patch.object(cutover, "verify_runtime"),
               patch.object(cutover, "run", return_value=b"active"),
+              patch.object(cutover, "task_process", return_value=(b"1" * 32, b"42")),
               patch.object(cutover, "exact_v3_drop"),
               patch.object(cutover, "service_flag", side_effect=(True, True, False)),
               patch.object(cutover.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as policy,
               patch.object(cutover, "systemctl") as service):
-            report = cutover.task_inspection("watchtower", "a" * 40)
+            report = cutover.task_inspection("watchtower", cutover.TASK_GATEWAY_RUNTIME)
         self.assertIn("task_drop=no task_loaded=no", report)
         self.assertIn("restart_policy=yes", report)
-        self.assertEqual(policy.call_count, 5)
+        self.assertEqual(policy.call_count, 6)
         for call in policy.call_args_list:
             self.assertEqual(call.args[0][:4], ("/usr/bin/sudo", "-n", "-l", "--"))
             self.assertTrue(call.kwargs["capture_output"])
@@ -87,8 +88,78 @@ class CutoverTests(unittest.TestCase):
               patch.object(cutover, "remote_task", return_value=b"private output\ntask_status_startup_count=1"),
               patch("builtins.print") as out):
             with self.assertRaises(RuntimeError):
-                cutover.inspect_task_startup("a" * 40)
+                cutover.inspect_task_startup(cutover.TASK_GATEWAY_RUNTIME)
         out.assert_not_called()
+
+    def test_task_runtime_pins_each_host_without_latest_fallback(self):
+        with patch.object(cutover, "verify_runtime") as verify:
+            cutover.verify_task_runtime("node", cutover.TASK_GATEWAY_RUNTIME)
+            verify.assert_called_once_with("node", cutover.TASK_NODE_RUNTIME)
+            verify.reset_mock()
+            cutover.verify_task_runtime("watchtower", cutover.TASK_GATEWAY_RUNTIME)
+            verify.assert_called_once_with("watchtower", cutover.TASK_GATEWAY_RUNTIME)
+            with self.assertRaises(ValueError):
+                cutover.verify_task_runtime("node", "a" * 40)
+
+    def test_waits_for_new_invocation_then_http_readiness(self):
+        previous = (b"a" * 32, b"40")
+        next_process = (b"b" * 32, b"41")
+        with (patch.object(cutover, "verify_runtime"),
+              patch.object(cutover, "task_process", side_effect=[
+                  None, previous, next_process, next_process,
+                  next_process, next_process, next_process]),
+              patch.object(cutover, "service_flag", return_value=True) as flags,
+              patch.object(cutover, "task_http_ready", side_effect=[False, True]) as http,
+              patch.object(cutover.time, "sleep")):
+            cutover.check_task_service("watchtower", cutover.TASK_GATEWAY_RUNTIME, True,
+                                       previous=previous)
+        self.assertEqual(http.call_count, 2)
+        self.assertEqual([c.args[2] for c in flags.call_args_list], [b"41"] * 3)
+
+    def test_missing_flags_and_http_timeout_are_distinct(self):
+        active = (b"b" * 32, b"41")
+        with (patch.object(cutover, "verify_runtime"),
+              patch.object(cutover, "task_process", return_value=active),
+              patch.object(cutover, "service_flag", return_value=False) as flags,
+              patch.object(cutover, "task_http_ready", return_value=False) as http,
+              patch.object(cutover.time, "sleep")):
+            with self.assertRaisesRegex(cutover.TaskCutoverError, "stage=verify-service-flags"):
+                cutover.check_task_service("watchtower", cutover.TASK_GATEWAY_RUNTIME, True)
+            http.assert_not_called()
+            flags.return_value = True
+            with self.assertRaisesRegex(cutover.TaskCutoverError, "stage=verify-http-readiness"):
+                cutover.check_task_service("watchtower", cutover.TASK_GATEWAY_RUNTIME, True)
+        self.assertEqual(http.call_count, 10)
+
+    def test_replacement_during_http_probe_is_never_credited(self):
+        active = (b"b" * 32, b"41")
+        other = (b"c" * 32, b"42")
+        with (patch.object(cutover, "verify_runtime"),
+              patch.object(cutover, "task_process", side_effect=[active, active, active, other, other]),
+              patch.object(cutover, "service_flag", return_value=True),
+              patch.object(cutover, "task_http_ready", return_value=True),
+              patch.object(cutover.time, "sleep")):
+            with self.assertRaisesRegex(cutover.TaskCutoverError, "stage=verify-http-readiness"):
+                cutover.check_task_service("watchtower", cutover.TASK_GATEWAY_RUNTIME, True)
+
+    def test_grep_denial_is_not_misreported_as_flag_absent(self):
+        from types import SimpleNamespace
+        with patch.object(cutover.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=1, stderr=b"sudo denied")):
+            with self.assertRaises(PermissionError):
+                cutover.service_flag("example", cutover.TASK_FLAG, b"42")
+
+    def test_missing_task_flag_policy_stops_before_flag_install_or_restart(self):
+        with (patch.object(cutover, "verify_runtime"),
+              patch.object(cutover, "exact_v3_drop"),
+              patch.object(cutover, "service_flag", return_value=True),
+              patch.object(cutover, "task_flag_policy", return_value=False),
+              patch.object(cutover, "install_file") as install,
+              patch.object(cutover, "systemctl") as systemctl):
+            with self.assertRaisesRegex(cutover.TaskCutoverError, "reason=sudo-denied"):
+                cutover.task_status_config("watchtower", cutover.TASK_GATEWAY_RUNTIME, True)
+        install.assert_not_called()
+        systemctl.assert_not_called()
 
     def test_only_manual_owner_trigger(self):
         text = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
