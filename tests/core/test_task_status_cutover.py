@@ -7,13 +7,14 @@ FILE = Path(__file__).resolve().parents[2] / "scripts/agentops-status-https-cuto
 SPEC = importlib.util.spec_from_file_location("task_status_cutover", FILE)
 cutover = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cutover)
-RUNTIME = "a" * 40
+RUNTIME = cutover.TASK_GATEWAY_RUNTIME
 
 
 class TaskStatusCutoverTests(unittest.TestCase):
     def test_provider_preflight_precedes_any_change(self):
         with (patch.object(cutover, "verify_runtime"),
               patch.object(cutover, "require_task_provider", side_effect=RuntimeError),
+              patch.object(cutover, "task_flag_policy", return_value=True),
               patch.object(cutover, "remote") as remote,
               patch.object(cutover, "task_status_config") as config):
             with self.assertRaises(RuntimeError):
@@ -24,6 +25,7 @@ class TaskStatusCutoverTests(unittest.TestCase):
     def test_worker_waits_for_watchtower_confirmation(self):
         with (patch.object(cutover, "verify_runtime"),
               patch.object(cutover, "require_task_provider"),
+              patch.object(cutover, "task_flag_policy", return_value=True),
               patch.object(cutover, "remote", return_value=b"wrong"),
               patch.object(cutover, "task_status_config") as config):
             with self.assertRaises(RuntimeError):
@@ -33,6 +35,7 @@ class TaskStatusCutoverTests(unittest.TestCase):
     def test_rolls_back_watchtower_if_worker_fails(self):
         with (patch.object(cutover, "verify_runtime"),
               patch.object(cutover, "require_task_provider"),
+              patch.object(cutover, "task_flag_policy", return_value=True),
               patch.object(cutover, "remote", return_value=b"task_status_https_watchtower=enabled\n") as remote,
               patch.object(cutover, "task_status_config", side_effect=RuntimeError) as config):
             with self.assertRaises(RuntimeError):
@@ -47,6 +50,7 @@ class TaskStatusCutoverTests(unittest.TestCase):
         with (patch.object(cutover, "verify_runtime"),
               patch.object(cutover, "require_task_provider"),
               patch.object(cutover, "check_task_service"),
+              patch.object(cutover, "task_flag_policy", return_value=True),
               patch.object(cutover, "remote", return_value=b"task_status_https_returned=0")):
             with self.assertRaises(RuntimeError):
                 cutover.task_status_phase("verify-task-status", RUNTIME)

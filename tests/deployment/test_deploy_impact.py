@@ -23,6 +23,12 @@ class PushImpactTests(unittest.TestCase):
                      "gway_remote/development_evidence.py/extra"):
             self.assertEqual(classify_paths([*SAFE_PATHS, path]), "deploy")
 
+    def test_agentops_status_readiness_workflow_does_not_redeploy(self):
+        reviewed = deploy_impact._AGENTOPS_HTTPS_CUTOVER_PATHS | POLICY_PATHS
+        self.assertIn("tests/core/test_task_status_cutover.py", reviewed)
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/agentops_status_channel.py"})), "deploy")
+
     def test_watchtower_timing_manual_workflow_does_not_redeploy_services(self):
         reviewed = deploy_impact.WATCHTOWER_TIMING_OPERATOR_PATHS | POLICY_PATHS
         self.assertEqual(classify_paths(sorted(reviewed)), "skip")

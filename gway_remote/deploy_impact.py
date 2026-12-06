@@ -130,6 +130,7 @@ _AGENTOPS_HTTPS_CUTOVER_PATHS = frozenset({
     ".github/workflows/agentops-status-https-cutover.yml",
     "scripts/agentops-status-https-cutover.py",
     "tests/deployment/test_agentops_status_https_cutover.py",
+    "tests/core/test_task_status_cutover.py",
 })
 WATCHTOWER_ODOO_STAGE_PATHS = frozenset({
     ".github/workflows/watchtower-odoo-stage.yml",
