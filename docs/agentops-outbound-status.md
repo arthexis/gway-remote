@@ -205,3 +205,10 @@ tasks or logging receipt values. Report p50, p95 if the sample is large enough,
 errors and actual transport. A missing-ID-only test is not a success-path
 benchmark. Removing the task opt-in restores the original route without
 changing existing v3 operations.
+
+The owner-only cutover workflow uses the exact merged #960 runtime for
+`enable-task-status`, `verify-task-status` and `rollback-task-status`. It
+checks the #195 release on 001 before setting the task flag and restarts only
+the Watchtower gateway and the 001 HTTPS worker to load it. It leaves the
+two existing v3 drop-ins and certificates unchanged. Verification requires
+a returned HTTPS task-read receipt; a service restart alone is not evidence.
