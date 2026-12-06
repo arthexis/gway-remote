@@ -173,6 +173,33 @@ class RoutingTests(unittest.TestCase):
                 self.task_status_call({"node": "gway-001", **task})
         channel.call.assert_not_called()
 
+    def test_combined_credential_can_use_only_the_exact_read_transport(self):
+        from gway_remote.mcp_bearer_gateway import admitted_federated_scope
+        from gway_remote.mcp_https_read_contract import TASK_STATUS
+        name = "agentops__task_status"
+        route = ("gway-001", "agentops", "task_status", "read", True)
+        routes = {name: (*route, {"gway-001": route})}
+        args = {"node": "gway-001", "task_id": "a" * 32}
+        scope = lambda read, execute, **kw: admitted_federated_scope(
+            self.fed, kw.get("name", name), kw.get("args", args), kw.get("routes", routes),
+            has_read=read, has_exec=execute)
+        channel = self.fed.agentops_status_channel
+        channel.task_reads = True
+        self.assertEqual(scope(True, True), "read")
+        self.assertEqual(scope(False, True), "execute")
+        self.assertEqual(scope(True, False), "read")
+        self.assertEqual(scope(True, True, name="agentops__submit"), "execute")
+        self.assertEqual(scope(True, True, args={"task_id": "a" * 32}), "execute")
+        self.assertEqual(scope(True, True, args={**args, "unexpected": True}), "execute")
+        self.assertEqual(scope(True, True, args={**args, "node": "gway-005"}), "execute")
+        for changed in ((*route[:4], False), (*route[:3], "execute", True)):
+            self.assertEqual(scope(True, True, routes={name: (*changed, {"gway-001": changed})}), "execute")
+        self.fed.call(name, args, authorized_scope=scope(True, True), routes=routes)
+        channel.call.assert_called_once_with(TASK_STATUS, {"task_id": "a" * 32})
+        self.ssh.invoke.assert_not_called()
+        channel.task_reads = False
+        self.assertEqual(scope(True, True), "execute")
+
     def test_task_status_node_validates_exact_id_and_uses_existing_read_verb(self):
         from gway_remote.mcp_https_read_contract import TASK_STATUS
         args = {"task_id": "a" * 32}

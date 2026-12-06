@@ -198,6 +198,7 @@ def remote(phase, spec=None, runtime=RUNTIME):
                      "watchtower-stage-v3", "watchtower-ready-v3", "watchtower-verify-v3",
                      "watchtower-rollback-v3", "watchtower-enable-task-status",
                      "watchtower-rollback-task-status", "watchtower-verify-task-status",
+                     "watchtower-verify-task-status-current",
                      "watchtower-inspect-task-status", "watchtower-task-startup-evidence"):
         raise ValueError("unreviewed Watchtower operation")
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
@@ -584,9 +585,13 @@ def task_http_ready():
         connection.close()
 
 
-def check_task_service(role, runtime, enabled, previous=None):
+def check_task_service(role, runtime, enabled, previous=None, *, current=False):
     with task_step(role, "runtime"):
-        verify_task_runtime(role, runtime)
+        if current:
+            # Only read-only verification of a paired, exact main rollout.
+            verify_runtime(role, runtime)
+        else:
+            verify_task_runtime(role, runtime)
     service = task_service(role)
     with task_step(role, "verify-service-flags"):
         process = None
@@ -846,8 +851,9 @@ def task_status_phase(phase, runtime):
     if phase.startswith("watchtower-"):
         if phase == "watchtower-inspect-task-status":
             print("task_status_inspect_watchtower " + task_inspection("watchtower", runtime), flush=True)
-        elif phase == "watchtower-verify-task-status":
-            check_task_service("watchtower", runtime, True)
+        elif phase in ("watchtower-verify-task-status", "watchtower-verify-task-status-current"):
+            check_task_service("watchtower", runtime, True,
+                               current=phase == "watchtower-verify-task-status-current")
             journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
                             "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
             receipts = sum(re.fullmatch(rb"gway_outbound_read operation=agentops_task_status "
@@ -858,6 +864,14 @@ def task_status_phase(phase, runtime):
             task_status_config("watchtower", runtime, phase == "watchtower-enable-task-status")
         return
 
+    if phase == "verify-task-status-current":
+        require_task_provider()
+        check_task_service("node", runtime, True, current=True)
+        receipt = remote_task("watchtower-verify-task-status-current", runtime).strip()
+        if re.fullmatch(rb"task_status_https_returned=[1-9][0-9]{0,2}", receipt) is None:
+            raise RuntimeError("no verified HTTPS task read")
+        print(receipt.decode("ascii"), flush=True)
+        return
     with task_step("node", "runtime"):
         verify_task_runtime("node", runtime)
     if phase == "enable-task-status":
@@ -899,7 +913,8 @@ def main():
                    "inspect-task-status", "watchtower-inspect-task-status",
                    "inspect-task-startup", "watchtower-task-startup-evidence",
                    "watchtower-enable-task-status", "watchtower-rollback-task-status",
-                   "watchtower-verify-task-status")
+                   "watchtower-verify-task-status", "verify-task-status-current",
+                   "watchtower-verify-task-status-current")
     if phase in task_phases:
         if re.fullmatch(r"[0-9a-f]{40}", runtime) is None:
             raise ValueError("unreviewed task status runtime")

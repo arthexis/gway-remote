@@ -412,6 +412,25 @@ class FederatedProviders:
                 return self._extended_https_or_ssh(operation, request)
         return self.transport.invoke(node, request, trusted_scope="read")
 
+    def exact_task_status_read(self, name, arguments, routes):
+        """Is this admitted discovery snapshot eligible for the opt-in read path?"""
+        channel = self.agentops_status_channel
+        if (not self.canonical or name != "agentops__task_status"
+                or type(arguments) is not dict or arguments.get("node") != "gway-001"
+                or name not in routes or getattr(channel, "task_reads", False) is not True):
+            return False
+        from .mcp_node_routing import selected_route
+        from .mcp_https_read_contract import TASK_STATUS, read_request
+        try:
+            route, downstream = selected_route(routes[name], name, arguments)
+            if (route[:4] != ("gway-001", "agentops", "task_status", "read")
+                    or len(route) < 5 or route[4] is not True):
+                return False
+            read_request(TASK_STATUS, downstream)
+        except (FederationError, PermissionError, ValueError):
+            return False
+        return True
+
     def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
         """Dispatch a route already authenticated and classified by the gateway.
 
