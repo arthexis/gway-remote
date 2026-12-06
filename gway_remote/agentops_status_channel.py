@@ -1,4 +1,4 @@
-"""Opt-in outbound HTTPS transport for explicitly allowlisted reads."""
+"""Opt-in outbound HTTPS transport for explicitly allowlisted operations."""
 from collections import deque
 from dataclasses import dataclass
 import hashlib
@@ -19,7 +19,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from .mcp_https_read_contract import AGENTOPS, NODE, BASE_READS, STATUS_READS, PAGE_READS, TASK_READS, poll_offers, read_request
+from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, PAGE_READS,
+                                     TASK_READS, TASK_CANCEL, execute_request, poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PATH = "/internal/agentops-status/v1"
@@ -29,6 +30,7 @@ MAX_BODY_V2 = 256 * 1024
 EXTENDED_FLAG = "GWAY_AGENTOPS_STATUS_EXTENDED_READS"
 PAGE_FLAG = "GWAY_AGENTOPS_STATUS_PAGE_READS"
 TASK_FLAG = "GWAY_AGENTOPS_STATUS_TASK_READS"
+CANCEL_FLAG = "GWAY_AGENTOPS_STATUS_TASK_CANCEL"
 MAX_BODY = 64 * 1024
 _ID = re.compile(r"[0-9a-f]{32}")
 _LOG = logging.getLogger(__name__)
@@ -55,7 +57,7 @@ class _Slot:
 
 
 class StatusChannel:
-    def __init__(self, *, workers=2, poll_seconds=8, call_seconds=7, extended_reads=False, page_reads=False, task_reads=False):
+    def __init__(self, *, workers=2, poll_seconds=8, call_seconds=7, extended_reads=False, page_reads=False, task_reads=False, task_cancel=False):
         if not 1 <= workers <= 4 or not 0 < poll_seconds <= 10 or not 0 < call_seconds <= 10:
             raise ValueError("invalid channel limits")
         self.workers = workers
@@ -64,6 +66,7 @@ class StatusChannel:
         self.extended_reads = extended_reads is True
         self.page_reads = page_reads is True and self.extended_reads
         self.task_reads = task_reads is True and self.page_reads
+        self.task_cancel = task_cancel is True and self.task_reads
         self._lock = threading.Condition()
         self._idle = deque()
         self._active = set()
@@ -101,14 +104,16 @@ class StatusChannel:
             slot.finished = True
             self._lock.notify_all()
 
-    def call(self, operation=AGENTOPS, arguments=None):
+    def call(self, operation=AGENTOPS, arguments=None, *, trusted_scope="read"):
         arguments = {} if arguments is None else arguments
-        request_plan = read_request(operation, arguments)
+        request_plan = (execute_request(operation, arguments, trusted_scope=trusted_scope)
+                        if operation == TASK_CANCEL else read_request(operation, arguments))
         with self._lock:
             if operation != AGENTOPS and (not self.extended_reads or
                     any(item.operation not in (None, AGENTOPS) for item in self._active)):
                 raise NotDispatched()  # Preserve capacity for the existing status route.
-            if operation not in (TASK_READS if self.task_reads else PAGE_READS if self.page_reads else STATUS_READS):
+            reads = TASK_READS if self.task_reads else PAGE_READS if self.page_reads else STATUS_READS
+            if operation not in reads and not (operation == TASK_CANCEL and self.task_cancel):
                 raise NotDispatched()
             slot = next((item for item in self._idle
                          if operation == AGENTOPS or operation in (item.offered or ())), None)
@@ -147,6 +152,7 @@ class StatusChannel:
                 if operation != AGENTOPS or os.environ.get("GWAY_MCP_ROUTE_TIMING") == "1":
                     try:
                         prefix = ("agentops_outbound_status" if operation == AGENTOPS
+                                  else f"gway_outbound_execute operation={operation}" if operation == TASK_CANCEL
                                   else f"gway_outbound_read operation={operation}")
                         print(prefix + f" outcome={outcome}"
                               f" elapsed_ms={int((time.monotonic() - started) * 1000)}",
@@ -219,7 +225,8 @@ class _Handler(BaseHTTPRequestHandler):
             value = json.loads(self.rfile.read(size))
             poll_keys = {"poll", "offers"} if version == 3 else {"poll"}
             if type(value) is dict and set(value) == poll_keys and value["poll"] is True:
-                offered = (poll_offers(value["offers"], task_reads=self.server.channel.task_reads) if version == 3
+                offered = (poll_offers(value["offers"], task_reads=self.server.channel.task_reads,
+                                       task_cancel=self.server.channel.task_cancel) if version == 3
                            else STATUS_READS if version == 2 else BASE_READS)
                 if self.slot.offered is not None and self.slot.offered != offered:
                     raise ValueError("changed capabilities on active session")
@@ -342,6 +349,13 @@ def task_reads_enabled(env):
     return flag == "1"
 
 
+def task_cancel_enabled(env):
+    flag = env.get(CANCEL_FLAG, "0")
+    if flag not in ("0", "1") or (flag == "1" and not task_reads_enabled(env)):
+        raise ValueError("task cancellation requires the v3 task transport")
+    return flag == "1"
+
+
 def start_listener(federation, env=os.environ):
     switch = env.get("GWAY_AGENTOPS_STATUS_CHANNEL", "0")
     if switch == "0":
@@ -361,7 +375,7 @@ def start_listener(federation, env=os.environ):
         expected_peer = private_wireguard_pair(host, env.get("GWAY_AGENTOPS_STATUS_NODE_PEER", ""))
     version = wire_version(env)
     channel = StatusChannel(extended_reads=version >= 2, page_reads=version == 3,
-                            task_reads=task_reads_enabled(env))
+                            task_reads=task_reads_enabled(env), task_cancel=task_cancel_enabled(env))
     listener = make_listener(
         (str(address), int(port)), channel,
         cert=env["GWAY_AGENTOPS_STATUS_SERVER_CERT"], key=env["GWAY_AGENTOPS_STATUS_SERVER_KEY"],
@@ -383,8 +397,18 @@ def _agentops_status(request):
 
 
 def _run_https_read(operation, arguments, request):
+    return _run_https_provider(read_request(operation, arguments), request)
+
+
+def _run_https_execute(operation, arguments, request):
+    # Only the mutually authenticated, pinned channel selects this operation;
+    # live node admission still enforces registration and remote policy.
+    return _run_https_provider(execute_request(operation, arguments, trusted_scope="execute"), request)
+
+
+def _run_https_provider(contract, request):
     from .node_exec_protocol import serve_one
-    payload = {"node": NODE, "request_id": request, **read_request(operation, arguments)}
+    payload = {"node": NODE, "request_id": request, **contract}
     response = serve_one(json.dumps(payload).encode(), trusted_relay=True)
     if (response.get("node") != NODE or response.get("request_id") != request
             or type(response.get("result")) is not dict):
@@ -393,8 +417,11 @@ def _run_https_read(operation, arguments, request):
 
 
 def worker_session(connection, read_status=_agentops_status, *, max_age=45, clock=time.monotonic,
-                   extended_reads=False, read_extended=_run_https_read, page_reads=False, task_reads=False):
-    """One authenticated keep-alive, with no replay of a delivered read."""
+                   extended_reads=False, read_extended=_run_https_read, page_reads=False, task_reads=False,
+                   task_cancel=False, execute_extended=_run_https_execute):
+    """One authenticated keep-alive, with no replay of a delivered call."""
+    if task_cancel and not task_reads:
+        raise ValueError("task cancellation requires the v3 task transport")
     if task_reads and not page_reads:
         raise ValueError("task reads require v3")
     if page_reads and not extended_reads:
@@ -403,6 +430,8 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
                    if extended_reads else (PATH, MAX_BODY))
     offers = (TASK_READS if task_reads else PAGE_READS if page_reads else
               STATUS_READS if extended_reads else BASE_READS)
+    if task_cancel:
+        offers = offers | {TASK_CANCEL}
     poll = {"poll": True, **({"offers": sorted(offers)} if page_reads else {})}
     initial_poll = True
     def exchange(value):
@@ -448,8 +477,12 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
             if extended_reads:
                 if type(msg["operation"]) is not str or msg["operation"] not in offers:
                     raise ValueError("operation was not offered")
-                read_request(msg["operation"], msg["arguments"])
-                result = read_extended(msg["operation"], msg["arguments"], request)
+                if msg["operation"] == TASK_CANCEL:
+                    execute_request(msg["operation"], msg["arguments"], trusted_scope="execute")
+                    result = execute_extended(msg["operation"], msg["arguments"], request)
+                else:
+                    read_request(msg["operation"], msg["arguments"])
+                    result = read_extended(msg["operation"], msg["arguments"], request)
             else:
                 result = read_status(request)
             if type(result) is not dict or len(json.dumps(result, ensure_ascii=True,
@@ -497,6 +530,7 @@ def worker_main(argv=None):
     try:
         configured_version = wire_version(os.environ)
         task_reads = task_reads_enabled(os.environ)
+        task_cancel = task_cancel_enabled(os.environ)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -513,7 +547,8 @@ def worker_main(argv=None):
                     connection = connect()
                     try:
                         worker_session(connection, extended_reads=version >= 2,
-                                       page_reads=version == 3, task_reads=task_reads and version == 3)
+                                       page_reads=version == 3, task_reads=task_reads and version == 3,
+                                       task_cancel=task_cancel and version == 3)
                         break
                     except UnsupportedWire:
                         continue
