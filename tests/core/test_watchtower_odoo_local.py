@@ -67,3 +67,20 @@ class RoutingTests(unittest.TestCase):
                           (local.VEHICLE_SEARCH, {**request, "query": "a\nb"}),
                           ("odoo__vehicle_update", {"id": 1})):
             self.assertFalse(local.can_read(name, args))
+
+    def test_quote_search_requires_staged_flag_bounds_and_hostless_scope(self):
+        name, args = local.QUOTE_SEARCH, {"query": "fixture"}
+        self.assertTrue(local.can_read(name, args))
+        for override in ({"node": "gway-001"}, {"query": "   "}, {"limit": True},
+                         {"limit": 21}, {"query": "x\ny"}, {"offset": 1}):
+            self.assertFalse(local.can_read(name, {**args, **override}))
+        self.assertFalse(local.can_read("odoo__quotation_get", {"id": 1}))
+        with patch("gway_remote.mcp_principal_admission.owner_bound", return_value=True):
+            self.assertFalse(local.can_read(name, args))
+        flags = {"GWAY_ODOO_WATCHTOWER_LOCAL_READ": "1"}
+        with patch.object(local, "call", return_value={"content": []}) as call:
+            self.assertIsNone(local.local_result(name, args, flags))
+            call.assert_not_called()
+            self.assertEqual(local.local_result(name, args,
+                             {**flags, "GWAY_ODOO_WATCHTOWER_QUOTE_SEARCH": "1"}), {"content": []})
+            call.assert_called_once_with(args, name=name)
