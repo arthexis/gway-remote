@@ -414,19 +414,24 @@ class FederatedProviders:
 
     def exact_task_status_read(self, name, arguments, routes):
         """Is this admitted discovery snapshot eligible for the opt-in read path?"""
+        from .mcp_https_read_contract import TASK_STATUS
+        return name == "agentops__task_status" and self._exact_agentops_read(
+            name, arguments, routes, "task_status", TASK_STATUS, "task_reads")
+
+    def _exact_agentops_read(self, name, arguments, routes, tool, operation, flag):
         channel = self.agentops_status_channel
-        if (not self.canonical or name != "agentops__task_status"
-                or type(arguments) is not dict or arguments.get("node") != "gway-001"
-                or name not in routes or getattr(channel, "task_reads", False) is not True):
+        if (not self.canonical or type(arguments) is not dict
+                or arguments.get("node") != "gway-001" or name not in routes
+                or getattr(channel, flag, False) is not True):
             return False
         from .mcp_node_routing import selected_route
-        from .mcp_https_read_contract import TASK_STATUS, read_request
+        from .mcp_https_read_contract import read_request
         try:
             route, downstream = selected_route(routes[name], name, arguments)
-            if (route[:4] != ("gway-001", "agentops", "task_status", "read")
+            if (route[:4] != ("gway-001", "agentops", tool, "read")
                     or len(route) < 5 or route[4] is not True):
                 return False
-            read_request(TASK_STATUS, downstream)
+            read_request(operation, downstream)
         except (FederationError, PermissionError, ValueError):
             return False
         return True
@@ -442,7 +447,13 @@ class FederatedProviders:
             _, routes = self.discover()
         invoke = self.transport.invoke
         channel = self.agentops_status_channel
-        exact_status = self.exact_task_status_read(name, arguments, routes)
+        from .mcp_https_read_contract import SCHEDULED_GET, TASK_STATUS
+        read_operation = read_tool = None
+        if self.exact_task_status_read(name, arguments, routes):
+            read_operation, read_tool = TASK_STATUS, "task_status"
+        elif name == "agentops__scheduled_get" and self._exact_agentops_read(
+                name, arguments, routes, "scheduled_get", SCHEDULED_GET, "scheduled_get"):
+            read_operation, read_tool = SCHEDULED_GET, "scheduled_get"
         exact_cancel = (self.canonical and name == "agentops__task_cancel"
                         and type(arguments) is dict and arguments.get("node") == "gway-001"
                         and getattr(channel, "task_cancel", False) is True)
@@ -453,20 +464,20 @@ class FederatedProviders:
                 exact_cancel = selected[:4] == ("gway-001", "agentops", "task_cancel", "execute")
             except (KeyError, FederationError):
                 exact_cancel = False
-        if exact_status or exact_cancel:
+        if read_operation or exact_cancel:
             # Run after the public admission and canonical node selection.
-            # A status lookup keeps read-only worker semantics even when the
+            # An exact lookup keeps read-only worker semantics even when the
             # caller was admitted through the existing execute-shaped SSH verb.
             def invoke(node, request, *, trusted_scope):
                 from .agentops_status_channel import NotDispatched
-                from .mcp_https_read_contract import TASK_STATUS, TASK_CANCEL, execute_request
+                from .mcp_https_read_contract import TASK_CANCEL, execute_request
                 target = (request["provider"], request["tool"])
                 if node == "gway-001":
-                    if (exact_status and target == ("agentops", "task_status")
+                    if (read_operation and target == ("agentops", read_tool)
                             and (trusted_scope, request["operation"]) in
                             (("read", "provider_read"), ("execute", "provider_call"))):
                         try:
-                            return channel.call(TASK_STATUS, request["arguments"])
+                            return channel.call(read_operation, request["arguments"])
                         except NotDispatched:
                             pass
                     if (exact_cancel and target == ("agentops", "task_cancel")
