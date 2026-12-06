@@ -40,6 +40,30 @@ class CutoverTests(unittest.TestCase):
                 cutover.inspect_task_status("a" * 40)
         output.assert_called_once_with("task_status_inspect_node active=yes", flush=True)
 
+    def test_task_failure_classifies_sudo_but_omits_stderr(self):
+        from subprocess import CalledProcessError
+        with self.assertRaises(cutover.TaskCutoverError) as thrown:
+            with cutover.task_step("watchtower", "stage-install"):
+                raise CalledProcessError(1, ["contains-private-data"],
+                                         stderr=b"sudo: a password is required\nprivate-data")
+        self.assertEqual(str(thrown.exception),
+                         "task_status_failure host=watchtower stage=stage-install reason=sudo-denied")
+
+    def test_task_failure_forwards_only_single_fixed_watchtower_marker(self):
+        from subprocess import CalledProcessError
+        for stderr, stage in (
+            (b"private text\ntask_status_failure host=watchtower stage=daemon-reload reason=command-failed\n",
+             "daemon-reload"),
+            (b"task_status_failure host=watchtower stage=other reason=command-failed", "ssh-transport"),
+            (b"task_status_failure host=node stage=daemon-reload reason=command-failed", "ssh-transport"),
+        ):
+            with self.subTest(stderr=stderr), patch.object(cutover, "remote", side_effect=CalledProcessError(
+                    1, ["ssh"], stderr=stderr)):
+                with self.assertRaises(cutover.TaskCutoverError) as thrown:
+                    cutover.remote_task("watchtower-enable-task-status", "a" * 40)
+                self.assertEqual(str(thrown.exception),
+                                 f"task_status_failure host=watchtower stage={stage} reason=command-failed")
+
     def test_only_manual_owner_trigger(self):
         text = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
         self.assertIn("workflow_dispatch:", text)
