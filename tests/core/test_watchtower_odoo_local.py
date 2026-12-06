@@ -84,3 +84,21 @@ class RoutingTests(unittest.TestCase):
             self.assertEqual(local.local_result(name, args,
                              {**flags, "GWAY_ODOO_WATCHTOWER_QUOTE_SEARCH": "1"}), {"content": []})
             call.assert_called_once_with(args, name=name)
+
+    def test_manuales_reads_are_bounded_and_independently_gated(self):
+        for key, args in ((local.BLOG_GET, {"id": 2}), (local.BLOG_SEARCH, {"query": "fixture"})):
+            self.assertTrue(local.can_read(key, args))
+            self.assertFalse(local.can_read(key, {**args, "node": "gway-001"}))
+            self.assertFalse(local.can_read(key, {**args, "blog_id": 3}))
+            with patch("gway_remote.mcp_principal_admission.owner_bound", return_value=True):
+                self.assertFalse(local.can_read(key, args))
+            flags = {"GWAY_ODOO_WATCHTOWER_LOCAL_READ": "1", "GWAY_ODOO_WATCHTOWER_QUOTE_SEARCH": "1"}
+            with patch.object(local, "call", return_value={"content": []}) as call:
+                self.assertIsNone(local.local_result(key, args, flags))
+                call.assert_not_called()
+                self.assertEqual(local.local_result(key, args, {**flags, "GWAY_ODOO_WATCHTOWER_BLOG_READS": "1"}),
+                                 {"content": []})
+                call.assert_called_once_with(args, name=key)
+        self.assertFalse(local.can_read(local.BLOG_GET, {"id": True}))
+        self.assertFalse(local.can_read(local.BLOG_SEARCH, {"query": "p", "limit": 21}))
+        self.assertFalse(local.can_read("odoo__blog_post_create", {"id": 1}))
