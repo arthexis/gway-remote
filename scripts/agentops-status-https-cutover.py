@@ -199,12 +199,14 @@ def remote(phase, spec=None, runtime=RUNTIME):
                      "watchtower-rollback-v3", "watchtower-enable-task-status",
                      "watchtower-rollback-task-status", "watchtower-verify-task-status",
                      "watchtower-verify-task-status-current", "watchtower-trace-task-status",
-                     "watchtower-inspect-task-status", "watchtower-task-startup-evidence"):
+                     "watchtower-inspect-task-status", "watchtower-task-startup-evidence",
+                     "watchtower-enable-scheduled-get", "watchtower-verify-scheduled-get",
+                     "watchtower-rollback-scheduled-get", "watchtower-preflight-scheduled-get"):
         raise ValueError("unreviewed Watchtower operation")
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
     script = "SPEC = " + repr(spec) + "\n" + Path(__file__).read_text()
     command = 'test "$(id -un)" = ubuntu && /usr/bin/python3 -I - ' + phase + " " + runtime
-    limit = 100 if phase == "watchtower-enable-task-status" else 55
+    limit = 100 if phase in ("watchtower-enable-task-status", "watchtower-enable-scheduled-get") else 55
     return run(*SSH, command, data=script.encode(), limit=limit)
 
 
@@ -981,8 +983,182 @@ def task_status_phase(phase, runtime):
         print(receipt.decode("ascii"), flush=True)
 
 
+# Fixed owner-operated pilot. Never reuse the task status drop-in or permissions.
+SCHEDULE_FLAG = b"GWAY_AGENTOPS_STATUS_SCHEDULED_GET=1"
+SCHEDULE_CONTENT = b"[Service]\nEnvironment=" + SCHEDULE_FLAG + b"\n"
+SCHEDULE_RUNTIME = "5a6b012553270cab91e647aa89df06188b010ed8"
+
+
+def schedule_drop(role):
+    return UNITS / (task_service(role) + ".d") / "99-agentops-scheduled-get.conf"
+
+
+def require_schedule_runtime(role, runtime):
+    if runtime != SCHEDULE_RUNTIME:
+        raise ValueError("unexpected scheduled_get rollout revision")
+    verify_runtime(role, runtime)
+    if role == "node":
+        require_task_provider()
+
+
+def require_schedule_drop(path):
+    meta = admin("/usr/bin/stat", "--format=%F:%u:%G:%a", "--", str(path))
+    if meta.strip() != b"regular file:0:root:644" or admin("/usr/bin/cat", "--", str(path)) != SCHEDULE_CONTENT:
+        raise PermissionError("unreviewed scheduled_get drop-in")
+
+
+def schedule_ready(role, enabled, previous=None):
+    service = task_service(role)
+    for _ in range(20):
+        process = task_process(service)
+        if (process and (previous is None or process[0] != previous[0])
+                and all(service_flag(service, flag, process[1]) for flag in (V2_FLAG, V3_FLAG, TASK_FLAG))
+                and service_flag(service, SCHEDULE_FLAG, process[1]) == enabled
+                and (role == "node" or task_http_ready())
+                and task_process(service) == process):
+            return process
+        time.sleep(0.5)
+    raise RuntimeError("scheduled_get service not ready")
+
+
+def schedule_preflight(role, runtime):
+    require_schedule_runtime(role, runtime)
+    schedule_ready(role, False)
+    path = schedule_drop(role)
+    staged = path.with_suffix(".next")
+    require_absent(path)
+    require_absent(staged)
+    service = task_service(role)
+    pid = task_process(service)[1].decode("ascii")
+    with tempfile.TemporaryDirectory(prefix="gway-scheduled-pilot-") as tmp:
+        local = put(Path(tmp), path.name, SCHEDULE_CONTENT)
+        for args in (("/usr/bin/install", "-o", "root", "-g", "root", "-m", "0644", str(local), str(staged)),
+                     ("/usr/bin/mv", "-T", "--", str(staged), str(path)),
+                     ("/usr/bin/rm", "--", str(path)),
+                     ("/usr/bin/rm", "--", str(staged)),
+                     ("/usr/bin/stat", "--format=%F:%u:%G:%a", "--", str(staged)),
+                     ("/usr/bin/cat", "--", str(staged)),
+                     ("/usr/bin/cat", "--", str(path)),
+                     ("/usr/bin/grep", "-zFxq", SCHEDULE_FLAG.decode("ascii"), f"/proc/{pid}/environ"),
+                     ("/usr/bin/systemctl", "daemon-reload"),
+                     ("/usr/bin/systemctl", "restart", service)):
+            run("/usr/bin/sudo", "-n", "-l", "--", *args)
+    if role == "watchtower":
+        run("/usr/bin/sudo", "-n", "-l", "--", "/usr/bin/journalctl", "--no-pager", "-o", "cat",
+            "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+    print(f"scheduled_get_preflight_{role}=ok", flush=True)
+
+
+def schedule_apply(role, runtime, enable):
+    require_schedule_runtime(role, runtime)
+    service = task_service(role)
+    path = schedule_drop(role)
+    staged = path.with_suffix(".next")
+    previous = task_process(service)
+    installed_here = False
+    try:
+        if enable:
+            require_absent(path)
+            require_absent(staged)
+            try:
+                with tempfile.TemporaryDirectory(prefix="gway-scheduled-pilot-") as tmp:
+                    local = put(Path(tmp), path.name, SCHEDULE_CONTENT)
+                    install_file(local, staged, "root", "0644")
+                require_schedule_drop(staged)
+                admin("/usr/bin/mv", "-T", "--", str(staged), str(path))
+                installed_here = True
+            finally:
+                if staged.exists() or staged.is_symlink():
+                    require_schedule_drop(staged)
+                    admin("/usr/bin/rm", "--", str(staged))
+        elif path.exists() or path.is_symlink():
+            require_schedule_drop(path)
+            admin("/usr/bin/rm", "--", str(path))
+        else:
+            schedule_ready(role, False)
+            print(f"scheduled_get_{role}=disabled", flush=True)
+            return
+        systemctl("daemon-reload")
+        systemctl("restart", service)
+        schedule_ready(role, enable, previous=previous)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        if installed_here:
+            try:
+                schedule_apply(role, runtime, False)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                print(f"scheduled_get_rollback_failed_{role}=yes", file=sys.stderr, flush=True)
+        raise
+    action = "enabled" if enable else "disabled"
+    print(f"scheduled_get_{role}={action}", flush=True)
+
+
+def schedule_phase(phase, runtime):
+    role = "watchtower" if phase.startswith("watchtower-") else "node"
+    action = phase.removeprefix("watchtower-")
+    if action == "preflight-scheduled-get":
+        schedule_preflight(role, runtime)
+        if role == "node":
+            if remote("watchtower-preflight-scheduled-get", runtime=runtime).strip() != b"scheduled_get_preflight_watchtower=ok":
+                raise RuntimeError("Watchtower preflight lacked a receipt")
+            print("scheduled_get_preflight_watchtower=ok", flush=True)
+    elif action == "enable-scheduled-get":
+        if role == "watchtower":
+            schedule_preflight(role, runtime)
+            schedule_apply(role, runtime, True)
+            return
+        schedule_preflight(role, runtime)
+        try:
+            reply = remote("watchtower-enable-scheduled-get", runtime=runtime).splitlines()
+            if reply != [b"scheduled_get_preflight_watchtower=ok", b"scheduled_get_watchtower=enabled"]:
+                raise RuntimeError("Watchtower enable lacked a receipt")
+            schedule_apply(role, runtime, True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            # Includes transport loss after a possible successful remote restart.
+            try:
+                remote("watchtower-rollback-scheduled-get", runtime=runtime)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                print("scheduled_get_rollback_failed_watchtower=yes", file=sys.stderr, flush=True)
+            raise
+        print("scheduled_get_watchtower=enabled", flush=True)
+    elif action == "rollback-scheduled-get":
+        if role == "watchtower":
+            schedule_apply(role, runtime, False)
+            return
+        try:
+            schedule_apply(role, runtime, False)
+        finally:
+            if remote("watchtower-rollback-scheduled-get", runtime=runtime).strip() != b"scheduled_get_watchtower=disabled":
+                raise RuntimeError("Watchtower rollback lacked a receipt")
+            print("scheduled_get_watchtower=disabled", flush=True)
+    elif action == "verify-scheduled-get":
+        require_schedule_runtime(role, runtime)
+        schedule_ready(role, True)
+        if role == "watchtower":
+            journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
+                            "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+            timings = [match[1] for line in journal.splitlines()
+                       if (match := re.fullmatch(rb"gway_outbound_read operation=agentops_scheduled_get "
+                                                rb"outcome=returned elapsed_ms=([0-9]{1,5})", line))]
+            print("scheduled_get_https_ms=" + ",".join(value.decode("ascii") for value in timings[-10:]), flush=True)
+        else:
+            receipt = remote("watchtower-verify-scheduled-get", runtime=runtime).strip()
+            if re.fullmatch(rb"scheduled_get_https_ms=[0-9]{1,5}(?:,[0-9]{1,5}){0,9}", receipt) is None:
+                raise RuntimeError("no recent scheduled_get HTTPS receipt")
+            print(receipt.decode("ascii"), flush=True)
+
+
 def main():
     phase, runtime = sys.argv[1:]
+    if phase.removeprefix("watchtower-") in (
+            "preflight-scheduled-get", "enable-scheduled-get",
+            "verify-scheduled-get", "rollback-scheduled-get"):
+        if runtime != SCHEDULE_RUNTIME:
+            raise ValueError("unexpected scheduled_get runtime")
+        try:
+            schedule_phase(phase, runtime)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            raise RuntimeError(f"scheduled_get pilot phase failed: {phase}") from None
+        return
     task_phases = ("enable-task-status", "rollback-task-status", "verify-task-status",
                    "inspect-task-status", "watchtower-inspect-task-status",
                    "inspect-task-startup", "watchtower-task-startup-evidence",

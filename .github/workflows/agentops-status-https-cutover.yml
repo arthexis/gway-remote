@@ -4,7 +4,7 @@ on:
     inputs:
       phase:
         type: choice
-        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2, stage-v3, restart-v3, verify-v3, rollback-v3, enable-task-status, verify-task-status, verify-task-status-current, rollback-task-status, inspect-task-status, inspect-task-startup, trace-task-status]
+        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2, stage-v3, restart-v3, verify-v3, rollback-v3, enable-task-status, verify-task-status, verify-task-status-current, rollback-task-status, inspect-task-status, inspect-task-startup, trace-task-status, preflight-scheduled-get, enable-scheduled-get, verify-scheduled-get, rollback-scheduled-get]
         required: true
       runtime:
         type: string
@@ -49,6 +49,10 @@ jobs:
               sha="$(gh api repos/arthexis/gway-remote/pulls/954 --jq 'select(.merged == true) | .merge_commit_sha')"
               test "$sha" = "$RUNTIME"
               ;;
+            preflight-scheduled-get|enable-scheduled-get|verify-scheduled-get|rollback-scheduled-get)
+              sha="$(gh api repos/arthexis/gway-remote/pulls/970 --jq 'select(.merged == true) | .merge_commit_sha')"
+              test "$sha" = "$RUNTIME"
+              ;;
             trace-task-status)
               test "$RUNTIME" = "f8160586b3330a5c21c22574f73892b4d06c9541"
               ;;
@@ -61,6 +65,6 @@ jobs:
               ;;
           esac
           deadline=150
-          case "$PHASE" in enable-task-status|rollback-task-status) deadline=245 ;; esac
+          case "$PHASE" in enable-task-status|rollback-task-status|enable-scheduled-get|rollback-scheduled-get) deadline=245 ;; esac
           unset GH_TOKEN
           /usr/bin/timeout -k 5 "$deadline" /usr/bin/python3 -I scripts/agentops-status-https-cutover.py "$PHASE" "$RUNTIME"

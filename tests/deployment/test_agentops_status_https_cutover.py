@@ -14,6 +14,41 @@ spec.loader.exec_module(cutover)
 
 
 class CutoverTests(unittest.TestCase):
+    def test_scheduled_pilot_requires_exact_rollout_and_drop_is_independent(self):
+        node_drop = cutover.schedule_drop("node")
+        self.assertNotEqual(node_drop, cutover.task_drop("node"))
+        self.assertEqual(node_drop.name, "99-agentops-scheduled-get.conf")
+        with patch.object(cutover, "verify_runtime") as verify:
+            with self.assertRaises(ValueError):
+                cutover.require_schedule_runtime("watchtower", "a" * 40)
+            verify.assert_not_called()
+
+    def test_scheduled_pilot_rolls_back_watchtower_on_node_error(self):
+        with (patch.object(cutover, "schedule_preflight"),
+              patch.object(cutover, "schedule_apply", side_effect=RuntimeError("worker failed")),
+              patch.object(cutover, "remote", side_effect=[
+                   b"scheduled_get_preflight_watchtower=ok\nscheduled_get_watchtower=enabled",
+                   b"scheduled_get_watchtower=disabled"]) as remote):
+            with self.assertRaisesRegex(RuntimeError, "worker failed"):
+                cutover.schedule_phase("enable-scheduled-get", cutover.SCHEDULE_RUNTIME)
+        self.assertEqual([call.args[0] for call in remote.call_args_list],
+                         ["watchtower-enable-scheduled-get", "watchtower-rollback-scheduled-get"])
+
+    def test_scheduled_pilot_refuses_non_timing_output(self):
+        for receipt, accepted in ((b"scheduled_get_https_ms=42,51,37", True),
+                                  (b"scheduled_get_https_ms=42\nprivate", False)):
+            with (patch.object(cutover, "require_schedule_runtime"),
+                  patch.object(cutover, "schedule_ready"),
+                  patch.object(cutover, "remote", return_value=receipt),
+                  patch("builtins.print") as output):
+                if accepted:
+                    cutover.schedule_phase("verify-scheduled-get", cutover.SCHEDULE_RUNTIME)
+                    output.assert_called_once_with(receipt.decode(), flush=True)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        cutover.schedule_phase("verify-scheduled-get", cutover.SCHEDULE_RUNTIME)
+                    output.assert_not_called()
+
     def test_task_inspection_only_checks_fixed_commands_and_never_executes_them(self):
         from types import SimpleNamespace
         with (tempfile.TemporaryDirectory() as root,
