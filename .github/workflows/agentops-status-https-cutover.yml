@@ -23,7 +23,7 @@ jobs:
   cutover:
     if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,5 +54,7 @@ jobs:
               test "$sha" = "$RUNTIME"
               ;;
           esac
+          deadline=150
+          case "$PHASE" in enable-task-status|rollback-task-status) deadline=245 ;; esac
           unset GH_TOKEN
-          /usr/bin/timeout -k 5 150 /usr/bin/python3 -I scripts/agentops-status-https-cutover.py "$PHASE" "$RUNTIME"
+          /usr/bin/timeout -k 5 "$deadline" /usr/bin/python3 -I scripts/agentops-status-https-cutover.py "$PHASE" "$RUNTIME"
