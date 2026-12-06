@@ -235,7 +235,117 @@ def watchtower_verify():
     print(f"watchtower_odoo_local_verified={count}", flush=True)
 
 
+CRM_DROP = DROP.with_name("97-odoo-local-crm.conf")
+CRM_FLAG = b"[Service]\nEnvironment=GWAY_ODOO_WATCHTOWER_CRM_READS=1\n"
+CRM_PROBE = r"""
+import json, socket
+cases = (
+    ("crm_opportunity_search", {"query": "zz-watchtower-crm-probe", "limit": 1}, False),
+    ("crm_opportunity_get", {"id": 2147483647}, False),
+    ("crm_stage_list", {"limit": 1}, True),
+    ("crm_team_list", {"limit": 1}, True),
+)
+for operation, args, required in cases:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(10)
+        client.connect("/run/gway-odoo-reads.sock")
+        client.sendall(json.dumps({"operation": operation, "arguments": args}).encode() + b"\n")
+        with client.makefile("rb") as stream:
+            reply = json.loads(stream.readline(262146))
+    assert set(reply) == {"result"} and type(reply["result"]) is list
+    assert len(reply["result"]) <= 1 and (not required or reply["result"])
+print("crm_probe=passed")
+"""
+
+
+def trusted_release(root, revision):
+    release = root / "releases" / revision
+    for path in (root, root / "releases", release, release / "bin",
+                 release / "bin" / "odoo-watchtower-read", release / "bin" / "odoo-mcp"):
+        details = path.lstat()
+        if details.st_uid != 0 or details.st_mode & 0o022 or stat.S_ISLNK(details.st_mode):
+            raise PermissionError("untrusted Odoo release path")
+    return release
+
+
+def probe_crm():
+    if admin("/usr/bin/python3", "-I", "-c", CRM_PROBE, timeout=40).strip() != b"crm_probe=passed":
+        raise RuntimeError("unexpected CRM verification receipt")
+
+
+def watchtower_upgrade(revision):
+    if pwd.getpwuid(os.geteuid()).pw_name != "ubuntu":
+        raise PermissionError("not the existing operator")
+    if admin("cat", "--", str(DROP)) != FLAG or not flag_loaded():
+        raise ValueError("existing local opportunity route is not active")
+    run("systemctl", "is-active", "--quiet", SOCKET)
+    gateway_health()
+    root = READER.parent
+    candidate = trusted_release(root, revision)
+    prepared = root / "prepared"
+    if prepared.lstat().st_uid != 0 or not prepared.is_symlink() or prepared.resolve() != candidate:
+        raise ValueError("exact verified Odoo revision was not staged")
+    if READER.lstat().st_uid != 0 or not READER.is_symlink():
+        raise PermissionError("untrusted active Odoo pin")
+    old = READER.resolve(strict=True)
+    if not re.fullmatch("[0-9a-f]{40}", old.name) or trusted_release(root, old.name) != old:
+        raise ValueError("unexpected active Odoo revision")
+    service = "gway-odoo-local-read.service"
+    if CRM_DROP.exists() or CRM_DROP.is_symlink():
+        if old != candidate or CRM_DROP.is_symlink() or CRM_DROP.stat().st_uid != 0 or admin("cat", "--", str(CRM_DROP)) != CRM_FLAG:
+            raise PermissionError("unexpected CRM override")
+        probe_crm()
+        print("watchtower_odoo_crm_upgrade=already_staged")
+        return
+    tmp = root / ".crm-upgrade-current"
+
+    def point(target):
+        admin("ln", "-s", "--", str(target), str(tmp))
+        try:
+            admin("mv", "-Tf", "--", str(tmp), str(READER))
+        finally:
+            admin("rm", "-f", "--", str(tmp))
+
+    if old != candidate:
+        point(candidate)
+    drop_started = False
+    try:
+        admin("systemctl", "restart", service)
+        probe_crm()
+        require_absent(CRM_DROP)
+        drop_started = True
+        run("/usr/bin/sudo", "-n", "/usr/bin/tee", str(CRM_DROP), payload=CRM_FLAG)
+        admin("systemctl", "daemon-reload")
+    except Exception:
+        if drop_started:
+            admin("rm", "-f", "--", str(CRM_DROP))
+            admin("systemctl", "daemon-reload")
+        if old != candidate:
+            point(old)
+        admin("systemctl", "restart", service)
+        if admin("/usr/bin/python3", "-I", "-c", PROBE).strip() != b"odoo_read_probe=passed":
+            raise RuntimeError("Odoo sidecar rollback probe failed") from None
+        raise RuntimeError("Odoo sidecar upgrade reverted") from None
+    print("watchtower_odoo_crm_upgrade=staged")
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] in ("upgrade", "watchtower-upgrade"):
+        revision = sys.argv[2]
+        if not re.fullmatch("[0-9a-f]{40}", revision):
+            raise ValueError("require exact Odoo revision")
+        if sys.argv[1] == "watchtower-upgrade":
+            return watchtower_upgrade(revision)
+        if (pwd.getpwuid(os.geteuid()).pw_name != "arthe"
+                or run("hostname", "-s").strip() != b"gway-001"):
+            raise PermissionError("unapproved operator")
+        output = run(*SSH, "/usr/bin/python3 -I - watchtower-upgrade " + revision,
+                     payload=Path(__file__).read_bytes(), timeout=95)
+        if output.strip() not in (b"watchtower_odoo_crm_upgrade=staged",
+                                  b"watchtower_odoo_crm_upgrade=already_staged"):
+            raise RuntimeError("no unique CRM upgrade receipt")
+        print(output.decode().strip())
+        return
     if sys.argv[1:] == ["watchtower-prepare"]:
         return watchtower_prepare(IDENTITY)
     if sys.argv[1:] == ["watchtower-verify"]:
