@@ -4,7 +4,7 @@ on:
     inputs:
       phase:
         type: choice
-        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2, stage-v3, restart-v3, verify-v3, rollback-v3, enable-task-status, verify-task-status, rollback-task-status, inspect-task-status, inspect-task-startup]
+        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2, stage-v3, restart-v3, verify-v3, rollback-v3, enable-task-status, verify-task-status, verify-task-status-current, rollback-task-status, inspect-task-status, inspect-task-startup]
         required: true
       runtime:
         type: string
@@ -48,6 +48,9 @@ jobs:
             restart-v3|verify-v3|rollback-v3)
               sha="$(gh api repos/arthexis/gway-remote/pulls/954 --jq 'select(.merged == true) | .merge_commit_sha')"
               test "$sha" = "$RUNTIME"
+              ;;
+            verify-task-status-current)
+              test "$RUNTIME" = "$GITHUB_SHA"
               ;;
             enable-task-status|verify-task-status|rollback-task-status|inspect-task-status|inspect-task-startup)
               sha="$(gh api repos/arthexis/gway-remote/pulls/960 --jq 'select(.merged == true) | .merge_commit_sha')"

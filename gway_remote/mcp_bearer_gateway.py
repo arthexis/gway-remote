@@ -128,6 +128,16 @@ AUTH_CHALLENGE = (
 )
 
 
+def admitted_federated_scope(federation, name, arguments, routes, *, has_read, has_exec):
+    # Combined credentials have already been verified for read. Select that
+    # authority only for the opt-in exact lookup on the authenticated snapshot.
+    if has_read and has_exec and name == "agentops__task_status":
+        eligible = getattr(type(federation), "exact_task_status_read", None)
+        if callable(eligible) and eligible(federation, name, arguments, routes):
+            return "read"
+    return "execute" if has_exec else "read"
+
+
 def scoped_tool(tool, scheme):
     """Mirror the standard securitySchemes top-level and in _meta for compatibility."""
     security = scheme["securitySchemes"]
@@ -1010,7 +1020,9 @@ class Handler(BaseHTTPRequestHandler):
                         # OAuth admission. A second discovery would introduce a
                         # transient availability/classification race inside one call.
                         from .mcp_principal_admission import owner_bound, verify_admission
-                        scope = "execute" if has_exec else "read"
+                        scope = admitted_federated_scope(
+                            self.server.federation, name, arguments, routes,
+                            has_read=has_read, has_exec=has_exec)
                         options = {}
                         if owner_bound(routes[name][1]):
                             options["verified_principal"] = verify_admission(

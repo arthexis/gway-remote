@@ -161,6 +161,19 @@ class CutoverTests(unittest.TestCase):
         install.assert_not_called()
         systemctl.assert_not_called()
 
+    def test_current_runtime_verification_never_configures_or_restarts(self):
+        runtime = "1" * 40
+        with (patch.object(cutover, "require_task_provider"),
+              patch.object(cutover, "check_task_service") as check,
+              patch.object(cutover, "remote_task", return_value=b"task_status_https_returned=1") as remote,
+              patch.object(cutover, "task_status_config") as configure,
+              patch.object(cutover, "systemctl") as service):
+            cutover.task_status_phase("verify-task-status-current", runtime)
+        check.assert_called_once_with("node", runtime, True, current=True)
+        remote.assert_called_once_with("watchtower-verify-task-status-current", runtime)
+        configure.assert_not_called()
+        service.assert_not_called()
+
     def test_only_manual_owner_trigger(self):
         text = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
         self.assertIn("workflow_dispatch:", text)
