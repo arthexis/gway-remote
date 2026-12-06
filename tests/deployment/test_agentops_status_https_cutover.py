@@ -54,3 +54,28 @@ class CutoverTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 cutover.main()
             service.assert_called_once_with("is-active", "--quiet", cutover.WORKER)
+
+    def test_stage_v2_preserves_current_settings_and_refuses_unknown_override(self):
+        node = (b"GWAY_AGENTOPS_STATUS_ORIGIN=https://10.0.0.1:19443\n"
+                b"GWAY_AGENTOPS_STATUS_LOCAL_WG=10.0.0.2\n")
+        updated = cutover.v2_environment(node, "node")
+        self.assertEqual(updated, node + cutover.V2_FLAG + b"\n")
+        self.assertEqual(cutover.v2_environment(updated, "node"), updated)
+        for suffix in (b"GWAY_AGENTOPS_STATUS_EXTENDED_READS=0\n", b"UNRELATED=1\n", node):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                cutover.v2_environment(node + suffix, "node")
+
+    def test_stage_has_no_restart_and_observes_both_exact_results(self):
+        from unittest.mock import Mock
+        with (patch.object(cutover.sys, "argv", ["cutover", "stage-v2", cutover.RUNTIME]),
+              patch.object(cutover, "verify_runtime"), patch.object(cutover, "stage_v2") as stage,
+              patch.object(cutover, "systemctl") as service,
+              patch.object(cutover, "remote", return_value=b"cutover_v2_staged=watchtower")):
+            cutover.main()
+            stage.assert_called_once_with("node")
+            service.assert_not_called()
+        with (patch.object(cutover.sys, "argv", ["cutover", "verify-v2", "1" * 40]),
+              patch.object(cutover, "verify_runtime"), patch.object(cutover, "remote",
+                   return_value=b'cutover_v2_evidence={"android_status":2,"github_workflow_status":0}')):
+            with self.assertRaises(RuntimeError):
+                cutover.main()
