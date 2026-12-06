@@ -300,9 +300,18 @@ class FederatedProviders:
         # Always use the read verb, even if the client has execute scope. 001
         # validates its installed provider and current read declaration in the
         # same session as #916; no catalog cache, alternate node or write fallback.
-        return self.transport.invoke(
-            node, {"operation": "provider_read", "provider": "android",
-                   "tool": "status", "arguments": {}}, trusted_scope="read")
+        from .mcp_https_read_contract import ANDROID, read_request
+        return self._extended_https_or_ssh(ANDROID, read_request(ANDROID, {}))
+
+    def _extended_https_or_ssh(self, operation, request):
+        channel = self.agentops_status_channel
+        if channel is not None and getattr(channel, "extended_reads", False) is True:
+            from .agentops_status_channel import NotDispatched
+            try:
+                return channel.call(operation, request["arguments"])
+            except NotDispatched:
+                pass  # No eligible v2 worker had the read handed off.
+        return self.transport.invoke("gway-001", request, trusted_scope="read")
 
     def bounded_read_provider(self, name, arguments):
         """Exact direct-read allowlist; the receiver still authorizes the tool."""
@@ -389,11 +398,18 @@ class FederatedProviders:
         # Reuse the pinned read transport. 001 freshly classifies the exact
         # installed declaration, then validates the unmodified provider args.
         # No cache, fallback, extra discovery or write retry after dispatch.
-        return self.transport.invoke(node, {
-            "operation": "provider_read", "provider": provider,
-            "tool": name.split("__", 1)[1],
-            "arguments": {key: val for key, val in arguments.items() if key != "node"},
-        }, trusted_scope="read")
+        request = {"operation": "provider_read", "provider": provider,
+                   "tool": name.split("__", 1)[1],
+                   "arguments": {key: val for key, val in arguments.items() if key != "node"}}
+        if name == "repo__github_workflow_status":
+            from .mcp_https_read_contract import GITHUB, read_request
+            try:
+                read_request(GITHUB, request["arguments"])
+            except ValueError:
+                pass  # Preserve the existing SSH admission contract.
+            else:
+                return self._extended_https_or_ssh(GITHUB, request)
+        return self.transport.invoke(node, request, trusted_scope="read")
 
     def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
         """Dispatch a route already authenticated and classified by the gateway.

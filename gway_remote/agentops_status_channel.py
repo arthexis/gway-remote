@@ -1,9 +1,9 @@
-"""Opt-in outbound HTTPS transport for one fixed read, never a general relay."""
+"""Opt-in outbound HTTPS transport for explicitly allowlisted reads."""
 from collections import deque
 from dataclasses import dataclass
 import hashlib
 import hmac
-from http.client import HTTPSConnection, HTTPException
+from http.client import HTTPSConnection, HTTPException, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
@@ -19,10 +19,13 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-NODE = "gway-001"
+from .mcp_https_read_contract import AGENTOPS, NODE, read_request
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PATH = "/internal/agentops-status/v1"
+PATH_V2 = "/internal/gway-read/v2"
+MAX_BODY_V2 = 256 * 1024
+EXTENDED_FLAG = "GWAY_AGENTOPS_STATUS_EXTENDED_READS"
 MAX_BODY = 64 * 1024
 _ID = re.compile(r"[0-9a-f]{32}")
 _LOG = logging.getLogger(__name__)
@@ -32,21 +35,29 @@ class NotDispatched(Exception):
     """Only this outcome permits the original SSH path."""
 
 
+class UnsupportedWire(Exception):
+    """The very first v2 poll was rejected before the worker got any work."""
+
+
 @dataclass(eq=False)
 class _Slot:
     request: str | None = None
+    wire_version: int | None = None
+    operation: str | None = None
+    arguments: dict | None = None
     result: dict | None = None
     finished: bool = False
     closed: bool = False
 
 
 class StatusChannel:
-    def __init__(self, *, workers=2, poll_seconds=8, call_seconds=7):
+    def __init__(self, *, workers=2, poll_seconds=8, call_seconds=7, extended_reads=False):
         if not 1 <= workers <= 4 or not 0 < poll_seconds <= 10 or not 0 < call_seconds <= 10:
             raise ValueError("invalid channel limits")
         self.workers = workers
         self.poll_seconds = poll_seconds
         self.call_seconds = call_seconds
+        self.extended_reads = extended_reads is True
         self._lock = threading.Condition()
         self._idle = deque()
         self._active = set()
@@ -84,44 +95,59 @@ class StatusChannel:
             slot.finished = True
             self._lock.notify_all()
 
-    def call(self):
+    def call(self, operation=AGENTOPS, arguments=None):
+        arguments = {} if arguments is None else arguments
+        request_plan = read_request(operation, arguments)
         with self._lock:
-            if not self._idle:
+            if operation != AGENTOPS and (not self.extended_reads or
+                    any(item.operation not in (None, AGENTOPS) for item in self._active)):
+                raise NotDispatched()  # Preserve capacity for the existing status route.
+            slot = next((item for item in self._idle
+                         if operation == AGENTOPS or item.wire_version == 2), None)
+            if slot is None:
                 raise NotDispatched()
-            slot = self._idle.popleft()
+            self._idle.remove(slot)
             from .agentops_invocation_trace import current_id, event
             request = current_id() or secrets.token_hex(16)
             slot.request = request
+            slot.operation, slot.arguments = operation, request_plan["arguments"]
             started = time.monotonic()
             outcome = "uncertain"
 
             def trace(stage):
                 try:
-                    event(stage, request, node=NODE, tool="status", scope="read", transport="https")
+                    if operation == AGENTOPS:  # Preserve passive AgentOps-only metrics.
+                        event(stage, request, node=NODE, tool="status", scope="read", transport="https")
                 except OSError:
                     pass
 
             trace("transport")
             self._lock.notify_all()
             try:
-                self._lock.wait_for(lambda: slot.finished or slot.closed, timeout=self.call_seconds)
+                budget = self.call_seconds if operation == AGENTOPS else max(self.call_seconds, 10)
+                self._lock.wait_for(lambda: slot.finished or slot.closed, timeout=budget)
                 if not slot.finished:
-                    raise TimeoutError("outbound status delivery uncertain")
+                    raise TimeoutError("outbound read delivery uncertain")
                 if slot.result is None:
-                    raise RuntimeError("outbound node rejected status")
+                    raise RuntimeError("outbound node rejected read")
                 outcome = "returned"
                 return slot.result
             finally:
                 trace(outcome)
-                if os.environ.get("GWAY_MCP_ROUTE_TIMING") == "1":
+                # Always retain a countable outcome for the two newly enabled
+                # routes, without any repository, run ID or provider content.
+                if operation != AGENTOPS or os.environ.get("GWAY_MCP_ROUTE_TIMING") == "1":
                     try:
-                        print("agentops_outbound_status"
-                              f" outcome={outcome} elapsed_ms={int((time.monotonic() - started) * 1000)}",
+                        prefix = ("agentops_outbound_status" if operation == AGENTOPS
+                                  else f"gway_outbound_read operation={operation}")
+                        print(prefix + f" outcome={outcome}"
+                              f" elapsed_ms={int((time.monotonic() - started) * 1000)}",
                               file=sys.stderr, flush=True)
                     except OSError:
                         pass
                 if slot.finished:
                     slot.request, slot.result, slot.finished = None, None, False
+                    slot.operation, slot.arguments = None, None
                     self._lock.notify_all()
                 else:
                     self.detach(slot)
@@ -162,7 +188,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_POST(self):
-        if self.path != PATH or time.monotonic() >= self.expires:
+        paths = {PATH: 1, PATH_V2: 2} if self.server.channel.extended_reads else {PATH: 1}
+        version = paths.get(self.path)
+        if version is None or time.monotonic() >= self.expires:
             self.close_connection = True
             self.reply(404)
             return
@@ -171,14 +199,21 @@ class _Handler(BaseHTTPRequestHandler):
             if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
                     or re.fullmatch(r"[0-9]{1,6}", lengths[0]) is None):
                 raise ValueError("invalid length")
+            if self.slot.wire_version not in (None, version):
+                raise ValueError("changed wire version on active session")
+            self.slot.wire_version = version
             size = int(lengths[0])
-            if not 1 <= size <= MAX_BODY:
+            limit = MAX_BODY if version == 1 else MAX_BODY_V2
+            if not 1 <= size <= limit:
                 raise ValueError("invalid size")
             value = json.loads(self.rfile.read(size))
             if value == {"poll": True} and value["poll"] is True:
                 request = self.server.channel.poll(self.slot)
                 if request:
-                    self.reply(200, {"request": request})
+                    body = {"request": request}
+                    if version == 2:
+                        body.update(operation=self.slot.operation, arguments=self.slot.arguments)
+                    self.reply(200, body)
                 else:
                     self.reply(204)
                 return
@@ -293,7 +328,10 @@ def start_listener(federation, env=os.environ):
     expected_peer = None
     if not address.is_loopback:
         expected_peer = private_wireguard_pair(host, env.get("GWAY_AGENTOPS_STATUS_NODE_PEER", ""))
-    channel = StatusChannel()
+    extended = env.get(EXTENDED_FLAG, "0")
+    if extended not in ("0", "1"):
+        raise ValueError("invalid extended HTTPS reads flag")
+    channel = StatusChannel(extended_reads=extended == "1")
     listener = make_listener(
         (str(address), int(port)), channel,
         cert=env["GWAY_AGENTOPS_STATUS_SERVER_CERT"], key=env["GWAY_AGENTOPS_STATUS_SERVER_KEY"],
@@ -311,26 +349,43 @@ def start_listener(federation, env=os.environ):
 
 
 def _agentops_status(request):
+    return _run_https_read(AGENTOPS, {}, request)
+
+
+def _run_https_read(operation, arguments, request):
     from .node_exec_protocol import serve_one
-    payload = {"node": NODE, "request_id": request, "operation": "provider_read",
-               "provider": "agentops", "tool": "status", "arguments": {}}
+    payload = {"node": NODE, "request_id": request, **read_request(operation, arguments)}
     response = serve_one(json.dumps(payload).encode(), trusted_relay=True)
     if (response.get("node") != NODE or response.get("request_id") != request
             or type(response.get("result")) is not dict):
-        raise ValueError("invalid AgentOps status reply")
+        raise ValueError("invalid outbound read reply")
     return response["result"]
 
 
-def worker_session(connection, read_status=_agentops_status, *, max_age=45, clock=time.monotonic):
+def worker_session(connection, read_status=_agentops_status, *, max_age=45, clock=time.monotonic,
+                   extended_reads=False, read_extended=_run_https_read):
     """One authenticated keep-alive, with no replay of a delivered read."""
+    path, limit = (PATH_V2, MAX_BODY_V2) if extended_reads else (PATH, MAX_BODY)
+    initial_poll = True
     def exchange(value):
         body = json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
-        if len(body) > MAX_BODY:
+        if len(body) > limit:
             raise ValueError("oversized response")
-        connection.request("POST", PATH, body=body, headers={"Content-Type": "application/json"})
-        with connection.getresponse() as response:
-            raw = response.read(MAX_BODY + 1)
-            if len(raw) > MAX_BODY or response.status not in (200, 204):
+        connection.request("POST", path, body=body, headers={"Content-Type": "application/json"})
+        try:
+            reply = connection.getresponse()
+        except RemoteDisconnected:
+            # Older listeners close an unknown path without draining its poll
+            # body; TLS can turn their 404 into an EOF. There is no delivered
+            # request on this worker to replay on the new v1 connection.
+            if extended_reads and initial_poll:
+                raise UnsupportedWire() from None
+            raise
+        with reply as response:
+            raw = response.read(limit + 1)
+            if extended_reads and initial_poll and response.status == 404:
+                raise UnsupportedWire()
+            if len(raw) > limit or response.status not in (200, 204):
                 raise ValueError("bad channel reply")
             # http.client must not transparently continue a delivered request
             # on a different connection; leases are scoped to the TLS socket.
@@ -342,17 +397,23 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
     seen = set()
     while clock() < expires and len(seen) < 256:
         msg = exchange({"poll": True})
+        initial_poll = False
         if msg is None:
             continue
-        if (type(msg) is not dict or set(msg) != {"request"} or type(msg["request"]) is not str
+        expected = {"request", "operation", "arguments"} if extended_reads else {"request"}
+        if (type(msg) is not dict or set(msg) != expected or type(msg["request"]) is not str
                 or not _ID.fullmatch(msg["request"]) or msg["request"] in seen):
             raise ValueError("invalid delivery")
         request = msg["request"]
         seen.add(request)
         try:
-            result = read_status(request)
+            if extended_reads:
+                read_request(msg["operation"], msg["arguments"])
+                result = read_extended(msg["operation"], msg["arguments"], request)
+            else:
+                result = read_status(request)
             if type(result) is not dict or len(json.dumps(result, ensure_ascii=True,
-                    allow_nan=False, separators=(",", ":")).encode()) > MAX_BODY - 128:
+                    allow_nan=False, separators=(",", ":")).encode()) > limit - 128:
                 result = None
         except (RuntimeError, ValueError, OSError, TypeError, RecursionError):
             result = None
@@ -362,7 +423,7 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
 
 def worker_main(argv=None):
     from argparse import ArgumentParser
-    parser = ArgumentParser(description="Serve the fixed AgentOps status read over outbound HTTPS")
+    parser = ArgumentParser(description="Serve reviewed status reads over outbound HTTPS")
     parser.add_argument("--origin", required=True)
     parser.add_argument("--server-ca", required=True)
     parser.add_argument("--cert", required=True)
@@ -393,12 +454,24 @@ def worker_main(argv=None):
         print("agentops_status_tls=reachable")
         return 0
 
+    flag = os.environ.get(EXTENDED_FLAG, "0")
+    if flag not in ("0", "1"):
+        parser.error("invalid extended HTTPS reads flag")
+
+    def connect():
+        return HTTPSConnection(target.hostname, target.port or 443, context=context, timeout=12)
+
     def loop():
         delay = 0.25
         while True:
-            connection = HTTPSConnection(target.hostname, target.port or 443, context=context, timeout=12)
+            connection = connect()
             try:
-                worker_session(connection)
+                try:
+                    worker_session(connection, extended_reads=flag == "1")
+                except UnsupportedWire:
+                    connection.close()
+                    connection = connect()
+                    worker_session(connection)  # Old gateway; no v2 job was delivered.
                 delay = 0.25
             except (OSError, ValueError, HTTPException):
                 time.sleep(delay)

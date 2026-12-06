@@ -116,3 +116,43 @@ source are rejected independently of the certificate.
   remove its dedicated drop-in and restart the gateway in the next approved
   window, verify Feed and SSH, and retire the dedicated certificates. Never
   remove unrelated drop-ins or rotate existing SSH credentials.
+
+## Additional reads over v2
+
+The optional v2 wire reuses the same pinned 001 certificate and private
+listener. The only added routes are explicitly directed to `gway-001`:
+
+| MCP tool | Accepted arguments besides the node |
+| --- | --- |
+| `android__status` | None. Observation only; no input, wake request or capture. |
+| `repo__github_workflow_status` | One exact `owner/repo` and one positive run ID. |
+
+Watchtower still makes the public MCP admission decision and only uses
+existing direct-read routes. A small typed operation selector goes over the
+private channel, never a provider override, forwarded principal, shell
+command or caller-supplied scope. 001 validates the request independently and
+uses its existing `provider_read` path with fresh declaration and provider
+checks. A v2 result is bounded to 256 KiB; the v1 limit is unchanged. Two
+HTTPS workers remain the upper limit in production and only one extended read
+may be outstanding, keeping capacity for AgentOps status. When eligible
+capacity is unavailable, use pinned SSH before handing off work. Once a
+request is assigned, do not replay it over SSH.
+
+`GWAY_AGENTOPS_STATUS_EXTENDED_READS=1` is required on **both** hosts.
+This is independent of the existing AgentOps status feature and off by
+default. Deploy and verify both runtimes before changing either flag.
+In the approved maintenance window, set it in Watchtower's dedicated
+`watchtower.env` and 001's `worker.env`, restart the gateway and just this
+worker, and verify each named read as well as the original AgentOps status.
+The existing v1 workers can still serve AgentOps status on a newer gateway,
+and a v2-configured worker can return to v1 only when its initial v2 poll
+was rejected by an old gateway. No request is retried by that downgrade.
+Removing the switches and restarting restores v1; stopping the worker reverts
+new calls to SSH immediately. No certificate rotation or firewall change is
+needed for this expansion.
+
+Compare the same GitHub repository/run ID and passive Android status snapshot
+through the old and new transport. Record failures, p50/p95, SSH fallback and
+whether AgentOps status remained responsive under overlap. No other Android
+interaction, repository write, Odoo read, other node or catalog request is
+in scope for this increment.
