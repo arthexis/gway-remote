@@ -46,3 +46,24 @@ class RoutingTests(unittest.TestCase):
                           ("odoo__crm_stage_list", {"offset": 201}), ("odoo__crm_receipt_status", {}),
                           ("odoo__crm_opportunity_stage_move", {})):
             self.assertFalse(local.can_read(key, args))
+
+    def test_vehicle_reads_are_independently_gated(self):
+        scoped = {"GWAY_ODOO_WATCHTOWER_LOCAL_READ": "1", "GWAY_ODOO_WATCHTOWER_CRM_READS": "1"}
+        request = {"query": "ZZZ", "field": "vin"}
+        for name, args in ((local.VEHICLE_GET, {"id": 1}), (local.VEHICLE_SEARCH, request)):
+            self.assertTrue(local.can_read(name, args))
+            self.assertFalse(local.can_read(name, {**args, "node": "gway-001"}))
+            with patch("gway_remote.mcp_principal_admission.owner_bound", return_value=True):
+                self.assertFalse(local.can_read(name, args))
+            with patch.object(local, "call", return_value={"content": []}) as call:
+                self.assertIsNone(local.local_result(name, args, scoped))
+                call.assert_not_called()
+                self.assertEqual(local.local_result(name, args,
+                                 {**scoped, "GWAY_ODOO_WATCHTOWER_VEHICLE_READS": "1"}), {"content": []})
+                call.assert_called_once_with(args, name=name)
+        for name, args in ((local.VEHICLE_GET, {"id": True}), (local.VEHICLE_GET, {"id": 1, "operation": "write"}),
+                          (local.VEHICLE_SEARCH, {**request, "limit": 21}),
+                          (local.VEHICLE_SEARCH, {**request, "field": "name"}),
+                          (local.VEHICLE_SEARCH, {**request, "query": "a\nb"}),
+                          ("odoo__vehicle_update", {"id": 1})):
+            self.assertFalse(local.can_read(name, args))
