@@ -4,7 +4,7 @@ on:
     inputs:
       phase:
         type: choice
-        options: [prepare, verify]
+        options: [prepare, reconcile, verify]
         required: true
       request_id:
         type: string

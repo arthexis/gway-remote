@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from urllib.request import urlopen
 from xmlrpc.client import Fault, ProtocolError, ServerProxy, Transport
 
 SSH = ("ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -140,10 +142,12 @@ def watchtower_prepare(value):
                 raise ValueError("unexpected gateway drop-in directory")
             stages.append("drop_install_attempted")
             admin("install", "-o", "root", "-g", "root", "-m", "0644", str(flag), str(DROP))
+            admin("systemctl", "daemon-reload")  # Stage only; the running gateway stays up.
         except Exception:
             # Remove only paths and the service state created by this attempt.
             if "drop_install_attempted" in stages:
                 admin("rm", "-f", "--", str(DROP))
+                admin("systemctl", "daemon-reload")
             if "enabled" in stages:
                 admin("systemctl", "disable", SOCKET)
             if "started" in stages:
@@ -152,6 +156,71 @@ def watchtower_prepare(value):
             admin("rmdir", "--", str(SECRETS))
             raise
     print("watchtower_odoo_local_prepare=passed", flush=True)
+
+
+GATEWAY = "gway-mcp-gateway.service"
+RUNTIME = "7e95af3d11f949739c8bdbcaf3ba5c14d4a3da2e"
+LIVE_FLAG = "GWAY_ODOO_WATCHTOWER_LOCAL_READ=1"
+
+
+def flag_loaded():
+    pid = run("systemctl", "show", "-p", "MainPID", "--value", GATEWAY).strip()
+    if not re.fullmatch(rb"[1-9][0-9]{0,8}", pid):
+        raise RuntimeError("gateway process not active")
+    # Exit status only. Never send the process environment or any bearer value.
+    result = subprocess.run(("sudo", "-n", "grep", "-zFxq", LIVE_FLAG,
+                             f"/proc/{pid.decode()}/environ"),
+                            capture_output=True, timeout=5)
+    if result.returncode not in (0, 1):
+        raise PermissionError("could not verify existing gateway flag")
+    return result.returncode == 0
+
+
+def gateway_health():
+    import time
+    for _ in range(8):
+        try:
+            with urlopen("http://127.0.0.1:19010/mcp", timeout=2):
+                pass
+        except HTTPError as error:
+            if error.code == 405:
+                return
+        except OSError:
+            pass
+        time.sleep(0.5)
+    raise RuntimeError("gateway health check failed")
+
+
+def watchtower_reconcile():
+    if pwd.getpwuid(os.geteuid()).pw_name != "ubuntu":
+        raise PermissionError("not the existing operator")
+    if os.readlink("/opt/gway-mcp/current") != "releases/" + RUNTIME:
+        raise ValueError("unreviewed gateway runtime")
+    details = DROP.lstat()
+    if not stat.S_ISREG(details.st_mode) or details.st_uid != 0 or details.st_mode & 0o022:
+        raise PermissionError("foreign gateway override")
+    if admin("cat", "--", str(DROP)) != FLAG:
+        raise ValueError("unexpected gateway override")
+    run("systemctl", "is-active", "--quiet", SOCKET)
+    gateway_health()
+    if flag_loaded():
+        print("watchtower_odoo_reconcile=already_loaded")
+        return
+    admin("systemctl", "daemon-reload")
+    try:
+        admin("systemctl", "restart", GATEWAY)
+        gateway_health()
+        if not flag_loaded():
+            raise RuntimeError("approved flag did not load")
+    except Exception:
+        # Restore the previous SSH-backed behavior and verify its gateway.
+        admin("rm", "--", str(DROP))
+        admin("systemctl", "daemon-reload")
+        admin("systemctl", "restart", GATEWAY)
+        gateway_health()
+        raise RuntimeError("gateway reverted to pre-opt-in route") from None
+    print("watchtower_odoo_reconcile=loaded")
+
 
 
 def watchtower_verify():
@@ -171,7 +240,9 @@ def main():
         return watchtower_prepare(IDENTITY)
     if sys.argv[1:] == ["watchtower-verify"]:
         return watchtower_verify()
-    if (sys.argv[1:] not in (["prepare"], ["verify"])
+    if sys.argv[1:] == ["watchtower-reconcile"]:
+        return watchtower_reconcile()
+    if (sys.argv[1:] not in (["prepare"], ["verify"], ["reconcile"])
             or pwd.getpwuid(os.geteuid()).pw_name != "arthe"
             or run("hostname", "-s").strip() != b"gway-001"):
         raise PermissionError("unapproved operator or phase")
@@ -181,8 +252,12 @@ def main():
     # password in command arguments, environment, workflow inputs or outputs.
     code = ("IDENTITY = " + repr(identity) + "\n" + Path(__file__).read_text()).encode()
     output = run(*SSH, "/usr/bin/python3 -I - watchtower-" + sys.argv[1], payload=code, timeout=52)
-    rule = (rb"watchtower_odoo_local_prepare=passed" if prepared
-            else rb"watchtower_odoo_local_verified=[1-9][0-9]{0,2}")
+    rules = {
+        "prepare": rb"watchtower_odoo_local_prepare=passed",
+        "verify": rb"watchtower_odoo_local_verified=[1-9][0-9]{0,2}",
+        "reconcile": rb"watchtower_odoo_reconcile=(loaded|already_loaded)",
+    }
+    rule = rules[sys.argv[1]]
     permitted = [line for line in output.splitlines() if re.fullmatch(rule, line)]
     if len(permitted) != 1:
         raise RuntimeError("no unique credential-free receipt")

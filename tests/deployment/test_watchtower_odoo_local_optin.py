@@ -1,6 +1,7 @@
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 module = runpy.run_path(str(ROOT / "scripts" / "watchtower-odoo-local-optin.py"))
@@ -32,3 +33,13 @@ class OptInTests(unittest.TestCase):
         self.assertIn('assert reply == {"result":[]}', code)
         self.assertNotIn("create", code)
         self.assertIn('print("odoo_read_probe=passed")', code)
+
+    def test_live_flag_probe_returns_only_grep_status(self):
+        from types import SimpleNamespace
+        g = module["flag_loaded"].__globals__
+        with patch.dict(g, {"run": lambda *args: b"123"}), patch(
+                "subprocess.run", return_value=SimpleNamespace(returncode=0)) as invoke:
+            self.assertTrue(module["flag_loaded"]())
+            self.assertIn("-zFxq", invoke.call_args.args[0])
+            self.assertIn("/proc/123/environ", invoke.call_args.args[0])
+            self.assertEqual(invoke.call_args.kwargs["capture_output"], True)
