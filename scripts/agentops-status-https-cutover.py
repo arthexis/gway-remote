@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Owner-dispatched rollout for exactly AgentOps status from gway-001."""
 import base64
+from contextlib import contextmanager
 import hashlib
 import ipaddress
 import json
@@ -455,6 +456,65 @@ TASK_CONTENT = b"[Service]\nEnvironment=" + TASK_FLAG + b"\n"
 TASK_PROVIDER_SHA = "53e3dfd05745ff43f4829b84d79dff7021a8ded2"
 
 
+TASK_STEPS = (
+    "runtime", "prior-page-config", "prior-service-flags", "provider",
+    "task-drop-check", "staging-path", "stage-install", "stage-rename",
+    "stage-cleanup", "staged-drop-check", "remove-drop", "daemon-reload",
+    "restart-service", "verify-service-health", "rollback", "remote-receipt",
+    "ssh-transport",
+)
+TASK_ERRORS = ("command-failed", "sudo-denied", "access-denied",
+               "timeout", "invalid-state", "io-error", "ssh-failed")
+
+
+class TaskCutoverError(RuntimeError):
+    def __init__(self, role, step, reason):
+        if role not in ROLE or step not in TASK_STEPS or reason not in TASK_ERRORS:
+            raise ValueError("invalid task diagnostic")
+        self.receipt = f"task_status_failure host={role} stage={step} reason={reason}"
+        super().__init__(self.receipt)
+
+
+@contextmanager
+def task_step(role, step):
+    try:
+        yield
+    except TaskCutoverError:
+        raise
+    except subprocess.CalledProcessError as exc:
+        stderr = exc.stderr if isinstance(exc.stderr, bytes) else b""
+        reason = "command-failed"
+        if re.search(rb"sudo:.*(?:password is required|not allowed|not in the sudoers)", stderr, re.I):
+            reason = "sudo-denied"
+        elif re.search(rb"(?:permission denied|access denied|authentication is required)", stderr, re.I):
+            reason = "access-denied"
+        raise TaskCutoverError(role, step, reason) from None
+    except subprocess.TimeoutExpired:
+        raise TaskCutoverError(role, step, "timeout") from None
+    except OSError:
+        raise TaskCutoverError(role, step, "io-error") from None
+    except (KeyError, ValueError, RuntimeError):
+        raise TaskCutoverError(role, step, "invalid-state") from None
+
+
+def remote_task(phase, runtime):
+    try:
+        return remote(phase, runtime=runtime)
+    except subprocess.CalledProcessError as exc:
+        stderr = exc.stderr if isinstance(exc.stderr, bytes) else b""
+        rule = rb"task_status_failure host=watchtower stage=([a-z-]+) reason=([a-z-]+)"
+        markers = [match.groups() for line in stderr.splitlines()
+                   if (match := re.fullmatch(rule, line))]
+        if len(markers) == 1:
+            step, reason = (x.decode("ascii") for x in markers[0])
+            if step in TASK_STEPS and reason in TASK_ERRORS:
+                raise TaskCutoverError("watchtower", step, reason) from None
+        reason = "ssh-failed" if exc.returncode == 255 else "command-failed"
+        raise TaskCutoverError("watchtower", "ssh-transport", reason) from None
+    except subprocess.TimeoutExpired:
+        raise TaskCutoverError("watchtower", "ssh-transport", "timeout") from None
+
+
 def task_service(role):
     return WORKER if role == "node" else GATEWAY
 
@@ -496,54 +556,78 @@ def check_task_service(role, runtime, enabled):
 
 
 def task_status_config(role, runtime, enable):
-    verify_runtime(role, runtime)
+    with task_step(role, "runtime"):
+        verify_runtime(role, runtime)
     service = task_service(role)
     path = task_drop(role)
-    # The directory and active page-read flag must already be established.
-    exact_v3_drop(v3_drop(role))
-    if not (service_flag(service, V2_FLAG) and service_flag(service, V3_FLAG)):
-        raise RuntimeError("existing v3 deployment required")
+    with task_step(role, "prior-page-config"):
+        exact_v3_drop(v3_drop(role))
+    with task_step(role, "prior-service-flags"):
+        if not (service_flag(service, V2_FLAG) and service_flag(service, V3_FLAG)):
+            raise RuntimeError("existing v3 deployment required")
     if enable and role == "node":
-        require_task_provider()
+        with task_step(role, "provider"):
+            require_task_provider()
     exists = path.exists() or path.is_symlink()
     if exists:
-        exact_task_drop(path)
-    if enable and not exists:
-        staged = path.with_suffix(".next")
-        require_absent(staged)
-        try:
-            with tempfile.TemporaryDirectory(prefix="gway-status-task-") as tmp:
-                local = put(Path(tmp), path.name, TASK_CONTENT)
-                install_file(local, staged, "root", "0644")
-            admin("/usr/bin/mv", "-T", "--", str(staged), str(path))
-        finally:
-            if staged.exists():
-                admin("/usr/bin/rm", "--", str(staged))
-        exact_task_drop(path)
-    elif not enable and exists:
-        admin("/usr/bin/rm", "--", str(path))
-
-    try:
-        if exists != enable or service_flag(service, TASK_FLAG) != enable:
-            systemctl("daemon-reload")
-            systemctl("restart", service)
-        check_task_service(role, runtime, enable)
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        if enable:
+        with task_step(role, "task-drop-check"):
             exact_task_drop(path)
-            admin("/usr/bin/rm", "--", str(path))
-            systemctl("daemon-reload")
-            systemctl("restart", service)
-            check_task_service(role, runtime, False)
-            raise RuntimeError("task enable failed; existing HTTPS restored") from None
-        raise
+
+    installed_here = False
+    try:
+        if enable and not exists:
+            staged = path.with_suffix(".next")
+            with task_step(role, "staging-path"):
+                require_absent(staged)
+            try:
+                with task_step(role, "stage-install"):
+                    with tempfile.TemporaryDirectory(prefix="gway-status-task-") as tmp:
+                        local = put(Path(tmp), path.name, TASK_CONTENT)
+                        install_file(local, staged, "root", "0644")
+                with task_step(role, "stage-rename"):
+                    admin("/usr/bin/mv", "-T", "--", str(staged), str(path))
+                    installed_here = True
+            finally:
+                if staged.exists():
+                    with task_step(role, "stage-cleanup"):
+                        admin("/usr/bin/rm", "--", str(staged))
+            with task_step(role, "staged-drop-check"):
+                exact_task_drop(path)
+        elif not enable and exists:
+            with task_step(role, "remove-drop"):
+                admin("/usr/bin/rm", "--", str(path))
+
+        with task_step(role, "verify-service-health"):
+            restart = exists != enable or service_flag(service, TASK_FLAG) != enable
+        if restart:
+            with task_step(role, "daemon-reload"):
+                systemctl("daemon-reload")
+            with task_step(role, "restart-service"):
+                systemctl("restart", service)
+        with task_step(role, "verify-service-health"):
+            check_task_service(role, runtime, enable)
+    except TaskCutoverError as exc:
+        if installed_here:
+            try:
+                with task_step(role, "rollback"):
+                    exact_task_drop(path)
+                    admin("/usr/bin/rm", "--", str(path))
+                    systemctl("daemon-reload")
+                    systemctl("restart", service)
+                    check_task_service(role, runtime, False)
+            except TaskCutoverError:
+                # Preserve the original step as well as the failed rollback.
+                print(f"task_status_rollback_failed host={role}", file=sys.stderr, flush=True)
+            else:
+                print(f"task_status_rollback_ok host={role}", file=sys.stderr, flush=True)
+        raise exc
     action = "enabled" if enable else "disabled"
     print(f"task_status_https_{role}={action}", flush=True)
 
 
 TASK_INSPECT_LABELS = (
     "active", "page_drop", "extended_loaded", "pages_loaded", "task_drop",
-    "task_loaded", "restart_policy", "reload_policy", "stage_policy", "rename_policy",
+    "task_loaded", "task_stage_present", "restart_policy", "reload_policy", "stage_policy", "rename_policy",
     "remove_policy",
 )
 
@@ -580,6 +664,7 @@ def task_inspection(role, runtime):
         probe(lambda: service_flag(service, V3_FLAG)),
         probe(task_file),
         probe(lambda: service_flag(service, TASK_FLAG)),
+        probe(lambda: stale.exists() or stale.is_symlink()),
         probe(lambda: sudo_policy("/usr/bin/systemctl", "restart", service)),
         probe(lambda: sudo_policy("/usr/bin/systemctl", "daemon-reload")),
         probe(lambda: sudo_policy("/usr/bin/install", "-o", "root", "-g", "root", "-m", "0644",
@@ -592,7 +677,7 @@ def task_inspection(role, runtime):
 
 def inspect_task_status(runtime):
     print("task_status_inspect_node " + task_inspection("node", runtime), flush=True)
-    out = remote("watchtower-inspect-task-status", runtime=runtime).strip()
+    out = remote_task("watchtower-inspect-task-status", runtime).strip()
     fixed = ("task_status_inspect_watchtower " +
              " ".join(key + r"=(?:yes|no|unavailable)" for key in TASK_INSPECT_LABELS))
     if re.fullmatch(fixed.encode("ascii"), out) is None:
@@ -619,28 +704,33 @@ def task_status_phase(phase, runtime):
             task_status_config("watchtower", runtime, phase == "watchtower-enable-task-status")
         return
 
-    verify_runtime("node", runtime)
+    with task_step("node", "runtime"):
+        verify_runtime("node", runtime)
     if phase == "enable-task-status":
-        require_task_provider()
-        confirmed = remote("watchtower-enable-task-status", runtime=runtime).splitlines()
+        with task_step("node", "provider"):
+            require_task_provider()
+        confirmed = remote_task("watchtower-enable-task-status", runtime).splitlines()
         if confirmed != [b"task_status_https_watchtower=enabled"]:
-            raise RuntimeError("Watchtower enable unverified; not starting worker")
+            raise TaskCutoverError("watchtower", "remote-receipt", "invalid-state")
         try:
             task_status_config("node", runtime, True)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            remote("watchtower-rollback-task-status", runtime=runtime)
+            try:
+                remote_task("watchtower-rollback-task-status", runtime)
+            except TaskCutoverError:
+                print("task_status_rollback_failed host=watchtower", file=sys.stderr, flush=True)
             raise
         print("task_status_https_watchtower=enabled", flush=True)
     elif phase == "rollback-task-status":
         task_status_config("node", runtime, False)
-        if remote("watchtower-rollback-task-status", runtime=runtime).splitlines() != [
+        if remote_task("watchtower-rollback-task-status", runtime).splitlines() != [
                 b"task_status_https_watchtower=disabled"]:
             raise RuntimeError("Watchtower rollback unverified")
         print("task_status_https_watchtower=disabled", flush=True)
     elif phase == "verify-task-status":
         require_task_provider()
         check_task_service("node", runtime, True)
-        receipt = remote("watchtower-verify-task-status", runtime=runtime).strip()
+        receipt = remote_task("watchtower-verify-task-status", runtime).strip()
         if re.fullmatch(rb"task_status_https_returned=[1-9][0-9]{0,2}", receipt) is None:
             raise RuntimeError("no verified HTTPS task read")
         print(receipt.decode("ascii"), flush=True)
@@ -752,6 +842,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except TaskCutoverError as exc:
+        print(exc.receipt, file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         # Never forward raw exception text or any stdout containing certificates.
         print(f"cutover_result=failed:{type(exc).__name__}", file=sys.stderr)
