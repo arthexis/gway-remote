@@ -13,6 +13,33 @@ spec.loader.exec_module(cutover)
 
 
 class CutoverTests(unittest.TestCase):
+    def test_task_inspection_only_checks_fixed_commands_and_never_executes_them(self):
+        from types import SimpleNamespace
+        with (tempfile.TemporaryDirectory() as root,
+              patch.object(cutover, "UNITS", Path(root)),
+              patch.object(cutover, "verify_runtime"),
+              patch.object(cutover, "run", return_value=b"active"),
+              patch.object(cutover, "exact_v3_drop"),
+              patch.object(cutover, "service_flag", side_effect=(True, True, False)),
+              patch.object(cutover.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as policy,
+              patch.object(cutover, "systemctl") as service):
+            report = cutover.task_inspection("watchtower", "a" * 40)
+        self.assertIn("task_drop=no task_loaded=no", report)
+        self.assertIn("restart_policy=yes", report)
+        self.assertEqual(policy.call_count, 5)
+        for call in policy.call_args_list:
+            self.assertEqual(call.args[0][:4], ("/usr/bin/sudo", "-n", "-l", "--"))
+            self.assertTrue(call.kwargs["capture_output"])
+        service.assert_not_called()
+
+    def test_inspection_does_not_forward_unrecognized_remote_output(self):
+        with (patch.object(cutover, "task_inspection", return_value="active=yes"),
+              patch.object(cutover, "remote", return_value=b"unrecognized text"),
+              patch("builtins.print") as output):
+            with self.assertRaises(RuntimeError):
+                cutover.inspect_task_status("a" * 40)
+        output.assert_called_once_with("task_status_inspect_node active=yes", flush=True)
+
     def test_only_manual_owner_trigger(self):
         text = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
         self.assertIn("workflow_dispatch:", text)
