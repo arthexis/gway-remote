@@ -38,7 +38,8 @@ class RoutingTests(unittest.TestCase):
                 with patch.object(local, "call", return_value={"content": []}) as call:
                     self.assertIsNone(local.local_result(key, args, {"GWAY_ODOO_WATCHTOWER_LOCAL_READ": "1"}))
                     call.assert_not_called()
-                    self.assertEqual(local.local_result(key, args, {"GWAY_ODOO_WATCHTOWER_LOCAL_READ": "2"}),
+                    self.assertEqual(local.local_result(key, args, {"GWAY_ODOO_WATCHTOWER_LOCAL_READ": "1",
+                                                                      "GWAY_ODOO_WATCHTOWER_CRM_READS": "1"}),
                                      {"content": []})
                     call.assert_called_once_with(args, name=key)
         for key, args in ((local.DETAIL, {"id": True}), ("odoo__crm_team_list", {"limit": 21}),
