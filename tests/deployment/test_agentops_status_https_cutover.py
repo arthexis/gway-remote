@@ -1,5 +1,6 @@
 """Local, hardware-free operator cutover contract tests."""
 import importlib.util
+import json
 import ssl
 from pathlib import Path
 import tempfile
@@ -63,6 +64,31 @@ class CutoverTests(unittest.TestCase):
                     cutover.remote_task("watchtower-enable-task-status", "a" * 40)
                 self.assertEqual(str(thrown.exception),
                                  f"task_status_failure host=watchtower stage={stage} reason=command-failed")
+
+    def test_startup_evidence_pins_unit_time_and_fixed_tags(self):
+        base = cutover.TASK_EVIDENCE_START_US
+        jsonl = (
+            {"__REALTIME_TIMESTAMP": str(base - 1), "_PID": "1", "UNIT": cutover.GATEWAY,
+             "MESSAGE": "Started too early"},
+            {"__REALTIME_TIMESTAMP": str(base + 2000), "_PID": "1", "UNIT": "other.service",
+             "MESSAGE": "Started other"},
+            {"__REALTIME_TIMESTAMP": str(base + 3000), "_PID": "1", "UNIT": cutover.GATEWAY,
+             "MESSAGE": "Started Private MCP"},
+            {"__REALTIME_TIMESTAMP": str(base + 4000), "_SYSTEMD_UNIT": cutover.GATEWAY,
+             "MESSAGE": "PermissionError: some private detail"},
+            {"__REALTIME_TIMESTAMP": str(base + 5000), "_SYSTEMD_UNIT": cutover.GATEWAY,
+             "MESSAGE": "unrelated private value"},
+        )
+        raw = b"\n".join(json.dumps(x).encode() for x in jsonl)
+        self.assertEqual(cutover.task_startup_summary(raw), [(3, "started"), (4, "python-error")])
+
+    def test_startup_evidence_rejects_unknown_remote_lines(self):
+        with (patch.object(cutover, "verify_runtime"),
+              patch.object(cutover, "remote_task", return_value=b"private output\ntask_status_startup_count=1"),
+              patch("builtins.print") as out):
+            with self.assertRaises(RuntimeError):
+                cutover.inspect_task_startup("a" * 40)
+        out.assert_not_called()
 
     def test_only_manual_owner_trigger(self):
         text = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()

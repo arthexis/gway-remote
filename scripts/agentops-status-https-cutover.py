@@ -197,7 +197,7 @@ def remote(phase, spec=None, runtime=RUNTIME):
                      "watchtower-stage-v3", "watchtower-ready-v3", "watchtower-verify-v3",
                      "watchtower-rollback-v3", "watchtower-enable-task-status",
                      "watchtower-rollback-task-status", "watchtower-verify-task-status",
-                     "watchtower-inspect-task-status"):
+                     "watchtower-inspect-task-status", "watchtower-task-startup-evidence"):
         raise ValueError("unreviewed Watchtower operation")
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
     script = "SPEC = " + repr(spec) + "\n" + Path(__file__).read_text()
@@ -675,6 +675,77 @@ def task_inspection(role, runtime):
     return " ".join(f"{key}={value}" for key, value in zip(TASK_INSPECT_LABELS, values))
 
 
+# Fixed to the single approved retry (run 47675684439). No caller-supplied
+# journal window, unit, search patterns, or raw log output.
+TASK_EVIDENCE_START = "2026-12-06 16:52:43 UTC"
+TASK_EVIDENCE_END = "2026-12-06 16:53:20 UTC"
+TASK_EVIDENCE_START_US = 1796575963000000
+TASK_EVIDENCE_KINDS = (
+    "starting", "started", "stopping", "stopped", "main-exit", "unit-failed",
+    "scheduled-restart", "https-listener-unavailable", "python-error", "bind-error",
+)
+
+
+def task_startup_summary(raw):
+    events = []
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+            ts = int(event["__REALTIME_TIMESTAMP"])
+            msg = event["MESSAGE"]
+        except (ValueError, TypeError, KeyError):
+            continue
+        offset = (ts - TASK_EVIDENCE_START_US) // 1000
+        if not 0 <= offset <= 37_000 or not isinstance(msg, str):
+            continue
+        kind = None
+        if event.get("_PID") == "1" and event.get("UNIT") == GATEWAY:
+            for prefix, tag in (
+                ("Starting ", "starting"), ("Started ", "started"),
+                ("Stopping ", "stopping"), ("Stopped ", "stopped"),
+                (GATEWAY + ": Main process exited", "main-exit"),
+                (GATEWAY + ": Failed with result", "unit-failed"),
+                (GATEWAY + ": Scheduled restart job", "scheduled-restart"),
+            ):
+                if msg.startswith(prefix):
+                    kind = tag
+                    break
+        elif event.get("_SYSTEMD_UNIT") == GATEWAY:
+            if msg == "agentops_status_channel_unavailable":
+                kind = "https-listener-unavailable"
+            elif "Address already in use" in msg:
+                kind = "bind-error"
+            elif msg.startswith(("Traceback ", "PermissionError:", "ValueError:", "RuntimeError:")):
+                kind = "python-error"
+        if kind is not None:
+            events.append((offset, kind))
+    return sorted(events)[:30]
+
+
+def task_startup_evidence(runtime):
+    verify_runtime("watchtower", runtime)
+    raw = admin("/usr/bin/journalctl", "--no-pager", "-o", "json", "-u", GATEWAY,
+                "--since", TASK_EVIDENCE_START, "--until", TASK_EVIDENCE_END, "-n", "180")
+    events = task_startup_summary(raw)
+    for offset, kind in events:
+        print(f"task_status_startup offset_ms={offset} event={kind}", flush=True)
+    print(f"task_status_startup_count={len(events)}", flush=True)
+
+
+def inspect_task_startup(runtime):
+    verify_runtime("node", runtime)
+    stdout = remote_task("watchtower-task-startup-evidence", runtime)
+    rows = stdout.splitlines()
+    if not 1 <= len(rows) <= 31 or rows[-1] != f"task_status_startup_count={len(rows)-1}".encode("ascii"):
+        raise RuntimeError("Watchtower startup receipt incomplete")
+    allowed = rb"task_status_startup offset_ms=[0-9]{1,5} event=(?:" + (
+        "|".join(TASK_EVIDENCE_KINDS).encode("ascii")) + rb")"
+    if any(re.fullmatch(allowed, line) is None for line in rows[:-1]):
+        raise RuntimeError("Watchtower startup receipt invalid")
+    for line in rows:
+        print(line.decode("ascii"), flush=True)
+
+
 def inspect_task_status(runtime):
     print("task_status_inspect_node " + task_inspection("node", runtime), flush=True)
     out = remote_task("watchtower-inspect-task-status", runtime).strip()
@@ -686,6 +757,12 @@ def inspect_task_status(runtime):
 
 
 def task_status_phase(phase, runtime):
+    if phase == "inspect-task-startup":
+        inspect_task_startup(runtime)
+        return
+    if phase == "watchtower-task-startup-evidence":
+        task_startup_evidence(runtime)
+        return
     if phase == "inspect-task-status":
         inspect_task_status(runtime)
         return
@@ -740,6 +817,7 @@ def main():
     phase, runtime = sys.argv[1:]
     task_phases = ("enable-task-status", "rollback-task-status", "verify-task-status",
                    "inspect-task-status", "watchtower-inspect-task-status",
+                   "inspect-task-startup", "watchtower-task-startup-evidence",
                    "watchtower-enable-task-status", "watchtower-rollback-task-status",
                    "watchtower-verify-task-status")
     if phase in task_phases:
