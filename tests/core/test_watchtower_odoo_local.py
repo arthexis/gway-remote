@@ -102,3 +102,22 @@ class RoutingTests(unittest.TestCase):
         self.assertFalse(local.can_read(local.BLOG_GET, {"id": True}))
         self.assertFalse(local.can_read(local.BLOG_SEARCH, {"query": "p", "limit": 21}))
         self.assertFalse(local.can_read("odoo__blog_post_create", {"id": 1}))
+
+    def test_only_bounded_unpriced_hostless_previews_are_admitted(self):
+        manifest = {"template_id": 1, "customer": {"name": "Fixture"}}
+        args = {"manifest": manifest}
+        self.assertTrue(local.can_read(local.PREVIEW, args))
+        self.assertFalse(local.can_read(local.PREVIEW, {**args, "node": "gway-001"}))
+        for change in ({"labor_pricing": {}}, {"expected_plan": "fixture"},
+                       {"apply": True}, {"template_id": True},
+                       {"edits": [{"name": "z" * 5000}]}):
+            self.assertFalse(local.can_read(local.PREVIEW, {"manifest": {**manifest, **change}}))
+        self.assertFalse(local.can_read("odoo__quotation_create", args))
+        with patch("gway_remote.mcp_principal_admission.owner_bound", return_value=True):
+            self.assertFalse(local.can_read(local.PREVIEW, args))
+        flags = {"GWAY_ODOO_WATCHTOWER_LOCAL_READ": "1"}
+        with patch.object(local, "call", return_value={"content": []}) as call:
+            self.assertIsNone(local.local_result(local.PREVIEW, args, flags))
+            call.assert_not_called()
+            local.local_result(local.PREVIEW, args, {**flags, "GWAY_ODOO_WATCHTOWER_PREVIEW": "1"})
+            call.assert_called_once_with(args, name=local.PREVIEW)
