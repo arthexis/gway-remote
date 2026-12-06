@@ -4,7 +4,7 @@ on:
     inputs:
       phase:
         type: choice
-        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2]
+        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2, stage-v3, restart-v3, verify-v3, rollback-v3]
         required: true
       runtime:
         type: string
@@ -40,6 +40,13 @@ jobs:
           case "$PHASE" in
             restart-v2|verify-v2)
               sha="$(gh api repos/arthexis/gway-remote/pulls/936 --jq 'select(.merged == true) | .merge_commit_sha')"
+              test "$sha" = "$RUNTIME"
+              ;;
+            stage-v3)
+              test "$RUNTIME" = "28324a936b0bcbcb01fb61c1963eb4cedcfc0148"
+              ;;
+            restart-v3|verify-v3|rollback-v3)
+              sha="$(gh api repos/arthexis/gway-remote/pulls/954 --jq 'select(.merged == true) | .merge_commit_sha')"
               test "$sha" = "$RUNTIME"
               ;;
           esac
