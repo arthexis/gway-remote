@@ -120,6 +120,39 @@ class RoutingTests(unittest.TestCase):
                     sc._run_https_read(op, args, "1" * 32)
             run.assert_not_called()
 
+    def test_two_page_routes_reuse_existing_node_read_admission(self):
+        from gway_remote.mcp_https_read_contract import CHECKS, ASSIGNMENTS
+        channel = self.fed.agentops_status_channel
+        channel.extended_reads = True
+        for name, op, args in (
+                ("repo__github_commit_checks", CHECKS, {"repository": "example/project", "sha": "a" * 40}),
+                ("agentops__assignment_candidates", ASSIGNMENTS, {"limit": 5, "cursor": "page_2"})):
+            self.fed.direct_bounded_read(name, {"node": "gway-001", **args})
+            channel.call.assert_called_with(op, args)
+        self.ssh.invoke.assert_not_called()
+
+    def test_odoo_query_stays_on_existing_ssh_route(self):
+        channel = self.fed.agentops_status_channel
+        channel.extended_reads = True
+        self.fed.direct_bounded_read("odoo__crm_opportunity_search", {"node": "gway-001", "limit": 3})
+        channel.call.assert_not_called()
+        self.ssh.invoke.assert_called_once_with("gway-001", {
+            "operation": "provider_read", "provider": "odoo",
+            "tool": "crm_opportunity_search", "arguments": {"limit": 3},
+        }, trusted_scope="read")
+
+    def test_node_rejects_invalid_page_fields_and_caller_scope(self):
+        from gway_remote.mcp_https_read_contract import CHECKS, ASSIGNMENTS
+        with patch("gway_remote.node_exec_protocol.serve_one") as run:
+            for op, args in ((CHECKS, {"repository": "example/project", "sha": "main"}),
+                             (ASSIGNMENTS, {"limit": True}),
+                             (ASSIGNMENTS, {"cursor": "./not_an_opaque_cursor"}),
+                             ("odoo_crm_opportunity_search", {"limit": 3}),
+                             (ASSIGNMENTS, {"scope": "execute"})):
+                with self.subTest(op=op, args=args), self.assertRaises(ValueError):
+                    sc._run_https_read(op, args, "1" * 32)
+            run.assert_not_called()
+
     def test_worker_builds_only_the_existing_read_verb(self):
         rid = "a" * 32
         with patch("gway_remote.node_exec_protocol.serve_one",
@@ -228,6 +261,61 @@ class LoopbackTLS(unittest.TestCase):
                 c.close()
             with self.channel._lock:
                 self.assertTrue(self.channel._lock.wait_for(lambda: not self.channel._active, timeout=2))
+
+    def test_v3_defaults_off_and_v2_cannot_receive_page_reads(self):
+        from gway_remote.mcp_https_read_contract import ASSIGNMENTS
+        self.channel.extended_reads = True
+        with self.assertRaises(sc.UnsupportedWire):
+            sc.worker_session(self.connect(), extended_reads=True, page_reads=True)
+        self.channel.page_reads = True
+        c = self.connect()
+        with ThreadPoolExecutor() as pool:
+            future = pool.submit(self.exchange, c, {"poll": True}, sc.PATH_V2)
+            self.assertTrue(self.waiting.wait(2))
+            with self.assertRaises(sc.NotDispatched):
+                self.channel.call(ASSIGNMENTS, {"limit": 5})
+            pending = pool.submit(self.channel.call)
+            _, raw = future.result(2)
+            rid = json.loads(raw)["request"]
+            self.exchange(c, {"request": rid, "result": {"ok": 1}}, sc.PATH_V2)
+            self.assertEqual(pending.result(2), {"ok": 1})
+
+    def test_v3_worker_offer_limits_delivery_on_its_socket(self):
+        from gway_remote.mcp_https_read_contract import AGENTOPS, CHECKS, ASSIGNMENTS
+        self.channel.extended_reads = self.channel.page_reads = True
+        c = self.connect()
+        with ThreadPoolExecutor() as pool:
+            future = pool.submit(self.exchange, c, {"poll": True,
+                "offers": [AGENTOPS, CHECKS, "future_unapproved_read"]}, sc.PATH_V3)
+            self.assertTrue(self.waiting.wait(2))
+            with self.assertRaises(sc.NotDispatched):
+                self.channel.call(ASSIGNMENTS, {})
+            args = {"repository": "example/api", "sha": "b" * 40}
+            pending = pool.submit(self.channel.call, CHECKS, args)
+            _, raw = future.result(2)
+            job = json.loads(raw)
+            self.assertEqual((job["operation"], job["arguments"]), (CHECKS, args))
+            self.exchange(c, {"request": job["request"], "result": {"passed": True}}, sc.PATH_V3)
+            self.assertEqual(pending.result(2), {"passed": True})
+            s, _ = self.exchange(c, {"poll": True, "offers": [AGENTOPS, ASSIGNMENTS]}, sc.PATH_V3)
+            self.assertEqual(s, 400)
+
+    def test_v3_real_tls_roundtrip_with_opaque_page_cursor(self):
+        from gway_remote.mcp_https_read_contract import ASSIGNMENTS
+        self.channel.extended_reads = self.channel.page_reads = True
+        connection = self.connect()
+        handled = threading.Event()
+        args = {"limit": 10, "cursor": "next_9"}
+        def read(operation, arguments, request):
+            self.assertEqual((operation, arguments), (ASSIGNMENTS, args))
+            handled.set()
+            return {"rows": 10}
+        with ThreadPoolExecutor() as pool:
+            worker = pool.submit(sc.worker_session, connection, extended_reads=True, page_reads=True,
+                                 read_extended=read, clock=lambda: 60 if handled.is_set() else 0)
+            self.assertTrue(self.waiting.wait(2))
+            self.assertEqual(self.channel.call(ASSIGNMENTS, args), {"rows": 10})
+            worker.result(2)
 
     def test_same_tls_connection_can_deliver_two_status_reads(self):
         c = self.connect()
