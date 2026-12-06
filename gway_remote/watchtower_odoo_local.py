@@ -8,6 +8,9 @@ import sys
 
 SOCKET = Path("/run/gway-odoo-reads.sock")
 NAME = "odoo__crm_opportunity_search"
+LISTS = {"odoo__crm_stage_list", "odoo__crm_team_list"}
+DETAIL = "odoo__crm_opportunity_get"
+TOOLS = {NAME, DETAIL} | LISTS
 MAX_REQUEST = 4096
 MAX_RESULT = 256 * 1024
 
@@ -17,11 +20,17 @@ class NotDispatched(Exception):
 
 
 def can_read(name, args):
-    if name != NAME or type(args) is not dict or "node" in args:
+    if name not in TOOLS or type(args) is not dict or "node" in args:
         return False
     from .mcp_principal_admission import owner_bound
     if owner_bound("odoo"):
         return False
+    if name == DETAIL:
+        return set(args) == {"id"} and type(args["id"]) is int and 1 <= args["id"] < 2**31
+    if name in LISTS:
+        limit, offset = args.get("limit", 20), args.get("offset", 0)
+        return (set(args) <= {"limit", "offset"} and type(limit) is int and 1 <= limit <= 20
+                and type(offset) is int and 0 <= offset <= 200)
     from .mcp_gateway_federation import FederatedProviders
     # Use the exact existing typed direct-read contract, without changing the
     # caller's node or granting generic local execution on Watchtower.
@@ -31,8 +40,8 @@ def can_read(name, args):
             == "odoo" and args.get("limit", 20) <= 20)
 
 
-def call(args, path=SOCKET):
-    if not can_read(NAME, args):
+def call(args, path=SOCKET, *, name=NAME):
+    if not can_read(name, args):
         raise PermissionError("local_odoo_read_not_admitted")
     try:
         details = path.lstat()
@@ -41,7 +50,7 @@ def call(args, path=SOCKET):
     if (not stat.S_ISSOCK(details.st_mode) or details.st_uid != 0
             or stat.S_IMODE(details.st_mode) != 0o660):
         raise PermissionError("untrusted_local_odoo_socket")
-    payload = json.dumps({"operation": "crm_opportunity_search", "arguments": args},
+    payload = json.dumps({"operation": name.removeprefix("odoo__"), "arguments": args},
                          ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode() + b"\n"
     if len(payload) > MAX_REQUEST:
         raise ValueError("local_odoo_request_too_large")
@@ -63,16 +72,17 @@ def call(args, path=SOCKET):
     if type(reply) is not dict or set(reply) != {"result"} or type(reply["result"]) is not list:
         raise RuntimeError("local_odoo_read_failed")
     rows = reply["result"]
-    if len(rows) > args.get("limit", 20) or any(type(row) is not dict for row in rows):
+    if len(rows) > (1 if name == DETAIL else args.get("limit", 20)) or any(type(row) is not dict for row in rows):
         raise RuntimeError("invalid_local_odoo_result")
     return {"content": [{"type": "text", "text": json.dumps(rows, ensure_ascii=False)}]}
 
 
 def local_result(name, args, env):
-    if env.get("GWAY_ODOO_WATCHTOWER_LOCAL_READ") != "1" or not can_read(name, args):
+    version = env.get("GWAY_ODOO_WATCHTOWER_LOCAL_READ")
+    if version not in ("1", "2") or (version == "1" and name != NAME) or not can_read(name, args):
         return None
     try:
-        result = call(args)
+        result = call(args, name=name)
     except NotDispatched:
         return None
     # Operator verification counts delivery without logging records or query.
