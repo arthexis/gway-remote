@@ -10,7 +10,10 @@ SOCKET = Path("/run/gway-odoo-reads.sock")
 NAME = "odoo__crm_opportunity_search"
 LISTS = {"odoo__crm_stage_list", "odoo__crm_team_list"}
 DETAIL = "odoo__crm_opportunity_get"
-TOOLS = {NAME, DETAIL} | LISTS
+VEHICLE_GET = "odoo__vehicle_get"
+VEHICLE_SEARCH = "odoo__vehicle_search"
+VEHICLE_READS = {VEHICLE_GET, VEHICLE_SEARCH}
+TOOLS = {NAME, DETAIL} | LISTS | VEHICLE_READS
 MAX_REQUEST = 4096
 MAX_RESULT = 256 * 1024
 
@@ -25,8 +28,14 @@ def can_read(name, args):
     from .mcp_principal_admission import owner_bound
     if owner_bound("odoo"):
         return False
-    if name == DETAIL:
+    if name in (DETAIL, VEHICLE_GET):
         return set(args) == {"id"} and type(args["id"]) is int and 1 <= args["id"] < 2**31
+    if name == VEHICLE_SEARCH:
+        query, limit = args.get("query"), args.get("limit", 10)
+        return (set(args) <= {"query", "limit", "field"} and args.get("field") == "vin"
+                and type(query) is str and 1 <= len(query) <= 120
+                and not any(ord(char) < 32 for char in query)
+                and type(limit) is int and 1 <= limit <= 20)
     if name in LISTS:
         limit, offset = args.get("limit", 20), args.get("offset", 0)
         return (set(args) <= {"limit", "offset"} and type(limit) is int and 1 <= limit <= 20
@@ -72,14 +81,17 @@ def call(args, path=SOCKET, *, name=NAME):
     if type(reply) is not dict or set(reply) != {"result"} or type(reply["result"]) is not list:
         raise RuntimeError("local_odoo_read_failed")
     rows = reply["result"]
-    if len(rows) > (1 if name == DETAIL else args.get("limit", 20)) or any(type(row) is not dict for row in rows):
+    default_limit = 10 if name == VEHICLE_SEARCH else 20
+    limit = 1 if name in (DETAIL, VEHICLE_GET) else args.get("limit", default_limit)
+    if len(rows) > limit or any(type(row) is not dict for row in rows):
         raise RuntimeError("invalid_local_odoo_result")
     return {"content": [{"type": "text", "text": json.dumps(rows, ensure_ascii=False)}]}
 
 
 def local_result(name, args, env):
     if (env.get("GWAY_ODOO_WATCHTOWER_LOCAL_READ") != "1" or not can_read(name, args)
-            or (name != NAME and env.get("GWAY_ODOO_WATCHTOWER_CRM_READS") != "1")):
+            or (name in VEHICLE_READS and env.get("GWAY_ODOO_WATCHTOWER_VEHICLE_READS") != "1")
+            or (name in (LISTS | {DETAIL}) and env.get("GWAY_ODOO_WATCHTOWER_CRM_READS") != "1")):
         return None
     try:
         result = call(args, name=name)
@@ -88,6 +100,8 @@ def local_result(name, args, env):
     # Operator verification counts delivery without logging records or query.
     try:
         print("watchtower_odoo_local_read=returned", file=sys.stderr, flush=True)
+        if name in VEHICLE_READS:
+            print("watchtower_odoo_vehicle_read=returned", file=sys.stderr, flush=True)
     except OSError:
         pass
     return result
