@@ -134,6 +134,11 @@ class PushImpactTests(unittest.TestCase):
         self.assertEqual(classify_paths(sorted(paths)), "skip")
         self.assertEqual(classify_paths(sorted(paths | {"gway_remote/agentops_status_channel.py"})), "deploy")
 
+    def test_odoo_owner_stage_is_manual_and_does_not_deploy_gway_runtime(self):
+        reviewed = deploy_impact.WATCHTOWER_ODOO_STAGE_PATHS | POLICY_PATHS
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/watchtower_odoo_local.py"})), "deploy")
+
     def test_policy_changes_require_paired_tests_and_no_runtime_paths(self):
         for path in POLICY_PATHS:
             self.assertEqual(classify_paths([path]), "deploy")

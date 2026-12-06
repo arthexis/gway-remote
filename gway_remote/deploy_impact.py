@@ -131,7 +131,13 @@ _AGENTOPS_HTTPS_CUTOVER_PATHS = frozenset({
     "scripts/agentops-status-https-cutover.py",
     "tests/deployment/test_agentops_status_https_cutover.py",
 })
-SAFE_PATHS = (_AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+WATCHTOWER_ODOO_STAGE_PATHS = frozenset({
+    ".github/workflows/watchtower-odoo-stage.yml",
+    "scripts/watchtower-odoo-stage.py",
+    "tests/deployment/test_watchtower_odoo_stage.py",
+    "docs/operations/watchtower-local-odoo.md",
+})
+SAFE_PATHS = (WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS | ANDROID_ODOO_NAVIGATION_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a
