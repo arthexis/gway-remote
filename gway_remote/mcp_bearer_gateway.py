@@ -927,7 +927,7 @@ class Handler(BaseHTTPRequestHandler):
                 arguments = payload["params"].get("arguments", {})
                 if type(arguments) is not dict:
                     return self.reject(400)
-                if name == "odoo__crm_opportunity_search":
+                if name.startswith("odoo__"):
                     from .watchtower_odoo_local import local_result
                     selected = local_result(name, arguments, os.environ)
                     if selected is not None:

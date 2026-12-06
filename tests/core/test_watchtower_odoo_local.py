@@ -29,3 +29,20 @@ class RoutingTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             local.call({"limit": 3}, Path(__file__))
 
+    def test_second_tier_admits_only_bounded_hostless_crm_reads(self):
+        for key, args in ((local.DETAIL, {"id": 1}), ("odoo__crm_stage_list", {"limit": 2}),
+                          ("odoo__crm_team_list", {})):
+            with self.subTest(key=key):
+                self.assertTrue(local.can_read(key, args))
+                self.assertFalse(local.can_read(key, {**args, "node": "gway-001"}))
+                with patch.object(local, "call", return_value={"content": []}) as call:
+                    self.assertIsNone(local.local_result(key, args, {"GWAY_ODOO_WATCHTOWER_LOCAL_READ": "1"}))
+                    call.assert_not_called()
+                    self.assertEqual(local.local_result(key, args, {"GWAY_ODOO_WATCHTOWER_LOCAL_READ": "1",
+                                                                      "GWAY_ODOO_WATCHTOWER_CRM_READS": "1"}),
+                                     {"content": []})
+                    call.assert_called_once_with(args, name=key)
+        for key, args in ((local.DETAIL, {"id": True}), ("odoo__crm_team_list", {"limit": 21}),
+                          ("odoo__crm_stage_list", {"offset": 201}), ("odoo__crm_receipt_status", {}),
+                          ("odoo__crm_opportunity_stage_move", {})):
+            self.assertFalse(local.can_read(key, args))
