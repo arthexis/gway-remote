@@ -192,7 +192,9 @@ def worker_exec():
 
 
 def remote(phase, spec=None, runtime=RUNTIME):
-    if phase not in ("watchtower", "watchtower-evidence", "watchtower-stage-v2", "watchtower-verify-v2"):
+    if phase not in ("watchtower", "watchtower-evidence", "watchtower-stage-v2", "watchtower-verify-v2",
+                     "watchtower-stage-v3", "watchtower-ready-v3", "watchtower-verify-v3",
+                     "watchtower-rollback-v3"):
         raise ValueError("unreviewed Watchtower operation")
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
     script = "SPEC = " + repr(spec) + "\n" + Path(__file__).read_text()
@@ -330,13 +332,160 @@ def verify_v2(runtime):
 
 
 
+V3_STAGE_RUNTIME = "28324a936b0bcbcb01fb61c1963eb4cedcfc0148"
+V3_FLAG = b"GWAY_AGENTOPS_STATUS_PAGE_READS=1"
+V3_DROP_CONTENT = b"[Service]\nEnvironment=" + V3_FLAG + b"\n"
+
+
+def v3_drop(role):
+    service = WORKER if role == "node" else GATEWAY
+    return UNITS / (service + ".d") / "97-agentops-page-reads.conf"
+
+
+def service_flag(service, flag):
+    pid = run("/usr/bin/systemctl", "show", "-p", "MainPID", "--value", service).strip()
+    if not re.fullmatch(rb"[1-9][0-9]{0,8}", pid):
+        raise RuntimeError("expected active HTTPS service")
+    result = subprocess.run(("/usr/bin/sudo", "-n", "/usr/bin/grep", "-zFxq",
+                             flag.decode("ascii"), f"/proc/{pid.decode()}/environ"),
+                            capture_output=True, timeout=5)
+    if result.returncode not in (0, 1):
+        raise PermissionError("could not verify HTTPS flag")
+    return result.returncode == 0
+
+
+def exact_v3_drop(path):
+    meta = admin("/usr/bin/stat", "--format=%F:%u:%G:%a", "--", str(path))
+    if meta.strip() != b"regular file:0:root:644" or admin("/usr/bin/cat", "--", str(path)) != V3_DROP_CONTENT:
+        raise PermissionError("unreviewed HTTPS flag file")
+
+
+def stage_v3(role, runtime):
+    verify_runtime(role, runtime)
+    service = WORKER if role == "node" else GATEWAY
+    if not service_flag(service, V2_FLAG):
+        raise RuntimeError("v2 must be active")
+    path = v3_drop(role)
+    if path.exists() or path.is_symlink():
+        exact_v3_drop(path)
+    else:
+        require_absent(path)
+        if not path.parent.exists() and not path.parent.is_symlink():
+            require_absent(path.parent)
+            admin("/usr/bin/install", "-d", "-o", "root", "-g", "root", "-m", "0755", str(path.parent))
+        meta = admin("/usr/bin/stat", "--format=%F:%u:%G:%a", "--", str(path.parent))
+        if not re.fullmatch(rb"directory:0:root:75[05]", meta.strip()):
+            raise PermissionError("untrusted service drop-in directory")
+        staged = path.with_suffix(".next")
+        require_absent(staged)
+        try:
+            with tempfile.TemporaryDirectory(prefix="gway-status-v3-") as tmp:
+                local = put(Path(tmp), path.name, V3_DROP_CONTENT)
+                install_file(local, staged, "root", "0644")
+            admin("/usr/bin/mv", "-T", "--", str(staged), str(path))
+        finally:
+            admin("/usr/bin/rm", "-f", "--", str(staged))
+        exact_v3_drop(path)
+    systemctl("daemon-reload")
+    print(f"cutover_v3_staged={role}", flush=True)
+
+
+def watchtower_ready_v3(runtime):
+    verify_runtime("watchtower", runtime)
+    exact_v3_drop(v3_drop("watchtower"))
+    if not (service_flag(GATEWAY, V2_FLAG) and service_flag(GATEWAY, V3_FLAG)):
+        raise RuntimeError("staged flags are not loaded on Watchtower")
+    health()
+    print("cutover_v3_watchtower=ready", flush=True)
+
+
+def rollback_v3(role, runtime):
+    verify_runtime(role, runtime)
+    path = v3_drop(role)
+    exact_v3_drop(path)
+    admin("/usr/bin/rm", "--", str(path))
+    systemctl("daemon-reload")
+    if role == "node":
+        systemctl("restart", WORKER)
+        systemctl("is-active", "--quiet", WORKER)
+        if not service_flag(WORKER, V2_FLAG) or service_flag(WORKER, V3_FLAG):
+            raise RuntimeError("worker did not restore v2")
+    # Do not restart the gateway solely to disable v3. With a v2-only
+    # worker no assignment can be handed off; the drop-in is gone on restart.
+    print(f"cutover_v3_rolled_back={role}", flush=True)
+
+
+def restart_v3(runtime):
+    verify_runtime("node", runtime)
+    if b"cutover_v3_watchtower=ready" not in remote("watchtower-ready-v3", runtime=runtime).splitlines():
+        raise RuntimeError("gateway readiness not verified")
+    path = v3_drop("node")
+    exact_v3_drop(path)
+    systemctl("is-enabled", "--quiet", WORKER)
+    if service_flag(WORKER, V3_FLAG):
+        print("cutover_v3_worker=already_active", flush=True)
+        return
+    try:
+        systemctl("restart", WORKER)
+        systemctl("is-active", "--quiet", WORKER)
+        if not (service_flag(WORKER, V2_FLAG) and service_flag(WORKER, V3_FLAG)):
+            raise RuntimeError("worker did not load staged flags")
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        rollback_v3("node", runtime)
+        raise RuntimeError("worker start failed; v2 restored") from None
+    print("cutover_v3_worker=restarted", flush=True)
+
+
+def verify_v3(runtime):
+    verify_runtime("watchtower", runtime)
+    journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
+                    "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+    count = sum(re.fullmatch(rb"gway_outbound_read operation=agentops_assignment_candidates "
+                             rb"outcome=returned elapsed_ms=[0-9]{1,5}", line) is not None
+                for line in journal.splitlines())
+    if count < 1:
+        raise RuntimeError("no successful assignment HTTPS receipt")
+    print(f"cutover_v3_assignments_verified={count}", flush=True)
+
+
 def main():
     phase, runtime = sys.argv[1:]
     v2_current = ("restart-v2", "verify-v2", "watchtower-verify-v2")
+    v3_stage = ("stage-v3", "watchtower-stage-v3")
+    v3_current = ("restart-v3", "verify-v3", "rollback-v3", "watchtower-ready-v3",
+                  "watchtower-verify-v3", "watchtower-rollback-v3")
     if (not re.fullmatch(r"[0-9a-f]{40}", runtime)
-            or (phase not in v2_current and runtime != RUNTIME)):
+            or (phase in v3_stage and runtime != V3_STAGE_RUNTIME)
+            or (phase not in (*v2_current, *v3_current, *v3_stage) and runtime != RUNTIME)):
         raise ValueError("unreviewed runtime")
-    if phase in ("watchtower", "activate"):
+    if phase == "watchtower-stage-v3":
+        stage_v3("watchtower", runtime)
+    elif phase == "stage-v3":
+        verify_runtime("node", runtime)
+        if b"cutover_v3_staged=watchtower" not in remote("watchtower-stage-v3", runtime=runtime).splitlines():
+            raise RuntimeError("no Watchtower staging receipt")
+        stage_v3("node", runtime)
+    elif phase == "watchtower-ready-v3":
+        watchtower_ready_v3(runtime)
+    elif phase == "restart-v3":
+        restart_v3(runtime)
+    elif phase == "watchtower-verify-v3":
+        verify_v3(runtime)
+    elif phase == "verify-v3":
+        verify_runtime("node", runtime)
+        out = remote("watchtower-verify-v3", runtime=runtime)
+        lines = [line for line in out.splitlines()
+                 if re.fullmatch(rb"cutover_v3_assignments_verified=[1-9][0-9]{0,2}", line)]
+        if len(lines) != 1:
+            raise RuntimeError("missing unique HTTPS assignment evidence")
+        print(lines[0].decode(), flush=True)
+    elif phase == "watchtower-rollback-v3":
+        rollback_v3("watchtower", runtime)
+    elif phase == "rollback-v3":
+        rollback_v3("node", runtime)
+        if b"cutover_v3_rolled_back=watchtower" not in remote("watchtower-rollback-v3", runtime=runtime).splitlines():
+            raise RuntimeError("no Watchtower rollback receipt")
+    elif phase in ("watchtower", "activate"):
         os.umask(0o077)
         with tempfile.TemporaryDirectory(prefix="gway-https-status-") as directory:
             if phase == "watchtower":
