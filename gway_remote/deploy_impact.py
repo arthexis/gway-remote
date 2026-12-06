@@ -300,6 +300,19 @@ _ODOO_COPY_NAV_NODE_BLOB = (
     b"37e4a3df9095f63fed0bde7f7b066049773cc75f",
 )
 
+# Exact reviewed transition: this watchdog and its install block run only on 001.
+_RUNNER_WATCHDOG_BLOBS = {
+    "ansible/roles/gway_remote/tasks/main.yml": b"234dbf2d187cb8b8ab3dab5ac6ad4a09607a5500",
+    "deploy/systemd/gway-runner-watchdog.service": b"94a642d8fbb6fe650a4d89ab09b101bf7ea3dfe9",
+    "deploy/systemd/gway-runner-watchdog.timer": b"1e00d110b65c4ed2a653e2170d565638a0992839",
+    "gway_remote/runner_recovery.py": b"2ccc232fd45b1d461d8635288faa3460f45d3db2",
+}
+_RUNNER_WATCHDOG_PATHS = POLICY_PATHS | frozenset(_RUNNER_WATCHDOG_BLOBS) | {
+    "docs/runner-recovery.md",
+    "tests/core/test_runner_recovery.py",
+}
+
+
 def classify_paths(paths):
     """Skip only explicitly reviewed non-runtime paths, never a directory prefix."""
     if not isinstance(paths, (tuple, list)) or not paths:
@@ -335,6 +348,11 @@ def classify_push(before, after, *, runner=subprocess.run):
         paths = tuple(path.decode("utf-8") for path in data[:-1].split(b"\x00"))
     except UnicodeDecodeError as exc:
         raise ValueError("non-UTF8 diff path") from exc
+    if frozenset(paths) == _RUNNER_WATCHDOG_PATHS and all(
+            git("ls-tree", after, "--", path).stdout ==
+            b"100644 blob " + sha + b"\t" + path.encode() + b"\n"
+            for path, sha in _RUNNER_WATCHDOG_BLOBS.items()):
+        return "node-only"
     if len(paths) == len(_OBSERVER_CLI_PUSH_PATHS) and set(paths) == _OBSERVER_CLI_PUSH_PATHS:
         entries = tuple(git("ls-tree", revision, "--", _OBSERVER_CLI_PATH).stdout
                         for revision in (before, after))

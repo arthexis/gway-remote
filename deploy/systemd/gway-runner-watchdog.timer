@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for Actions jobs stalled on gway-001
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=gway-runner-watchdog.service
+
+[Install]
+WantedBy=timers.target
