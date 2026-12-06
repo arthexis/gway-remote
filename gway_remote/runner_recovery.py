@@ -1,14 +1,16 @@
-"""Opt-in, bounded recovery for a stalled repository-scoped Actions runner."""
+"""Alert-only watchdog for the repository-scoped Actions runner on 001."""
 import argparse
 import datetime as dt
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import time
+from urllib.error import HTTPError
 
 from .github_health_watch import GitHubReadOnly
+from .notify_cli import main as notify
 
 REPO = 'arthexis/gway-remote'
 RUNNER = 'gway-001'
@@ -29,19 +31,31 @@ def pages(api, path, key):
     raise ValueError('GitHub response exceeds page limit')
 
 
-def evidence(api, now, minimum_age):
+def runner_state(api):
+    runners = pages(api, '/repos/' + REPO + '/actions/runners', 'runners')
+    matches = [r for r in runners if r.get('name') == RUNNER]
+    if len(matches) != 1:
+        return 'unregistered'
+    runner = matches[0]
+    if not LABELS <= {label['name'].lower() for label in runner['labels']}:
+        return 'label_mismatch'
+    if runner.get('status') != 'online':
+        return 'offline'
+    if runner.get('busy') is True:
+        return 'busy'
+    if runner.get('busy') is not False:
+        return 'unknown'
+    return 'idle'
+
+
+def evidence(api):
     base = '/repos/' + REPO
-    runners = pages(api, base + '/actions/runners', 'runners')
-    matching = [r for r in runners if r.get('name') == RUNNER]
-    if len(matching) != 1:
-        return None
-    runner = matching[0]
-    labels = {x['name'].lower() for x in runner['labels']}
-    if runner.get('status') != 'online' or runner.get('busy') is not False or not LABELS <= labels:
-        return None
+    current = runner_state(api)
+    if current != 'idle':
+        return current, {}
     runs = (pages(api, base + '/actions/runs?status=queued', 'workflow_runs') +
             pages(api, base + '/actions/runs?status=in_progress', 'workflow_runs'))
-    candidates = []
+    candidates = {}
     for run in runs:
         if run.get('status') not in ('queued', 'in_progress'):
             continue
@@ -51,102 +65,145 @@ def evidence(api, now, minimum_age):
         for job in pages(api, f'{base}/actions/runs/{run_id}/jobs', 'jobs'):
             if job.get('status') != 'queued' or job.get('runner_id') not in (None, 0):
                 continue
-            requested = {x.lower() for x in job['labels']}
-            # Exact labels avoid guessing about additional runner requirements.
-            if requested != LABELS:
+            if {label.lower() for label in job['labels']} != LABELS:
                 continue
             created = dt.datetime.fromisoformat(job['created_at'].replace('Z', '+00:00'))
-            if (now - created).total_seconds() >= minimum_age:
-                if type(job.get('id')) is not int:
-                    raise ValueError('invalid job id')
-                candidates.append(job['id'])
-    # Refresh runner status after potentially slow job enumeration.
-    runners = pages(api, base + '/actions/runners', 'runners')
-    matches = [r for r in runners if r.get('name') == RUNNER]
-    if len(matches) != 1 or matches[0].get('status') != 'online' or matches[0].get('busy') is not False:
-        return None
-    return set(candidates)
+            if created.tzinfo is None or type(job.get('id')) is not int or job['id'] <= 0:
+                raise ValueError('invalid job metadata')
+            candidates[str(job['id'])] = (run_id, created)
+    current = runner_state(api)
+    return current, candidates if current == 'idle' else {}
 
 
-def local_idle():
-    if subprocess.run(['systemctl', 'is-active', '--quiet', UNIT], check=False).returncode:
+def local_evidence():
+    service = subprocess.run(['systemctl', 'is-active', '--quiet', UNIT],
+                             check=False, timeout=5).returncode == 0
+    ps = subprocess.run(['ps', '-eo', 'comm='], check=True, capture_output=True,
+                        text=True, timeout=5).stdout.splitlines()
+    listeners = sum(line.strip() == 'Runner.Listener' for line in ps)
+    workers = sum(line.strip() == 'Runner.Worker' for line in ps)
+    print(f'local_runner active={int(service)} listeners={listeners} workers={workers}', flush=True)
+    if not service or not listeners or workers:
         return False
-    # A worker means stopping this unit could interrupt a job. Failure to inspect
-    # processes is unknown, never idle.
-    ps = subprocess.run(['ps', '-eo', 'comm='], check=True, capture_output=True, text=True)
-    return not any(line.strip() == 'Runner.Worker' for line in ps.stdout.splitlines())
+    return True
+
+
+def log_listener_evidence():
+    # Never relay messages. Keep only fixed categories and the journal's timestamp.
+    try:
+        result = subprocess.run(['journalctl', '--unit', UNIT, '--since=-2h', '-n', '160',
+                                 '--no-pager', '-o', 'json'],
+                                check=True, capture_output=True, text=True, timeout=5)
+        latest = {}
+        for line in result.stdout.splitlines():
+            row = json.loads(line)
+            message = row.get('MESSAGE')
+            stamp = row.get('__REALTIME_TIMESTAMP')
+            if not isinstance(message, str) or not isinstance(stamp, str) or not stamp.isdecimal():
+                continue
+            message = message.lower()
+            for category, needles in (
+                ('job_started', ('running job:',)),
+                ('listening', ('listening for jobs',)),
+                ('connected', ('connected to github',)),
+                ('connection_error', ('failed to connect', 'connection lost', 'session conflict')),
+            ):
+                if any(needle in message for needle in needles):
+                    latest[category] = stamp
+        for category, stamp in sorted(latest.items()):
+            print(f'runner_journal category={category} observed_us={stamp}')
+        if not latest:
+            print('runner_journal evidence=unavailable_or_no_matching_events')
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print('runner_journal evidence=unavailable')
+
+
+def save(path, state):
+    tmp = path.with_suffix('.tmp')
+    with tmp.open('w') as stream:
+        json.dump(state, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    tmp.replace(path)
+
+
+def cycle(api, now, path):
+    old = json.loads(path.read_text()) if path.exists() else {}
+    status, candidates = evidence(api)
+    if status == 'idle' and not local_evidence():
+        status = 'local_not_idle'
+        candidates = {}
+    print(f'runner_watch status={status} matching_queued={len(candidates)}', flush=True)
+    now_epoch = int(now.timestamp())
+    state = {}
+    for job_id, (run_id, created) in candidates.items():
+        previous = old.get(job_id, {})
+        record = {'sample': now_epoch, 'alert_at': previous.get('alert_at'),
+                  'notified': previous.get('notified', False), 'run': run_id}
+        age = int((now - created).total_seconds())
+        previous_sample = previous.get('sample', 0)
+        if age >= 300 and 30 <= now_epoch - previous_sample <= 180:
+            if record['alert_at'] is None:
+                record['alert_at'] = now_epoch
+                print(f'runner_stall job={job_id} run={run_id} queued_seconds={age}')
+                log_listener_evidence()
+        state[job_id] = record
+    for job_id, prev in old.items():
+        if job_id in state or not prev.get('alert_at'):
+            continue
+        if not job_id.isascii() or not job_id.isdecimal():
+            raise ValueError('invalid state job id')
+        # Don't mark resolved merely because busy/offline or a listing changed.
+        job = api.get(f'/repos/{REPO}/actions/jobs/{job_id}')
+        if job.get('status') in ('in_progress', 'completed'):
+            reason = 'assigned' if job.get('runner_name') == RUNNER else 'left_queue'
+            print(f'runner_stall_resolved job={job_id} reason={reason}')
+        else:
+            state[job_id] = dict(prev, sample=0)
+    save(path, state)
+    failed = False
+    for job_id, record in state.items():
+        if job_id not in candidates or not record['alert_at'] or record['notified']:
+            continue
+        observed = dt.datetime.fromtimestamp(record['alert_at'], dt.timezone.utc).isoformat()
+        result = notify(['001 CI job stalled', '--severity=warning',
+                         f'--message=Job {job_id} is waiting for gway-001. '
+                         f'https://github.com/{REPO}/actions/runs/{record["run"]}',
+                         f'--id=runner-stall-{job_id}', f'--time={observed}'])
+        if result == 0:
+            record['notified'] = True
+            save(path, state)
+            print(f'runner_stall_alert_queued job={job_id}')
+        else:
+            failed = True
+            print(f'runner_stall_alert_unavailable job={job_id}', file=sys.stderr)
+    return int(failed)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--apply', action='store_true', help='allow a bounded service restart')
-    parser.add_argument('--state-dir', default='~/.local/state/gway-remote/runner-recovery')
+    parser.add_argument('--preflight', action='store_true', help='verify API access only')
+    parser.add_argument('--state-dir', default='~/.local/state/gway-remote/runner-watchdog')
     args = parser.parse_args(argv)
-    directory = Path(args.state_dir).expanduser()
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(directory, 0o700)
-    with (directory / 'lock').open('a') as lock:
-        try:
+    try:
+        api = GitHubReadOnly(os.environ.get('GITHUB_TOKEN'))
+        if args.preflight:
+            current = runner_state(api)
+            api.get('/repos/' + REPO + '/actions/runs?per_page=1')
+            print(f'runner_watch_preflight status={current}')
+            return 0 if current in {'idle', 'busy', 'offline'} else 1
+        directory = Path(args.state_dir).expanduser()
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with (directory / 'lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print('recovery check already running')
-            return 1
-        try:
-            api = GitHubReadOnly(os.environ.get('GITHUB_TOKEN'))
-            now = dt.datetime.now(dt.timezone.utc)
-            first = evidence(api, now, 600)
-            if not first or not local_idle():
-                print('no eligible stalled job and idle runner')
-                return 0
-            print('eligible queued job(s): ' + ', '.join(map(str, sorted(first))))
-            if not args.apply:
-                print('read-only check; pass --apply to permit recovery')
-                return 0
-            stamp = directory / 'last-attempt'
-            if stamp.exists() and time.time() - stamp.stat().st_mtime < 3600:
-                print('recovery cooldown active', file=sys.stderr)
-                return 1
-            # Independently repeat the full GitHub and local checks shortly before
-            # action; require the same job to remain eligible.
-            time.sleep(10)
-            second = evidence(api, dt.datetime.now(dt.timezone.utc), 600)
-            if not second or not first.intersection(second) or not local_idle():
-                print('evidence changed; no restart')
-                return 1
-            # Record before attempting so failure and uncertain outcomes do not
-            # create a restart loop. The directory is private to this operator.
-            stamp.touch(mode=0o600)
-            print('restarting idle runner; assignment may race this final check', flush=True)
-            subprocess.run(['sudo', '-n', 'systemctl', 'restart', UNIT], check=True, timeout=90)
-            if subprocess.run(['systemctl', 'is-active', '--quiet', UNIT], check=False).returncode:
-                print('runner did not become active', file=sys.stderr)
-                return 1
-            time.sleep(30)
-            for job_id in first.intersection(second):
-                job = api.get(f'/repos/{REPO}/actions/jobs/{job_id}')
-                if job.get('runner_name') == RUNNER and job.get('status') in ('in_progress', 'completed'):
-                    print('runner picked up a qualifying job')
-                    return 0
-            print('assignment not verified after restart', file=sys.stderr)
-            return 1
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-            print('runner recovery check failed: ' + type(exc).__name__, file=sys.stderr)
-            return 1
-
-
-def entrypoint():
-    result = main()
-    if result and '--apply' in sys.argv[1:]:
-        try:
-            subprocess.run(
-                ['gway-remote', 'notify', 'Runner recovery needs attention',
-                 '--message', 'Check runner recovery service logs on gway-001.',
-                 '--severity', 'warning'],
-                check=False, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError):
-            print('notification unavailable', file=sys.stderr)
-    return result
+            return cycle(api, dt.datetime.now(dt.timezone.utc), directory / 'state.json')
+    except HTTPError as exc:
+        print(f'runner_watch_unavailable github_http={exc.code}', file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        print('runner_watch_unavailable error=' + type(exc).__name__, file=sys.stderr)
+        return 1
 
 
 if __name__ == '__main__':
-    raise SystemExit(entrypoint())
+    raise SystemExit(main())
