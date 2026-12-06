@@ -7,6 +7,7 @@ ANDROID = "android_status"
 GITHUB = "github_workflow_status"
 ASSIGNMENTS = "agentops_assignment_candidates"
 TASK_STATUS = "agentops_task_status"
+TASK_CANCEL = "agentops_task_cancel"
 
 BASE_READS = frozenset({AGENTOPS})
 STATUS_READS = BASE_READS | {ANDROID, GITHUB}
@@ -42,7 +43,7 @@ def _repo(value):
             and len(value) <= 200 and all(part not in (".", "..") for part in value.split("/")))
 
 
-def poll_offers(value, *, task_reads=False):
+def poll_offers(value, *, task_reads=False, task_cancel=False):
     """A worker offer is a capability hint, never an additional permission."""
     if type(value) is not list or not 1 <= len(value) <= 24 or any(
             not _matches(tag, r"[a-z][a-z0-9_]{0,63}") for tag in value):
@@ -50,7 +51,8 @@ def poll_offers(value, *, task_reads=False):
     offered = frozenset(value)
     if len(offered) != len(value) or AGENTOPS not in offered:
         raise ValueError("invalid HTTPS capability set")
-    return offered & (TASK_READS if task_reads else PAGE_READS)
+    allowed = TASK_READS if task_reads else PAGE_READS
+    return offered & (allowed | ({TASK_CANCEL} if task_cancel else set()))
 
 
 def read_request(operation, arguments):
@@ -75,4 +77,19 @@ def read_request(operation, arguments):
     if owner_bound(provider):
         raise PermissionError("principal_bound_transport_required")
     return {"operation": "provider_read", "provider": provider, "tool": tool,
+            "arguments": dict(arguments)}
+
+
+def execute_request(operation, arguments, *, trusted_scope):
+    """One typed mutation, never an executable, shell or user-supplied scope."""
+    if trusted_scope != "execute":
+        raise PermissionError("HTTPS execute scope required")
+    if (operation != TASK_CANCEL or type(arguments) is not dict
+            or set(arguments) != {"task_id"}
+            or not _matches(arguments.get("task_id"), r"[0-9a-f]{32}")):
+        raise ValueError("invalid HTTPS execute request")
+    from .mcp_principal_admission import owner_bound
+    if owner_bound("agentops"):
+        raise PermissionError("principal_bound_transport_required")
+    return {"operation": "provider_call", "provider": "agentops", "tool": "task_cancel",
             "arguments": dict(arguments)}

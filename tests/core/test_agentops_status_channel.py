@@ -157,7 +157,6 @@ class RoutingTests(unittest.TestCase):
             (False, {"node": "gway-001", **task}, "read", "gway-001"),
             (True, task, "read", "gway-001"),
             (True, {"node": "gway-005", **task}, "read", "gway-005"),
-            (True, {"node": "gway-001", **task}, "execute", "gway-001"),
             (True, {"node": "gway-001", "task_id": "A" * 32}, "read", "gway-001"),
             (True, {"node": "gway-001", "task_id": "a" * 32, "scope": "read"}, "read", "gway-001"),
         ):
@@ -172,6 +171,72 @@ class RoutingTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 self.task_status_call({"node": "gway-001", **task})
         channel.call.assert_not_called()
+
+    def test_execute_admitted_exact_status_uses_read_transport_and_preserves_fallback(self):
+        from gway_remote.mcp_https_read_contract import TASK_STATUS
+        channel = self.fed.agentops_status_channel
+        channel.task_reads = True
+        args = {"task_id": "b" * 32}
+        call = lambda: self.task_status_call({"node": "gway-001", **args}, scope="execute")
+        channel.call.return_value = {"error": "task_not_found"}
+        self.assertEqual(call(), {"error": "task_not_found"})
+        channel.call.assert_called_once_with(TASK_STATUS, args)
+        channel.call.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            call()
+        self.ssh.invoke.assert_not_called()
+        channel.call.side_effect = sc.NotDispatched
+        call()
+        self.ssh.invoke.assert_called_once_with("gway-001", {
+            "operation": "provider_call", "provider": "agentops",
+            "tool": "task_status", "arguments": args,
+        }, trusted_scope="execute")
+
+    def test_cancel_opt_in_requires_execute_and_never_replays_unknown_delivery(self):
+        from gway_remote.mcp_https_read_contract import TASK_CANCEL
+        channel = self.fed.agentops_status_channel
+        args = {"node": "gway-001", "task_id": "c" * 32}
+        route = ("gway-001", "agentops", "task_cancel", "execute", True)
+        tool = "agentops__task_cancel"
+        routes = {tool: (*route, {"gway-001": route})}
+        call = lambda scope="execute": self.fed.call(tool, args, authorized_scope=scope, routes=routes)
+        channel.task_cancel = False
+        call()
+        self.ssh.invoke.assert_called_once()
+        self.ssh.invoke.reset_mock()
+        channel.task_cancel = True
+        with self.assertRaises(PermissionError):
+            call("read")
+        channel.call.assert_not_called()
+        channel.call.return_value = {"state": "synthetic-cancelled"}
+        self.assertEqual(call(), {"state": "synthetic-cancelled"})
+        channel.call.assert_called_once_with(TASK_CANCEL, {"task_id": "c" * 32}, trusted_scope="execute")
+        channel.call.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            call()
+        self.ssh.invoke.assert_not_called()
+        channel.call.side_effect = sc.NotDispatched
+        call()
+        self.ssh.invoke.assert_called_once_with("gway-001", {
+            "operation": "provider_call", "provider": "agentops", "tool": "task_cancel",
+            "arguments": {"task_id": "c" * 32},
+        }, trusted_scope="execute")
+
+    def test_worker_execute_contract_reuses_live_provider_verb_without_raw_commands(self):
+        from gway_remote.mcp_https_read_contract import TASK_CANCEL, execute_request
+        args = {"task_id": "c" * 32}
+        with self.assertRaises(PermissionError):
+            execute_request(TASK_CANCEL, args, trusted_scope="read")
+        for operation, candidate in [(TASK_CANCEL, {**args, "command": "false"}), ("node_exec", args)]:
+            with self.assertRaises(ValueError):
+                execute_request(operation, candidate, trusted_scope="execute")
+        with patch("gway_remote.node_exec_protocol.serve_one",
+                   return_value={"node": "gway-001", "request_id": "1" * 32,
+                                 "result": {"state": "synthetic"}}) as serve:
+            self.assertEqual(sc._run_https_execute(TASK_CANCEL, args, "1" * 32), {"state": "synthetic"})
+        self.assertEqual(json.loads(serve.call_args.args[0]), {"operation": "provider_call",
+                         "provider": "agentops", "tool": "task_cancel", "arguments": args,
+                         "node": "gway-001", "request_id": "1" * 32})
 
     def test_combined_credential_can_use_only_the_exact_read_transport(self):
         from gway_remote.mcp_bearer_gateway import admitted_federated_scope
@@ -431,6 +496,45 @@ class LoopbackTLS(unittest.TestCase):
             self.assertTrue(self.waiting.wait(2))
             self.assertEqual(self.channel.call(ASSIGNMENTS, args), {"rows": 10})
             worker.result(2)
+
+    def test_cancel_real_tls_requires_both_flags_and_explicit_execute(self):
+        from gway_remote.mcp_https_read_contract import TASK_CANCEL
+        self.channel.extended_reads = self.channel.page_reads = self.channel.task_reads = True
+        args = {"task_id": "c" * 32}
+        for server_enabled, worker_enabled in ((False, True), (True, False), (True, True)):
+            self.channel.task_cancel = server_enabled
+            self.waiting.clear()
+            connection = self.connect()
+            handled = threading.Event()
+            executed = []
+
+            def execute(operation, arguments, _):
+                executed.append((operation, arguments))
+                handled.set()
+                return {"state": "synthetic-cancelled"}
+
+            with ThreadPoolExecutor() as pool:
+                worker = pool.submit(sc.worker_session, connection, extended_reads=True,
+                                     page_reads=True, task_reads=True, task_cancel=worker_enabled,
+                                     execute_extended=execute,
+                                     read_extended=lambda *_: handled.set() or {"control": True},
+                                     clock=lambda: 60 if handled.is_set() else 0)
+                self.assertTrue(self.waiting.wait(2))
+                with self.assertRaises(PermissionError):
+                    self.channel.call(TASK_CANCEL, args)
+                if server_enabled and worker_enabled:
+                    self.assertEqual(self.channel.call(TASK_CANCEL, args, trusted_scope="execute"),
+                                     {"state": "synthetic-cancelled"})
+                    self.assertEqual(executed, [(TASK_CANCEL, args)])
+                else:
+                    with self.assertRaises(sc.NotDispatched):
+                        self.channel.call(TASK_CANCEL, args, trusted_scope="execute")
+                    self.channel.call()
+                    self.assertEqual(executed, [])
+                worker.result(3)
+                connection.close()
+            with self.channel._lock:
+                self.assertTrue(self.channel._lock.wait_for(lambda: not self.channel._active, timeout=2))
 
     def test_v3_task_status_requires_both_endpoints_and_preserves_fixture_result(self):
         from gway_remote.mcp_https_read_contract import TASK_STATUS

@@ -442,26 +442,45 @@ class FederatedProviders:
             _, routes = self.discover()
         invoke = self.transport.invoke
         channel = self.agentops_status_channel
-        if (self.canonical and name == "agentops__task_status"
-                and type(arguments) is dict and arguments.get("node") == "gway-001"
-                and channel is not None and getattr(channel, "task_reads", False) is True):
-            # Keep the normal catalog, node selection and principal/scope admission.
-            # Swap only the already-admitted, exact read's transport.
+        exact_status = self.exact_task_status_read(name, arguments, routes)
+        exact_cancel = (self.canonical and name == "agentops__task_cancel"
+                        and type(arguments) is dict and arguments.get("node") == "gway-001"
+                        and getattr(channel, "task_cancel", False) is True)
+        if exact_cancel:
+            from .mcp_node_routing import selected_route
+            try:
+                selected, _ = selected_route(routes[name], name, arguments)
+                exact_cancel = selected[:4] == ("gway-001", "agentops", "task_cancel", "execute")
+            except (KeyError, FederationError):
+                exact_cancel = False
+        if exact_status or exact_cancel:
+            # Run after the public admission and canonical node selection.
+            # A status lookup keeps read-only worker semantics even when the
+            # caller was admitted through the existing execute-shaped SSH verb.
             def invoke(node, request, *, trusted_scope):
                 from .agentops_status_channel import NotDispatched
-                from .mcp_https_read_contract import TASK_STATUS, read_request
-                if (node == "gway-001" and trusted_scope == "read"
-                        and request["operation"] == "provider_read"
-                        and (request["provider"], request["tool"]) == ("agentops", "task_status")):
-                    try:
-                        read_request(TASK_STATUS, request["arguments"])
-                    except ValueError:
-                        pass  # Preserve existing admission/errors for legacy inputs.
-                    else:
+                from .mcp_https_read_contract import TASK_STATUS, TASK_CANCEL, execute_request
+                target = (request["provider"], request["tool"])
+                if node == "gway-001":
+                    if (exact_status and target == ("agentops", "task_status")
+                            and (trusted_scope, request["operation"]) in
+                            (("read", "provider_read"), ("execute", "provider_call"))):
                         try:
                             return channel.call(TASK_STATUS, request["arguments"])
                         except NotDispatched:
-                            pass  # Only before the worker received the call.
+                            pass
+                    if (exact_cancel and target == ("agentops", "task_cancel")
+                            and trusted_scope == "execute" and request["operation"] == "provider_call"):
+                        try:
+                            execute_request(TASK_CANCEL, request["arguments"], trusted_scope=trusted_scope)
+                        except ValueError:
+                            pass  # Preserve the original provider's error contract.
+                        else:
+                            try:
+                                return channel.call(TASK_CANCEL, request["arguments"], trusted_scope=trusted_scope)
+                            except NotDispatched:
+                                pass
+                # Original scope and verb, only before the HTTPS worker has received work.
                 return self.transport.invoke(node, request, trusted_scope=trusted_scope)
 
         return route_provider_call(routes, name, arguments,
