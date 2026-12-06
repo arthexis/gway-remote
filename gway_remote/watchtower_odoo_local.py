@@ -14,7 +14,10 @@ VEHICLE_GET = "odoo__vehicle_get"
 VEHICLE_SEARCH = "odoo__vehicle_search"
 VEHICLE_READS = {VEHICLE_GET, VEHICLE_SEARCH}
 QUOTE_SEARCH = "odoo__quotation_search"
-TOOLS = {NAME, DETAIL, QUOTE_SEARCH} | LISTS | VEHICLE_READS
+BLOG_SEARCH = "odoo__blog_post_search"
+BLOG_GET = "odoo__blog_post_get"
+BLOG_READS = {BLOG_GET, BLOG_SEARCH}
+TOOLS = {NAME, DETAIL, QUOTE_SEARCH} | LISTS | VEHICLE_READS | BLOG_READS
 MAX_REQUEST = 4096
 MAX_RESULT = 256 * 1024
 
@@ -29,12 +32,12 @@ def can_read(name, args):
     from .mcp_principal_admission import owner_bound
     if owner_bound("odoo"):
         return False
-    if name in (DETAIL, VEHICLE_GET):
+    if name in (DETAIL, VEHICLE_GET, BLOG_GET):
         return set(args) == {"id"} and type(args["id"]) is int and 1 <= args["id"] < 2**31
-    if name == QUOTE_SEARCH:
+    if name in (QUOTE_SEARCH, BLOG_SEARCH):
         query, limit = args.get("query"), args.get("limit", 10)
         return (set(args) <= {"query", "limit"} and type(query) is str and 1 <= len(query) <= 120
-                and query.strip() and not any(ord(char) < 32 for char in query)
+                and (name == BLOG_SEARCH or query.strip()) and not any(ord(char) < 32 for char in query)
                 and type(limit) is int and 1 <= limit <= 20)
     if name == VEHICLE_SEARCH:
         query, limit = args.get("query"), args.get("limit", 10)
@@ -87,8 +90,8 @@ def call(args, path=SOCKET, *, name=NAME):
     if type(reply) is not dict or set(reply) != {"result"} or type(reply["result"]) is not list:
         raise RuntimeError("local_odoo_read_failed")
     rows = reply["result"]
-    default_limit = 10 if name in (VEHICLE_SEARCH, QUOTE_SEARCH) else 20
-    limit = 1 if name in (DETAIL, VEHICLE_GET) else args.get("limit", default_limit)
+    default_limit = 10 if name in (VEHICLE_SEARCH, QUOTE_SEARCH, BLOG_SEARCH) else 20
+    limit = 1 if name in (DETAIL, VEHICLE_GET, BLOG_GET) else args.get("limit", default_limit)
     if len(rows) > limit or any(type(row) is not dict for row in rows):
         raise RuntimeError("invalid_local_odoo_result")
     return {"content": [{"type": "text", "text": json.dumps(rows, ensure_ascii=False)}]}
@@ -96,6 +99,7 @@ def call(args, path=SOCKET, *, name=NAME):
 
 def local_result(name, args, env):
     if (env.get("GWAY_ODOO_WATCHTOWER_LOCAL_READ") != "1" or not can_read(name, args)
+            or (name in BLOG_READS and env.get("GWAY_ODOO_WATCHTOWER_BLOG_READS") != "1")
             or (name == QUOTE_SEARCH and env.get("GWAY_ODOO_WATCHTOWER_QUOTE_SEARCH") != "1")
             or (name in VEHICLE_READS and env.get("GWAY_ODOO_WATCHTOWER_VEHICLE_READS") != "1")
             or (name in (LISTS | {DETAIL}) and env.get("GWAY_ODOO_WATCHTOWER_CRM_READS") != "1")):
@@ -111,6 +115,8 @@ def local_result(name, args, env):
             print("watchtower_odoo_vehicle_read=returned", file=sys.stderr, flush=True)
         if name == QUOTE_SEARCH:
             print("watchtower_odoo_quote_search=returned", file=sys.stderr, flush=True)
+        if name in BLOG_READS:
+            print("watchtower_odoo_blog_read=returned", file=sys.stderr, flush=True)
     except OSError:
         pass
     return result
