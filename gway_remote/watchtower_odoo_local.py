@@ -78,8 +78,8 @@ def call(args, path=SOCKET, *, name=NAME):
 
 
 def local_result(name, args, env):
-    version = env.get("GWAY_ODOO_WATCHTOWER_LOCAL_READ")
-    if version not in ("1", "2") or (version == "1" and name != NAME) or not can_read(name, args):
+    if (env.get("GWAY_ODOO_WATCHTOWER_LOCAL_READ") != "1" or not can_read(name, args)
+            or (name != NAME and env.get("GWAY_ODOO_WATCHTOWER_CRM_READS") != "1")):
         return None
     try:
         result = call(args, name=name)
