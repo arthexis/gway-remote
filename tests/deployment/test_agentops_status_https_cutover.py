@@ -174,6 +174,37 @@ class CutoverTests(unittest.TestCase):
         configure.assert_not_called()
         service.assert_not_called()
 
+    def test_route_trace_counts_only_fixed_task_metadata(self):
+        trace_id = "f" * 32
+        record = {"schema": "agentops-mcp-trace/v1", "node": "gway-001",
+                  "tool": "task_status", "trace_id": trace_id}
+        records = [
+            json.dumps({**record, "transport": "ssh", "stage": "transport", "scope": "read"}),
+            json.dumps({**record, "stage": "returned"}),
+            json.dumps({**record, "tool": "status", "stage": "transport", "scope": "execute"}),
+            "gway_outbound_read operation=agentops_task_status outcome=returned elapsed_ms=89",
+            "gway_outbound_read operation=agentops_task_status outcome=unexpected elapsed_ms=21",
+            "agentops_status_channel_connection_error",
+        ]
+        counts = cutover.task_route_counts("\n".join(records).encode())
+        self.assertEqual(counts, {"ssh_read": 1, "ssh_execute": 0, "ssh_returned": 1,
+                                 "https_returned": 1, "https_uncertain": 0, "tls_errors": 1})
+
+    def test_task_trace_refuses_unexpected_remote_output(self):
+        with (patch.object(cutover, "task_trace_snapshot"),
+              patch.object(cutover, "remote_task", return_value=b"unexpected"),
+              patch.object(cutover, "systemctl") as service):
+            with self.assertRaisesRegex(RuntimeError, "unrecognized task trace receipt"):
+                cutover.trace_task_status(cutover.TASK_TRACE_RUNTIME)
+        service.assert_not_called()
+
+    def test_task_trace_dispatch_never_changes_services(self):
+        with (patch.object(cutover, "trace_task_status") as trace,
+              patch.object(cutover, "task_status_config") as configure):
+            cutover.task_status_phase("trace-task-status", cutover.TASK_TRACE_RUNTIME)
+        trace.assert_called_once_with(cutover.TASK_TRACE_RUNTIME)
+        configure.assert_not_called()
+
     def test_only_manual_owner_trigger(self):
         text = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
         self.assertIn("workflow_dispatch:", text)

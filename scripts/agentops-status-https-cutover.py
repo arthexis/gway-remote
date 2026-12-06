@@ -198,7 +198,7 @@ def remote(phase, spec=None, runtime=RUNTIME):
                      "watchtower-stage-v3", "watchtower-ready-v3", "watchtower-verify-v3",
                      "watchtower-rollback-v3", "watchtower-enable-task-status",
                      "watchtower-rollback-task-status", "watchtower-verify-task-status",
-                     "watchtower-verify-task-status-current",
+                     "watchtower-verify-task-status-current", "watchtower-trace-task-status",
                      "watchtower-inspect-task-status", "watchtower-task-startup-evidence"):
         raise ValueError("unreviewed Watchtower operation")
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
@@ -460,6 +460,7 @@ TASK_CONTENT = b"[Service]\nEnvironment=" + TASK_FLAG + b"\n"
 # The runner watchdog rollout updated 001 only; Watchtower retained #960.
 TASK_GATEWAY_RUNTIME = "3f31c892c6634f65fe2f37e4b0f4d2ad83a5fce5"
 TASK_NODE_RUNTIME = "945dce8f36813efba6ea90c0eaa467e14906133e"
+TASK_TRACE_RUNTIME = "f8160586b3330a5c21c22574f73892b4d06c9541"
 TASK_PROVIDER_SHA = "53e3dfd05745ff43f4829b84d79dff7021a8ded2"
 
 
@@ -838,7 +839,80 @@ def inspect_task_status(runtime):
     print(out.decode("ascii"), flush=True)
 
 
+TASK_ROUTE_COUNTERS = ("ssh_read", "ssh_execute", "ssh_returned",
+                       "https_returned", "https_uncertain", "tls_errors")
+
+
+def task_route_counts(raw):
+    counts = dict.fromkeys(TASK_ROUTE_COUNTERS, 0)
+    ssh_ids = set()
+    returned_ids = set()
+    for line in raw.splitlines():
+        match = re.fullmatch(rb"gway_outbound_read operation=agentops_task_status "
+                             rb"outcome=(returned|uncertain) elapsed_ms=[0-9]{1,6}", line)
+        if match:
+            counts["https_" + match[1].decode("ascii")] += 1
+        elif line == b"agentops_status_channel_connection_error":
+            counts["tls_errors"] += 1
+        elif line.startswith(b"{"):
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if (not isinstance(row, dict) or row.get("schema") != "agentops-mcp-trace/v1"
+                    or row.get("node") != NODE or row.get("tool") != "task_status"):
+                continue
+            trace_id = row.get("trace_id")
+            if not isinstance(trace_id, str) or not re.fullmatch(r"[0-9a-f]{32}", trace_id):
+                continue
+            scope = row.get("scope")
+            if row.get("stage") == "transport" and row.get("transport") == "ssh" and scope in ("read", "execute"):
+                counts["ssh_" + scope] += 1
+                ssh_ids.add(trace_id)
+            elif row.get("stage") == "returned":
+                returned_ids.add(trace_id)
+    counts["ssh_returned"] = len(ssh_ids & returned_ids)
+    return counts
+
+
+def task_trace_snapshot(role, runtime):
+    if runtime != TASK_TRACE_RUNTIME:
+        raise ValueError("unreviewed trace runtime")
+    verify_runtime(role, runtime)
+    service = task_service(role)
+    current = task_process(service)
+    flags = tuple(int(bool(current and service_flag(service, flag, current[1])))
+                  for flag in (V2_FLAG, V3_FLAG, TASK_FLAG))
+    established = run("/usr/bin/ss", "-Htn", "state", "established",
+                      f"( {'dport' if role == 'node' else 'sport'} = :{PORT} )", limit=5)
+    print(f"task_trace_{role} active={int(bool(current))} extended={flags[0]} "
+          f"pages={flags[1]} tasks={flags[2]} tls_sockets={len(established.splitlines())}", flush=True)
+    if role == "watchtower":
+        journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
+                        "-u", GATEWAY, "--since", "4 minutes ago", "-n", "1000")
+        counts = task_route_counts(journal)
+        print("task_trace_counts " + " ".join(f"{key}={counts[key]}" for key in TASK_ROUTE_COUNTERS), flush=True)
+
+
+def trace_task_status(runtime):
+    task_trace_snapshot("node", runtime)
+    rows = remote_task("watchtower-trace-task-status", runtime).splitlines()
+    snapshot = rb"task_trace_watchtower active=[01] extended=[01] pages=[01] tasks=[01] tls_sockets=[0-9]{1,4}"
+    counts = b"task_trace_counts " + b" ".join(k.encode("ascii") + rb"=[0-9]{1,4}"
+                                               for k in TASK_ROUTE_COUNTERS)
+    if len(rows) != 2 or not re.fullmatch(snapshot, rows[0]) or not re.fullmatch(counts, rows[1]):
+        raise RuntimeError("unrecognized task trace receipt")
+    for row in rows:
+        print(row.decode("ascii"), flush=True)
+
+
 def task_status_phase(phase, runtime):
+    if phase == "trace-task-status":
+        trace_task_status(runtime)
+        return
+    if phase == "watchtower-trace-task-status":
+        task_trace_snapshot("watchtower", runtime)
+        return
     if phase == "inspect-task-startup":
         inspect_task_startup(runtime)
         return
@@ -914,7 +988,8 @@ def main():
                    "inspect-task-startup", "watchtower-task-startup-evidence",
                    "watchtower-enable-task-status", "watchtower-rollback-task-status",
                    "watchtower-verify-task-status", "verify-task-status-current",
-                   "watchtower-verify-task-status-current")
+                   "watchtower-verify-task-status-current", "trace-task-status",
+                   "watchtower-trace-task-status")
     if phase in task_phases:
         if re.fullmatch(r"[0-9a-f]{40}", runtime) is None:
             raise ValueError("unreviewed task status runtime")
