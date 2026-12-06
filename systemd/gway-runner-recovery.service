@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for an idle stalled GWAY Actions runner
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/opt/gway-remote
+EnvironmentFile=%h/.config/gway-remote/github-health.env
+ExecStart=/usr/bin/python3 -m gway_remote.runner_recovery --apply
+TimeoutStartSec=300

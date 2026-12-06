@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically check the GWAY Actions runner
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+Unit=gway-runner-recovery.service
+
+[Install]
+WantedBy=timers.target
