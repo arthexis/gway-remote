@@ -139,6 +139,11 @@ class PushImpactTests(unittest.TestCase):
         self.assertEqual(classify_paths(sorted(reviewed)), "skip")
         self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/watchtower_odoo_local.py"})), "deploy")
 
+    def test_explicit_odoo_optin_tooling_is_never_a_push_activation(self):
+        path = ".github/workflows/watchtower-odoo-local-optin.yml"
+        self.assertIn(path, deploy_impact.WATCHTOWER_ODOO_STAGE_PATHS)
+        self.assertEqual(classify_paths(sorted({path} | POLICY_PATHS)), "skip")
+
     def test_policy_changes_require_paired_tests_and_no_runtime_paths(self):
         for path in POLICY_PATHS:
             self.assertEqual(classify_paths([path]), "deploy")
