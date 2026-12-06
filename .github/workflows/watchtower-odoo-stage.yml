@@ -1,0 +1,36 @@
+name: Stage Odoo provider on Watchtower
+on:
+  workflow_dispatch:
+    inputs:
+      odoo_revision:
+        description: Exact protected Odoo Gelectriic main revision
+        required: true
+        type: string
+      request_id:
+        description: Unique operator dispatch correlation
+        required: true
+        type: string
+run-name: Stage Watchtower Odoo · ${{ inputs.request_id }}
+permissions:
+  contents: read
+concurrency:
+  group: gway-001-appliance-report
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Stage only the reviewed Odoo read package on Watchtower
+        shell: bash
+        env:
+          ODOO_REVISION: ${{ inputs.odoo_revision }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(id -un)" = arthe
+          /usr/bin/timeout -k 5 140 /usr/bin/python3 -I scripts/watchtower-odoo-stage.py "$ODOO_REVISION"
