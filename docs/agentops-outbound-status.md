@@ -163,8 +163,9 @@ The next tier adds only `agentops__assignment_candidates`, for a bounded page
 and opaque cursor explicitly directed to 001. GitHub commit checks and Odoo
 routing are outside this change. AgentOps execution and state remain on 001.
 
-`GWAY_AGENTOPS_STATUS_EXTENDED_READS=2` opts into this tier on both hosts.
-The production value `1` still means exactly the two v2 status reads.
+Stage the independent `GWAY_AGENTOPS_STATUS_PAGE_READS=1` opt-in on both hosts.
+It requires the existing `GWAY_AGENTOPS_STATUS_EXTENDED_READS=1`, which stays
+unchanged. Older running software ignores the independent flag.
 A v3 worker advertises the exact allowlisted reads its installed runtime
 understands. Watchtower intersects that offer with its own fixed policy after
 normal MCP admission; the node independently validates each request. v1/v2

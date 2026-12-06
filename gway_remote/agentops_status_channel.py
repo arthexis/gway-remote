@@ -27,6 +27,7 @@ PATH_V2 = "/internal/gway-read/v2"
 PATH_V3 = "/internal/gway-read/v3"
 MAX_BODY_V2 = 256 * 1024
 EXTENDED_FLAG = "GWAY_AGENTOPS_STATUS_EXTENDED_READS"
+PAGE_FLAG = "GWAY_AGENTOPS_STATUS_PAGE_READS"
 MAX_BODY = 64 * 1024
 _ID = re.compile(r"[0-9a-f]{32}")
 _LOG = logging.getLogger(__name__)
@@ -324,6 +325,14 @@ def private_wireguard_pair(local, peer, *, inspect=_ip_json):
     return str(peer)
 
 
+def wire_version(env):
+    """Independent opt-in lets an older, live runtime ignore the staged flag."""
+    extended, pages = env.get(EXTENDED_FLAG, "0"), env.get(PAGE_FLAG, "0")
+    if extended not in ("0", "1") or pages not in ("0", "1") or (pages == "1" and extended != "1"):
+        raise ValueError("invalid HTTPS read flags")
+    return 3 if pages == "1" else 2 if extended == "1" else 1
+
+
 def start_listener(federation, env=os.environ):
     switch = env.get("GWAY_AGENTOPS_STATUS_CHANNEL", "0")
     if switch == "0":
@@ -341,10 +350,8 @@ def start_listener(federation, env=os.environ):
     expected_peer = None
     if not address.is_loopback:
         expected_peer = private_wireguard_pair(host, env.get("GWAY_AGENTOPS_STATUS_NODE_PEER", ""))
-    extended = env.get(EXTENDED_FLAG, "0")
-    if extended not in ("0", "1", "2"):
-        raise ValueError("invalid extended HTTPS reads flag")
-    channel = StatusChannel(extended_reads=extended != "0", page_reads=extended == "2")
+    version = wire_version(env)
+    channel = StatusChannel(extended_reads=version >= 2, page_reads=version == 3)
     listener = make_listener(
         (str(address), int(port)), channel,
         cert=env["GWAY_AGENTOPS_STATUS_SERVER_CERT"], key=env["GWAY_AGENTOPS_STATUS_SERVER_KEY"],
@@ -474,9 +481,10 @@ def worker_main(argv=None):
         print("agentops_status_tls=reachable")
         return 0
 
-    flag = os.environ.get(EXTENDED_FLAG, "0")
-    if flag not in ("0", "1", "2"):
-        parser.error("invalid extended HTTPS reads flag")
+    try:
+        configured_version = wire_version(os.environ)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     def connect():
         return HTTPSConnection(target.hostname, target.port or 443, context=context, timeout=12)
@@ -487,7 +495,7 @@ def worker_main(argv=None):
             try:
                 # A downgrade is permitted only after the first unsupported
                 # poll. Each try uses a new authenticated connection.
-                for version in range(int(flag) + 1, 0, -1):
+                for version in range(configured_version, 0, -1):
                     connection = connect()
                     try:
                         worker_session(connection, extended_reads=version >= 2,

@@ -14,6 +14,17 @@ from gway_remote import agentops_status_channel as sc
 from gway_remote.mcp_gateway_federation import FederatedProviders
 
 
+class WireModeTests(unittest.TestCase):
+    def test_independent_page_flag_preserves_v1_and_v2(self):
+        self.assertEqual(sc.wire_version({}), 1)
+        self.assertEqual(sc.wire_version({sc.EXTENDED_FLAG: "1"}), 2)
+        self.assertEqual(sc.wire_version({sc.EXTENDED_FLAG: "1", sc.PAGE_FLAG: "1"}), 3)
+        for env in ({sc.EXTENDED_FLAG: "2"}, {sc.PAGE_FLAG: "1"},
+                    {sc.EXTENDED_FLAG: "1", sc.PAGE_FLAG: "2"}):
+            with self.subTest(env=env), self.assertRaises(ValueError):
+                sc.wire_version(env)
+
+
 class RoutingTests(unittest.TestCase):
     def setUp(self):
         self.ssh = Mock()
