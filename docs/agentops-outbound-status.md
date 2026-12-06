@@ -212,3 +212,22 @@ checks the #195 release on 001 before setting the task flag and restarts only
 the Watchtower gateway and the 001 HTTPS worker to load it. It leaves the
 two existing v3 drop-ins and certificates unchanged. Verification requires
 a returned HTTPS task-read receipt; a service restart alone is not evidence.
+
+### Exact schedule lookup pilot
+
+With `GWAY_AGENTOPS_STATUS_SCHEDULED_GET=1` on both the Watchtower listener
+and the agent worker, v3 may carry the live read-declared
+`agentops__scheduled_get` route for an explicit `gway-001` and a single
+64-character lowercase hexadecimal `schedule_id`. The flag is off by default,
+independent of task status and cancellation. Scheduling mutations, lists and
+recurring reads are unchanged. The existing AgentOps provider is authoritative
+for its response and errors. SSH is eligible only before HTTPS handoff.
+
+A read of the active SQLite ledger can create ordinary WAL coordination files
+even though it does not mutate schedule records. Verify with a disposable WAL
+fixture under the actual worker identity and bundled Python on 001 before
+activation. The fresh worker read must observe an uncheckpointed committed
+update. Verify the normal writable directory case with initially absent
+sidecars. No permission changes, immutable mode, production fixtures or
+forced checkpoints. Compare equivalent SSH and HTTPS calls on 001 for result
+parity and latency before keeping the flag on; remove both flags to roll back.
