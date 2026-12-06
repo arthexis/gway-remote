@@ -401,14 +401,15 @@ class FederatedProviders:
         request = {"operation": "provider_read", "provider": provider,
                    "tool": name.split("__", 1)[1],
                    "arguments": {key: val for key, val in arguments.items() if key != "node"}}
-        if name == "repo__github_workflow_status":
-            from .mcp_https_read_contract import GITHUB, read_request
+        from .mcp_https_read_contract import DIRECT_OPERATIONS, read_request
+        operation = DIRECT_OPERATIONS.get(name)
+        if operation is not None:
             try:
-                read_request(GITHUB, request["arguments"])
+                read_request(operation, request["arguments"])
             except ValueError:
                 pass  # Preserve the existing SSH admission contract.
             else:
-                return self._extended_https_or_ssh(GITHUB, request)
+                return self._extended_https_or_ssh(operation, request)
         return self.transport.invoke(node, request, trusted_scope="read")
 
     def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
