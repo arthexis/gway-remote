@@ -195,7 +195,8 @@ def remote(phase, spec=None, runtime=RUNTIME):
     if phase not in ("watchtower", "watchtower-evidence", "watchtower-stage-v2", "watchtower-verify-v2",
                      "watchtower-stage-v3", "watchtower-ready-v3", "watchtower-verify-v3",
                      "watchtower-rollback-v3", "watchtower-enable-task-status",
-                     "watchtower-rollback-task-status", "watchtower-verify-task-status"):
+                     "watchtower-rollback-task-status", "watchtower-verify-task-status",
+                     "watchtower-inspect-task-status"):
         raise ValueError("unreviewed Watchtower operation")
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
     script = "SPEC = " + repr(spec) + "\n" + Path(__file__).read_text()
@@ -540,9 +541,73 @@ def task_status_config(role, runtime, enable):
     print(f"task_status_https_{role}={action}", flush=True)
 
 
+TASK_INSPECT_LABELS = (
+    "active", "page_drop", "extended_loaded", "pages_loaded", "task_drop",
+    "task_loaded", "restart_policy", "reload_policy", "stage_policy", "rename_policy",
+    "remove_policy",
+)
+
+
+def task_inspection(role, runtime):
+    """Read only fixed service metadata and non-executing sudo policy matches."""
+    verify_runtime(role, runtime)
+    service = task_service(role)
+    path = task_drop(role)
+    stale = path.with_suffix(".next")
+
+    def probe(check):
+        try:
+            return "yes" if check() else "no"
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+            return "unavailable"
+
+    def sudo_policy(*argv):
+        # -l with a command checks authorization without invoking that command.
+        check = subprocess.run(("/usr/bin/sudo", "-n", "-l", "--", *argv),
+                               capture_output=True, timeout=6)
+        return check.returncode == 0
+
+    def task_file():
+        if not (path.exists() or path.is_symlink()):
+            return False
+        exact_task_drop(path)
+        return True
+
+    values = (
+        probe(lambda: run("/usr/bin/systemctl", "is-active", service).strip() == b"active"),
+        probe(lambda: exact_v3_drop(v3_drop(role)) is None),
+        probe(lambda: service_flag(service, V2_FLAG)),
+        probe(lambda: service_flag(service, V3_FLAG)),
+        probe(task_file),
+        probe(lambda: service_flag(service, TASK_FLAG)),
+        probe(lambda: sudo_policy("/usr/bin/systemctl", "restart", service)),
+        probe(lambda: sudo_policy("/usr/bin/systemctl", "daemon-reload")),
+        probe(lambda: sudo_policy("/usr/bin/install", "-o", "root", "-g", "root", "-m", "0644",
+                                  "/tmp/gway-status-task-inspect/" + path.name, str(stale))),
+        probe(lambda: sudo_policy("/usr/bin/mv", "-T", "--", str(stale), str(path))),
+        probe(lambda: sudo_policy("/usr/bin/rm", "--", str(path))),
+    )
+    return " ".join(f"{key}={value}" for key, value in zip(TASK_INSPECT_LABELS, values))
+
+
+def inspect_task_status(runtime):
+    print("task_status_inspect_node " + task_inspection("node", runtime), flush=True)
+    out = remote("watchtower-inspect-task-status", runtime=runtime).strip()
+    fixed = ("task_status_inspect_watchtower " +
+             " ".join(key + r"=(?:yes|no|unavailable)" for key in TASK_INSPECT_LABELS))
+    if re.fullmatch(fixed.encode("ascii"), out) is None:
+        raise RuntimeError("Watchtower inspection did not return a fixed receipt")
+    print(out.decode("ascii"), flush=True)
+
+
 def task_status_phase(phase, runtime):
+    if phase == "inspect-task-status":
+        inspect_task_status(runtime)
+        return
     if phase.startswith("watchtower-"):
-        if phase == "watchtower-verify-task-status":
+        if phase == "watchtower-inspect-task-status":
+            print("task_status_inspect_watchtower " + task_inspection("watchtower", runtime), flush=True)
+        elif phase == "watchtower-verify-task-status":
             check_task_service("watchtower", runtime, True)
             journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
                             "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
@@ -584,6 +649,7 @@ def task_status_phase(phase, runtime):
 def main():
     phase, runtime = sys.argv[1:]
     task_phases = ("enable-task-status", "rollback-task-status", "verify-task-status",
+                   "inspect-task-status", "watchtower-inspect-task-status",
                    "watchtower-enable-task-status", "watchtower-rollback-task-status",
                    "watchtower-verify-task-status")
     if phase in task_phases:
