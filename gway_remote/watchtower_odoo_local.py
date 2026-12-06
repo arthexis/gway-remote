@@ -13,7 +13,8 @@ DETAIL = "odoo__crm_opportunity_get"
 VEHICLE_GET = "odoo__vehicle_get"
 VEHICLE_SEARCH = "odoo__vehicle_search"
 VEHICLE_READS = {VEHICLE_GET, VEHICLE_SEARCH}
-TOOLS = {NAME, DETAIL} | LISTS | VEHICLE_READS
+QUOTE_SEARCH = "odoo__quotation_search"
+TOOLS = {NAME, DETAIL, QUOTE_SEARCH} | LISTS | VEHICLE_READS
 MAX_REQUEST = 4096
 MAX_RESULT = 256 * 1024
 
@@ -30,6 +31,11 @@ def can_read(name, args):
         return False
     if name in (DETAIL, VEHICLE_GET):
         return set(args) == {"id"} and type(args["id"]) is int and 1 <= args["id"] < 2**31
+    if name == QUOTE_SEARCH:
+        query, limit = args.get("query"), args.get("limit", 10)
+        return (set(args) <= {"query", "limit"} and type(query) is str and 1 <= len(query) <= 120
+                and query.strip() and not any(ord(char) < 32 for char in query)
+                and type(limit) is int and 1 <= limit <= 20)
     if name == VEHICLE_SEARCH:
         query, limit = args.get("query"), args.get("limit", 10)
         return (set(args) <= {"query", "limit", "field"} and args.get("field") == "vin"
@@ -64,7 +70,7 @@ def call(args, path=SOCKET, *, name=NAME):
     if len(payload) > MAX_REQUEST:
         raise ValueError("local_odoo_request_too_large")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(10)
+        client.settimeout(25 if name == QUOTE_SEARCH else 10)
         try:
             client.connect(str(path))
         except OSError as exc:
@@ -81,7 +87,7 @@ def call(args, path=SOCKET, *, name=NAME):
     if type(reply) is not dict or set(reply) != {"result"} or type(reply["result"]) is not list:
         raise RuntimeError("local_odoo_read_failed")
     rows = reply["result"]
-    default_limit = 10 if name == VEHICLE_SEARCH else 20
+    default_limit = 10 if name in (VEHICLE_SEARCH, QUOTE_SEARCH) else 20
     limit = 1 if name in (DETAIL, VEHICLE_GET) else args.get("limit", default_limit)
     if len(rows) > limit or any(type(row) is not dict for row in rows):
         raise RuntimeError("invalid_local_odoo_result")
@@ -90,6 +96,7 @@ def call(args, path=SOCKET, *, name=NAME):
 
 def local_result(name, args, env):
     if (env.get("GWAY_ODOO_WATCHTOWER_LOCAL_READ") != "1" or not can_read(name, args)
+            or (name == QUOTE_SEARCH and env.get("GWAY_ODOO_WATCHTOWER_QUOTE_SEARCH") != "1")
             or (name in VEHICLE_READS and env.get("GWAY_ODOO_WATCHTOWER_VEHICLE_READS") != "1")
             or (name in (LISTS | {DETAIL}) and env.get("GWAY_ODOO_WATCHTOWER_CRM_READS") != "1")):
         return None
@@ -102,6 +109,8 @@ def local_result(name, args, env):
         print("watchtower_odoo_local_read=returned", file=sys.stderr, flush=True)
         if name in VEHICLE_READS:
             print("watchtower_odoo_vehicle_read=returned", file=sys.stderr, flush=True)
+        if name == QUOTE_SEARCH:
+            print("watchtower_odoo_quote_search=returned", file=sys.stderr, flush=True)
     except OSError:
         pass
     return result
