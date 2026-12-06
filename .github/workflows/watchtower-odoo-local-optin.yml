@@ -4,7 +4,7 @@ on:
     inputs:
       phase:
         type: choice
-        options: [prepare, reconcile, verify, upgrade, upgrade-vehicles, verify-vehicles]
+        options: [prepare, reconcile, verify, upgrade, upgrade-vehicles, verify-vehicles, upgrade-quotes, verify-quotes]
         required: true
       odoo_revision:
         description: Exact staged Odoo revision, required for upgrade
@@ -37,7 +37,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(id -un)" = arthe
-          if [ "$PHASE" = upgrade ] || [ "$PHASE" = upgrade-vehicles ]; then
+          if [ "$PHASE" = upgrade ] || [ "$PHASE" = upgrade-vehicles ] || [ "$PHASE" = upgrade-quotes ]; then
             /usr/bin/timeout -k 5 110 /usr/bin/python3 -I scripts/watchtower-odoo-local-optin.py "$PHASE" "$ODOO_REVISION"
           else
             /usr/bin/timeout -k 5 110 /usr/bin/python3 -I scripts/watchtower-odoo-local-optin.py "$PHASE"
