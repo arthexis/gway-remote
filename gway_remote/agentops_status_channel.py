@@ -19,13 +19,15 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from .mcp_https_read_contract import AGENTOPS, NODE, read_request
+from .mcp_https_read_contract import AGENTOPS, NODE, BASE_READS, STATUS_READS, PAGE_READS, poll_offers, read_request
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PATH = "/internal/agentops-status/v1"
 PATH_V2 = "/internal/gway-read/v2"
+PATH_V3 = "/internal/gway-read/v3"
 MAX_BODY_V2 = 256 * 1024
 EXTENDED_FLAG = "GWAY_AGENTOPS_STATUS_EXTENDED_READS"
+PAGE_FLAG = "GWAY_AGENTOPS_STATUS_PAGE_READS"
 MAX_BODY = 64 * 1024
 _ID = re.compile(r"[0-9a-f]{32}")
 _LOG = logging.getLogger(__name__)
@@ -43,6 +45,7 @@ class UnsupportedWire(Exception):
 class _Slot:
     request: str | None = None
     wire_version: int | None = None
+    offered: frozenset | None = None
     operation: str | None = None
     arguments: dict | None = None
     result: dict | None = None
@@ -51,13 +54,14 @@ class _Slot:
 
 
 class StatusChannel:
-    def __init__(self, *, workers=2, poll_seconds=8, call_seconds=7, extended_reads=False):
+    def __init__(self, *, workers=2, poll_seconds=8, call_seconds=7, extended_reads=False, page_reads=False):
         if not 1 <= workers <= 4 or not 0 < poll_seconds <= 10 or not 0 < call_seconds <= 10:
             raise ValueError("invalid channel limits")
         self.workers = workers
         self.poll_seconds = poll_seconds
         self.call_seconds = call_seconds
         self.extended_reads = extended_reads is True
+        self.page_reads = page_reads is True and self.extended_reads
         self._lock = threading.Condition()
         self._idle = deque()
         self._active = set()
@@ -102,8 +106,10 @@ class StatusChannel:
             if operation != AGENTOPS and (not self.extended_reads or
                     any(item.operation not in (None, AGENTOPS) for item in self._active)):
                 raise NotDispatched()  # Preserve capacity for the existing status route.
+            if operation not in (PAGE_READS if self.page_reads else STATUS_READS):
+                raise NotDispatched()
             slot = next((item for item in self._idle
-                         if operation == AGENTOPS or item.wire_version == 2), None)
+                         if operation == AGENTOPS or operation in (item.offered or ())), None)
             if slot is None:
                 raise NotDispatched()
             self._idle.remove(slot)
@@ -189,6 +195,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         paths = {PATH: 1, PATH_V2: 2} if self.server.channel.extended_reads else {PATH: 1}
+        if self.server.channel.page_reads:
+            paths[PATH_V3] = 3
         version = paths.get(self.path)
         if version is None or time.monotonic() >= self.expires:
             self.close_connection = True
@@ -207,11 +215,17 @@ class _Handler(BaseHTTPRequestHandler):
             if not 1 <= size <= limit:
                 raise ValueError("invalid size")
             value = json.loads(self.rfile.read(size))
-            if value == {"poll": True} and value["poll"] is True:
+            poll_keys = {"poll", "offers"} if version == 3 else {"poll"}
+            if type(value) is dict and set(value) == poll_keys and value["poll"] is True:
+                offered = (poll_offers(value["offers"]) if version == 3
+                           else STATUS_READS if version == 2 else BASE_READS)
+                if self.slot.offered is not None and self.slot.offered != offered:
+                    raise ValueError("changed capabilities on active session")
+                self.slot.offered = offered
                 request = self.server.channel.poll(self.slot)
                 if request:
                     body = {"request": request}
-                    if version == 2:
+                    if version >= 2:
                         body.update(operation=self.slot.operation, arguments=self.slot.arguments)
                     self.reply(200, body)
                 else:
@@ -311,6 +325,14 @@ def private_wireguard_pair(local, peer, *, inspect=_ip_json):
     return str(peer)
 
 
+def wire_version(env):
+    """Independent opt-in lets an older, live runtime ignore the staged flag."""
+    extended, pages = env.get(EXTENDED_FLAG, "0"), env.get(PAGE_FLAG, "0")
+    if extended not in ("0", "1") or pages not in ("0", "1") or (pages == "1" and extended != "1"):
+        raise ValueError("invalid HTTPS read flags")
+    return 3 if pages == "1" else 2 if extended == "1" else 1
+
+
 def start_listener(federation, env=os.environ):
     switch = env.get("GWAY_AGENTOPS_STATUS_CHANNEL", "0")
     if switch == "0":
@@ -328,10 +350,8 @@ def start_listener(federation, env=os.environ):
     expected_peer = None
     if not address.is_loopback:
         expected_peer = private_wireguard_pair(host, env.get("GWAY_AGENTOPS_STATUS_NODE_PEER", ""))
-    extended = env.get(EXTENDED_FLAG, "0")
-    if extended not in ("0", "1"):
-        raise ValueError("invalid extended HTTPS reads flag")
-    channel = StatusChannel(extended_reads=extended == "1")
+    version = wire_version(env)
+    channel = StatusChannel(extended_reads=version >= 2, page_reads=version == 3)
     listener = make_listener(
         (str(address), int(port)), channel,
         cert=env["GWAY_AGENTOPS_STATUS_SERVER_CERT"], key=env["GWAY_AGENTOPS_STATUS_SERVER_KEY"],
@@ -363,9 +383,14 @@ def _run_https_read(operation, arguments, request):
 
 
 def worker_session(connection, read_status=_agentops_status, *, max_age=45, clock=time.monotonic,
-                   extended_reads=False, read_extended=_run_https_read):
+                   extended_reads=False, read_extended=_run_https_read, page_reads=False):
     """One authenticated keep-alive, with no replay of a delivered read."""
-    path, limit = (PATH_V2, MAX_BODY_V2) if extended_reads else (PATH, MAX_BODY)
+    if page_reads and not extended_reads:
+        raise ValueError("page reads require extended HTTPS")
+    path, limit = ((PATH_V3 if page_reads else PATH_V2, MAX_BODY_V2)
+                   if extended_reads else (PATH, MAX_BODY))
+    offers = PAGE_READS if page_reads else STATUS_READS if extended_reads else BASE_READS
+    poll = {"poll": True, **({"offers": sorted(offers)} if page_reads else {})}
     initial_poll = True
     def exchange(value):
         body = json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
@@ -396,7 +421,7 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
     expires = clock() + max_age
     seen = set()
     while clock() < expires and len(seen) < 256:
-        msg = exchange({"poll": True})
+        msg = exchange(poll)
         initial_poll = False
         if msg is None:
             continue
@@ -408,6 +433,8 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
         seen.add(request)
         try:
             if extended_reads:
+                if type(msg["operation"]) is not str or msg["operation"] not in offers:
+                    raise ValueError("operation was not offered")
                 read_request(msg["operation"], msg["arguments"])
                 result = read_extended(msg["operation"], msg["arguments"], request)
             else:
@@ -454,9 +481,10 @@ def worker_main(argv=None):
         print("agentops_status_tls=reachable")
         return 0
 
-    flag = os.environ.get(EXTENDED_FLAG, "0")
-    if flag not in ("0", "1"):
-        parser.error("invalid extended HTTPS reads flag")
+    try:
+        configured_version = wire_version(os.environ)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     def connect():
         return HTTPSConnection(target.hostname, target.port or 443, context=context, timeout=12)
@@ -464,20 +492,23 @@ def worker_main(argv=None):
     def loop():
         delay = 0.25
         while True:
-            connection = connect()
             try:
-                try:
-                    worker_session(connection, extended_reads=flag == "1")
-                except UnsupportedWire:
-                    connection.close()
+                # A downgrade is permitted only after the first unsupported
+                # poll. Each try uses a new authenticated connection.
+                for version in range(configured_version, 0, -1):
                     connection = connect()
-                    worker_session(connection)  # Old gateway; no v2 job was delivered.
+                    try:
+                        worker_session(connection, extended_reads=version >= 2,
+                                       page_reads=version == 3)
+                        break
+                    except UnsupportedWire:
+                        continue
+                    finally:
+                        connection.close()
                 delay = 0.25
             except (OSError, ValueError, HTTPException):
                 time.sleep(delay)
                 delay = min(delay * 2, 8)
-            finally:
-                connection.close()
 
     # Started only by the explicitly opted-in node operator, with fixed capacity.
     threading.Thread(target=loop, daemon=True).start()
