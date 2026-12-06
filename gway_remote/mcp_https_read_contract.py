@@ -6,16 +6,19 @@ AGENTOPS = "agentops_status"
 ANDROID = "android_status"
 GITHUB = "github_workflow_status"
 ASSIGNMENTS = "agentops_assignment_candidates"
+TASK_STATUS = "agentops_task_status"
 
 BASE_READS = frozenset({AGENTOPS})
 STATUS_READS = BASE_READS | {ANDROID, GITHUB}
 PAGE_READS = STATUS_READS | {ASSIGNMENTS}
+TASK_READS = PAGE_READS | {TASK_STATUS}
 
 _TOOLS = {
     AGENTOPS: ("agentops", "status"),
     ANDROID: ("android", "status"),
     GITHUB: ("repo", "github_workflow_status"),
     ASSIGNMENTS: ("agentops", "assignment_candidates"),
+    TASK_STATUS: ("agentops", "task_status"),
 }
 
 # Already-classified direct reads only. Other routes never become eligible by
@@ -39,7 +42,7 @@ def _repo(value):
             and len(value) <= 200 and all(part not in (".", "..") for part in value.split("/")))
 
 
-def poll_offers(value):
+def poll_offers(value, *, task_reads=False):
     """A worker offer is a capability hint, never an additional permission."""
     if type(value) is not list or not 1 <= len(value) <= 24 or any(
             not _matches(tag, r"[a-z][a-z0-9_]{0,63}") for tag in value):
@@ -47,7 +50,7 @@ def poll_offers(value):
     offered = frozenset(value)
     if len(offered) != len(value) or AGENTOPS not in offered:
         raise ValueError("invalid HTTPS capability set")
-    return offered & PAGE_READS
+    return offered & (TASK_READS if task_reads else PAGE_READS)
 
 
 def read_request(operation, arguments):
@@ -61,6 +64,8 @@ def read_request(operation, arguments):
     elif operation == ASSIGNMENTS:
         valid = (keys <= {"limit", "cursor"} and _integer(arguments.get("limit", 25), 1, 50)
                  and ("cursor" not in arguments or _matches(arguments["cursor"], r"[A-Za-z0-9_-]{1,768}")))
+    elif operation == TASK_STATUS:
+        valid = keys == {"task_id"} and _matches(arguments.get("task_id"), r"[0-9a-f]{32}")
     else:
         valid = not arguments
     if not valid:

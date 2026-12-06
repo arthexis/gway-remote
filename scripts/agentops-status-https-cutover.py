@@ -194,7 +194,8 @@ def worker_exec():
 def remote(phase, spec=None, runtime=RUNTIME):
     if phase not in ("watchtower", "watchtower-evidence", "watchtower-stage-v2", "watchtower-verify-v2",
                      "watchtower-stage-v3", "watchtower-ready-v3", "watchtower-verify-v3",
-                     "watchtower-rollback-v3"):
+                     "watchtower-rollback-v3", "watchtower-enable-task-status",
+                     "watchtower-rollback-task-status", "watchtower-verify-task-status"):
         raise ValueError("unreviewed Watchtower operation")
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
     script = "SPEC = " + repr(spec) + "\n" + Path(__file__).read_text()
@@ -448,8 +449,148 @@ def verify_v3(runtime):
     print(f"cutover_v3_assignments_verified={count}", flush=True)
 
 
+TASK_FLAG = b"GWAY_AGENTOPS_STATUS_TASK_READS=1"
+TASK_CONTENT = b"[Service]\nEnvironment=" + TASK_FLAG + b"\n"
+TASK_PROVIDER_SHA = "53e3dfd05745ff43f4829b84d79dff7021a8ded2"
+
+
+def task_service(role):
+    return WORKER if role == "node" else GATEWAY
+
+
+def task_drop(role):
+    return UNITS / (task_service(role) + ".d") / "98-agentops-task-reads.conf"
+
+
+def exact_task_drop(path):
+    meta = admin("/usr/bin/stat", "--format=%F:%u:%G:%a", "--", str(path))
+    if meta.strip() != b"regular file:0:root:644" or admin("/usr/bin/cat", "--", str(path)) != TASK_CONTENT:
+        raise PermissionError("unreviewed task status flag file")
+
+
+def require_task_provider():
+    # Match the owner installer's exact current/CLI checks without reading
+    # task state or exposing any environment or receipt values.
+    root = Path.home() / ".local/share/gway-agent-ops"
+    release = root / "releases" / TASK_PROVIDER_SHA
+    active = root / "current"
+    entry = Path.home() / ".local/bin/agent"
+    if (release.is_symlink() or not release.is_dir()
+            or not active.is_symlink() or active.resolve(strict=True) != release
+            or not entry.is_symlink() or entry.resolve(strict=True) != release / "bin/agent"
+            or not (release / "bin/agent-mcp").is_file()):
+        raise RuntimeError("verified non-creating task status provider required")
+
+
+def check_task_service(role, runtime, enabled):
+    verify_runtime(role, runtime)
+    service = task_service(role)
+    systemctl("is-active", "--quiet", service)
+    if not (service_flag(service, V2_FLAG) and service_flag(service, V3_FLAG)):
+        raise RuntimeError("existing HTTPS flags must remain active")
+    if service_flag(service, TASK_FLAG) != enabled:
+        raise RuntimeError("unexpected task status flag state")
+    if role == "watchtower":
+        health()
+
+
+def task_status_config(role, runtime, enable):
+    verify_runtime(role, runtime)
+    service = task_service(role)
+    path = task_drop(role)
+    # The directory and active page-read flag must already be established.
+    exact_v3_drop(v3_drop(role))
+    if not (service_flag(service, V2_FLAG) and service_flag(service, V3_FLAG)):
+        raise RuntimeError("existing v3 deployment required")
+    if enable and role == "node":
+        require_task_provider()
+    exists = path.exists() or path.is_symlink()
+    if exists:
+        exact_task_drop(path)
+    if enable and not exists:
+        staged = path.with_suffix(".next")
+        require_absent(staged)
+        try:
+            with tempfile.TemporaryDirectory(prefix="gway-status-task-") as tmp:
+                local = put(Path(tmp), path.name, TASK_CONTENT)
+                install_file(local, staged, "root", "0644")
+            admin("/usr/bin/mv", "-T", "--", str(staged), str(path))
+        finally:
+            if staged.exists():
+                admin("/usr/bin/rm", "--", str(staged))
+        exact_task_drop(path)
+    elif not enable and exists:
+        admin("/usr/bin/rm", "--", str(path))
+
+    try:
+        if exists != enable or service_flag(service, TASK_FLAG) != enable:
+            systemctl("daemon-reload")
+            systemctl("restart", service)
+        check_task_service(role, runtime, enable)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        if enable:
+            exact_task_drop(path)
+            admin("/usr/bin/rm", "--", str(path))
+            systemctl("daemon-reload")
+            systemctl("restart", service)
+            check_task_service(role, runtime, False)
+            raise RuntimeError("task enable failed; existing HTTPS restored") from None
+        raise
+    action = "enabled" if enable else "disabled"
+    print(f"task_status_https_{role}={action}", flush=True)
+
+
+def task_status_phase(phase, runtime):
+    if phase.startswith("watchtower-"):
+        if phase == "watchtower-verify-task-status":
+            check_task_service("watchtower", runtime, True)
+            journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
+                            "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+            receipts = sum(re.fullmatch(rb"gway_outbound_read operation=agentops_task_status "
+                                       rb"outcome=returned elapsed_ms=[0-9]{1,5}", line) is not None
+                           for line in journal.splitlines())
+            print(f"task_status_https_returned={receipts}", flush=True)
+        else:
+            task_status_config("watchtower", runtime, phase == "watchtower-enable-task-status")
+        return
+
+    verify_runtime("node", runtime)
+    if phase == "enable-task-status":
+        require_task_provider()
+        confirmed = remote("watchtower-enable-task-status", runtime=runtime).splitlines()
+        if confirmed != [b"task_status_https_watchtower=enabled"]:
+            raise RuntimeError("Watchtower enable unverified; not starting worker")
+        try:
+            task_status_config("node", runtime, True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            remote("watchtower-rollback-task-status", runtime=runtime)
+            raise
+        print("task_status_https_watchtower=enabled", flush=True)
+    elif phase == "rollback-task-status":
+        task_status_config("node", runtime, False)
+        if remote("watchtower-rollback-task-status", runtime=runtime).splitlines() != [
+                b"task_status_https_watchtower=disabled"]:
+            raise RuntimeError("Watchtower rollback unverified")
+        print("task_status_https_watchtower=disabled", flush=True)
+    elif phase == "verify-task-status":
+        require_task_provider()
+        check_task_service("node", runtime, True)
+        receipt = remote("watchtower-verify-task-status", runtime=runtime).strip()
+        if re.fullmatch(rb"task_status_https_returned=[1-9][0-9]{0,2}", receipt) is None:
+            raise RuntimeError("no verified HTTPS task read")
+        print(receipt.decode("ascii"), flush=True)
+
+
 def main():
     phase, runtime = sys.argv[1:]
+    task_phases = ("enable-task-status", "rollback-task-status", "verify-task-status",
+                   "watchtower-enable-task-status", "watchtower-rollback-task-status",
+                   "watchtower-verify-task-status")
+    if phase in task_phases:
+        if re.fullmatch(r"[0-9a-f]{40}", runtime) is None:
+            raise ValueError("unreviewed task status runtime")
+        task_status_phase(phase, runtime)
+        return
     v2_current = ("restart-v2", "verify-v2", "watchtower-verify-v2")
     v3_stage = ("stage-v3", "watchtower-stage-v3")
     v3_current = ("restart-v3", "verify-v3", "rollback-v3", "watchtower-ready-v3",

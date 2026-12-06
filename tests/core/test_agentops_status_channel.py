@@ -25,6 +25,15 @@ class WireModeTests(unittest.TestCase):
                 sc.wire_version(env)
 
 
+    def test_task_flag_is_independent_and_requires_v3(self):
+        pages = {sc.EXTENDED_FLAG: "1", sc.PAGE_FLAG: "1"}
+        self.assertFalse(sc.task_reads_enabled(pages))
+        self.assertTrue(sc.task_reads_enabled({**pages, sc.TASK_FLAG: "1"}))
+        for env in ({sc.TASK_FLAG: "1"}, {**pages, sc.TASK_FLAG: "2"}):
+            with self.assertRaises(ValueError):
+                sc.task_reads_enabled(env)
+
+
 class RoutingTests(unittest.TestCase):
     def setUp(self):
         self.ssh = Mock()
@@ -112,6 +121,76 @@ class RoutingTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 call()
         self.ssh.invoke.assert_not_called()
+
+    def task_status_call(self, args, scope="read", node="gway-001", declared="read"):
+        name = "agentops__task_status"
+        route = (node, "agentops", "task_status", declared, True)
+        return self.fed.call(name, args, authorized_scope=scope,
+                             routes={name: (*route, {node: route})})
+
+    def test_task_status_keeps_discovered_contract_and_only_falls_back_before_handoff(self):
+        from gway_remote.mcp_https_read_contract import TASK_STATUS
+        channel = self.fed.agentops_status_channel
+        channel.task_reads = True
+        args = {"task_id": "a" * 32}
+        call = lambda: self.task_status_call({"node": "gway-001", **args})
+        synthetic = {"ok": True, "receipt": {"state": "finished", "target": "fixture"}}
+        channel.call.return_value = synthetic
+        self.assertIs(call(), synthetic)
+        channel.call.assert_called_once_with(TASK_STATUS, args)
+        self.ssh.invoke.assert_not_called()
+        channel.call.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            call()
+        self.ssh.invoke.assert_not_called()
+        channel.call.side_effect = sc.NotDispatched
+        call()
+        self.ssh.invoke.assert_called_once_with("gway-001", {
+            "operation": "provider_read", "provider": "agentops",
+            "tool": "task_status", "arguments": args,
+        }, trusted_scope="read")
+
+    def test_task_status_never_widens_scope_or_changes_legacy_calls(self):
+        channel = self.fed.agentops_status_channel
+        task = {"task_id": "a" * 32}
+        for enabled, args, scope, node in (
+            (False, {"node": "gway-001", **task}, "read", "gway-001"),
+            (True, task, "read", "gway-001"),
+            (True, {"node": "gway-005", **task}, "read", "gway-005"),
+            (True, {"node": "gway-001", **task}, "execute", "gway-001"),
+            (True, {"node": "gway-001", "task_id": "A" * 32}, "read", "gway-001"),
+            (True, {"node": "gway-001", "task_id": "a" * 32, "scope": "read"}, "read", "gway-001"),
+        ):
+            with self.subTest(enabled=enabled, args=args, scope=scope, node=node):
+                channel.task_reads = enabled
+                self.ssh.invoke.reset_mock()
+                self.task_status_call(args, scope, node)
+                self.ssh.invoke.assert_called_once()
+        with self.assertRaises(PermissionError):
+            self.task_status_call({"node": "gway-001", **task}, declared="execute")
+        with patch("gway_remote.mcp_principal_admission.owner_bound", return_value=True):
+            with self.assertRaises(PermissionError):
+                self.task_status_call({"node": "gway-001", **task})
+        channel.call.assert_not_called()
+
+    def test_task_status_node_validates_exact_id_and_uses_existing_read_verb(self):
+        from gway_remote.mcp_https_read_contract import TASK_STATUS
+        args = {"task_id": "a" * 32}
+        rid = "b" * 32
+        receipt = {"error": "task_not_found"}
+        with patch("gway_remote.node_exec_protocol.serve_one", return_value={
+            "node": "gway-001", "request_id": rid, "result": receipt,
+        }) as run:
+            for invalid in ({}, {"task_id": "A" * 32}, {**args, "node": "gway-005"}):
+                with self.assertRaises(ValueError):
+                    sc._run_https_read(TASK_STATUS, invalid, rid)
+            run.assert_not_called()
+            self.assertIs(sc._run_https_read(TASK_STATUS, args, rid), receipt)
+            self.assertEqual(json.loads(run.call_args.args[0]), {
+                "node": "gway-001", "request_id": rid, "operation": "provider_read",
+                "provider": "agentops", "tool": "task_status", "arguments": args,
+            })
+            self.assertEqual(run.call_args.kwargs, {"trusted_relay": True})
 
     def test_other_reads_never_use_extended_transport(self):
         self.fed.agentops_status_channel.extended_reads = True
@@ -325,6 +404,40 @@ class LoopbackTLS(unittest.TestCase):
             self.assertTrue(self.waiting.wait(2))
             self.assertEqual(self.channel.call(ASSIGNMENTS, args), {"rows": 10})
             worker.result(2)
+
+    def test_v3_task_status_requires_both_endpoints_and_preserves_fixture_result(self):
+        from gway_remote.mcp_https_read_contract import TASK_STATUS
+        self.channel.extended_reads = self.channel.page_reads = True
+        args = {"task_id": "f" * 32}
+        synthetic = {"receipt": {"state": "complete", "target": "synthetic"}}
+        for listener_opt_in, worker_opt_in in ((False, True), (True, False), (True, True)):
+            self.channel.task_reads = listener_opt_in
+            self.waiting.clear()
+            connection = self.connect()
+            handled = threading.Event()
+
+            def read(operation, arguments, _request):
+                self.assertEqual((operation, arguments), (TASK_STATUS, args))
+                handled.set()
+                return synthetic
+
+            with ThreadPoolExecutor() as pool:
+                worker = pool.submit(sc.worker_session, connection, extended_reads=True,
+                                     page_reads=True, task_reads=worker_opt_in,
+                                     read_extended=lambda op, a, r: read(op, a, r) if op == TASK_STATUS
+                                     else (handled.set() or {"control": True}),
+                                     clock=lambda: 60 if handled.is_set() else 0)
+                self.assertTrue(self.waiting.wait(2))
+                if listener_opt_in and worker_opt_in:
+                    self.assertEqual(self.channel.call(TASK_STATUS, args), synthetic)
+                else:
+                    with self.assertRaises(sc.NotDispatched):
+                        self.channel.call(TASK_STATUS, args)
+                    self.channel.call()
+                worker.result(3)
+                connection.close()
+            with self.channel._lock:
+                self.assertTrue(self.channel._lock.wait_for(lambda: not self.channel._active, timeout=2))
 
     def test_same_tls_connection_can_deliver_two_status_reads(self):
         c = self.connect()
