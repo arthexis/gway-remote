@@ -163,12 +163,12 @@ RUNTIME = "7e95af3d11f949739c8bdbcaf3ba5c14d4a3da2e"
 LIVE_FLAG = "GWAY_ODOO_WATCHTOWER_LOCAL_READ=1"
 
 
-def flag_loaded():
+def flag_loaded(flag=LIVE_FLAG):
     pid = run("systemctl", "show", "-p", "MainPID", "--value", GATEWAY).strip()
     if not re.fullmatch(rb"[1-9][0-9]{0,8}", pid):
         raise RuntimeError("gateway process not active")
     # Exit status only. Never send the process environment or any bearer value.
-    result = subprocess.run(("sudo", "-n", "grep", "-zFxq", LIVE_FLAG,
+    result = subprocess.run(("sudo", "-n", "grep", "-zFxq", flag,
                              f"/proc/{pid.decode()}/environ"),
                             capture_output=True, timeout=5)
     if result.returncode not in (0, 1):
@@ -223,16 +223,18 @@ def watchtower_reconcile():
 
 
 
-def watchtower_verify():
+def watchtower_verify(vehicle=False):
     if pwd.getpwuid(os.geteuid()).pw_name != "ubuntu":
         raise PermissionError("not the existing operator")
     run("systemctl", "is-active", "--quiet", SOCKET)
     logs = admin("journalctl", "--no-pager", "-o", "cat", "-u", "gway-mcp-gateway.service",
                  "--since", "5 minutes ago", "-n", "600")
-    count = sum(line == b"watchtower_odoo_local_read=returned" for line in logs.splitlines())
+    marker = b"watchtower_odoo_vehicle_read=returned" if vehicle else b"watchtower_odoo_local_read=returned"
+    count = sum(line == marker for line in logs.splitlines())
     if not count:
         raise RuntimeError("gateway did not use the local route")
-    print(f"watchtower_odoo_local_verified={count}", flush=True)
+    label = "vehicle" if vehicle else "local"
+    print(f"watchtower_odoo_{label}_verified={count}", flush=True)
 
 
 CRM_DROP = DROP.with_name("97-odoo-local-crm.conf")
@@ -258,6 +260,16 @@ print("crm_probe=passed")
 """
 
 
+VEHICLE_DROP = DROP.with_name("98-odoo-local-vehicles.conf")
+VEHICLE_FLAG = b"[Service]\nEnvironment=GWAY_ODOO_WATCHTOWER_VEHICLE_READS=1\n"
+VEHICLE_PROBE = CRM_PROBE.replace(
+    '    ("crm_team_list", {"limit": 1}, True),',
+    '    ("crm_team_list", {"limit": 1}, True),\n'
+    '    ("vehicle_get", {"id": 2147483647}, False),\n'
+    '    ("vehicle_search", {"query": "ZZZZZZZZZZZZZZZZZ", "field": "vin", "limit": 1}, False),'
+)
+
+
 def trusted_release(root, revision):
     release = root / "releases" / revision
     for path in (root, root / "releases", release, release / "bin",
@@ -268,16 +280,22 @@ def trusted_release(root, revision):
     return release
 
 
-def probe_crm():
-    if admin("/usr/bin/python3", "-I", "-c", CRM_PROBE, timeout=40).strip() != b"crm_probe=passed":
+def probe_crm(vehicle=False):
+    if admin("/usr/bin/python3", "-I", "-c", VEHICLE_PROBE if vehicle else CRM_PROBE, timeout=45).strip() != b"crm_probe=passed":
         raise RuntimeError("unexpected CRM verification receipt")
 
 
-def watchtower_upgrade(revision):
+def watchtower_upgrade(revision, vehicle=False):
     if pwd.getpwuid(os.geteuid()).pw_name != "ubuntu":
         raise PermissionError("not the existing operator")
     if admin("cat", "--", str(DROP)) != FLAG or not flag_loaded():
         raise ValueError("existing local opportunity route is not active")
+    if vehicle and (CRM_DROP.is_symlink() or CRM_DROP.stat().st_uid != 0
+                    or admin("cat", "--", str(CRM_DROP)) != CRM_FLAG
+                    or not flag_loaded("GWAY_ODOO_WATCHTOWER_CRM_READS=1")):
+        raise ValueError("existing CRM route is not active")
+    drop, flag = (VEHICLE_DROP, VEHICLE_FLAG) if vehicle else (CRM_DROP, CRM_FLAG)
+    label = "vehicle" if vehicle else "crm"
     run("systemctl", "is-active", "--quiet", SOCKET)
     gateway_health()
     root = READER.parent
@@ -291,13 +309,13 @@ def watchtower_upgrade(revision):
     if not re.fullmatch("[0-9a-f]{40}", old.name) or trusted_release(root, old.name) != old:
         raise ValueError("unexpected active Odoo revision")
     service = "gway-odoo-local-read.service"
-    if CRM_DROP.exists() or CRM_DROP.is_symlink():
-        if old != candidate or CRM_DROP.is_symlink() or CRM_DROP.stat().st_uid != 0 or admin("cat", "--", str(CRM_DROP)) != CRM_FLAG:
-            raise PermissionError("unexpected CRM override")
-        probe_crm()
-        print("watchtower_odoo_crm_upgrade=already_staged")
+    if drop.exists() or drop.is_symlink():
+        if old != candidate or drop.is_symlink() or drop.stat().st_uid != 0 or admin("cat", "--", str(drop)) != flag:
+            raise PermissionError("unexpected Odoo override")
+        probe_crm(vehicle)
+        print(f"watchtower_odoo_{label}_upgrade=already_staged")
         return
-    tmp = root / ".crm-upgrade-current"
+    tmp = root / f".{label}-upgrade-current"
 
     def point(target):
         admin("ln", "-s", "--", str(target), str(tmp))
@@ -311,48 +329,53 @@ def watchtower_upgrade(revision):
     drop_started = False
     try:
         admin("systemctl", "restart", service)
-        probe_crm()
-        require_absent(CRM_DROP)
+        probe_crm(vehicle)
+        require_absent(drop)
         drop_started = True
-        run("/usr/bin/sudo", "-n", "/usr/bin/tee", str(CRM_DROP), payload=CRM_FLAG)
+        run("/usr/bin/sudo", "-n", "/usr/bin/tee", str(drop), payload=flag)
         admin("systemctl", "daemon-reload")
     except Exception:
         if drop_started:
-            admin("rm", "-f", "--", str(CRM_DROP))
+            admin("rm", "-f", "--", str(drop))
             admin("systemctl", "daemon-reload")
         if old != candidate:
             point(old)
         admin("systemctl", "restart", service)
-        if admin("/usr/bin/python3", "-I", "-c", PROBE).strip() != b"odoo_read_probe=passed":
+        if vehicle:
+            probe_crm()
+        elif admin("/usr/bin/python3", "-I", "-c", PROBE).strip() != b"odoo_read_probe=passed":
             raise RuntimeError("Odoo sidecar rollback probe failed") from None
         raise RuntimeError("Odoo sidecar upgrade reverted") from None
-    print("watchtower_odoo_crm_upgrade=staged")
+    print(f"watchtower_odoo_{label}_upgrade=staged")
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] in ("upgrade", "watchtower-upgrade"):
+    phases = ("upgrade", "upgrade-vehicles", "watchtower-upgrade", "watchtower-upgrade-vehicles")
+    if len(sys.argv) == 3 and sys.argv[1] in phases:
+        phase = sys.argv[1]
+        vehicle = phase.endswith("-vehicles")
         revision = sys.argv[2]
         if not re.fullmatch("[0-9a-f]{40}", revision):
             raise ValueError("require exact Odoo revision")
-        if sys.argv[1] == "watchtower-upgrade":
-            return watchtower_upgrade(revision)
+        if phase.startswith("watchtower-"):
+            return watchtower_upgrade(revision, vehicle)
         if (pwd.getpwuid(os.geteuid()).pw_name != "arthe"
                 or run("hostname", "-s").strip() != b"gway-001"):
             raise PermissionError("unapproved operator")
-        output = run(*SSH, "/usr/bin/python3 -I - watchtower-upgrade " + revision,
+        output = run(*SSH, "/usr/bin/python3 -I - watchtower-" + phase + " " + revision,
                      payload=Path(__file__).read_bytes(), timeout=95)
-        if output.strip() not in (b"watchtower_odoo_crm_upgrade=staged",
-                                  b"watchtower_odoo_crm_upgrade=already_staged"):
+        prefix = b"watchtower_odoo_vehicle_upgrade=" if vehicle else b"watchtower_odoo_crm_upgrade="
+        if output.strip() not in (prefix + b"staged", prefix + b"already_staged"):
             raise RuntimeError("no unique CRM upgrade receipt")
         print(output.decode().strip())
         return
     if sys.argv[1:] == ["watchtower-prepare"]:
         return watchtower_prepare(IDENTITY)
-    if sys.argv[1:] == ["watchtower-verify"]:
-        return watchtower_verify()
+    if sys.argv[1:] in (["watchtower-verify"], ["watchtower-verify-vehicles"]):
+        return watchtower_verify(sys.argv[1].endswith("-vehicles"))
     if sys.argv[1:] == ["watchtower-reconcile"]:
         return watchtower_reconcile()
-    if (sys.argv[1:] not in (["prepare"], ["verify"], ["reconcile"])
+    if (sys.argv[1:] not in (["prepare"], ["verify"], ["verify-vehicles"], ["reconcile"])
             or pwd.getpwuid(os.geteuid()).pw_name != "arthe"
             or run("hostname", "-s").strip() != b"gway-001"):
         raise PermissionError("unapproved operator or phase")
@@ -365,6 +388,7 @@ def main():
     rules = {
         "prepare": rb"watchtower_odoo_local_prepare=passed",
         "verify": rb"watchtower_odoo_local_verified=[1-9][0-9]{0,2}",
+        "verify-vehicles": rb"watchtower_odoo_vehicle_verified=[1-9][0-9]{0,2}",
         "reconcile": rb"watchtower_odoo_reconcile=(loaded|already_loaded)",
     }
     rule = rules[sys.argv[1]]
