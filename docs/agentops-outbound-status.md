@@ -156,3 +156,24 @@ through the old and new transport. Record failures, p50/p95, SSH fallback and
 whether AgentOps status remained responsive under overlap. No other Android
 interaction, repository write, Odoo read, other node or catalog request is
 in scope for this increment.
+
+## Bounded reads over v3
+
+The next tier adds only `agentops__assignment_candidates`, for a bounded page
+and opaque cursor explicitly directed to 001. GitHub commit checks and Odoo
+routing are outside this change. AgentOps execution and state remain on 001.
+
+`GWAY_AGENTOPS_STATUS_EXTENDED_READS=2` opts into this tier on both hosts.
+The production value `1` still means exactly the two v2 status reads.
+A v3 worker advertises the exact allowlisted reads its installed runtime
+understands. Watchtower intersects that offer with its own fixed policy after
+normal MCP admission; the node independently validates each request. v1/v2
+sessions cannot take the new reads, and may still serve the calls they know.
+A compatible worker can try an older wire on a new TLS session only after the
+first poll was rejected; it never replays a handed-off read. New pages share
+the existing single additional-read slot and 256 KiB result cap. SSH fallback
+happens only when no eligible worker has been assigned the read.
+
+A rollout can stage the new tier before the approved Watchtower runtime
+restart and then restart only the 001 worker after both hosts verify. Keep
+the original tier for rollback; neither credentials nor routing change.
