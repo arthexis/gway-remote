@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, PAGE_READS,
                                      TASK_READS, TASK_CANCEL, SCHEDULED_GET, RECURRING_GET, execute_request,
-                                     COMMIT_CHECKS, WORKFLOW_RUNS, REPO_READS,
+                                     COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_READS,
                                      poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -31,7 +31,7 @@ PATH_V3 = "/internal/gway-read/v3"
 MAX_BODY_V2 = 256 * 1024
 # gway-repo stdio already caps its JSON-RPC frame at 256 KiB. Preserve
 # that result while allowing the longer, correlated HTTPS envelope only
-# for these two negotiated operations.
+# for these negotiated operations.
 MAX_REPO_FRAME = MAX_BODY_V2 + 64
 EXTENDED_FLAG = "GWAY_AGENTOPS_STATUS_EXTENDED_READS"
 PAGE_FLAG = "GWAY_AGENTOPS_STATUS_PAGE_READS"
@@ -42,6 +42,7 @@ RECURRING_FLAG = "GWAY_AGENTOPS_STATUS_RECURRING_GET"
 REPO_FLAGS = {
     COMMIT_CHECKS: "GWAY_REPO_HTTPS_COMMIT_CHECKS",
     WORKFLOW_RUNS: "GWAY_REPO_HTTPS_WORKFLOW_RUNS",
+    BRANCH_RULES: "GWAY_REPO_HTTPS_BRANCH_RULES",
 }
 MAX_BODY = 64 * 1024
 _ID = re.compile(r"[0-9a-f]{32}")

@@ -72,6 +72,7 @@ class RoutingTests(unittest.TestCase):
         repository = "arthexis/gway-remote"
         cases = (
             ("repo__github_commit_checks", sc.COMMIT_CHECKS, {"repository": repository, "sha": "a" * 40}),
+            ("repo__github_branch_effective_rules", sc.BRANCH_RULES, {"repository": repository, "branch": "main"}),
             ("repo__github_workflow_runs", sc.WORKFLOW_RUNS,
                 {"repository": repository, "workflow_id": 12, "page": 2, "limit": 4}),
         )
@@ -99,6 +100,11 @@ class RoutingTests(unittest.TestCase):
                 sc.read_request(sc.WORKFLOW_RUNS, {"repository": repository, **bad})
         with self.assertRaises(ValueError):
             sc.read_request(sc.COMMIT_CHECKS, {"repository": "../test", "sha": "a" * 40})
+        for branch in (None, 1, "/main", "../main", "heads/../../main", "main?x=1", "x" * 201):
+            with self.assertRaises(ValueError):
+                sc.read_request(sc.BRANCH_RULES, {"repository": repository, "branch": branch})
+        with self.assertRaises(ValueError):
+            sc.read_request(sc.BRANCH_RULES, {"repository": repository, "branch": "main", "scope": "execute"})
 
     def test_disabled_and_not_dispatched_use_exact_ssh_read(self):
         self.fed.agentops_status_channel.call.side_effect = sc.NotDispatched
@@ -681,7 +687,8 @@ class LoopbackTLS(unittest.TestCase):
         self.assertLessEqual(rsize, sc.MAX_BODY_V2)
         self.assertGreater(rsize + 57, sc.MAX_BODY_V2)
         for operation, params in ((sc.COMMIT_CHECKS, {"sha": "c" * 40}),
-                                  (sc.WORKFLOW_RUNS, {"page": 2, "limit": 5})):
+                                  (sc.WORKFLOW_RUNS, {"page": 2, "limit": 5}),
+                                  (sc.BRANCH_RULES, {"branch": "main"})):
             self._assert_exact_tls_lookup(operation, "repo_reads",
                                           {"repository": "arthexis/gway-remote", **params}, data)
 
