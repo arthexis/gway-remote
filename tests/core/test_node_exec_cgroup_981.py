@@ -21,6 +21,121 @@ from gway_remote import node_exec_worker as w
 @unittest.skipUnless(os.environ.get("GWAY981_REAL_CGROUP") == "1",
                      "explicit real user-systemd acceptance required")
 class RealCgroup981(unittest.TestCase):
+    def test_real_unit_death_at_stage_commit(self):
+        """SIGKILL the actual main process in the bound transient unit."""
+        env = w.user_manager_env()
+        root = Path(w.__file__).resolve().parent.parent
+        script = """
+import os, signal, sys
+from contextlib import contextmanager
+from unittest.mock import patch
+from gway_remote import node_exec_worker as w
+path, key, phase = sys.argv[1:]
+j = w.Jobs(path, max_active=3)
+original = j.connection
+class Connection:
+    def __init__(self, db):
+        self.db = db
+        self.hit = False
+    def execute(self, sql, *args):
+        result = self.db.execute(sql, *args)
+        if "UPDATE job_cleanup SET outcome=" in sql:
+            self.hit = True
+            if phase == "before":
+                os.kill(os.getpid(), signal.SIGKILL)
+        return result
+@contextmanager
+def fault():
+    with original() as db:
+        proxy = Connection(db)
+        yield proxy
+    if proxy.hit and phase == "after":
+        os.kill(os.getpid(), signal.SIGKILL)
+with patch.object(w, "Jobs", return_value=j), patch.object(j, "connection", side_effect=fault):
+    w.worker(path, key, managed=True)
+"""
+        for phase in ("before", "after"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory(prefix="gway981-crash-") as d:
+                directory = Path(d)
+                marker = directory / "child.json"
+                jobs = w.Jobs(directory / "jobs.sqlite3", max_active=3)
+                key = uuid.uuid4().hex
+                unit = w.unit_name(key)
+                child = ("import os,signal,time,pathlib,sys,json;"
+                         "signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+                         "pathlib.Path(sys.argv[1]).write_text(json.dumps([os.getpid(),"
+                         "pathlib.Path('/proc/self/stat').read_text().rsplit(')',1)[1].split()[19]]));"
+                         "time.sleep(12)")
+                parent = ("import subprocess as s,sys,time,pathlib;"
+                          "p=s.Popen([sys.executable,'-c'," + repr(child) + ",sys.argv[1]],"
+                          "start_new_session=True,stdin=s.DEVNULL,stdout=s.DEVNULL,stderr=s.DEVNULL);"
+                          "deadline=time.monotonic()+3\n"
+                          "while not pathlib.Path(sys.argv[1]).exists() and time.monotonic()<deadline:"
+                          "time.sleep(.01)\nassert pathlib.Path(sys.argv[1]).exists()\nprint('synthetic')")
+                command = "exec " + shlex.join([sys.executable, "-c", parent, str(marker)])
+                jobs.submit("gway-001", command, request_id=key, execute=lambda *a, **kw: None)
+                argv = ["systemd-run", "--wait", "--quiet", "--user", "--collect",
+                        "--unit=" + unit, "--property=RuntimeMaxSec=15s",
+                        "--property=TimeoutStopSec=2s", "--property=KillMode=control-group",
+                        "--property=Restart=no", "--setenv=PYTHONPATH=" + str(root),
+                        "--working-directory=" + d, sys.executable, "-c", script,
+                        str(jobs.path), key, phase]
+                started = time.monotonic()
+                proc = subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                def live():
+                    if not marker.exists():
+                        return False
+                    pid, start = json.loads(marker.read_text())
+                    try:
+                        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+                        return fields[19] == start and fields[0] != "Z"
+                    except FileNotFoundError:
+                        return False
+                saw_live = False
+                try:
+                    deadline = started + 18
+                    while proc.poll() is None and time.monotonic() < deadline:
+                        saw_live |= live()
+                        result = jobs.result(key)
+                        if live():
+                            self.assertEqual(result["status"], "running")
+                        time.sleep(.04)
+                    self.assertNotEqual(proc.wait(timeout=3), 0)
+                    self.assertTrue(saw_live)
+                    self.assertFalse(live())
+                    reopened = w.Jobs(jobs.path, max_active=3)
+                    with reopened.connection() as db:
+                        self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                    if phase == "before":
+                        self.assertEqual(reopened.result(key)["status"], "running")
+                        # Simulate passage of the existing 90s stale margin,
+                        # without extending the real 60s execution budget.
+                        from datetime import datetime, timezone, timedelta
+                        with reopened.connection() as db:
+                            db.execute("UPDATE jobs SET created_at=? WHERE id=?",
+                                       ((datetime.now(timezone.utc)-timedelta(seconds=120)).isoformat(), key))
+                        expected = "unknown"
+                    else:
+                        expected = "succeeded"
+                    result = reopened.result(key)
+                    self.assertEqual(result["status"], expected)
+                    self.assertEqual(result["stdout"], "synthetic\n" if phase == "after" else "")
+                    self.assertEqual(result, reopened.result(key))
+                    self.assertIsNone(reopened.cleanup_record(key))
+                    from unittest.mock import Mock
+                    duplicate = Mock()
+                    reopened.submit("gway-001", command, request_id=key, execute=duplicate)
+                    duplicate.assert_not_called()
+                    print(json.dumps({"phase":phase,"receipt":expected,
+                                      "elapsed_ms":round((time.monotonic()-started)*1000,1),
+                                      "child_alive":live()}), flush=True)
+                finally:
+                    subprocess.run(["systemctl", "--user", "stop", unit], env=env,
+                                   capture_output=True, timeout=4)
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=2)
+
     def test_receipt_waits_for_separate_session_and_releases_capacity(self):
         env = w.user_manager_env()
         root = Path(w.__file__).resolve().parent.parent
