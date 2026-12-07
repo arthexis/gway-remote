@@ -15,6 +15,14 @@ from gway_remote.mcp_gateway_federation import FederatedProviders
 
 
 class WireModeTests(unittest.TestCase):
+    def test_repo_operations_have_independent_v3_flags(self):
+        self.assertEqual(sc.repo_reads_enabled({}), frozenset())
+        env = {sc.EXTENDED_FLAG: "1", sc.PAGE_FLAG: "1"}
+        for op, flag in sc.REPO_FLAGS.items():
+            self.assertEqual(sc.repo_reads_enabled({**env, flag: "1"}), {op})
+            with self.assertRaises(ValueError):
+                sc.repo_reads_enabled({flag: "1"})
+
     def test_independent_page_flag_preserves_v1_and_v2(self):
         self.assertEqual(sc.wire_version({}), 1)
         self.assertEqual(sc.wire_version({sc.EXTENDED_FLAG: "1"}), 2)
@@ -57,6 +65,40 @@ class RoutingTests(unittest.TestCase):
         ]:
             self.assertFalse(self.fed.can_direct_agentops_status(name, args))
         self.assertTrue(self.fed.can_direct_agentops_status("agentops__status", {"node": "gway-001"}))
+
+    def test_exact_repo_operations_retain_read_scope_and_prehandoff_fallback_only(self):
+        channel = self.fed.agentops_status_channel
+        channel.extended_reads = True
+        repository = "arthexis/gway-remote"
+        cases = (
+            ("repo__github_commit_checks", sc.COMMIT_CHECKS, {"repository": repository, "sha": "a" * 40}),
+            ("repo__github_workflow_runs", sc.WORKFLOW_RUNS,
+                {"repository": repository, "workflow_id": 12, "page": 2, "limit": 4}),
+        )
+        for name, operation, args in cases:
+            pinned = {"node": "gway-001", **args}
+            self.assertIsNone(self.fed.bounded_read_provider(name, args))
+            self.assertIsNone(self.fed.bounded_read_provider(name, {**pinned, "node": "gway-004"}))
+            with patch("gway_remote.mcp_principal_admission.owner_bound", return_value=True):
+                self.assertIsNone(self.fed.bounded_read_provider(name, pinned))
+            channel.call.side_effect = sc.NotDispatched
+            self.fed.direct_bounded_read(name, pinned)
+            channel.call.assert_called_with(operation, args)
+            self.ssh.invoke.assert_called_once_with("gway-001", {
+                "operation": "provider_read", "provider": "repo", "tool": name.split("__")[1],
+                "arguments": args,
+            }, trusted_scope="read")
+            self.ssh.invoke.reset_mock()
+            channel.call.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                self.fed.direct_bounded_read(name, pinned)
+            self.ssh.invoke.assert_not_called()
+        for bad in ({"limit": True}, {"limit": 21}, {"page": 51}, {"workflow_id": 0},
+                    {"status": "anything"}, {"event": "a?b"}, {"command": "false"}):
+            with self.assertRaises(ValueError):
+                sc.read_request(sc.WORKFLOW_RUNS, {"repository": repository, **bad})
+        with self.assertRaises(ValueError):
+            sc.read_request(sc.COMMIT_CHECKS, {"repository": "../test", "sha": "a" * 40})
 
     def test_disabled_and_not_dispatched_use_exact_ssh_read(self):
         self.fed.agentops_status_channel.call.side_effect = sc.NotDispatched
@@ -402,7 +444,7 @@ class RoutingTests(unittest.TestCase):
     def test_node_rejects_invalid_page_fields_and_caller_scope(self):
         from gway_remote.mcp_https_read_contract import ASSIGNMENTS
         with patch("gway_remote.node_exec_protocol.serve_one") as run:
-            for op, args in (("github_commit_checks", {"repository": "example/project", "sha": "b" * 40}),
+            for op, args in ((sc.COMMIT_CHECKS, {"repository": "example/project", "sha": "b" * 39}),
                              (ASSIGNMENTS, {"limit": True}),
                              (ASSIGNMENTS, {"cursor": "./not_an_opaque_cursor"}),
                              ("odoo_crm_opportunity_search", {"limit": 3}),
@@ -630,11 +672,29 @@ class LoopbackTLS(unittest.TestCase):
         self._assert_exact_tls_lookup(RECURRING_GET, "recurring_get",
                                       {"definition_id": "b" * 64}, synthetic)
 
+    def test_repo_real_tls_preserves_near_limit_result_only_for_negotiated_op(self):
+        self.channel.extended_reads = self.channel.page_reads = True
+        # Near the carrier limit; the typed envelope may exceed 256 KiB,
+        # but the result itself can never do so.
+        data = {"content": [{"type": "text", "text": "x" * (sc.MAX_BODY_V2 - 50)}]}
+        rsize = len(json.dumps(data, separators=(",", ":")).encode())
+        self.assertLessEqual(rsize, sc.MAX_BODY_V2)
+        self.assertGreater(rsize + 57, sc.MAX_BODY_V2)
+        for operation, params in ((sc.COMMIT_CHECKS, {"sha": "c" * 40}),
+                                  (sc.WORKFLOW_RUNS, {"page": 2, "limit": 5})):
+            self._assert_exact_tls_lookup(operation, "repo_reads",
+                                          {"repository": "arthexis/gway-remote", **params}, data)
+
     def _assert_exact_tls_lookup(self, operation, flag, args, synthetic=None):
         if synthetic is None:
             synthetic = {"receipt": {"state": "complete", "target": "synthetic"}}
         for listener_opt_in, worker_opt_in in ((False, True), (True, False), (True, True)):
-            setattr(self.channel, flag, listener_opt_in)
+            options = {flag: worker_opt_in}
+            if flag == "repo_reads":
+                setattr(self.channel, flag, frozenset({operation}) if listener_opt_in else frozenset())
+                options[flag] = frozenset({operation}) if worker_opt_in else frozenset()
+            else:
+                setattr(self.channel, flag, listener_opt_in)
             self.waiting.clear()
             connection = self.connect()
             handled = threading.Event()
@@ -646,7 +706,7 @@ class LoopbackTLS(unittest.TestCase):
 
             with ThreadPoolExecutor() as pool:
                 worker = pool.submit(sc.worker_session, connection, extended_reads=True,
-                                     page_reads=True, **{flag: worker_opt_in},
+                                     page_reads=True, **options,
                                      read_extended=lambda op, a, r: read(op, a, r) if op == operation
                                      else (handled.set() or {"control": True}),
                                      clock=lambda: 60 if handled.is_set() else 0)
@@ -661,7 +721,7 @@ class LoopbackTLS(unittest.TestCase):
                 connection.close()
             with self.channel._lock:
                 self.assertTrue(self.channel._lock.wait_for(lambda: not self.channel._active, timeout=2))
-        setattr(self.channel, flag, False)
+        setattr(self.channel, flag, frozenset() if flag == "repo_reads" else False)
 
     def test_same_tls_connection_can_deliver_two_status_reads(self):
         c = self.connect()
