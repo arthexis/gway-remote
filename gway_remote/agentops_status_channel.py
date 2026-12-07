@@ -24,6 +24,7 @@ from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, 
                                      COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS, REPO_READS, TASK_LIST, WORKSPACE_STATUS,
                                      LEDGER_PAGES, SCHEDULED_LIST, RECURRING_LIST,
                                      DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR,
+                                     REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY,
                                      poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -55,6 +56,9 @@ REPO_FLAGS = {
     REPO_CONTEXT_CHECKS: "GWAY_REPO_HTTPS_CONTEXT_CHECKS",
     WORKFLOW_LIST: "GWAY_REPO_HTTPS_WORKFLOW_LIST",
     REPO_PR: "GWAY_REPO_HTTPS_PR",
+    REPO_ISSUE: "GWAY_REPO_HTTPS_ISSUE",
+    WORKFLOW_HEALTH: "GWAY_REPO_HTTPS_WORKFLOW_HEALTH",
+    REVIEW_SUMMARY: "GWAY_REPO_HTTPS_REVIEW_SUMMARY",
 }
 MAX_BODY = 64 * 1024
 _ID = re.compile(r"[0-9a-f]{32}")
