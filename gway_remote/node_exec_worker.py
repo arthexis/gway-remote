@@ -425,13 +425,18 @@ class Jobs:
             return row["status"]
         if not inactive:
             return row["status"]
-        # Unit absence/inactivity proves no live unit, not the command outcome.
-        # Cancellation intent alone does not prove a cancelled terminal result.
+        # A queued, cancelled reservation cannot claim execution: the worker
+        # atomically requires cancel_requested=0. Preserve that proven case.
+        # For a running job, inactivity + cancellation intent cannot prove
+        # which terminal outcome occurred before receipt loss.
+        final = ("cancelled" if row["status"] == "queued"
+                 and row["started_at"] is None and row["cancel_requested"]
+                 else "unknown")
         # A concurrent claim or terminal commit must not be overwritten.
         with self.connection() as db:
-            db.execute("UPDATE jobs SET status='unknown', finished_at=? "
+            db.execute("UPDATE jobs SET status=?, finished_at=? "
                        "WHERE id=? AND status=? AND started_at IS ?",
-                       (utcnow(), job_id, row["status"], row["started_at"]))
+                       (final, utcnow(), job_id, row["status"], row["started_at"]))
         return self.row(job_id)["status"]
 
 
