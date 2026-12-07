@@ -379,6 +379,37 @@ with ExitStack() as patches:
                     reopened.submit("gway-001", "printf synthetic", request_id=key, execute=duplicate)
                     duplicate.assert_not_called()
 
+    def test_bounded_recovery_and_rollback_gate(self):
+        key = self.submit("printf synthetic")
+        self.run_managed(key)
+        self.assertEqual(self.jobs.rollback_ready(),
+                         {"ready": False, "active": 1, "cleanup_records": 1})
+        self.age(key)
+        with patch.object(worker, "_cleanup_evidence", return_value=False) as evidence:
+            for _ in range(3):
+                result = self.jobs.cleanup_recovery(key)
+                self.assertEqual(result, {"status": "running",
+                    "cleanup": "pending_evidence_or_outcome",
+                    "outcome_staged": True, "capacity_retained": True})
+            self.assertEqual(evidence.call_count, 3)
+        self.assertFalse(self.jobs.rollback_ready()["ready"])
+        with patch.object(worker, "_cleanup_evidence", return_value=True):
+            self.assertEqual(self.jobs.cleanup_recovery(key),
+                             {"status": "succeeded", "cleanup": "confirmed"})
+        self.assertEqual(self.jobs.rollback_ready(),
+                         {"ready": True, "active": 0, "cleanup_records": 0})
+        self.assertEqual(self.jobs.result(key)["stdout"], "synthetic")
+
+    def test_rollback_gate_detects_inconsistent_ledger(self):
+        key = self.submit()
+        self.run_managed(key)
+        with self.jobs.connection() as db:
+            db.execute("UPDATE jobs SET status='unknown' WHERE id=?", (key,))
+        self.assertEqual(self.jobs.cleanup_recovery(key),
+                         {"status": "unknown", "cleanup": "ledger_inconsistent"})
+        self.assertEqual(self.jobs.rollback_ready(),
+                         {"ready": False, "active": 0, "cleanup_records": 1})
+
     def test_staged_capacity_reclaimed_without_waiting_ninety_seconds(self):
         for _ in range(3):
             key = self.submit()
