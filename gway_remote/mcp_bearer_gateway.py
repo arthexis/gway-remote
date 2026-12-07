@@ -925,8 +925,12 @@ class Handler(BaseHTTPRequestHandler):
                 payload.get("params", {}).get("name", "")):
             if self.server.federation is None:
                 return self.reject(403, reason="federation_disabled")
-            measure = os.environ.get("GWAY_MCP_ROUTE_TIMING") == "1" and isinstance(
+            route_diagnostic = os.environ.get("GWAY_MCP_ROUTE_TIMING") == "1" and isinstance(
                 payload["params"].get("arguments"), dict) and "node" in payload["params"]["arguments"]
+            from . import mcp_perf_profile as perf
+            profile = perf.start(payload["params"]["name"], os.environ.get("GWAY_MCP_PERF_PROFILE") == "1")
+            profile_outcome = "not_forwarded"
+            measure = route_diagnostic or profile is not None
             discovery_ms = forwarding_ms = None
             phase_start = None
             phase = "discovery"
@@ -941,6 +945,9 @@ class Handler(BaseHTTPRequestHandler):
                     from .watchtower_odoo_local import local_result
                     selected = local_result(name, arguments, os.environ)
                     if selected is not None:
+                        perf.transport("local")
+                        profile_outcome = (
+                            "provider_error" if type(selected) is dict and selected.get("isError") is True else "ok")
                         from .mcp_gateway_federation import federated_tool_result
                         result = federated_tool_result(selected)
                         if version == "2026-07-28":
@@ -999,6 +1006,9 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             _, routes = (self.server.federation.discover_for_call(name) if callable(resolver)
                                          else self.server.federation.discover())
+                            if measure:
+                                discovery_ms = (time.monotonic_ns() - phase_start) // 1_000_000
+                                phase_start = None
                         unavailable_scope = getattr(routes, "unavailable_scope", None)
                         if not has_exec and (
                             (name in routes and routes[name][3] == "execute")
@@ -1035,6 +1045,7 @@ class Handler(BaseHTTPRequestHandler):
                             phase = "forwarding"
                             phase_start = time.monotonic_ns()
                             outcome = "forwarding_failed"
+                        profile_outcome = "transport_error"
                         if direct_provider == "agentops" and name == "agentops__status":
                             from .mcp_warm_status_ssh import status_scope
                             with status_scope():
@@ -1055,6 +1066,8 @@ class Handler(BaseHTTPRequestHandler):
                             outcome = "forwarded"
                 from .mcp_gateway_federation import federated_tool_result
                 result = federated_tool_result(selected)
+                profile_outcome = (
+                    "provider_error" if type(selected) is dict and selected.get("isError") is True else "ok")
                 body = json.dumps({"jsonrpc": "2.0", "id": payload.get("id"),
                                    "result": {"resultType": "complete", **result}
                                    if version == "2026-07-28" else result},
@@ -1088,6 +1101,8 @@ class Handler(BaseHTTPRequestHandler):
                             outcome = "discovery_failed"
                         else:
                             forwarding_ms = elapsed
+                perf.finish(profile, profile_outcome, discovery_ms, forwarding_ms)
+                if route_diagnostic:
                     try:
                         _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome,
                                                      android_path=android_path)

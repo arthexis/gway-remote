@@ -8,6 +8,7 @@ import subprocess
 import time
 
 from .watchtower_exec_transport import pinned_transport
+from .mcp_perf_profile import transport as record_transport
 from .node_exec_contract import RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS
 
 
@@ -25,6 +26,7 @@ class ProviderTransport:
         from .mcp_owner_bound_wire import make_payload
         payload = make_payload(node, request, trusted_scope, verified_principal,
                                secrets.token_hex(16))
+        record_transport("ssh")
         response = pinned_transport(self.execution_transport, node).invoke(payload)
         if (type(response) is not dict or response.get("node") != node
                 or response.get("request_id") != payload["request_id"]
@@ -75,6 +77,8 @@ class ProviderTransport:
         scenario = (operation == "provider_call" and request.get("provider") == "android"
                     and request.get("tool") == "scenario_run")
         try:
+            if operation in ("provider_read", "provider_call"):
+                record_transport("ssh")
             response = transport.invoke(payload)
             if type(response) is not dict or "result" not in response:
                 raise ValueError("invalid provider response")
