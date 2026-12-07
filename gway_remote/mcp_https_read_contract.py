@@ -1,5 +1,6 @@
 """Fixed, reviewed calls admitted over the private gway-001 HTTPS transport."""
 import re
+from datetime import datetime
 
 NODE = "gway-001"
 AGENTOPS = "agentops_status"
@@ -16,6 +17,7 @@ RECURRING_LIST = "agentops_recurring_list"
 LEDGER_PAGES = frozenset({SCHEDULED_LIST, RECURRING_LIST})
 WORKSPACE_STATUS = "agentops_workspace_session_status"
 DAILY_HEALTH_STATUS = "agentops_daily_health_status"
+OBSERVE_SUMMARY = "agentops_observe_summary"
 WORKFLOW_LIST = "github_workflow_list"
 REPO_PR = "github_pr"
 REPO_ISSUE = "github_issue"
@@ -55,6 +57,7 @@ _TOOLS = {
     WORKFLOW_HEALTH: ("repo", "github_workflow_health"),
     REVIEW_SUMMARY: ("repo", "reviews"),
     DAILY_HEALTH_STATUS: ("agentops", "daily_health_status"),
+    OBSERVE_SUMMARY: ("agentops", "observe"),
 }
 
 # Already-classified direct reads only. Other routes never become eligible by
@@ -82,7 +85,7 @@ def _repo(value):
 
 
 def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=False, recurring_get=False,
-                repo_reads=frozenset(), workspace_status=False, task_list=False, ledger_pages=frozenset(), daily_health=False):
+                repo_reads=frozenset(), workspace_status=False, task_list=False, ledger_pages=frozenset(), daily_health=False, observe_summary=False):
     """A worker offer is a capability hint, never an additional permission."""
     if type(value) is not list or not 1 <= len(value) <= 24 or any(
             not _matches(tag, r"[a-z][a-z0-9_]{0,63}") for tag in value):
@@ -101,6 +104,8 @@ def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=Fal
         allowed = allowed | {TASK_LIST}
     if daily_health:
         allowed = allowed | {DAILY_HEALTH_STATUS}
+    if observe_summary:
+        allowed = allowed | {OBSERVE_SUMMARY}
     return offered & (allowed | (repo_reads & REPO_READS) | (ledger_pages & LEDGER_PAGES)
                       | ({TASK_CANCEL} if task_cancel else set()))
 
@@ -137,6 +142,19 @@ def read_request(operation, arguments):
                  and _repo(arguments.get("repository"))
                  and _integer(arguments.get("limit"), 1, 10)
                  and _integer(arguments.get("page", 1), 1, 50))
+    elif operation == OBSERVE_SUMMARY:
+        ref, at = arguments.get("ref"), arguments.get("at")
+        valid = (keys == {"ref", "at", "summary_only"}
+                 and arguments["summary_only"] is True
+                 and type(ref) is str and len(ref) <= 220
+                 and _matches(ref, r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}")
+                 and _repo(ref.rsplit("#", 1)[0])
+                 and _matches(at, r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?Z"))
+        if valid:
+            try:
+                datetime.fromisoformat(at[:-1] + "+00:00")
+            except ValueError:
+                valid = False
     elif operation == DAILY_HEALTH_STATUS:
         valid = not arguments
     elif operation == COMMIT_CHECKS:

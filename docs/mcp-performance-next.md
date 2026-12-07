@@ -148,3 +148,18 @@ compare shape and contents with settled upstream values and verify the
 typed receipt. Keep the activation off if the provider is not ready or if
 parity fails. Nothing in this change restarts services or activates flags
 automatically.
+
+## AgentOps invocation summary
+
+Only an explicit call to `agentops__observe` on `gway-001` with
+`summary_only: true`, an exact `owner/repo#issue` and a UTC timestamp
+qualifies. The full observation keeps its existing route. The new flag is
+off by default on both TLS peers; it adds no worker or credential. The
+existing read permission, discovery and pre-dispatch-only fallback apply.
+The operator preflight checks that the registered AgentOps release is active
+and advertises the boolean option before either peer is changed.
+
+Compare the same summary over SSH and HTTPS with both a known invocation
+and an absent invocation. Match state and delivery flags and require a typed
+HTTPS receipt. The summary avoids report content and progress snapshots;
+it does not eliminate reading the acceptance ledger.

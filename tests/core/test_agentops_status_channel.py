@@ -406,7 +406,7 @@ class RoutingTests(unittest.TestCase):
             call(page)
             self.ssh.invoke.assert_called_once()
 
-    def test_next_three_reads_discover_first_and_keep_existing_fallback(self):
+    def test_recent_reads_discover_first_and_keep_existing_fallback(self):
         repo = {"repository": "arthexis/gway-remote"}
         channel = self.fed.agentops_status_channel
         for provider, tool, op, args, bad in (
@@ -424,6 +424,11 @@ class RoutingTests(unittest.TestCase):
                   {**repo, "number": 977, "summary_only": 1}]),
                 ("repo", "pr", sc.REPO_PR, {**repo, "number": 977},
                  [repo, {**repo, "number": True}, {**repo, "number": 0}, {**repo, "number": 977, "include_files": True}]),
+                ("agentops", "observe", sc.OBSERVE_SUMMARY,
+                 {"ref": "arthexis/example#3", "at": "2026-10-13T15:00:00Z", "summary_only": True},
+                 [{"ref": "arthexis/example#3", "at": "2026-10-13T15:00:00Z"},
+                  {"ref": "arthexis/example#3", "at": "2026-13-13T15:00:00Z", "summary_only": True},
+                  {"ref": "arthexis/..#3", "at": "2026-10-13T15:00:00Z", "summary_only": True}]),
                 ("agentops", "daily_health_status", sc.DAILY_HEALTH_STATUS, {},
                  [{"task_id": "any"}, {"include_logs": True}])):
             with self.subTest(tool=tool):
@@ -436,9 +441,11 @@ class RoutingTests(unittest.TestCase):
                 self.ssh.reset_mock()
                 channel.repo_reads = frozenset()
                 channel.daily_health = False
+                channel.observe_summary = False
                 call(args)
                 channel.repo_reads = {op}
                 channel.daily_health = op == sc.DAILY_HEALTH_STATUS
+                channel.observe_summary = op == sc.OBSERVE_SUMMARY
                 for values in bad:
                     call(values)
                 channel.call.assert_not_called()
@@ -902,6 +909,12 @@ class LoopbackTLS(unittest.TestCase):
                                   (sc.REVIEW_SUMMARY, {"number": 977, "summary_only": True})):
             self._assert_exact_tls_lookup(operation, "repo_reads",
                                           {"repository": "arthexis/gway-remote", **params}, data)
+
+    def test_observe_summary_requires_both_https_opt_ins(self):
+        self.channel.extended_reads = self.channel.page_reads = True
+        self._assert_exact_tls_lookup(sc.OBSERVE_SUMMARY, "observe_summary", {
+            "ref": "arthexis/example#3", "at": "2026-10-13T15:00:00.000000Z", "summary_only": True,
+        }, {"schema": "agentops/observe-summary/v1", "state": "finished", "delivery_confirmed": True})
 
     def _assert_exact_tls_lookup(self, operation, flag, args, synthetic=None):
         if synthetic is None:
