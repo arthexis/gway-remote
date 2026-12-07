@@ -1,0 +1,90 @@
+# MCP performance: scoped repo reads and list profiling
+Both the new checks-only HTTPS route and Watchtower performance samples are
+**off by default**. Existing provider permissions, discovery, Odoo routes,
+and accepted HTTPS tools remain unchanged. This patch adds no listener,
+credential, cache or SSH reuse policy.
+
+## Checks-only repository context
+Only explicit `node: "gway-001"`, a repository and PR number, and exactly
+`sections: ["checks"]` (optional `include_workflow_jobs: false`) qualify.
+The federation still uses the existing discovery and read-scope admission.
+Both TLS peers must opt in. Before dispatch only, an unavailable eligible
+HTTPS worker falls back to the existing SSH read. A request that was handed
+off is never replayed over SSH. Full context, reviews, workflows, and other
+nodes are out of scope. The provider must already advertise its supported
+`sections` schema (gway-repo #21). The cutover workflow has dedicated
+preflight, enable, verify, and rollback phases for this flag.
+
+Benchmark the same small checks-only result before and after the flag.
+Record end-to-end median and p95, corroborate HTTPS samples with gateway
+receipts, and compare PR metadata plus ordered check identities and states.
+Initial SSH reference on #977: 8.428 / 8.845 / 9.419 s (median 8.845 s).
+Reconfirm at cutover with a fixed PR and revision and settled CI. Do not extract or log check
+messages, arguments, or credentials. Disable the flag if parity or verified
+improvement fails. The approval to prepare this PR is not a cutover.
+
+## Watchtower samples
+`GWAY_MCP_PERF_PROFILE=1` emits `gway_mcp_perf_v1` JSON lines to the gateway
+journal for a finite set of common federated calls. Each line contains only
+a static public tool label, transport class, whether SSH followed an
+eligible HTTPS worker miss, fixed outcome class, and integer durations.
+No repository, node label, argument, response, token, caller, or identifier
+is recorded. Per-call state is request-local and discarded on completion.
+Turn on only for a reviewed measurement window, use existing journal
+retention, and turn off after collecting it. Use the authorized log
+operator; do not expose a metrics endpoint. Feed an already authorized
+bounded timestamp window of plain journal messages to
+`python3 -m gway_remote.mcp_perf_profile` to obtain count, errors,
+fallbacks and nearest-rank p95 by tool and transport. Untimed stages are
+null, and a window above 100,000 samples is rejected rather than truncated.
+Forwarding includes provider execution and upstream API time, not just wire
+time. Treat p95 from small samples as descriptive, not a service target.
+
+## AgentOps list observations and migration gates
+Three read-only connector samples on 001 (Dec 7 UTC), with no mutations:
+- `recurring_list`: 4.959 / 5.098 / 5.667 s, 1 definition, 1 issue,
+  6 audit records, ~2.2 KB unwrapped response.
+- `scheduled_list`: 4.708 / 5.233 / 5.796 s, 4 schedules,
+  ~2.7 KB unwrapped response.
+
+These wall times cannot establish the DB share. An isolated cloud
+fixture using AgentOps' SQLite schema and `snapshot` implementation
+(9 samples per row-count pair, one definition) measured:
+
+| Issue rows | Audit rows | Snapshot p50 | JSON encode p50 | Serialized size |
+|---:|---:|---:|---:|---:|
+| 1 | 6 | 0.24 ms | 0.02 ms | 1.9 KB |
+| 1,000 | 5,000 | 9.42 ms | 4.83 ms | 1.31 MB |
+| 10,000 | 50,000 | 99.08 ms | 49.01 ms | 13.20 MB |
+
+These are synthetic local timings, not ARM64 timings. They show that an
+unbounded result can outgrow the provider frame even when scanning the
+database is fast; they don't explain the live 5 s result.
+
+Code inspection:
+`recurring_store.snapshot` reads three complete tables, including audit
+history even when it isn't needed. `scheduler.list_schedules` reads all
+rows and then calls the observer for records with relevant in-flight
+states. List profiling is included in the common measurement path so real
+discovery and forwarding times can be compared with the existing indexed
+get calls. No scheduling payloads are retained.
+
+Do not page after the gateway receives these full responses: that would
+leave the node's DB work, observer calls, and response unbounded. The
+provider owns the database and the public schemas. A subsequent AgentOps
+provider change must add optional pagination while preserving its legacy
+envelope:
+- Schedules: keyset by existing `(run_at, schedule_id)` order, fetch
+  `limit + 1`, then observe only the returned page, after ending the
+  read transaction. Test ties, insertions, read-only access, and bounded
+  observer invocations.
+- Recurring: separate explicit definition, issue and audit pages.
+  Use their existing ordered keys (`id`, `definition_id/issue`, and
+  audit `id`); never fetch the other sections for a paged call. Keep
+  queries and serialized bytes bounded and measure indexed-access cost
+  separately from transport. A populated second page must be tested in
+  synthetic fixtures if production doesn't have one; do not seed
+  production state for a benchmark.
+
+Only add the corresponding HTTPS list contracts after those provider
+operations are reviewed and installed. Legacy list calls stay on SSH.

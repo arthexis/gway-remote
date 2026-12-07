@@ -310,7 +310,14 @@ class FederatedProviders:
             try:
                 return channel.call(operation, request["arguments"])
             except NotDispatched:
-                pass  # No eligible v2 worker had the read handed off.
+                from .mcp_https_read_contract import ASSIGNMENTS, REPO_READS
+                from .mcp_perf_profile import no_https_worker
+                configured = getattr(channel, "repo_reads", ())
+                if ((operation in REPO_READS and isinstance(configured, (set, frozenset))
+                     and operation in configured)
+                    or (operation == ASSIGNMENTS and getattr(channel, "page_reads", False) is True)
+                    or (operation not in REPO_READS and operation != ASSIGNMENTS)):
+                    no_https_worker()  # Count misses only for enabled HTTPS routes.
         return self.transport.invoke("gway-001", request, trusted_scope="read")
 
     def bounded_read_provider(self, name, arguments):
@@ -415,20 +422,24 @@ class FederatedProviders:
     def exact_task_status_read(self, name, arguments, routes):
         """Is this admitted discovery snapshot eligible for the opt-in read path?"""
         from .mcp_https_read_contract import TASK_STATUS
-        return name == "agentops__task_status" and self._exact_agentops_read(
+        return name == "agentops__task_status" and self._exact_https_read(
             name, arguments, routes, "task_status", TASK_STATUS, "task_reads")
 
-    def _exact_agentops_read(self, name, arguments, routes, tool, operation, flag):
+    def _exact_https_read(self, name, arguments, routes, tool, operation, flag, *, provider="agentops"):
         channel = self.agentops_status_channel
-        if (not self.canonical or type(arguments) is not dict
-                or arguments.get("node") != "gway-001" or name not in routes
-                or getattr(channel, flag, False) is not True):
+        if provider == "repo":
+            configured = getattr(channel, flag, ())
+            enabled = isinstance(configured, (set, frozenset)) and operation in configured
+        else:
+            enabled = getattr(channel, flag, False) is True
+        if (not self.canonical or not enabled or type(arguments) is not dict
+                or arguments.get("node") != "gway-001" or name not in routes):
             return False
         from .mcp_node_routing import selected_route
         from .mcp_https_read_contract import read_request
         try:
             route, downstream = selected_route(routes[name], name, arguments)
-            if (route[:4] != ("gway-001", "agentops", tool, "read")
+            if (route[:4] != ("gway-001", provider, tool, "read")
                     or len(route) < 5 or route[4] is not True):
                 return False
             read_request(operation, downstream)
@@ -447,22 +458,27 @@ class FederatedProviders:
             _, routes = self.discover()
         invoke = self.transport.invoke
         channel = self.agentops_status_channel
-        from .mcp_https_read_contract import RECURRING_GET, SCHEDULED_GET, TASK_LIST, TASK_STATUS, WORKSPACE_STATUS
+        from .mcp_https_read_contract import (RECURRING_GET, REPO_CONTEXT_CHECKS, SCHEDULED_GET,
+                                             TASK_LIST, TASK_STATUS, WORKSPACE_STATUS)
         read_operation = read_tool = None
+        read_provider = "agentops"
         if self.exact_task_status_read(name, arguments, routes):
             read_operation, read_tool = TASK_STATUS, "task_status"
-        elif name == "agentops__scheduled_get" and self._exact_agentops_read(
+        elif name == "agentops__scheduled_get" and self._exact_https_read(
                 name, arguments, routes, "scheduled_get", SCHEDULED_GET, "scheduled_get"):
             read_operation, read_tool = SCHEDULED_GET, "scheduled_get"
-        elif name == "agentops__recurring_get" and self._exact_agentops_read(
+        elif name == "agentops__recurring_get" and self._exact_https_read(
                 name, arguments, routes, "recurring_get", RECURRING_GET, "recurring_get"):
             read_operation, read_tool = RECURRING_GET, "recurring_get"
-        elif name == "agentops__task_list" and self._exact_agentops_read(
+        elif name == "agentops__task_list" and self._exact_https_read(
                 name, arguments, routes, "task_list", TASK_LIST, "task_list"):
             read_operation, read_tool = TASK_LIST, "task_list"
-        elif name == "agentops__workspace_session_status" and self._exact_agentops_read(
+        elif name == "agentops__workspace_session_status" and self._exact_https_read(
                 name, arguments, routes, "workspace_session_status", WORKSPACE_STATUS, "workspace_status"):
             read_operation, read_tool = WORKSPACE_STATUS, "workspace_session_status"
+        elif name == "repo__context" and self._exact_https_read(
+                name, arguments, routes, "context", REPO_CONTEXT_CHECKS, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", REPO_CONTEXT_CHECKS, "context"
         exact_cancel = (self.canonical and name == "agentops__task_cancel"
                         and type(arguments) is dict and arguments.get("node") == "gway-001"
                         and getattr(channel, "task_cancel", False) is True)
@@ -482,13 +498,14 @@ class FederatedProviders:
                 from .mcp_https_read_contract import TASK_CANCEL, execute_request
                 target = (request["provider"], request["tool"])
                 if node == "gway-001":
-                    if (read_operation and target == ("agentops", read_tool)
+                    if (read_operation and target == (read_provider, read_tool)
                             and (trusted_scope, request["operation"]) in
                             (("read", "provider_read"), ("execute", "provider_call"))):
                         try:
                             return channel.call(read_operation, request["arguments"])
                         except NotDispatched:
-                            pass
+                            from .mcp_perf_profile import no_https_worker
+                            no_https_worker()
                     if (exact_cancel and target == ("agentops", "task_cancel")
                             and trusted_scope == "execute" and request["operation"] == "provider_call"):
                         try:
@@ -499,7 +516,8 @@ class FederatedProviders:
                             try:
                                 return channel.call(TASK_CANCEL, request["arguments"], trusted_scope=trusted_scope)
                             except NotDispatched:
-                                pass
+                                from .mcp_perf_profile import no_https_worker
+                                no_https_worker()
                 # Original scope and verb, only before the HTTPS worker has received work.
                 return self.transport.invoke(node, request, trusted_scope=trusted_scope)
 

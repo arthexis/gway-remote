@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, PAGE_READS,
                                      TASK_READS, TASK_CANCEL, SCHEDULED_GET, RECURRING_GET, execute_request,
-                                     COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_READS, TASK_LIST, WORKSPACE_STATUS,
+                                     COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS, REPO_READS, TASK_LIST, WORKSPACE_STATUS,
                                      poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -45,6 +45,7 @@ REPO_FLAGS = {
     COMMIT_CHECKS: "GWAY_REPO_HTTPS_COMMIT_CHECKS",
     WORKFLOW_RUNS: "GWAY_REPO_HTTPS_WORKFLOW_RUNS",
     BRANCH_RULES: "GWAY_REPO_HTTPS_BRANCH_RULES",
+    REPO_CONTEXT_CHECKS: "GWAY_REPO_HTTPS_CONTEXT_CHECKS",
 }
 MAX_BODY = 64 * 1024
 _ID = re.compile(r"[0-9a-f]{32}")
@@ -149,6 +150,8 @@ class StatusChannel:
                          if operation == AGENTOPS or operation in (item.offered or ())), None)
             if slot is None:
                 raise NotDispatched()
+            from .mcp_perf_profile import transport
+            transport("https")
             self._idle.remove(slot)
             from .agentops_invocation_trace import current_id, event
             request = current_id() or secrets.token_hex(16)

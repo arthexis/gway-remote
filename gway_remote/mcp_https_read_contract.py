@@ -15,7 +15,8 @@ WORKSPACE_STATUS = "agentops_workspace_session_status"
 COMMIT_CHECKS = "github_commit_checks"
 WORKFLOW_RUNS = "github_workflow_runs"
 BRANCH_RULES = "github_branch_effective_rules"
-REPO_READS = frozenset({COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES})
+REPO_CONTEXT_CHECKS = "github_context_checks"
+REPO_READS = frozenset({COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS})
 
 BASE_READS = frozenset({AGENTOPS})
 STATUS_READS = BASE_READS | {ANDROID, GITHUB}
@@ -35,6 +36,7 @@ _TOOLS = {
     COMMIT_CHECKS: ("repo", "github_commit_checks"),
     WORKFLOW_RUNS: ("repo", "github_workflow_runs"),
     BRANCH_RULES: ("repo", "github_branch_effective_rules"),
+    REPO_CONTEXT_CHECKS: ("repo", "context"),
 }
 
 # Already-classified direct reads only. Other routes never become eligible by
@@ -90,6 +92,12 @@ def read_request(operation, arguments):
     if operation == GITHUB:
         valid = (keys == {"repository", "run_id"} and _repo(arguments.get("repository"))
                  and _integer(arguments.get("run_id"), 1, 10**18))
+    elif operation == REPO_CONTEXT_CHECKS:
+        valid = ({"repository", "number", "sections"} <= keys <=
+                 {"repository", "number", "sections", "include_workflow_jobs"}
+                 and _repo(arguments["repository"]) and _integer(arguments["number"], 1, 2**31 - 1)
+                 and type(arguments["sections"]) is list and arguments["sections"] == ["checks"]
+                 and arguments.get("include_workflow_jobs", False) is False)
     elif operation == COMMIT_CHECKS:
         valid = (keys == {"repository", "sha"} and _repo(arguments.get("repository"))
                  and _matches(arguments.get("sha"), r"[0-9a-f]{40}"))

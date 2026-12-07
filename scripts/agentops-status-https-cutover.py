@@ -1158,6 +1158,7 @@ NEXT_ROUTES = {
     "task-cancel": ("agentops_task_cancel", b"GWAY_AGENTOPS_STATUS_TASK_CANCEL=1", b"execute"),
     "github-commit-checks": ("github_commit_checks", b"GWAY_REPO_HTTPS_COMMIT_CHECKS=1", b"read"),
     "github-workflow-runs": ("github_workflow_runs", b"GWAY_REPO_HTTPS_WORKFLOW_RUNS=1", b"read"),
+    "github-context-checks": ("github_context_checks", b"GWAY_REPO_HTTPS_CONTEXT_CHECKS=1", b"read"),
     "github-branch-rules": ("github_branch_effective_rules", b"GWAY_REPO_HTTPS_BRANCH_RULES=1", b"read"),
 }
 NEXT_ROUTE_PHASES = frozenset(

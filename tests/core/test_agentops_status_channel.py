@@ -235,7 +235,7 @@ class RoutingTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             invoke(route=(node, "agentops", "scheduled_get", "execute", True))
         with patch("gway_remote.mcp_principal_admission.owner_bound", return_value=True):
-            self.assertFalse(self.fed._exact_agentops_read(
+            self.assertFalse(self.fed._exact_https_read(
                 name, {"node": node, **args}, {name: (*read_route, {node: read_route})},
                 "scheduled_get", SCHEDULED_GET, "scheduled_get"))
         self.ssh.invoke.reset_mock()
@@ -291,6 +291,39 @@ class RoutingTests(unittest.TestCase):
             "operation": "provider_call", "provider": "agentops",
             "tool": "task_status", "arguments": args,
         }, trusted_scope="execute")
+
+    def test_repo_context_only_checks_can_use_https_after_existing_admission(self):
+        channel = self.fed.agentops_status_channel
+        tool = "repo__context"
+        route = ("gway-001", "repo", "context", "read", True)
+        routes = {tool: (*route, {"gway-001": route})}
+        args = {"node": "gway-001", "repository": "arthexis/gway-remote", "number": 977,
+                "sections": ["checks"]}
+
+        def call(arguments):
+            return self.fed.call(tool, arguments, authorized_scope="read", routes=routes)
+
+        channel.repo_reads = frozenset()
+        call(args)
+        channel.call.assert_not_called()
+        channel.repo_reads = frozenset({sc.REPO_CONTEXT_CHECKS})
+        for updates in ({"sections": []}, {"sections": ["checks", "reviews"]},
+                        {"include_workflow_jobs": True}, {"number": True}):
+            call({**args, **updates})
+        call({k: v for k, v in args.items() if k != "sections"})
+        channel.call.assert_not_called()
+        self.assertIsNone(self.fed.bounded_read_provider(tool, args))
+        self.ssh.invoke.reset_mock()
+        call(args)
+        channel.call.assert_called_once_with(sc.REPO_CONTEXT_CHECKS,
+                                             {k: v for k, v in args.items() if k != "node"})
+        channel.call.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            call(args)
+        self.ssh.invoke.assert_not_called()
+        channel.call.side_effect = sc.NotDispatched
+        call(args)
+        self.ssh.invoke.assert_called_once()
 
     def test_task_list_admits_only_explicit_small_pages(self):
         channel = self.fed.agentops_status_channel
@@ -744,7 +777,8 @@ class LoopbackTLS(unittest.TestCase):
         self.assertGreater(rsize + 57, sc.MAX_BODY_V2)
         for operation, params in ((sc.COMMIT_CHECKS, {"sha": "c" * 40}),
                                   (sc.WORKFLOW_RUNS, {"page": 2, "limit": 5}),
-                                  (sc.BRANCH_RULES, {"branch": "main"})):
+                                  (sc.BRANCH_RULES, {"branch": "main"}),
+                                  (sc.REPO_CONTEXT_CHECKS, {"number": 977, "sections": ["checks"]})):
             self._assert_exact_tls_lookup(operation, "repo_reads",
                                           {"repository": "arthexis/gway-remote", **params}, data)
 
