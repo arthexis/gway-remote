@@ -193,6 +193,69 @@ class NodeExecRobustness981(unittest.TestCase):
         self.assertEqual(reopened.result(key)["status"], "unknown")
         self.assertIsNone(reopened.result(key)["exit_code"])
 
+    def test_real_process_death_at_terminal_transaction_boundary(self):
+        # A separate interpreter is killed exactly before/after the real SQLite
+        # context manager commits. No real systemd unit or installed DB is used.
+        script = """
+import os, signal, sys
+from contextlib import contextmanager
+from unittest.mock import patch
+from gway_remote import node_exec_worker as w
+path, key, phase = sys.argv[1:]
+j = w.Jobs(path, max_active=3)
+original = j.connection
+class Connection:
+    def __init__(self, db):
+        self.db = db
+        self.terminal = False
+    def execute(self, sql, *args):
+        result = self.db.execute(sql, *args)
+        if 'SET status=?, finished_at=?, exit_code=' in sql:
+            self.terminal = True
+            if phase == 'before':
+                os.kill(os.getpid(), signal.SIGKILL)
+        return result
+@contextmanager
+def fault():
+    with original() as db:
+        proxy = Connection(db)
+        yield proxy
+    if proxy.terminal and phase == 'after':
+        os.kill(os.getpid(), signal.SIGKILL)
+with patch.object(w, 'require_account'), patch.object(w, 'Jobs', return_value=j), \\
+     patch.object(w, 'command_environment', return_value=os.environ.copy()), \\
+     patch.object(j, 'connection', side_effect=fault):
+    w.worker(path, key)
+"""
+        for phase, expected in (("before", "running"), ("after", "succeeded")):
+            with self.subTest(phase=phase):
+                key = self.submit("printf synthetic")
+                proc = subprocess.run(
+                    [sys.executable, "-c", script, str(self.path), key, phase],
+                    capture_output=True, text=True, timeout=8,
+                )
+                self.assertEqual(proc.returncode, -signal.SIGKILL, proc.stderr)
+                reopened = worker.Jobs(self.path, max_active=3)
+                with reopened.connection() as db:
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                receipt = reopened.result(key)
+                self.assertEqual(receipt["status"], expected)
+                if phase == "after":
+                    self.assertEqual((receipt["stdout"], receipt["exit_code"]), ("synthetic", 0))
+                    self.assertEqual(receipt, reopened.result(key))
+                else:
+                    self.assertEqual(receipt["stdout"], "")
+                    self.assertIsNone(receipt["exit_code"])
+                    self.age(key)
+                    reconcile = reopened.reconcile
+                    with patch.object(reopened, "reconcile", side_effect=lambda job_id:
+                            reconcile(job_id, execute=Mock(
+                                return_value=types.SimpleNamespace(stdout="inactive")))):
+                        self.assertEqual(reopened.result(key)["status"], "unknown")
+                duplicate = Mock()
+                reopened.submit("gway-001", "printf synthetic", request_id=key, execute=duplicate)
+                duplicate.assert_not_called()
+
     def test_stop_group_kills_term_ignoring_descendant(self):
         child = ("import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);"
                  "print('ready',flush=True);time.sleep(8)")
