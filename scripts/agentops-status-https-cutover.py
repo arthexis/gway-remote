@@ -1149,8 +1149,9 @@ def schedule_phase(phase, runtime):
 
 
 # Two fixed rollout profiles; no caller-supplied flags, filenames, or services.
-NEXT_PROVIDER = "5b79e3d5f52f269620d4e4dfcb457c34c7dbe811"
+NEXT_PROVIDER = "3d946776837f72ed56802826844adfaae45412ad"
 NEXT_ROUTES = {
+    "workspace-session-status": ("agentops_workspace_session_status", b"GWAY_AGENTOPS_STATUS_WORKSPACE_SESSION=1", b"read"),
     "recurring-get": ("agentops_recurring_get", b"GWAY_AGENTOPS_STATUS_RECURRING_GET=1", b"read"),
     "task-cancel": ("agentops_task_cancel", b"GWAY_AGENTOPS_STATUS_TASK_CANCEL=1", b"execute"),
     "github-commit-checks": ("github_commit_checks", b"GWAY_REPO_HTTPS_COMMIT_CHECKS=1", b"read"),
