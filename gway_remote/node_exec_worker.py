@@ -504,11 +504,13 @@ def worker(database, job_id):
         sel.register(process.stdout, selectors.EVENT_READ)
         deadline = time.monotonic() + JOB_TIMEOUT
         expired = False
+        cancelled = False
         pipe_open = True
         while True:
             # The cancel caller persists intent before notifying this worker.
             # Never kill the worker itself: it must record the terminal state.
             if jobs.row(job_id)["cancel_requested"]:
+                cancelled = True
                 _stop_group(process)
                 break
             if time.monotonic() >= deadline:
@@ -535,7 +537,7 @@ def worker(database, job_id):
         if expired:
             state = "timed_out"
             code = None
-        elif jobs.row(job_id)["cancel_requested"]:
+        elif cancelled:
             state = "cancelled"
             code = None
         else:
@@ -553,7 +555,7 @@ def worker(database, job_id):
         item = db.execute("SELECT cancel_requested,status FROM jobs WHERE id=?", (job_id,)).fetchone()
         if item["status"] == "running":
             if item["cancel_requested"]:
-                state = "cancelled"
+                state, code = "cancelled", None
             validate_transition("running", state)
             db.execute("UPDATE jobs SET status=?, finished_at=?, exit_code=?, output=?, truncated=? WHERE id=? AND status='running'",
                        (state, utcnow(), code, bytes(output), int(truncated), job_id))
