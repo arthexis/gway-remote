@@ -308,8 +308,14 @@ class Jobs:
             if isinstance(exc, RuntimeError):
                 diagnostic = "executor user manager unavailable"
             with self.connection() as db:
-                db.execute("UPDATE jobs SET status='failed', finished_at=?, launch_diagnostic=? WHERE id=? AND status='queued'",
-                           (utcnow(), diagnostic, job_id))
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    # systemd may have accepted the unit before the ACK was lost.
+                    # Preserve the queued claim so a late worker can start once.
+                    db.execute("UPDATE jobs SET launch_diagnostic=? WHERE id=? AND status='queued'",
+                               (diagnostic, job_id))
+                else:
+                    db.execute("UPDATE jobs SET status='failed', finished_at=?, launch_diagnostic=? WHERE id=? AND status='queued'",
+                               (utcnow(), diagnostic, job_id))
             raise RuntimeError(diagnostic) from None
         return job_id
 
@@ -363,6 +369,19 @@ class Jobs:
                     "status": old["status"], "stdout": "", "stderr": "", "truncated": True,
                     "cursor": None, "exit_code": None, "started_at": None, "finished_at": None,
                     "result_available": False, "reason": "result_expired"}
+        # A worker killed before its terminal transaction must not appear to run
+        # indefinitely simply because there is spare capacity. Never reconcile a
+        # fresh reservation; only inspect units after the runtime + launch margin.
+        if row["status"] in ("queued", "running"):
+            try:
+                created = datetime.fromisoformat(row["created_at"])
+                stale = created.tzinfo is not None and created <= (
+                    datetime.now(timezone.utc) - timedelta(seconds=JOB_TIMEOUT + 30))
+            except (TypeError, ValueError):
+                stale = False
+            if stale:
+                self.reconcile(job_id)
+                row = self.row(job_id)
         output = row["output"]
         chunk = output[cursor:cursor + DEFAULT_LIMITS["max_output_chunk_bytes"]]
         next_cursor = cursor + len(chunk)
@@ -400,33 +419,54 @@ class Jobs:
                          "--property=ActiveState", "--value"],
                         capture_output=True, text=True, check=True, timeout=5,
                         env=user_manager_env())
-            alive = p.stdout.strip() in ("active", "activating", "deactivating")
+            inactive = p.stdout.strip() in ("inactive", "failed")
         except (OSError, subprocess.SubprocessError, RuntimeError):
             # Transport/user manager unavailable: preserve current state.
             return row["status"]
-        if alive:
+        if not inactive:
             return row["status"]
-        final = "cancelled" if row["cancel_requested"] else "unknown"
+        # Unit absence/inactivity proves no live unit, not the command outcome.
+        # Cancellation intent alone does not prove a cancelled terminal result.
+        # A concurrent claim or terminal commit must not be overwritten.
         with self.connection() as db:
-            db.execute("UPDATE jobs SET status=?, finished_at=? WHERE id=? AND status IN ('queued','running')",
-                       (final, utcnow(), job_id))
-        return final
+            db.execute("UPDATE jobs SET status='unknown', finished_at=? "
+                       "WHERE id=? AND status=? AND started_at IS ?",
+                       (utcnow(), job_id, row["status"], row["started_at"]))
+        return self.row(job_id)["status"]
+
+
+def _leader_exited(process):
+    """Observe Linux child exit without reaping (keep its PID reserved)."""
+    return os.waitid(os.P_PID, process.pid,
+                     os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
+def _signal_group(process, sig):
+    try:
+        os.killpg(process.pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _kill_group_and_wait(process):
+    # Signal while the unreaped leader still reserves the process-group ID.
+    # A leader exit is NOT evidence that its descendants have exited.
+    _signal_group(process, signal.SIGKILL)
+    return process.wait(timeout=2)
 
 
 def _stop_group(process):
-    # The child has a new session, and the systemd service has KillMode=control-group.
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    try:
-        process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait()
+    # The child has a new session, and systemd remains the cgroup backstop.
+    _signal_group(process, signal.SIGTERM)
+    deadline = time.monotonic() + 2
+    while not _leader_exited(process):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.05, remaining))
+    # Always kill remaining group members, including TERM-ignoring children
+    # whose leader exited during the grace period. Reap the leader afterwards.
+    _kill_group_and_wait(process)
 
 
 def worker(database, job_id):
@@ -436,7 +476,7 @@ def worker(database, job_id):
     if row["status"] != "queued":
         return 1
     with jobs.connection() as db:
-        updated = db.execute("UPDATE jobs SET status='running', started_at=? WHERE id=? AND status='queued' AND cancel_requested=0",
+        updated = db.execute("UPDATE jobs SET status='running', started_at=?, launch_diagnostic='' WHERE id=? AND status='queued' AND cancel_requested=0",
                              (utcnow(), job_id)).rowcount
         if not updated:
             # A job cancelled before starting must never execute.
@@ -456,6 +496,7 @@ def worker(database, job_id):
             db.execute("UPDATE jobs SET status='failed', finished_at=? WHERE id=? AND status='running'",
                        (utcnow(), job_id))
         return 1
+    sel = None
     try:
         # readline can grow unbounded on no-newline output. Use bounded reads.
         import selectors
@@ -463,6 +504,7 @@ def worker(database, job_id):
         sel.register(process.stdout, selectors.EVENT_READ)
         deadline = time.monotonic() + JOB_TIMEOUT
         expired = False
+        pipe_open = True
         while True:
             # The cancel caller persists intent before notifying this worker.
             # Never kill the worker itself: it must record the terminal state.
@@ -473,17 +515,23 @@ def worker(database, job_id):
                 expired = True
                 _stop_group(process)
                 break
-            ready = sel.select(timeout=min(0.25, max(0, deadline - time.monotonic())))
-            if ready:
+            # EOF is independent of exit. Keep enforcing the same deadline and
+            # cancellation after stdout closes, without a busy loop.
+            if not pipe_open and _leader_exited(process):
+                break
+            interval = min(0.25, max(0, deadline - time.monotonic()))
+            if not pipe_open:
+                time.sleep(interval)
+                continue
+            if sel.select(timeout=interval):
                 data = os.read(process.stdout.fileno(), 8192)
                 if not data:
-                    break
+                    sel.unregister(process.stdout)
+                    pipe_open = False
+                    continue
                 remaining = MAX_OUTPUT - len(output)
                 output.extend(data[:remaining])
                 truncated |= len(data) > remaining
-            elif process.poll() is not None:
-                # Wait for EOF from any descendant that inherited stdout.
-                continue
         if expired:
             state = "timed_out"
             code = None
@@ -491,12 +539,15 @@ def worker(database, job_id):
             state = "cancelled"
             code = None
         else:
-            code = process.wait(timeout=2)
+            code = _kill_group_and_wait(process)
             state = "succeeded" if code == 0 else "failed"
     except (OSError, subprocess.SubprocessError):
-        _stop_group(process)
+        if process.returncode is None:
+            _stop_group(process)
         state, code = "failed", None
     finally:
+        if sel is not None:
+            sel.close()
         process.stdout.close()
     with jobs.connection() as db:
         item = db.execute("SELECT cancel_requested,status FROM jobs WHERE id=?", (job_id,)).fetchone()
