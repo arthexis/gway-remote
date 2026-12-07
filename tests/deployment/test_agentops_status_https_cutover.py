@@ -15,7 +15,7 @@ spec.loader.exec_module(cutover)
 
 class CutoverTests(unittest.TestCase):
     def test_typed_routes_are_fixed_and_independently_reversible(self):
-        for name in ("recurring-get", "task-cancel"):
+        for name in ("recurring-get", "task-cancel", "github-commit-checks", "github-workflow-runs"):
             _, flag, _, _, path, content = cutover.next_route_spec("node", name)
             self.assertEqual(path.name, f"99-agentops-{name}.conf")
             self.assertIn(flag, content)

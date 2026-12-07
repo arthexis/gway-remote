@@ -1153,6 +1153,8 @@ NEXT_PROVIDER = "5b79e3d5f52f269620d4e4dfcb457c34c7dbe811"
 NEXT_ROUTES = {
     "recurring-get": ("agentops_recurring_get", b"GWAY_AGENTOPS_STATUS_RECURRING_GET=1", b"read"),
     "task-cancel": ("agentops_task_cancel", b"GWAY_AGENTOPS_STATUS_TASK_CANCEL=1", b"execute"),
+    "github-commit-checks": ("github_commit_checks", b"GWAY_REPO_HTTPS_COMMIT_CHECKS=1", b"read"),
+    "github-workflow-runs": ("github_workflow_runs", b"GWAY_REPO_HTTPS_WORKFLOW_RUNS=1", b"read"),
 }
 NEXT_ROUTE_PHASES = frozenset(
     f"{action}-{name}" for action in ("preflight", "enable", "verify", "rollback") for name in NEXT_ROUTES
@@ -1266,7 +1268,7 @@ def next_route_phase(phase, runtime):
     action, name = phase.split("-", 1)
     role = "watchtower" if nested else "node"
     verify_runtime(role, runtime)
-    if not nested:
+    if not nested and not name.startswith("github-") and action != "rollback":
         require_task_provider(NEXT_PROVIDER)
     receipt = f"typed_route_{action}=" + name
     remote_phase = "watchtower-" + phase

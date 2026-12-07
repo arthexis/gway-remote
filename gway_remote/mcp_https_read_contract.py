@@ -10,6 +10,9 @@ TASK_STATUS = "agentops_task_status"
 TASK_CANCEL = "agentops_task_cancel"
 SCHEDULED_GET = "agentops_scheduled_get"
 RECURRING_GET = "agentops_recurring_get"
+COMMIT_CHECKS = "github_commit_checks"
+WORKFLOW_RUNS = "github_workflow_runs"
+REPO_READS = frozenset({COMMIT_CHECKS, WORKFLOW_RUNS})
 
 BASE_READS = frozenset({AGENTOPS})
 STATUS_READS = BASE_READS | {ANDROID, GITHUB}
@@ -24,12 +27,16 @@ _TOOLS = {
     TASK_STATUS: ("agentops", "task_status"),
     SCHEDULED_GET: ("agentops", "scheduled_get"),
     RECURRING_GET: ("agentops", "recurring_get"),
+    COMMIT_CHECKS: ("repo", "github_commit_checks"),
+    WORKFLOW_RUNS: ("repo", "github_workflow_runs"),
 }
 
 # Already-classified direct reads only. Other routes never become eligible by
 # adding a client-supplied tool name to the TLS poll.
 DIRECT_OPERATIONS = {
     "repo__github_workflow_status": GITHUB,
+    "repo__github_commit_checks": COMMIT_CHECKS,
+    "repo__github_workflow_runs": WORKFLOW_RUNS,
     "agentops__assignment_candidates": ASSIGNMENTS,
 }
 
@@ -47,7 +54,8 @@ def _repo(value):
             and len(value) <= 200 and all(part not in (".", "..") for part in value.split("/")))
 
 
-def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=False, recurring_get=False):
+def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=False, recurring_get=False,
+                repo_reads=frozenset()):
     """A worker offer is a capability hint, never an additional permission."""
     if type(value) is not list or not 1 <= len(value) <= 24 or any(
             not _matches(tag, r"[a-z][a-z0-9_]{0,63}") for tag in value):
@@ -60,7 +68,7 @@ def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=Fal
         allowed = allowed | {SCHEDULED_GET}
     if recurring_get:
         allowed = allowed | {RECURRING_GET}
-    return offered & (allowed | ({TASK_CANCEL} if task_cancel else set()))
+    return offered & (allowed | (repo_reads & REPO_READS) | ({TASK_CANCEL} if task_cancel else set()))
 
 
 def read_request(operation, arguments):
@@ -71,6 +79,21 @@ def read_request(operation, arguments):
     if operation == GITHUB:
         valid = (keys == {"repository", "run_id"} and _repo(arguments.get("repository"))
                  and _integer(arguments.get("run_id"), 1, 10**18))
+    elif operation == COMMIT_CHECKS:
+        valid = (keys == {"repository", "sha"} and _repo(arguments.get("repository"))
+                 and _matches(arguments.get("sha"), r"[0-9a-f]{40}"))
+    elif operation == WORKFLOW_RUNS:
+        valid = (
+            keys <= {"repository", "branch", "status", "event", "limit", "page", "workflow_id"}
+            and _repo(arguments.get("repository"))
+            and _integer(arguments.get("limit", 10), 1, 20)
+            and _integer(arguments.get("page", 1), 1, 50)
+            and ("workflow_id" not in keys or _integer(arguments["workflow_id"], 1, 10**18))
+            and all(key not in keys or _matches(arguments[key], r"[A-Za-z0-9_./-]{1,100}")
+                    for key in ("branch", "event"))
+            and ("status" not in keys or _matches(arguments["status"],
+                r"queued|in_progress|completed|success|failure|cancelled|timed_out|neutral"))
+        )
     elif operation == ASSIGNMENTS:
         valid = (keys <= {"limit", "cursor"} and _integer(arguments.get("limit", 25), 1, 50)
                  and ("cursor" not in arguments or _matches(arguments["cursor"], r"[A-Za-z0-9_-]{1,768}")))
