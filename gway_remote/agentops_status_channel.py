@@ -20,7 +20,7 @@ import time
 from urllib.parse import urlsplit
 
 from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, PAGE_READS,
-                                     TASK_READS, TASK_CANCEL, SCHEDULED_GET, execute_request,
+                                     TASK_READS, TASK_CANCEL, SCHEDULED_GET, RECURRING_GET, execute_request,
                                      poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -33,6 +33,7 @@ PAGE_FLAG = "GWAY_AGENTOPS_STATUS_PAGE_READS"
 TASK_FLAG = "GWAY_AGENTOPS_STATUS_TASK_READS"
 CANCEL_FLAG = "GWAY_AGENTOPS_STATUS_TASK_CANCEL"
 SCHEDULE_FLAG = "GWAY_AGENTOPS_STATUS_SCHEDULED_GET"
+RECURRING_FLAG = "GWAY_AGENTOPS_STATUS_RECURRING_GET"
 MAX_BODY = 64 * 1024
 _ID = re.compile(r"[0-9a-f]{32}")
 _LOG = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ class _Slot:
 
 class StatusChannel:
     def __init__(self, *, workers=2, poll_seconds=8, call_seconds=7, extended_reads=False, page_reads=False, task_reads=False, task_cancel=False,
-                 scheduled_get=False):
+                 scheduled_get=False, recurring_get=False):
         if not 1 <= workers <= 4 or not 0 < poll_seconds <= 10 or not 0 < call_seconds <= 10:
             raise ValueError("invalid channel limits")
         self.workers = workers
@@ -71,6 +72,7 @@ class StatusChannel:
         self.task_reads = task_reads is True and self.page_reads
         self.task_cancel = task_cancel is True and self.task_reads
         self.scheduled_get = scheduled_get is True and self.page_reads
+        self.recurring_get = recurring_get is True and self.page_reads
         self._lock = threading.Condition()
         self._idle = deque()
         self._active = set()
@@ -119,6 +121,8 @@ class StatusChannel:
             reads = TASK_READS if self.task_reads else PAGE_READS if self.page_reads else STATUS_READS
             if self.scheduled_get:
                 reads = reads | {SCHEDULED_GET}
+            if self.recurring_get:
+                reads = reads | {RECURRING_GET}
             if operation not in reads and not (operation == TASK_CANCEL and self.task_cancel):
                 raise NotDispatched()
             slot = next((item for item in self._idle
@@ -233,7 +237,8 @@ class _Handler(BaseHTTPRequestHandler):
             if type(value) is dict and set(value) == poll_keys and value["poll"] is True:
                 offered = (poll_offers(value["offers"], task_reads=self.server.channel.task_reads,
                                        task_cancel=self.server.channel.task_cancel,
-                                       scheduled_get=self.server.channel.scheduled_get) if version == 3
+                                       scheduled_get=self.server.channel.scheduled_get,
+                                       recurring_get=self.server.channel.recurring_get) if version == 3
                            else STATUS_READS if version == 2 else BASE_READS)
                 if self.slot.offered is not None and self.slot.offered != offered:
                     raise ValueError("changed capabilities on active session")
@@ -370,6 +375,13 @@ def scheduled_get_enabled(env):
     return flag == "1"
 
 
+def recurring_get_enabled(env):
+    flag = env.get(RECURRING_FLAG, "0")
+    if flag not in ("0", "1") or (flag == "1" and wire_version(env) != 3):
+        raise ValueError("recurring_get requires v3")
+    return flag == "1"
+
+
 def start_listener(federation, env=os.environ):
     switch = env.get("GWAY_AGENTOPS_STATUS_CHANNEL", "0")
     if switch == "0":
@@ -390,7 +402,7 @@ def start_listener(federation, env=os.environ):
     version = wire_version(env)
     channel = StatusChannel(extended_reads=version >= 2, page_reads=version == 3,
                             task_reads=task_reads_enabled(env), task_cancel=task_cancel_enabled(env),
-                            scheduled_get=scheduled_get_enabled(env))
+                            scheduled_get=scheduled_get_enabled(env), recurring_get=recurring_get_enabled(env))
     listener = make_listener(
         (str(address), int(port)), channel,
         cert=env["GWAY_AGENTOPS_STATUS_SERVER_CERT"], key=env["GWAY_AGENTOPS_STATUS_SERVER_KEY"],
@@ -433,12 +445,14 @@ def _run_https_provider(contract, request):
 
 def worker_session(connection, read_status=_agentops_status, *, max_age=45, clock=time.monotonic,
                    extended_reads=False, read_extended=_run_https_read, page_reads=False, task_reads=False,
-                   task_cancel=False, scheduled_get=False, execute_extended=_run_https_execute):
+                   task_cancel=False, scheduled_get=False, recurring_get=False, execute_extended=_run_https_execute):
     """One authenticated keep-alive, with no replay of a delivered call."""
     if task_cancel and not task_reads:
         raise ValueError("task cancellation requires the v3 task transport")
     if scheduled_get and not page_reads:
         raise ValueError("scheduled_get requires v3")
+    if recurring_get and not page_reads:
+        raise ValueError("recurring_get requires v3")
     if task_reads and not page_reads:
         raise ValueError("task reads require v3")
     if page_reads and not extended_reads:
@@ -451,10 +465,12 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
         offers = offers | {TASK_CANCEL}
     if scheduled_get:
         offers = offers | {SCHEDULED_GET}
+    if recurring_get:
+        offers = offers | {RECURRING_GET}
     poll = {"poll": True, **({"offers": sorted(offers)} if page_reads else {})}
     initial_poll = True
-    def exchange(value):
-        body = json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+    def exchange(value, *, ensure_ascii=True):
+        body = json.dumps(value, ensure_ascii=ensure_ascii, separators=(",", ":"), allow_nan=False).encode()
         if len(body) > limit:
             raise ValueError("oversized response")
         connection.request("POST", path, body=body, headers={"Content-Type": "application/json"})
@@ -492,6 +508,10 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
             raise ValueError("invalid delivery")
         request = msg["request"]
         seen.add(request)
+        # AgentOps stdio already limits the entire UTF-8 JSON-RPC frame to
+        # 64 KiB. Keep its encoding for this route; ASCII-escaping non-ASCII
+        # text again could inflate a valid provider result above the TLS cap.
+        ascii_result = not (extended_reads and msg["operation"] == RECURRING_GET)
         try:
             if extended_reads:
                 if type(msg["operation"]) is not str or msg["operation"] not in offers:
@@ -504,12 +524,12 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
                     result = read_extended(msg["operation"], msg["arguments"], request)
             else:
                 result = read_status(request)
-            if type(result) is not dict or len(json.dumps(result, ensure_ascii=True,
+            if type(result) is not dict or len(json.dumps(result, ensure_ascii=ascii_result,
                     allow_nan=False, separators=(",", ":")).encode()) > limit - 128:
                 result = None
         except (RuntimeError, ValueError, OSError, TypeError, RecursionError):
             result = None
-        if exchange({"request": request, "result": result}) is not None:
+        if exchange({"request": request, "result": result}, ensure_ascii=ascii_result) is not None:
             raise ValueError("invalid result acknowledgment")
 
 
@@ -551,6 +571,7 @@ def worker_main(argv=None):
         task_reads = task_reads_enabled(os.environ)
         task_cancel = task_cancel_enabled(os.environ)
         scheduled_get = scheduled_get_enabled(os.environ)
+        recurring_get = recurring_get_enabled(os.environ)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -569,7 +590,8 @@ def worker_main(argv=None):
                         worker_session(connection, extended_reads=version >= 2,
                                        page_reads=version == 3, task_reads=task_reads and version == 3,
                                        task_cancel=task_cancel and version == 3,
-                                       scheduled_get=scheduled_get and version == 3)
+                                       scheduled_get=scheduled_get and version == 3,
+                                       recurring_get=recurring_get and version == 3)
                         break
                     except UnsupportedWire:
                         continue

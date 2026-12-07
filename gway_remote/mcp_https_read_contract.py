@@ -9,6 +9,7 @@ ASSIGNMENTS = "agentops_assignment_candidates"
 TASK_STATUS = "agentops_task_status"
 TASK_CANCEL = "agentops_task_cancel"
 SCHEDULED_GET = "agentops_scheduled_get"
+RECURRING_GET = "agentops_recurring_get"
 
 BASE_READS = frozenset({AGENTOPS})
 STATUS_READS = BASE_READS | {ANDROID, GITHUB}
@@ -22,6 +23,7 @@ _TOOLS = {
     ASSIGNMENTS: ("agentops", "assignment_candidates"),
     TASK_STATUS: ("agentops", "task_status"),
     SCHEDULED_GET: ("agentops", "scheduled_get"),
+    RECURRING_GET: ("agentops", "recurring_get"),
 }
 
 # Already-classified direct reads only. Other routes never become eligible by
@@ -45,7 +47,7 @@ def _repo(value):
             and len(value) <= 200 and all(part not in (".", "..") for part in value.split("/")))
 
 
-def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=False):
+def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=False, recurring_get=False):
     """A worker offer is a capability hint, never an additional permission."""
     if type(value) is not list or not 1 <= len(value) <= 24 or any(
             not _matches(tag, r"[a-z][a-z0-9_]{0,63}") for tag in value):
@@ -56,6 +58,8 @@ def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=Fal
     allowed = TASK_READS if task_reads else PAGE_READS
     if scheduled_get:
         allowed = allowed | {SCHEDULED_GET}
+    if recurring_get:
+        allowed = allowed | {RECURRING_GET}
     return offered & (allowed | ({TASK_CANCEL} if task_cancel else set()))
 
 
@@ -74,6 +78,8 @@ def read_request(operation, arguments):
         valid = keys == {"task_id"} and _matches(arguments.get("task_id"), r"[0-9a-f]{32}")
     elif operation == SCHEDULED_GET:
         valid = keys == {"schedule_id"} and _matches(arguments.get("schedule_id"), r"[0-9a-f]{64}")
+    elif operation == RECURRING_GET:
+        valid = keys == {"definition_id"} and _matches(arguments.get("definition_id"), r"[0-9a-f]{64}")
     else:
         valid = not arguments
     if not valid:

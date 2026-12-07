@@ -14,6 +14,40 @@ spec.loader.exec_module(cutover)
 
 
 class CutoverTests(unittest.TestCase):
+    def test_typed_routes_are_fixed_and_independently_reversible(self):
+        for name in ("recurring-get", "task-cancel"):
+            _, flag, _, _, path, content = cutover.next_route_spec("node", name)
+            self.assertEqual(path.name, f"99-agentops-{name}.conf")
+            self.assertIn(flag, content)
+            self.assertNotEqual(path, cutover.schedule_drop("node"))
+            self.assertNotEqual(path, cutover.task_drop("node"))
+        with self.assertRaises(ValueError):
+            cutover.next_route_phase("enable-shell", "a" * 40)
+
+    def test_typed_route_rolls_back_listener_if_node_restart_fails(self):
+        with (patch.object(cutover, "verify_runtime"),
+              patch.object(cutover, "require_task_provider"),
+              patch.object(cutover, "next_route_preflight"),
+              patch.object(cutover, "next_route_apply", side_effect=RuntimeError("node failed")),
+              patch.object(cutover, "remote", side_effect=[
+                   b"typed_route_preflight=task-cancel", b"typed_route_enable=task-cancel",
+                   b"typed_route_rollback=task-cancel"]) as remote):
+            with self.assertRaisesRegex(RuntimeError, "node failed"):
+                cutover.next_route_phase("enable-task-cancel", "a" * 40)
+            self.assertEqual([c.args[0] for c in remote.call_args_list], [
+                "watchtower-preflight-task-cancel", "watchtower-enable-task-cancel",
+                "watchtower-rollback-task-cancel"])
+
+    def test_typed_route_cannot_enable_if_peer_did_not_pass_preflight(self):
+        with (patch.object(cutover, "verify_runtime"),
+              patch.object(cutover, "require_task_provider"),
+              patch.object(cutover, "next_route_preflight"),
+              patch.object(cutover, "remote", return_value=b"no"),
+              patch.object(cutover, "next_route_apply") as apply):
+            with self.assertRaisesRegex(RuntimeError, "preflight did not match"):
+                cutover.next_route_phase("enable-recurring-get", "a" * 40)
+            apply.assert_not_called()
+
     def test_scheduled_pilot_requires_exact_rollout_and_drop_is_independent(self):
         node_drop = cutover.schedule_drop("node")
         self.assertNotEqual(node_drop, cutover.task_drop("node"))

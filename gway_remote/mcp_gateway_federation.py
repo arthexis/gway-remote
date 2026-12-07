@@ -447,13 +447,16 @@ class FederatedProviders:
             _, routes = self.discover()
         invoke = self.transport.invoke
         channel = self.agentops_status_channel
-        from .mcp_https_read_contract import SCHEDULED_GET, TASK_STATUS
+        from .mcp_https_read_contract import RECURRING_GET, SCHEDULED_GET, TASK_STATUS
         read_operation = read_tool = None
         if self.exact_task_status_read(name, arguments, routes):
             read_operation, read_tool = TASK_STATUS, "task_status"
         elif name == "agentops__scheduled_get" and self._exact_agentops_read(
                 name, arguments, routes, "scheduled_get", SCHEDULED_GET, "scheduled_get"):
             read_operation, read_tool = SCHEDULED_GET, "scheduled_get"
+        elif name == "agentops__recurring_get" and self._exact_agentops_read(
+                name, arguments, routes, "recurring_get", RECURRING_GET, "recurring_get"):
+            read_operation, read_tool = RECURRING_GET, "recurring_get"
         exact_cancel = (self.canonical and name == "agentops__task_cancel"
                         and type(arguments) is dict and arguments.get("node") == "gway-001"
                         and getattr(channel, "task_cancel", False) is True)
