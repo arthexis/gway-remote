@@ -4,7 +4,7 @@ on:
     inputs:
       phase:
         type: choice
-        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2, stage-v3, restart-v3, verify-v3, rollback-v3, enable-task-status, verify-task-status, verify-task-status-current, rollback-task-status, inspect-task-status, inspect-task-startup, trace-task-status, preflight-scheduled-get, enable-scheduled-get, verify-scheduled-get, rollback-scheduled-get, preflight-recurring-get, enable-recurring-get, verify-recurring-get, rollback-recurring-get, preflight-task-cancel, enable-task-cancel, verify-task-cancel, rollback-task-cancel, preflight-github-commit-checks, enable-github-commit-checks, verify-github-commit-checks, rollback-github-commit-checks, preflight-github-workflow-runs, enable-github-workflow-runs, verify-github-workflow-runs, rollback-github-workflow-runs, preflight-github-branch-rules, enable-github-branch-rules, verify-github-branch-rules, rollback-github-branch-rules]
+        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2, stage-v3, restart-v3, verify-v3, rollback-v3, enable-task-status, verify-task-status, verify-task-status-current, rollback-task-status, inspect-task-status, inspect-task-startup, trace-task-status, preflight-scheduled-get, enable-scheduled-get, verify-scheduled-get, rollback-scheduled-get, preflight-recurring-get, enable-recurring-get, verify-recurring-get, rollback-recurring-get, preflight-task-cancel, enable-task-cancel, verify-task-cancel, rollback-task-cancel, preflight-github-commit-checks, enable-github-commit-checks, verify-github-commit-checks, rollback-github-commit-checks, preflight-github-workflow-runs, enable-github-workflow-runs, verify-github-workflow-runs, rollback-github-workflow-runs, preflight-github-branch-rules, enable-github-branch-rules, verify-github-branch-rules, rollback-github-branch-rules, preflight-workspace-session-status, enable-workspace-session-status, verify-workspace-session-status, rollback-workspace-session-status]
         required: true
       runtime:
         type: string
@@ -56,7 +56,7 @@ jobs:
             trace-task-status)
               test "$RUNTIME" = "f8160586b3330a5c21c22574f73892b4d06c9541"
               ;;
-            *-recurring-get|*-task-cancel|*-github-commit-checks|*-github-workflow-runs|*-github-branch-rules)
+            *-recurring-get|*-task-cancel|*-github-commit-checks|*-github-workflow-runs|*-github-branch-rules|*-workspace-session-status)
               test "$RUNTIME" = "$GITHUB_SHA"
               ;;
             verify-task-status-current)
@@ -68,6 +68,6 @@ jobs:
               ;;
           esac
           deadline=150
-          case "$PHASE" in enable-task-status|rollback-task-status|enable-scheduled-get|rollback-scheduled-get|enable-recurring-get|rollback-recurring-get|enable-task-cancel|rollback-task-cancel|enable-github-*|rollback-github-*) deadline=245 ;; esac
+          case "$PHASE" in enable-task-status|rollback-task-status|enable-scheduled-get|rollback-scheduled-get|enable-recurring-get|rollback-recurring-get|enable-task-cancel|rollback-task-cancel|enable-github-*|rollback-github-*|enable-workspace-session-status|rollback-workspace-session-status) deadline=245 ;; esac
           unset GH_TOKEN
           /usr/bin/timeout -k 5 "$deadline" /usr/bin/python3 -I scripts/agentops-status-https-cutover.py "$PHASE" "$RUNTIME"

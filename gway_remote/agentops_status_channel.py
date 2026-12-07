@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, PAGE_READS,
                                      TASK_READS, TASK_CANCEL, SCHEDULED_GET, RECURRING_GET, execute_request,
-                                     COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_READS,
+                                     COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_READS, WORKSPACE_STATUS,
                                      poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -39,6 +39,7 @@ TASK_FLAG = "GWAY_AGENTOPS_STATUS_TASK_READS"
 CANCEL_FLAG = "GWAY_AGENTOPS_STATUS_TASK_CANCEL"
 SCHEDULE_FLAG = "GWAY_AGENTOPS_STATUS_SCHEDULED_GET"
 RECURRING_FLAG = "GWAY_AGENTOPS_STATUS_RECURRING_GET"
+WORKSPACE_FLAG = "GWAY_AGENTOPS_STATUS_WORKSPACE_SESSION"
 REPO_FLAGS = {
     COMMIT_CHECKS: "GWAY_REPO_HTTPS_COMMIT_CHECKS",
     WORKFLOW_RUNS: "GWAY_REPO_HTTPS_WORKFLOW_RUNS",
@@ -71,7 +72,7 @@ class _Slot:
 
 class StatusChannel:
     def __init__(self, *, workers=2, poll_seconds=8, call_seconds=7, extended_reads=False, page_reads=False, task_reads=False, task_cancel=False,
-                 scheduled_get=False, recurring_get=False, repo_reads=frozenset()):
+                 scheduled_get=False, recurring_get=False, repo_reads=frozenset(), workspace_status=False):
         if not 1 <= workers <= 4 or not 0 < poll_seconds <= 10 or not 0 < call_seconds <= 10:
             raise ValueError("invalid channel limits")
         self.workers = workers
@@ -83,6 +84,7 @@ class StatusChannel:
         self.task_cancel = task_cancel is True and self.task_reads
         self.scheduled_get = scheduled_get is True and self.page_reads
         self.recurring_get = recurring_get is True and self.page_reads
+        self.workspace_status = workspace_status is True and self.page_reads
         self.repo_reads = (repo_reads & REPO_READS) if self.page_reads else frozenset()
         self._lock = threading.Condition()
         self._idle = deque()
@@ -135,6 +137,8 @@ class StatusChannel:
             if self.recurring_get:
                 reads = reads | {RECURRING_GET}
             reads = reads | self.repo_reads
+            if self.workspace_status:
+                reads = reads | {WORKSPACE_STATUS}
             if operation not in reads and not (operation == TASK_CANCEL and self.task_cancel):
                 raise NotDispatched()
             slot = next((item for item in self._idle
@@ -253,7 +257,8 @@ class _Handler(BaseHTTPRequestHandler):
                                        task_cancel=self.server.channel.task_cancel,
                                        scheduled_get=self.server.channel.scheduled_get,
                                        recurring_get=self.server.channel.recurring_get,
-                                       repo_reads=self.server.channel.repo_reads) if version == 3
+                                       repo_reads=self.server.channel.repo_reads,
+                                       workspace_status=self.server.channel.workspace_status) if version == 3
                            else STATUS_READS if version == 2 else BASE_READS)
                 if self.slot.offered is not None and self.slot.offered != offered:
                     raise ValueError("changed capabilities on active session")
@@ -400,6 +405,13 @@ def recurring_get_enabled(env):
     return flag == "1"
 
 
+def workspace_status_enabled(env):
+    flag = env.get(WORKSPACE_FLAG, "0")
+    if flag not in ("0", "1") or (flag == "1" and wire_version(env) != 3):
+        raise ValueError("workspace session status requires v3")
+    return flag == "1"
+
+
 def repo_reads_enabled(env):
     enabled = set()
     for operation, key in REPO_FLAGS.items():
@@ -436,7 +448,8 @@ def start_listener(federation, env=os.environ):
     version = wire_version(env)
     channel = StatusChannel(extended_reads=version >= 2, page_reads=version == 3,
                             task_reads=task_reads_enabled(env), task_cancel=task_cancel_enabled(env),
-                            scheduled_get=scheduled_get_enabled(env), recurring_get=recurring_get_enabled(env), repo_reads=repo_reads_enabled(env))
+                            scheduled_get=scheduled_get_enabled(env), recurring_get=recurring_get_enabled(env), repo_reads=repo_reads_enabled(env),
+                            workspace_status=workspace_status_enabled(env))
     listener = make_listener(
         (str(address), int(port)), channel,
         cert=env["GWAY_AGENTOPS_STATUS_SERVER_CERT"], key=env["GWAY_AGENTOPS_STATUS_SERVER_KEY"],
@@ -480,12 +493,14 @@ def _run_https_provider(contract, request):
 def worker_session(connection, read_status=_agentops_status, *, max_age=45, clock=time.monotonic,
                    extended_reads=False, read_extended=_run_https_read, page_reads=False, task_reads=False,
                    task_cancel=False, scheduled_get=False, recurring_get=False, repo_reads=frozenset(),
-                   execute_extended=_run_https_execute):
+                   workspace_status=False, execute_extended=_run_https_execute):
     """One authenticated keep-alive, with no replay of a delivered call."""
     if task_cancel and not task_reads:
         raise ValueError("task cancellation requires the v3 task transport")
     if scheduled_get and not page_reads:
         raise ValueError("scheduled_get requires v3")
+    if workspace_status and not page_reads:
+        raise ValueError("workspace session status requires v3")
     if repo_reads and (not page_reads or repo_reads - REPO_READS):
         raise ValueError("unsupported repo HTTPS operation")
     if recurring_get and not page_reads:
@@ -505,6 +520,8 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
     if recurring_get:
         offers = offers | {RECURRING_GET}
     offers = offers | repo_reads
+    if workspace_status:
+        offers = offers | {WORKSPACE_STATUS}
     poll = {"poll": True, **({"offers": sorted(offers)} if page_reads else {})}
     initial_poll = True
     def exchange(value, *, ensure_ascii=True, sending_limit=limit):
@@ -612,6 +629,7 @@ def worker_main(argv=None):
         scheduled_get = scheduled_get_enabled(os.environ)
         recurring_get = recurring_get_enabled(os.environ)
         repo_reads = repo_reads_enabled(os.environ)
+        workspace_status = workspace_status_enabled(os.environ)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -632,7 +650,8 @@ def worker_main(argv=None):
                                        task_cancel=task_cancel and version == 3,
                                        scheduled_get=scheduled_get and version == 3,
                                        recurring_get=recurring_get and version == 3,
-                                       repo_reads=repo_reads if version == 3 else frozenset())
+                                       repo_reads=repo_reads if version == 3 else frozenset(),
+                                       workspace_status=workspace_status and version == 3)
                         break
                     except UnsupportedWire:
                         continue

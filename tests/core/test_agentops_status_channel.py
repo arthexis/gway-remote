@@ -292,6 +292,32 @@ class RoutingTests(unittest.TestCase):
             "tool": "task_status", "arguments": args,
         }, trusted_scope="execute")
 
+    def test_workspace_status_preserves_scope_validation_and_no_replay(self):
+        from gway_remote.mcp_https_read_contract import WORKSPACE_STATUS
+        channel = self.fed.agentops_status_channel
+        args = {"node": "gway-001", "session_id": "a" * 32}
+        route = ("gway-001", "agentops", "workspace_session_status", "read", True)
+        tool = "agentops__workspace_session_status"
+        routes = {tool: (*route, {"gway-001": route})}
+        call = lambda values: self.fed.call(tool, values, authorized_scope="read", routes=routes)
+        channel.workspace_status = False
+        call(args)
+        self.ssh.invoke.assert_called_once()
+        self.ssh.invoke.reset_mock()
+        channel.workspace_status = True
+        call({**args, "session_id": "A" * 32})
+        channel.call.assert_not_called()
+        self.ssh.invoke.reset_mock()
+        call(args)
+        channel.call.assert_called_once_with(WORKSPACE_STATUS, {"session_id": "a" * 32})
+        channel.call.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            call(args)
+        self.ssh.invoke.assert_not_called()
+        channel.call.side_effect = sc.NotDispatched
+        call(args)
+        self.ssh.invoke.assert_called_once()
+
     def test_recurring_get_preserves_scope_validation_and_no_replay(self):
         from gway_remote.mcp_https_read_contract import RECURRING_GET
         channel = self.fed.agentops_status_channel
@@ -667,7 +693,8 @@ class LoopbackTLS(unittest.TestCase):
         self.channel.extended_reads = self.channel.page_reads = True
         for operation, flag, args in (
                 (TASK_STATUS, "task_reads", {"task_id": "f" * 32}),
-                (SCHEDULED_GET, "scheduled_get", {"schedule_id": "f" * 64})):
+                (SCHEDULED_GET, "scheduled_get", {"schedule_id": "f" * 64}),
+                (sc.WORKSPACE_STATUS, "workspace_status", {"session_id": "f" * 32})):
             self._assert_exact_tls_lookup(operation, flag, args)
 
     def test_recurring_real_tls_preserves_utf8_and_the_stdio_result_bound(self):
