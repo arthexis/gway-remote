@@ -1,0 +1,270 @@
+"""Hermetic regressions for #981. No systemd units, real job DB, or network."""
+from contextlib import contextmanager, ExitStack
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import selectors
+import shlex
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest.mock import Mock, patch
+
+from gway_remote import node_exec_worker as worker
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "waitid"),
+                     "Linux process-group semantics")
+class NodeExecRobustness981(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        directory = self.stack.enter_context(tempfile.TemporaryDirectory(prefix="gway981-"))
+        self.path = Path(directory) / "jobs.sqlite3"
+        self.stack.enter_context(patch.object(worker, "require_account"))
+        self.stack.enter_context(patch.object(worker, "selected_user", return_value="synthetic"))
+        self.stack.enter_context(patch.object(worker, "user_manager_env", return_value={}))
+        self.stack.enter_context(patch.object(worker, "command_environment", return_value=os.environ.copy()))
+        self.stack.enter_context(patch.object(worker, "configured_max_active", return_value=3))
+        self.jobs = worker.Jobs(self.path, max_active=3)
+        self.launch = Mock(return_value=types.SimpleNamespace(stdout=""))
+        self.counter = 10000
+
+    def key(self):
+        self.counter += 1
+        return f"{self.counter:032x}"
+
+    def submit(self, command="true"):
+        key = self.key()
+        self.jobs.submit("gway-001", command, request_id=key, execute=self.launch)
+        return key
+
+    def run_worker(self, key):
+        with patch.object(worker, "Jobs", return_value=self.jobs):
+            return worker.worker(self.path, key)
+
+    def age(self, key):
+        created = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
+        with self.jobs.connection() as db:
+            db.execute("UPDATE jobs SET created_at=? WHERE id=?", (created, key))
+
+    def test_eof_does_not_end_running_child(self):
+        command = "exec " + shlex.join([sys.executable, "-c",
+            "import os,time;os.close(1);os.close(2);time.sleep(2.5)"])
+        key = self.submit(command)
+        self.assertEqual(self.run_worker(key), 0)
+        result = self.jobs.result(key)
+        self.assertEqual((result["status"], result["exit_code"]), ("succeeded", 0))
+        self.assertEqual(result, self.jobs.result(key))
+
+    def test_eof_still_obeys_deadline(self):
+        command = "exec " + shlex.join([sys.executable, "-c",
+            "import os,time;os.close(1);os.close(2);time.sleep(5)"])
+        key = self.submit(command)
+        with patch.object(worker, "JOB_TIMEOUT", 0.4):
+            self.run_worker(key)
+        self.assertEqual(self.jobs.result(key)["status"], "timed_out")
+
+    def test_eof_still_obeys_cancel_intent(self):
+        command = "exec " + shlex.join([sys.executable, "-c",
+            "import os,time;os.close(1);os.close(2);time.sleep(5)"])
+        key = self.submit(command)
+        original = self.jobs.row
+        seen = 0
+
+        def row(job_id):
+            nonlocal seen
+            record = original(job_id)
+            if record["status"] == "running":
+                seen += 1
+                if seen == 4:
+                    with self.jobs.connection() as db:
+                        db.execute("UPDATE jobs SET cancel_requested=1 WHERE id=?", (key,))
+                    record = original(job_id)
+            return record
+
+        with patch.object(self.jobs, "row", side_effect=row):
+            self.run_worker(key)
+        self.assertEqual(self.jobs.result(key)["status"], "cancelled")
+
+    def test_lost_launch_ack_before_claim_preserves_at_most_once(self):
+        key = self.key()
+        lost = Mock(side_effect=subprocess.TimeoutExpired("synthetic-systemd", 10))
+        with self.assertRaisesRegex(RuntimeError, "systemd launch timeout"):
+            self.jobs.submit("gway-001", "true", request_id=key, execute=lost)
+        row = self.jobs.row(key)
+        self.assertEqual(row["status"], "queued")
+        self.assertIsNone(row["finished_at"])
+        self.assertEqual(self.jobs.submit("gway-001", "true", request_id=key,
+                                          execute=self.launch), key)
+        self.launch.assert_not_called()
+        self.assertEqual(self.run_worker(key), 0)
+        self.assertEqual(self.jobs.result(key)["status"], "succeeded")
+        self.assertEqual(self.jobs.result(key)["stderr"], "")
+
+    def test_lost_launch_ack_after_claim_preserves_running(self):
+        key = self.key()
+
+        def claimed(*args, **kwargs):
+            with self.jobs.connection() as db:
+                db.execute("UPDATE jobs SET status='running' WHERE id=?", (key,))
+            raise subprocess.TimeoutExpired("synthetic-systemd", 10)
+
+        with self.assertRaises(RuntimeError):
+            self.jobs.submit("gway-001", "true", request_id=key, execute=claimed)
+        self.assertEqual(self.jobs.row(key)["status"], "running")
+        self.jobs.submit("gway-001", "true", request_id=key, execute=self.launch)
+        self.launch.assert_not_called()
+
+    def test_lost_launch_ack_reconciles_without_reexecution(self):
+        key = self.key()
+        with self.assertRaises(RuntimeError):
+            self.jobs.submit("gway-001", "true", request_id=key, execute=Mock(
+                side_effect=subprocess.TimeoutExpired("synthetic-systemd", 10)))
+        self.age(key)
+        original = self.jobs.reconcile
+        with patch.object(self.jobs, "reconcile", side_effect=lambda job_id:
+                original(job_id, execute=Mock(return_value=types.SimpleNamespace(stdout="inactive")))):
+            self.assertEqual(self.jobs.result(key)["status"], "unknown")
+        self.assertEqual(self.run_worker(key), 1)
+        self.jobs.submit("gway-001", "true", request_id=key, execute=self.launch)
+        self.launch.assert_not_called()
+
+    def test_ambiguous_unit_state_is_not_terminal(self):
+        key = self.submit()
+        for state in ("", "active", "activating", "deactivating", "maintenance"):
+            with self.subTest(state=state):
+                self.assertEqual(self.jobs.reconcile(key, execute=Mock(
+                    return_value=types.SimpleNamespace(stdout=state))), "queued")
+
+    def test_reconciliation_does_not_overwrite_concurrent_claim(self):
+        key = self.submit()
+
+        def claimed(*args, **kwargs):
+            with self.jobs.connection() as db:
+                db.execute("UPDATE jobs SET status='running',started_at=? WHERE id=?",
+                           (worker.utcnow(), key))
+            return types.SimpleNamespace(stdout="inactive")
+
+        self.assertEqual(self.jobs.reconcile(key, execute=claimed), "running")
+
+    def test_cancel_intent_not_proof_of_terminal_outcome(self):
+        key = self.submit()
+        with self.jobs.connection() as db:
+            db.execute("UPDATE jobs SET status='running',cancel_requested=1 WHERE id=?", (key,))
+        self.assertEqual(self.jobs.reconcile(key, execute=Mock(
+            return_value=types.SimpleNamespace(stdout="inactive"))), "unknown")
+
+    def test_terminal_transaction_rollback_and_stale_poll(self):
+        key = self.submit("printf synthetic")
+        original = self.jobs.connection
+
+        class Connection:
+            def __init__(self, db):
+                self.db = db
+
+            def execute(self, sql, *args):
+                result = self.db.execute(sql, *args)
+                if "SET status=?, finished_at=?, exit_code=" in sql:
+                    raise sqlite3.OperationalError("injected before commit")
+                return result
+
+        @contextmanager
+        def fault():
+            with original() as db:
+                yield Connection(db)
+
+        with patch.object(self.jobs, "connection", side_effect=fault):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "injected before commit"):
+                self.run_worker(key)
+        self.assertEqual(self.jobs.result(key)["status"], "running")
+        self.age(key)
+        original_reconcile = self.jobs.reconcile
+        with patch.object(self.jobs, "reconcile", side_effect=lambda job_id:
+                original_reconcile(job_id, execute=Mock(
+                    return_value=types.SimpleNamespace(stdout="inactive")))):
+            self.assertEqual(self.jobs.result(key)["status"], "unknown")
+        reopened = worker.Jobs(self.path, max_active=3)
+        self.assertEqual(reopened.result(key)["status"], "unknown")
+        self.assertIsNone(reopened.result(key)["exit_code"])
+
+    def test_stop_group_kills_term_ignoring_descendant(self):
+        child = ("import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+                 "print('ready',flush=True);time.sleep(8)")
+        parent = ("import subprocess,sys,time;"
+                  "p=subprocess.Popen([sys.executable,'-c'," + repr(child) +
+                  "],stdout=subprocess.PIPE,text=True);"
+                  "assert p.stdout.readline().strip()=='ready';"
+                  "print(p.pid,flush=True);time.sleep(8)")
+        proc = subprocess.Popen([sys.executable, "-c", parent], start_new_session=True,
+                                stdout=subprocess.PIPE, text=True)
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(proc.stdout, selectors.EVENT_READ)
+                self.assertTrue(sel.select(4), "synthetic child readiness timed out")
+                pid = int(proc.stdout.readline())
+            worker._stop_group(proc)
+            deadline = time.monotonic() + 2
+            while True:
+                try:
+                    state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                    alive = state != "Z"
+                except FileNotFoundError:
+                    alive = False
+                if not alive or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+            self.assertFalse(alive, "TERM-ignoring descendant remained live")
+        finally:
+            # Never signal a reused group ID after the leader was reaped.
+            # Every fixture process also has an independent 8s lifetime.
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait(timeout=2)
+            proc.stdout.close()
+
+    def test_virtual_runtime_profiles(self):
+        self.assertEqual(worker.JOB_TIMEOUT, 60)
+        for budget, duration, expected in ((60, 59, "succeeded"), (60, 60, "timed_out"),
+                                          (60, 61, "timed_out"), (300, 299, "succeeded"),
+                                          (300, 300, "timed_out"), (300, 301, "timed_out")):
+            with self.subTest(budget=budget, duration=duration):
+                key = self.submit()
+                clock = types.SimpleNamespace(now=0.0)
+                proc = Mock()
+                proc.returncode = None
+                selector = Mock()
+
+                def select(timeout):
+                    clock.now = min(clock.now + timeout, duration)
+                    return [True] if clock.now >= duration else []
+
+                selector.select.side_effect = select
+                fake_time = types.SimpleNamespace(
+                    monotonic=lambda: clock.now, sleep=lambda seconds: setattr(clock, "now", clock.now + seconds))
+                with ExitStack() as patches:
+                    patches.enter_context(patch.object(worker, "JOB_TIMEOUT", budget))
+                    patches.enter_context(patch.object(worker, "time", fake_time))
+                    patches.enter_context(patch.object(worker.subprocess, "Popen", return_value=proc))
+                    patches.enter_context(patch.object(selectors, "DefaultSelector", return_value=selector))
+                    patches.enter_context(patch.object(worker.os, "read", return_value=b""))
+                    patches.enter_context(patch.object(worker, "_leader_exited", return_value=True))
+                    stop = patches.enter_context(patch.object(worker, "_stop_group"))
+                    finish = patches.enter_context(patch.object(worker, "_kill_group_and_wait", return_value=0))
+                    self.run_worker(key)
+                self.assertEqual(self.jobs.result(key)["status"], expected)
+                self.assertEqual(stop.call_count, int(expected == "timed_out"))
+                self.assertEqual(finish.call_count, int(expected == "succeeded"))
+        self.assertEqual(worker.JOB_TIMEOUT, 60)
+
+
+if __name__ == "__main__":
+    unittest.main()
