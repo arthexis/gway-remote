@@ -1151,7 +1151,10 @@ def schedule_phase(phase, runtime):
 # Fixed rollout profiles; no caller-supplied flags, filenames, or services.
 NEXT_PROVIDER = "3d946776837f72ed56802826844adfaae45412ad"
 TASK_LIST_PROVIDER = "56417cec1c444af477db9bc1b2547cdedd6cca88"
+LEDGER_PAGES_PROVIDER = "ca870b64781102f4b9f027690bdae0bf119bc982"
 NEXT_ROUTES = {
+    "scheduled-list": ("agentops_scheduled_list", b"GWAY_AGENTOPS_STATUS_SCHEDULED_LIST=1", b"read"),
+    "recurring-list": ("agentops_recurring_list", b"GWAY_AGENTOPS_STATUS_RECURRING_LIST=1", b"read"),
     "task-list": ("agentops_task_list", b"GWAY_AGENTOPS_STATUS_TASK_LIST=1", b"read"),
     "workspace-session-status": ("agentops_workspace_session_status", b"GWAY_AGENTOPS_STATUS_WORKSPACE_SESSION=1", b"read"),
     "recurring-get": ("agentops_recurring_get", b"GWAY_AGENTOPS_STATUS_RECURRING_GET=1", b"read"),
@@ -1274,7 +1277,12 @@ def next_route_phase(phase, runtime):
     role = "watchtower" if nested else "node"
     verify_runtime(role, runtime)
     if not nested and not name.startswith("github-") and action != "rollback":
-        require_task_provider(TASK_LIST_PROVIDER if name == "task-list" else NEXT_PROVIDER)
+        provider = {
+            "task-list": TASK_LIST_PROVIDER,
+            "scheduled-list": LEDGER_PAGES_PROVIDER,
+            "recurring-list": LEDGER_PAGES_PROVIDER,
+        }.get(name, NEXT_PROVIDER)
+        require_task_provider(provider)
     receipt = f"typed_route_{action}=" + name
     remote_phase = "watchtower-" + phase
 

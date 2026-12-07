@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, PAGE_READS,
                                      TASK_READS, TASK_CANCEL, SCHEDULED_GET, RECURRING_GET, execute_request,
                                      COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS, REPO_READS, TASK_LIST, WORKSPACE_STATUS,
+                                     LEDGER_PAGES, SCHEDULED_LIST, RECURRING_LIST,
                                      poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -40,6 +41,10 @@ CANCEL_FLAG = "GWAY_AGENTOPS_STATUS_TASK_CANCEL"
 SCHEDULE_FLAG = "GWAY_AGENTOPS_STATUS_SCHEDULED_GET"
 RECURRING_FLAG = "GWAY_AGENTOPS_STATUS_RECURRING_GET"
 TASK_LIST_FLAG = "GWAY_AGENTOPS_STATUS_TASK_LIST"
+LEDGER_FLAGS = {
+    SCHEDULED_LIST: "GWAY_AGENTOPS_STATUS_SCHEDULED_LIST",
+    RECURRING_LIST: "GWAY_AGENTOPS_STATUS_RECURRING_LIST",
+}
 WORKSPACE_FLAG = "GWAY_AGENTOPS_STATUS_WORKSPACE_SESSION"
 REPO_FLAGS = {
     COMMIT_CHECKS: "GWAY_REPO_HTTPS_COMMIT_CHECKS",
@@ -74,7 +79,8 @@ class _Slot:
 
 class StatusChannel:
     def __init__(self, *, workers=2, poll_seconds=8, call_seconds=7, extended_reads=False, page_reads=False, task_reads=False, task_cancel=False,
-                 scheduled_get=False, recurring_get=False, repo_reads=frozenset(), workspace_status=False, task_list=False):
+                 scheduled_get=False, recurring_get=False, repo_reads=frozenset(), workspace_status=False, task_list=False,
+                 ledger_pages=frozenset()):
         if not 1 <= workers <= 4 or not 0 < poll_seconds <= 10 or not 0 < call_seconds <= 10:
             raise ValueError("invalid channel limits")
         self.workers = workers
@@ -87,6 +93,7 @@ class StatusChannel:
         self.scheduled_get = scheduled_get is True and self.page_reads
         self.recurring_get = recurring_get is True and self.page_reads
         self.task_list = task_list is True and self.page_reads
+        self.ledger_pages = ledger_pages & LEDGER_PAGES if self.page_reads else frozenset()
         self.workspace_status = workspace_status is True and self.page_reads
         self.repo_reads = (repo_reads & REPO_READS) if self.page_reads else frozenset()
         self._lock = threading.Condition()
@@ -139,7 +146,7 @@ class StatusChannel:
                 reads = reads | {SCHEDULED_GET}
             if self.recurring_get:
                 reads = reads | {RECURRING_GET}
-            reads = reads | self.repo_reads
+            reads = reads | self.repo_reads | self.ledger_pages
             if self.workspace_status:
                 reads = reads | {WORKSPACE_STATUS}
             if self.task_list:
@@ -266,7 +273,8 @@ class _Handler(BaseHTTPRequestHandler):
                                        recurring_get=self.server.channel.recurring_get,
                                        repo_reads=self.server.channel.repo_reads,
                                        workspace_status=self.server.channel.workspace_status,
-                                       task_list=self.server.channel.task_list) if version == 3
+                                       task_list=self.server.channel.task_list,
+                                       ledger_pages=self.server.channel.ledger_pages) if version == 3
                            else STATUS_READS if version == 2 else BASE_READS)
                 if self.slot.offered is not None and self.slot.offered != offered:
                     raise ValueError("changed capabilities on active session")
@@ -438,6 +446,17 @@ def repo_reads_enabled(env):
     return frozenset(enabled)
 
 
+def ledger_pages_enabled(env):
+    enabled = set()
+    for operation, key in LEDGER_FLAGS.items():
+        flag = env.get(key, "0")
+        if flag not in ("0", "1") or (flag == "1" and wire_version(env) != 3):
+            raise ValueError("AgentOps ledger pages require v3")
+        if flag == "1":
+            enabled.add(operation)
+    return frozenset(enabled)
+
+
 def valid_result(result, budget, *, ensure_ascii=True):
     return type(result) is dict and len(json.dumps(result, ensure_ascii=ensure_ascii,
         allow_nan=False, separators=(",", ":")).encode()) <= budget
@@ -464,7 +483,8 @@ def start_listener(federation, env=os.environ):
     channel = StatusChannel(extended_reads=version >= 2, page_reads=version == 3,
                             task_reads=task_reads_enabled(env), task_cancel=task_cancel_enabled(env),
                             scheduled_get=scheduled_get_enabled(env), recurring_get=recurring_get_enabled(env), repo_reads=repo_reads_enabled(env),
-                            workspace_status=workspace_status_enabled(env), task_list=task_list_enabled(env))
+                            workspace_status=workspace_status_enabled(env), task_list=task_list_enabled(env),
+                            ledger_pages=ledger_pages_enabled(env))
     listener = make_listener(
         (str(address), int(port)), channel,
         cert=env["GWAY_AGENTOPS_STATUS_SERVER_CERT"], key=env["GWAY_AGENTOPS_STATUS_SERVER_KEY"],
@@ -508,10 +528,13 @@ def _run_https_provider(contract, request):
 def worker_session(connection, read_status=_agentops_status, *, max_age=45, clock=time.monotonic,
                    extended_reads=False, read_extended=_run_https_read, page_reads=False, task_reads=False,
                    task_cancel=False, scheduled_get=False, recurring_get=False, repo_reads=frozenset(),
-                   workspace_status=False, task_list=False, execute_extended=_run_https_execute):
+                   workspace_status=False, task_list=False, ledger_pages=frozenset(),
+                   execute_extended=_run_https_execute):
     """One authenticated keep-alive, with no replay of a delivered call."""
     if task_cancel and not task_reads:
         raise ValueError("task cancellation requires the v3 task transport")
+    if ledger_pages and (not page_reads or ledger_pages - LEDGER_PAGES):
+        raise ValueError("unsupported AgentOps HTTPS list page")
     if scheduled_get and not page_reads:
         raise ValueError("scheduled_get requires v3")
     if task_list and not page_reads:
@@ -536,7 +559,7 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
         offers = offers | {SCHEDULED_GET}
     if recurring_get:
         offers = offers | {RECURRING_GET}
-    offers = offers | repo_reads
+    offers = offers | repo_reads | ledger_pages
     if workspace_status:
         offers = offers | {WORKSPACE_STATUS}
     if task_list:
@@ -585,7 +608,7 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
         # AgentOps stdio already limits the entire UTF-8 JSON-RPC frame to
         # 64 KiB. Keep its encoding for these routes; ASCII-escaping non-ASCII
         # text again could inflate a valid provider result above the TLS cap.
-        ascii_result = not (extended_reads and msg["operation"] in (RECURRING_GET, TASK_LIST))
+        ascii_result = not (extended_reads and msg["operation"] in (RECURRING_GET, TASK_LIST, SCHEDULED_LIST, RECURRING_LIST))
         repo_result = page_reads and isinstance(msg["operation"], str) and msg["operation"] in repo_reads
         try:
             if extended_reads:
@@ -650,6 +673,7 @@ def worker_main(argv=None):
         repo_reads = repo_reads_enabled(os.environ)
         workspace_status = workspace_status_enabled(os.environ)
         task_list = task_list_enabled(os.environ)
+        ledger_pages = ledger_pages_enabled(os.environ)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -672,7 +696,8 @@ def worker_main(argv=None):
                                        recurring_get=recurring_get and version == 3,
                                        repo_reads=repo_reads if version == 3 else frozenset(),
                                        workspace_status=workspace_status and version == 3,
-                                       task_list=task_list and version == 3)
+                                       task_list=task_list and version == 3,
+                                       ledger_pages=ledger_pages if version == 3 else frozenset())
                         break
                     except UnsupportedWire:
                         continue

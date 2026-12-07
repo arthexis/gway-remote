@@ -88,3 +88,22 @@ envelope:
 
 Only add the corresponding HTTPS list contracts after those provider
 operations are reviewed and installed. Legacy list calls stay on SSH.
+
+## Paged schedule and recurring reads over HTTPS
+
+After AgentOps #199 is installed on 001, this gateway may opt in to two
+independent v3 read routes. Each requires an explicit `node: "gway-001"`,
+an explicit `limit` from 1 to 10, and an existing discovered read route.
+`recurring_list` also requires `section: "definitions"` or `"issues"`.
+Audit, unpaged calls, larger pages and other nodes keep the existing SSH
+path. The node validates the same typed request and calls only the
+declared read-only provider. Invalid cursors are rejected by the provider;
+fallback only happens if HTTPS did not hand off the request.
+
+The two flags are off by default. Use the existing typed cutover workflow
+to preflight, enable, verify or roll back either route independently.
+Benchmark each section and schedules against the same paged call on SSH,
+without seeding production. Compare ordering, row identities and the next
+cursor. Verify HTTPS receipts before attributing speed gains to HTTPS. If
+data changes, take matched samples again; do not conflate paginated reads
+with the previously measured whole-ledger response.
