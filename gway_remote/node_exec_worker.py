@@ -245,8 +245,9 @@ class Jobs:
             # Limit systemd probes: each may cost up to five seconds and the
             # relay has a fifteen-second SSH deadline.
             candidates = db.execute(
-                "SELECT id,created_at FROM jobs WHERE status IN ('queued','running') "
-                "ORDER BY created_at,id LIMIT 2"
+                "SELECT j.id,j.created_at,c.outcome FROM jobs j LEFT JOIN job_cleanup c ON c.id=j.id "
+                "WHERE j.status IN ('queued','running') "
+                "ORDER BY (c.outcome IS NOT NULL) DESC,j.created_at,j.id LIMIT 2"
             ).fetchall()
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=JOB_TIMEOUT + 30)
         changed = 0
@@ -255,7 +256,7 @@ class Jobs:
                 created = datetime.fromisoformat(row["created_at"])
             except (TypeError, ValueError):
                 continue
-            if created.tzinfo is None or created > cutoff:
+            if row["outcome"] is None and (created.tzinfo is None or created > cutoff):
                 continue
             original = self.row(row["id"])["status"]
             if original not in ("queued", "running"):
@@ -473,11 +474,11 @@ class Jobs:
                     datetime.now(timezone.utc) - timedelta(seconds=JOB_TIMEOUT + 30))
             except (TypeError, ValueError):
                 stale = False
-            if row["status"] == "running" and self.finalize_cleanup(job_id, allow_unknown=stale):
-                row = self.row(job_id)
-            elif stale:
+            if row["status"] == "running":
+                self.finalize_cleanup(job_id, allow_unknown=stale)
+            if stale:
                 self.reconcile(job_id)
-                row = self.row(job_id)
+            row = self.row(job_id)
         output = row["output"]
         chunk = output[cursor:cursor + DEFAULT_LIMITS["max_output_chunk_bytes"]]
         next_cursor = cursor + len(chunk)
@@ -505,6 +506,9 @@ class Jobs:
             self.finalize_cleanup(job_id)
             state = self.row(job_id)["status"]
             return "cancel_requested" if state == "running" else state
+        state = self.row(job_id)["status"]
+        if state not in ("queued", "running"):
+            return state
         try:
             execute(["systemctl", "--user", "kill", "--kill-whom=main",
                      "--signal=SIGUSR1", unit_name(job_id)],
