@@ -1,0 +1,92 @@
+"""Opt-in cross-revision migration/rollback acceptance for #981.
+
+GWAY981_LEGACY_CHECKOUT must point to an isolated checkout of feefa5d.
+Never use the installed worker, installed database, or live units.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from gway_remote import node_exec_worker as w
+
+LEGACY = os.environ.get("GWAY981_LEGACY_CHECKOUT")
+SCRIPT = """
+import json,sys,types
+from unittest.mock import Mock,patch
+from gway_remote import node_exec_worker as w
+path,key,op=sys.argv[1:]
+j=w.Jobs(path,max_active=3)
+with patch.object(w,'require_account'),patch.object(w,'selected_user',return_value='synthetic'),patch.object(w,'user_manager_env',return_value={}),patch.object(w,'command_environment',return_value=__import__('os').environ.copy()),patch.object(w,'Jobs',return_value=j):
+    if op=='create':
+        j.submit('gway-001','printf legacy',request_id=key,execute=Mock())
+        w.worker(path,key)
+    elif op=='reconcile':
+        j.reconcile(key,execute=Mock(return_value=types.SimpleNamespace(stdout='inactive')))
+    elif op=='duplicate':
+        launcher=Mock()
+        j.submit('gway-001','printf candidate',request_id=key,execute=launcher)
+        launcher.assert_not_called()
+    print(json.dumps(j.result(key)))
+"""
+
+
+@unittest.skipUnless(LEGACY, "explicit isolated legacy checkout required")
+class CrossVersion981(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="gway981-compat-")
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "jobs.sqlite3"
+        self.legacy = Path(LEGACY).resolve()
+
+    def old(self, key, op):
+        env = dict(os.environ, PYTHONPATH=str(self.legacy))
+        result = subprocess.run([sys.executable, "-c", SCRIPT, str(self.db), key, op],
+                                cwd=self.legacy, env=env, capture_output=True, text=True,
+                                check=True, timeout=8)
+        return json.loads(result.stdout)
+
+    def stage(self, jobs, key):
+        with patch.object(w, "require_account"), patch.object(w, "selected_user", return_value="synthetic"), patch.object(w, "user_manager_env", return_value={}):
+            jobs.submit("gway-001", "printf candidate", request_id=key, execute=Mock())
+        with jobs.connection() as db:
+            db.execute("UPDATE jobs SET status='running',started_at=? WHERE id=?", (w.utcnow(),key))
+            db.execute("INSERT INTO job_cleanup (id,cgroup,boot,namespace,outcome,exit_code,output) VALUES (?,?,?,?,?,?,?)",
+                       (key,"/synthetic/"+w.unit_name(key),"boot","namespace","succeeded",0,b"candidate"))
+
+    def test_drained_upgrade_and_rollback_preserve_receipts(self):
+        old, new = "a"*32, "b"*32
+        baseline = self.old(old,"create")
+        self.assertEqual((baseline["status"],baseline["stdout"]),("succeeded","legacy"))
+        j = w.Jobs(self.db,max_active=3)
+        self.assertEqual(j.result(old),baseline)
+        self.assertTrue(j.rollback_ready()["ready"])
+        self.stage(j,new)
+        self.assertFalse(j.rollback_ready()["ready"])
+        with patch.object(w,"_cleanup_evidence",return_value=True):
+            j.finalize_cleanup(new)
+        expected = j.result(new)
+        self.assertTrue(j.rollback_ready()["ready"])
+        self.assertEqual(self.old(new,"duplicate"),expected)
+        self.assertEqual(self.old(old,"read"),baseline)
+        self.assertEqual(w.Jobs(self.db,max_active=3).result(new),expected)
+
+    def test_undrained_rollback_is_unsafe_and_detected(self):
+        key="c"*32
+        j=w.Jobs(self.db,max_active=3)
+        self.stage(j,key)
+        self.assertFalse(j.rollback_ready()["ready"])
+        # On a disposable DB only: legacy reconciliation cannot see stage.
+        legacy=self.old(key,"reconcile")
+        self.assertEqual(legacy["status"],"unknown")
+        self.assertEqual(j.cleanup_recovery(key)["cleanup"],"ledger_inconsistent")
+        self.assertFalse(j.rollback_ready()["ready"])
+        self.assertEqual(j.cleanup_record(key)["outcome"],"succeeded")
+
+
+if __name__ == "__main__":
+    unittest.main()
