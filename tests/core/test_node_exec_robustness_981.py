@@ -256,6 +256,111 @@ with patch.object(w, 'require_account'), patch.object(w, 'Jobs', return_value=j)
                 reopened.submit("gway-001", "printf synthetic", request_id=key, execute=duplicate)
                 duplicate.assert_not_called()
 
+    def run_managed(self, key):
+        binding = ("/synthetic/" + worker.unit_name(key), "boot", "namespace")
+        with patch.object(worker, "Jobs", return_value=self.jobs), \
+                patch.object(worker, "_capture_cgroup", return_value=binding):
+            return worker.worker(self.path, key, managed=True)
+
+    def test_staged_outcome_hidden_until_cleanup_and_cancel_is_frozen(self):
+        key = self.submit("printf synthetic")
+        self.assertEqual(self.run_managed(key), 0)
+        self.assertEqual(self.jobs.cleanup_record(key)["outcome"], "succeeded")
+        reopened = worker.Jobs(self.path, max_active=3)
+        with patch.object(worker, "_cleanup_evidence", return_value=False):
+            result = reopened.result(key)
+            self.assertEqual((result["status"], result["stdout"], result["exit_code"]),
+                             ("running", "", None))
+            self.assertIsNone(result["finished_at"])
+            signal_unit = Mock()
+            self.assertEqual(reopened.cancel(key, execute=signal_unit), "cancel_requested")
+            signal_unit.assert_not_called()
+            self.assertFalse(reopened.row(key)["cancel_requested"])
+            self.age(key)
+            self.assertEqual(reopened.reconcile(key, execute=Mock()), "running")
+        with patch.object(worker, "_cleanup_evidence", return_value=True):
+            result = reopened.result(key)
+            self.assertEqual((result["status"], result["stdout"], result["exit_code"]),
+                             ("succeeded", "synthetic", 0))
+            self.assertEqual(result, reopened.result(key))
+            self.assertIsNone(reopened.cleanup_record(key))
+
+    def test_managed_missing_outcome_waits_for_empty_cgroup_and_age(self):
+        key = self.submit()
+        with self.jobs.connection() as db:
+            db.execute("UPDATE jobs SET status='running',started_at=? WHERE id=?", (worker.utcnow(), key))
+            db.execute("INSERT INTO job_cleanup (id,cgroup,boot,namespace) VALUES (?,?,?,?)",
+                       (key, "/synthetic/" + worker.unit_name(key), "boot", "namespace"))
+        with patch.object(worker, "_cleanup_evidence", return_value=True):
+            self.assertEqual(self.jobs.result(key)["status"], "running")
+        self.age(key)
+        with patch.object(worker, "_cleanup_evidence", return_value=False):
+            self.assertEqual(self.jobs.result(key)["status"], "running")
+        with patch.object(worker, "_cleanup_evidence", return_value=True):
+            self.assertEqual(self.jobs.result(key)["status"], "unknown")
+            self.assertIsNone(self.jobs.cleanup_record(key))
+
+    def test_staged_capacity_reclaimed_without_waiting_ninety_seconds(self):
+        for _ in range(3):
+            key = self.submit()
+            self.run_managed(key)
+        with patch.object(worker, "_cleanup_evidence", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "executor busy"):
+                self.submit()
+        with patch.object(worker, "_cleanup_evidence", return_value=True):
+            key = self.submit()
+            self.assertEqual(self.jobs.row(key)["status"], "queued")
+
+    def test_concurrent_finalizers_publish_one_immutable_receipt(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        key = self.submit("printf synthetic")
+        self.run_managed(key)
+        barrier = threading.Barrier(4)
+
+        def evidence(*args):
+            barrier.wait(timeout=5)
+            return True
+
+        with patch.object(worker, "_cleanup_evidence", side_effect=evidence):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(lambda _: self.jobs.finalize_cleanup(key), range(4)))
+        self.assertEqual(sum(results), 1)
+        receipt = self.jobs.result(key)
+        self.assertEqual((receipt["status"], receipt["stdout"]), ("succeeded", "synthetic"))
+        self.assertEqual(receipt, self.jobs.result(key))
+
+    def test_cgroup_evidence_is_bound_and_fails_closed(self):
+        key = self.key()
+        root = self.path.parent / "fake-cgroup"
+        group = "/synthetic/" + worker.unit_name(key)
+        path = root / group.lstrip("/")
+        path.mkdir(parents=True)
+        record = {"cgroup": group, "boot": "boot", "namespace": "namespace"}
+        with patch.object(worker, "CGROUP_ROOT", root), patch.object(
+                worker, "_cgroup_identity", return_value=("boot", "namespace")):
+            events = path / "cgroup.events"
+            for data, expected in (("populated 1\n", False), ("populated 0\n", True),
+                                   ("populated 0\npopulated 1\n", False), ("invalid", False)):
+                events.write_text(data)
+                self.assertEqual(worker._cleanup_evidence(key, record), expected)
+            events.unlink()
+            self.assertFalse(worker._cleanup_evidence(key, record))
+            self.assertFalse(worker._cleanup_evidence(key, {**record, "cgroup": "/../" + worker.unit_name(key)}))
+            self.assertFalse(worker._cleanup_evidence(key, {**record, "namespace": "other"}))
+            path.rmdir()
+            self.assertTrue(worker._cleanup_evidence(key, record))
+
+    def test_managed_worker_refuses_unbound_cgroup_before_execution(self):
+        key = self.submit()
+        with patch.object(worker, "Jobs", return_value=self.jobs), patch.object(
+                worker, "_capture_cgroup", side_effect=RuntimeError("unbound")), patch.object(
+                worker.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(RuntimeError, "unbound"):
+                worker.worker(self.path, key, managed=True)
+            launch.assert_not_called()
+        self.assertEqual(self.jobs.row(key)["status"], "queued")
+
     def test_stop_group_kills_term_ignoring_descendant(self):
         child = ("import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);"
                  "print('ready',flush=True);time.sleep(8)")
