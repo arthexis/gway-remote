@@ -292,6 +292,34 @@ class RoutingTests(unittest.TestCase):
             "tool": "task_status", "arguments": args,
         }, trusted_scope="execute")
 
+    def test_task_list_admits_only_explicit_small_pages(self):
+        channel = self.fed.agentops_status_channel
+        route = ("gway-001", "agentops", "task_list", "read", True)
+        tool = "agentops__task_list"
+        routes = {tool: (*route, {"gway-001": route})}
+        channel.task_list = True
+
+        def call(**values):
+            return self.fed.call(tool, {"node": "gway-001", **values},
+                                 authorized_scope="read", routes=routes)
+
+        for values in ({}, {"limit": 11}, {"limit": True}, {"limit": 10, "cursor": "bad"}):
+            call(**values)
+        channel.call.assert_not_called()
+        self.assertEqual(self.ssh.invoke.call_count, 4)
+        self.ssh.invoke.reset_mock()
+
+        page = {"limit": 10, "cursor": "v1.0000000000000000." + "a" * 32}
+        call(**page)
+        channel.call.assert_called_once_with(sc.TASK_LIST, page)
+        channel.call.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            call(**page)
+        self.ssh.invoke.assert_not_called()
+        channel.call.side_effect = sc.NotDispatched
+        call(**page)
+        self.ssh.invoke.assert_called_once()
+
     def test_workspace_status_preserves_scope_validation_and_no_replay(self):
         from gway_remote.mcp_https_read_contract import WORKSPACE_STATUS
         channel = self.fed.agentops_status_channel
@@ -694,7 +722,8 @@ class LoopbackTLS(unittest.TestCase):
         for operation, flag, args in (
                 (TASK_STATUS, "task_reads", {"task_id": "f" * 32}),
                 (SCHEDULED_GET, "scheduled_get", {"schedule_id": "f" * 64}),
-                (sc.WORKSPACE_STATUS, "workspace_status", {"session_id": "f" * 32})):
+                (sc.WORKSPACE_STATUS, "workspace_status", {"session_id": "f" * 32}),
+                (sc.TASK_LIST, "task_list", {"limit": 10})):
             self._assert_exact_tls_lookup(operation, flag, args)
 
     def test_recurring_real_tls_preserves_utf8_and_the_stdio_result_bound(self):
