@@ -447,7 +447,7 @@ class FederatedProviders:
             _, routes = self.discover()
         invoke = self.transport.invoke
         channel = self.agentops_status_channel
-        from .mcp_https_read_contract import RECURRING_GET, SCHEDULED_GET, TASK_STATUS, WORKSPACE_STATUS
+        from .mcp_https_read_contract import RECURRING_GET, SCHEDULED_GET, TASK_LIST, TASK_STATUS, WORKSPACE_STATUS
         read_operation = read_tool = None
         if self.exact_task_status_read(name, arguments, routes):
             read_operation, read_tool = TASK_STATUS, "task_status"
@@ -457,6 +457,9 @@ class FederatedProviders:
         elif name == "agentops__recurring_get" and self._exact_agentops_read(
                 name, arguments, routes, "recurring_get", RECURRING_GET, "recurring_get"):
             read_operation, read_tool = RECURRING_GET, "recurring_get"
+        elif name == "agentops__task_list" and self._exact_agentops_read(
+                name, arguments, routes, "task_list", TASK_LIST, "task_list"):
+            read_operation, read_tool = TASK_LIST, "task_list"
         elif name == "agentops__workspace_session_status" and self._exact_agentops_read(
                 name, arguments, routes, "workspace_session_status", WORKSPACE_STATUS, "workspace_status"):
             read_operation, read_tool = WORKSPACE_STATUS, "workspace_session_status"

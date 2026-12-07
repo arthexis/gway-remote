@@ -1148,9 +1148,11 @@ def schedule_phase(phase, runtime):
             print(receipt.decode("ascii"), flush=True)
 
 
-# Two fixed rollout profiles; no caller-supplied flags, filenames, or services.
+# Fixed rollout profiles; no caller-supplied flags, filenames, or services.
 NEXT_PROVIDER = "3d946776837f72ed56802826844adfaae45412ad"
+TASK_LIST_PROVIDER = "56417cec1c444af477db9bc1b2547cdedd6cca88"
 NEXT_ROUTES = {
+    "task-list": ("agentops_task_list", b"GWAY_AGENTOPS_STATUS_TASK_LIST=1", b"read"),
     "workspace-session-status": ("agentops_workspace_session_status", b"GWAY_AGENTOPS_STATUS_WORKSPACE_SESSION=1", b"read"),
     "recurring-get": ("agentops_recurring_get", b"GWAY_AGENTOPS_STATUS_RECURRING_GET=1", b"read"),
     "task-cancel": ("agentops_task_cancel", b"GWAY_AGENTOPS_STATUS_TASK_CANCEL=1", b"execute"),
@@ -1271,7 +1273,7 @@ def next_route_phase(phase, runtime):
     role = "watchtower" if nested else "node"
     verify_runtime(role, runtime)
     if not nested and not name.startswith("github-") and action != "rollback":
-        require_task_provider(NEXT_PROVIDER)
+        require_task_provider(TASK_LIST_PROVIDER if name == "task-list" else NEXT_PROVIDER)
     receipt = f"typed_route_{action}=" + name
     remote_phase = "watchtower-" + phase
 
