@@ -201,12 +201,13 @@ def remote(phase, spec=None, runtime=RUNTIME):
                      "watchtower-verify-task-status-current", "watchtower-trace-task-status",
                      "watchtower-inspect-task-status", "watchtower-task-startup-evidence",
                      "watchtower-enable-scheduled-get", "watchtower-verify-scheduled-get",
-                     "watchtower-rollback-scheduled-get", "watchtower-preflight-scheduled-get"):
+                     "watchtower-rollback-scheduled-get", "watchtower-preflight-scheduled-get",
+                     *("watchtower-" + phase for phase in NEXT_ROUTE_PHASES)):
         raise ValueError("unreviewed Watchtower operation")
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
     script = "SPEC = " + repr(spec) + "\n" + Path(__file__).read_text()
     command = 'test "$(id -un)" = ubuntu && /usr/bin/python3 -I - ' + phase + " " + runtime
-    limit = 100 if phase in ("watchtower-enable-task-status", "watchtower-enable-scheduled-get") else 55
+    limit = 100 if phase.startswith("watchtower-enable-") else 55
     return run(*SSH, command, data=script.encode(), limit=limit)
 
 
@@ -542,11 +543,11 @@ def exact_task_drop(path):
         raise PermissionError("unreviewed task status flag file")
 
 
-def require_task_provider():
+def require_task_provider(revision=TASK_PROVIDER_SHA):
     # Match the owner installer's exact current/CLI checks without reading
     # task state or exposing any environment or receipt values.
     root = Path.home() / ".local/share/gway-agent-ops"
-    release = root / "releases" / TASK_PROVIDER_SHA
+    release = root / "releases" / revision
     active = root / "current"
     entry = Path.home() / ".local/bin/agent"
     if (release.is_symlink() or not release.is_dir()
@@ -1147,8 +1148,192 @@ def schedule_phase(phase, runtime):
             print(receipt.decode("ascii"), flush=True)
 
 
+# Two fixed rollout profiles; no caller-supplied flags, filenames, or services.
+NEXT_PROVIDER = "5b79e3d5f52f269620d4e4dfcb457c34c7dbe811"
+NEXT_ROUTES = {
+    "recurring-get": ("agentops_recurring_get", b"GWAY_AGENTOPS_STATUS_RECURRING_GET=1", b"read"),
+    "task-cancel": ("agentops_task_cancel", b"GWAY_AGENTOPS_STATUS_TASK_CANCEL=1", b"execute"),
+}
+NEXT_ROUTE_PHASES = frozenset(
+    f"{action}-{name}" for action in ("preflight", "enable", "verify", "rollback") for name in NEXT_ROUTES
+)
+
+
+def next_route_spec(role, name):
+    operation, flag, scope = NEXT_ROUTES[name]
+    service = task_service(role)
+    path = UNITS / (service + ".d") / f"99-agentops-{name}.conf"
+    return operation, flag, scope, service, path, b"[Service]\nEnvironment=" + flag + b"\n"
+
+
+def next_route_ready(role, name, expected, previous=None):
+    _, flag, _, service, _, _ = next_route_spec(role, name)
+    for _ in range(20):
+        process = task_process(service)
+        if (process and (previous is None or process[0] != previous[0])
+                and all(service_flag(service, key, process[1])
+                        for key in (V2_FLAG, V3_FLAG, TASK_FLAG, SCHEDULE_FLAG))
+                and service_flag(service, flag, process[1]) == expected
+                and (role == "node" or task_http_ready())
+                and task_process(service) == process):
+            return process
+        time.sleep(0.5)
+    raise RuntimeError("HTTPS route flags or service readiness did not match")
+
+
+def next_route_preflight(role, name):
+    _, flag, _, service, path, content = next_route_spec(role, name)
+    stage = path.with_suffix(".next")
+    require_absent(path)
+    require_absent(stage)
+    pid = task_process(service)[1].decode("ascii")
+    with tempfile.TemporaryDirectory(prefix="gway-typed-route-") as tmp:
+        local = put(Path(tmp), path.name, content)
+        args = [
+            ("/usr/bin/install", "-o", "root", "-g", "root", "-m", "0644", str(local), str(stage)),
+            ("/usr/bin/mv", "-T", "--", str(stage), str(path)),
+            ("/usr/bin/grep", "-zFxq", flag.decode("ascii"), f"/proc/{pid}/environ"),
+            ("/usr/bin/systemctl", "daemon-reload"),
+            ("/usr/bin/systemctl", "restart", service),
+        ]
+        for file in (path, stage):
+            args.extend([("/usr/bin/rm", "--", str(file)), ("/usr/bin/cat", "--", str(file)),
+                         ("/usr/bin/stat", "--format=%F:%u:%G:%a", "--", str(file))])
+        if role == "watchtower":
+            args.append(("/usr/bin/journalctl", "--no-pager", "-o", "cat",
+                         "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600"))
+        for argv in args:
+            run("/usr/bin/sudo", "-n", "-l", "--", *argv)
+    next_route_ready(role, name, False)
+
+
+def next_route_apply(role, name, enabled):
+    _, _, _, service, path, content = next_route_spec(role, name)
+    stage = path.with_suffix(".next")
+    previous = task_process(service)
+
+    def check_file(file):
+        meta = admin("/usr/bin/stat", "--format=%F:%u:%G:%a", "--", str(file))
+        if meta.strip() != b"regular file:0:root:644" or admin("/usr/bin/cat", "--", str(file)) != content:
+            raise PermissionError("unexpected HTTPS route configuration")
+
+    published = False
+    try:
+        if enabled:
+            require_absent(path)
+            require_absent(stage)
+            try:
+                with tempfile.TemporaryDirectory(prefix="gway-typed-route-") as tmp:
+                    local = put(Path(tmp), path.name, content)
+                    install_file(local, stage, "root", "0644")
+                check_file(stage)
+                admin("/usr/bin/mv", "-T", "--", str(stage), str(path))
+                published = True
+            finally:
+                if stage.exists() or stage.is_symlink():
+                    check_file(stage)
+                    admin("/usr/bin/rm", "--", str(stage))
+        elif path.exists() or path.is_symlink():
+            check_file(path)
+            admin("/usr/bin/rm", "--", str(path))
+        else:
+            # A previous rollback may have removed the file before its restart
+            # failed. Reconcile that case instead of treating absence as success.
+            try:
+                next_route_ready(role, name, False)
+                return
+            except RuntimeError:
+                pass
+        systemctl("daemon-reload")
+        systemctl("restart", service)
+        next_route_ready(role, name, enabled, previous=previous)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        if published:
+            try:
+                next_route_apply(role, name, False)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                print(f"typed_route_local_rollback_failed={role}:{name}", file=sys.stderr, flush=True)
+        raise
+
+
+def next_route_phase(phase, runtime):
+    if re.fullmatch(r"[0-9a-f]{40}", runtime) is None:
+        raise ValueError("invalid typed-route runtime")
+    nested = phase.startswith("watchtower-")
+    phase = phase.removeprefix("watchtower-")
+    if phase not in NEXT_ROUTE_PHASES:
+        raise ValueError("unknown typed-route phase")
+    action, name = phase.split("-", 1)
+    role = "watchtower" if nested else "node"
+    verify_runtime(role, runtime)
+    if not nested:
+        require_task_provider(NEXT_PROVIDER)
+    receipt = f"typed_route_{action}=" + name
+    remote_phase = "watchtower-" + phase
+
+    def peer(expected):
+        if remote(remote_phase, runtime=runtime).strip() != expected.encode("ascii"):
+            raise RuntimeError("Watchtower typed-route proof did not match")
+
+    if action == "preflight":
+        next_route_preflight(role, name)
+        if not nested:
+            peer(receipt)
+    elif action == "enable":
+        next_route_preflight(role, name)
+        if nested:
+            next_route_apply(role, name, True)
+        else:
+            # Both peers must pass sudo and service preflight before either changes.
+            if remote("watchtower-preflight-" + name, runtime=runtime).strip() != (
+                    "typed_route_preflight=" + name).encode("ascii"):
+                raise RuntimeError("Watchtower typed-route preflight did not match")
+            try:
+                peer(receipt)
+                next_route_apply(role, name, True)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                try:
+                    reply = remote("watchtower-rollback-" + name, runtime=runtime).strip()
+                    if reply != ("typed_route_rollback=" + name).encode("ascii"):
+                        raise RuntimeError("Watchtower rollback unverified")
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    print(f"typed_route_peer_rollback_failed={name}", file=sys.stderr, flush=True)
+                raise
+    elif action == "rollback":
+        try:
+            next_route_apply(role, name, False)
+        finally:
+            if not nested:
+                peer(receipt)
+    else:
+        next_route_ready(role, name, True)
+        if nested:
+            operation, _, scope, _, _, _ = next_route_spec(role, name)
+            journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
+                            "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+            pattern = rb"gway_outbound_" + scope + rb" operation=" + operation.encode("ascii")
+            timings = [m[1] for line in journal.splitlines()
+                       if (m := re.fullmatch(pattern + rb" outcome=returned elapsed_ms=([0-9]{1,5})", line))]
+            if not timings:
+                raise RuntimeError("no recent typed-route HTTPS call receipt")
+            print(receipt + ":" + ",".join(n.decode("ascii") for n in timings[-10:]), flush=True)
+            return
+        proof = remote(remote_phase, runtime=runtime).strip()
+        if re.fullmatch(receipt.encode("ascii") + rb":[0-9]{1,5}(?:,[0-9]{1,5}){0,9}", proof) is None:
+            raise RuntimeError("no recent typed-route HTTPS call receipt")
+        print(proof.decode("ascii"), flush=True)
+        return
+    print(receipt, flush=True)
+
+
 def main():
     phase, runtime = sys.argv[1:]
+    if phase.removeprefix("watchtower-") in NEXT_ROUTE_PHASES:
+        try:
+            next_route_phase(phase, runtime)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            raise RuntimeError(f"typed-route phase failed: {phase}") from None
+        return
     if phase.removeprefix("watchtower-") in (
             "preflight-scheduled-get", "enable-scheduled-get",
             "verify-scheduled-get", "rollback-scheduled-get"):

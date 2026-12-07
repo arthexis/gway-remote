@@ -244,6 +244,32 @@ class RoutingTests(unittest.TestCase):
             "tool": "task_status", "arguments": args,
         }, trusted_scope="execute")
 
+    def test_recurring_get_preserves_scope_validation_and_no_replay(self):
+        from gway_remote.mcp_https_read_contract import RECURRING_GET
+        channel = self.fed.agentops_status_channel
+        args = {"node": "gway-001", "definition_id": "a" * 64}
+        route = ("gway-001", "agentops", "recurring_get", "read", True)
+        tool = "agentops__recurring_get"
+        routes = {tool: (*route, {"gway-001": route})}
+        call = lambda values: self.fed.call(tool, values, authorized_scope="read", routes=routes)
+        channel.recurring_get = False
+        call(args)
+        self.ssh.invoke.assert_called_once()
+        self.ssh.invoke.reset_mock()
+        channel.recurring_get = True
+        call({**args, "definition_id": "A" * 64})
+        channel.call.assert_not_called()
+        self.ssh.invoke.reset_mock()
+        call(args)
+        channel.call.assert_called_once_with(RECURRING_GET, {"definition_id": "a" * 64})
+        channel.call.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            call(args)
+        self.ssh.invoke.assert_not_called()
+        channel.call.side_effect = sc.NotDispatched
+        call(args)
+        self.ssh.invoke.assert_called_once()
+
     def test_cancel_opt_in_requires_execute_and_never_replays_unknown_delivery(self):
         from gway_remote.mcp_https_read_contract import TASK_CANCEL
         channel = self.fed.agentops_status_channel
@@ -596,8 +622,17 @@ class LoopbackTLS(unittest.TestCase):
                 (SCHEDULED_GET, "scheduled_get", {"schedule_id": "f" * 64})):
             self._assert_exact_tls_lookup(operation, flag, args)
 
-    def _assert_exact_tls_lookup(self, operation, flag, args):
-        synthetic = {"receipt": {"state": "complete", "target": "synthetic"}}
+    def test_recurring_real_tls_preserves_utf8_and_the_stdio_result_bound(self):
+        from gway_remote.mcp_https_read_contract import RECURRING_GET
+        self.channel.extended_reads = self.channel.page_reads = True
+        synthetic = {"content": [{"type": "text", "text": "界" * 21000}]}
+        self.assertLess(len(json.dumps(synthetic, ensure_ascii=False).encode()), 65536)
+        self._assert_exact_tls_lookup(RECURRING_GET, "recurring_get",
+                                      {"definition_id": "b" * 64}, synthetic)
+
+    def _assert_exact_tls_lookup(self, operation, flag, args, synthetic=None):
+        if synthetic is None:
+            synthetic = {"receipt": {"state": "complete", "target": "synthetic"}}
         for listener_opt_in, worker_opt_in in ((False, True), (True, False), (True, True)):
             setattr(self.channel, flag, listener_opt_in)
             self.waiting.clear()
