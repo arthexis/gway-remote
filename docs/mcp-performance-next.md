@@ -107,3 +107,23 @@ without seeding production. Compare ordering, row identities and the next
 cursor. Verify HTTPS receipts before attributing speed gains to HTTPS. If
 data changes, take matched samples again; do not conflate paginated reads
 with the previously measured whole-ledger response.
+
+## Next three read-only routes on 001
+
+These independent opt-ins keep live discovery, the existing provider's read
+permission and the normal pre-dispatch SSH fallback. They add no direct
+discovery shortcut or alternate provider, identity, shell or write path.
+
+| Tool | Exact eligible request after selecting 001 | SSH median | Sample response |
+| --- | --- | ---: | ---: |
+| `repo__github_workflow_list` | Repository, explicit limit 1–10, optional page 1–50 | 5.708 s | 1,349 bytes (5 definitions) |
+| `agentops__daily_health_status` | No tool arguments | 4.953 s | 2,365 bytes (13 claims) |
+| `repo__pr` | Repository and exact positive PR number | 6.083 s | 2,389 bytes (#977) |
+
+Three serial samples per tool. These are connector wall times with HTTPS
+disabled for these routes. The repo lists page at GitHub, and AgentOps
+already reads at most 30 recent claims without creating a ledger. The
+existing repo response budget, ordering, truncation markers, and payload
+remain unchanged. Use fixed, independently reversible runtime phases. Before
+leaving any flag on, verify live parity for the same bounded request, HTTPS
+receipts, and improved wall time without mixing fallback samples.
