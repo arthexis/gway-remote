@@ -1,4 +1,5 @@
 """Fixed, reviewed calls admitted over the private gway-001 HTTPS transport."""
+import json
 import re
 from datetime import datetime
 
@@ -226,3 +227,45 @@ def execute_request(operation, arguments, *, trusted_scope):
         raise PermissionError("principal_bound_transport_required")
     return {"operation": "provider_call", "provider": "agentops", "tool": "task_cancel",
             "arguments": dict(arguments)}
+
+
+_OBSERVE_STATES = frozenset({
+    "accepted", "awaiting_dispatch", "awaiting_grant", "codex_failed",
+    "coordination_unavailable", "external_waiting",
+    "finished", "interrupted", "launch_unconfirmed", "preacceptance_failed",
+    "provisioning", "quota_resume_queued", "quota_resume_uncertain",
+    "quota_suspended", "released", "reported_unknown", "requested", "unknown", "yielded",
+})
+_OBSERVE_FLAGS = frozenset({
+    "delivery_attempted", "delivery_confirmed", "execution_terminal",
+    "request_terminal", "segment_terminal", "reported",
+})
+
+
+def observe_summary_evidence(result, arguments, request_id):
+    """Check the declared compact result before emitting success evidence."""
+    if (type(result) is not dict or set(result) - {"content", "isError"}
+            or result.get("isError", False) is not False):
+        return False
+    content = result.get("content")
+    if type(content) is not list or len(content) != 1:
+        return False
+    item = content[0]
+    if type(item) is not dict or set(item) != {"type", "text"} or item["type"] != "text":
+        return False
+    raw = item["text"]
+    if type(raw) is not str or len(raw) > 2048:
+        return False
+    try:
+        value = json.loads(raw)
+        expected_at = datetime.fromisoformat(arguments["at"][:-1] + "+00:00").isoformat(
+            timespec="microseconds").replace("+00:00", "Z")
+    except (ValueError, RecursionError):
+        return False
+    required = {"schema", "issue", "at", "state", "mcp_trace_id"}
+    return (type(value) is dict and required <= value.keys() <= required | _OBSERVE_FLAGS
+            and value["schema"] == "agentops/observe-summary/v1"
+            and value["issue"] == arguments["ref"] and value["at"] == expected_at
+            and value["mcp_trace_id"] == request_id
+            and type(value["state"]) is str and value["state"] in _OBSERVE_STATES
+            and all(type(value[key]) is bool for key in value.keys() & _OBSERVE_FLAGS))

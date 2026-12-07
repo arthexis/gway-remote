@@ -342,11 +342,11 @@ class CutoverTests(unittest.TestCase):
                 cutover.main()
 
 
-def test_observe_summary_compatibility_gate():
-    tool = {"annotations": {"readOnlyHint": True},
-            "inputSchema": {"properties": {}}}
-    assert not cutover.advertises_observe_summary(tool)
-    tool["inputSchema"]["properties"]["summary_only"] = {"type": "boolean"}
-    assert cutover.advertises_observe_summary(tool)
-    tool["annotations"]["readOnlyHint"] = False
-    assert not cutover.advertises_observe_summary(tool)
+    def test_observe_summary_compatibility_gate(self):
+        tool = {"annotations": {"readOnlyHint": True},
+                "inputSchema": {"properties": {}}}
+        self.assertFalse(cutover.advertises_observe_summary(tool))
+        tool["inputSchema"]["properties"]["summary_only"] = {"type": "boolean"}
+        self.assertTrue(cutover.advertises_observe_summary(tool))
+        tool["annotations"]["readOnlyHint"] = False
+        self.assertFalse(cutover.advertises_observe_summary(tool))

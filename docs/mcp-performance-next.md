@@ -159,7 +159,22 @@ existing read permission, discovery and pre-dispatch-only fallback apply.
 The operator preflight checks that the registered AgentOps release is active
 and advertises the boolean option before either peer is changed.
 
-Compare the same summary over SSH and HTTPS with both a known invocation
-and an absent invocation. Match state and delivery flags and require a typed
-HTTPS receipt. The summary avoids report content and progress snapshots;
-it does not eliminate reading the acceptance ledger.
+Collect the SSH baseline with the route disabled and the same provider
+revision installed. Alternate a settled invocation and an absent invocation;
+take at least three samples of each. After enabling the opt-in, repeat the
+same calls with identical arguments, no other observe-summary test traffic,
+and retain only elapsed time and the projected results. Require an exact match
+of schema, normalized issue/timestamp, state, and all present boolean flags.
+Ignore only the per-call MCP trace identifier when comparing results; unknown
+flags must stay absent. The absent case must return `unknown`, not an MCP error.
+
+For HTTPS, require a successful scoped receipt for each benchmark sample
+(use a quiet, separate measurement window; a receipt from unrelated traffic
+does not count). The channel only emits `outcome=returned` after authenticating
+the worker and checking a successful versioned, compact reply that matches
+the delivered invocation and its wire trace. Error-shaped or mismatched
+responses remain visible to the caller but are not proof and are never replayed.
+The workflow verifies transport evidence, not cross-transport equality;
+leave the flag off (or roll back the trial) if parity or evidence is missing.
+The summary avoids report content and progress snapshots in the response;
+it does not eliminate reading the acceptance ledger or underlying reports.

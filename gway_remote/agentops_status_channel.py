@@ -25,7 +25,7 @@ from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, 
                                      LEDGER_PAGES, SCHEDULED_LIST, RECURRING_LIST,
                                      DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR,
                                      REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY, OBSERVE_SUMMARY,
-                                     poll_offers, read_request)
+                                     observe_summary_evidence, poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PATH = "/internal/agentops-status/v1"
@@ -198,7 +198,13 @@ class StatusChannel:
                     raise TimeoutError("outbound read delivery uncertain")
                 if slot.result is None:
                     raise RuntimeError("outbound node rejected read")
-                outcome = "returned"
+                if operation == OBSERVE_SUMMARY and not observe_summary_evidence(
+                        slot.result, request_plan["arguments"], request):
+                    # Keep the original error/result for the caller. It is not
+                    # a successful cutover sample and must never be replayed.
+                    outcome = "invalid_summary"
+                else:
+                    outcome = "returned"
                 return slot.result
             finally:
                 trace(outcome)

@@ -916,6 +916,48 @@ class LoopbackTLS(unittest.TestCase):
             "ref": "arthexis/example#3", "at": "2026-10-13T15:00:00.000000Z", "summary_only": True,
         }, {"schema": "agentops/observe-summary/v1", "state": "finished", "delivery_confirmed": True})
 
+    def test_observe_summary_receipt_requires_matching_compact_result(self):
+        self.channel.extended_reads = self.channel.page_reads = self.channel.observe_summary = True
+        args = {"ref": "arthexis/example#3", "at": "2026-10-13T15:00:00Z", "summary_only": True}
+        base = {"schema": "agentops/observe-summary/v1", "issue": args["ref"],
+                "at": "2026-10-13T15:00:00.000000Z", "state": "finished",
+                "delivery_confirmed": False}
+        cases = (
+            ({}, {}, "returned"),
+            ({"state": "unknown"}, {}, "returned"),
+            ({"issue": "arthexis/example#4"}, {}, "invalid_summary"),
+            ({"at": "2026-10-13T16:00:00.000000Z"}, {}, "invalid_summary"),
+            ({"mcp_trace_id": "0" * 32}, {}, "invalid_summary"),
+            ({"delivery_confirmed": 1}, {}, "invalid_summary"),
+            ({"findings": {}}, {}, "invalid_summary"),
+            ({}, {"isError": True}, "invalid_summary"),
+        )
+        for changes, envelope, expected in cases:
+            with self.subTest(expected=expected, changes=changes, envelope=envelope):
+                connection = self.connect()
+                self.waiting.clear()
+                with ThreadPoolExecutor() as pool, patch("sys.stderr") as stderr:
+                    waiting = pool.submit(self.exchange, connection,
+                                          {"poll": True, "offers": [*sorted(sc.BASE_READS), sc.OBSERVE_SUMMARY]}, sc.PATH_V3)
+                    self.assertTrue(self.waiting.wait(2))
+                    pending = pool.submit(self.channel.call, sc.OBSERVE_SUMMARY, args)
+                    status, raw = waiting.result(2)
+                    self.assertEqual(status, 200)
+                    rid = json.loads(raw)["request"]
+                    data = {**base, "mcp_trace_id": rid, **changes}
+                    result = {"content": [{"type": "text", "text": json.dumps(data)}], **envelope}
+                    self.assertEqual(self.exchange(connection, {"request": rid, "result": result},
+                                                   sc.PATH_V3), (204, b""))
+                    self.assertEqual(pending.result(2), result)
+                    evidence = "".join(str(call.args[0]) for call in stderr.write.call_args_list)
+                    self.assertIn("operation=agentops_observe_summary outcome=" + expected, evidence)
+                    self.assertNotIn(rid, evidence)
+                    self.assertNotIn(args["ref"], evidence)
+                connection.close()
+                with self.channel._lock:
+                    self.assertTrue(self.channel._lock.wait_for(
+                        lambda: not self.channel._active, timeout=2))
+
     def _assert_exact_tls_lookup(self, operation, flag, args, synthetic=None):
         if synthetic is None:
             synthetic = {"receipt": {"state": "complete", "target": "synthetic"}}
