@@ -460,7 +460,8 @@ class FederatedProviders:
         channel = self.agentops_status_channel
         from .mcp_https_read_contract import (RECURRING_GET, REPO_CONTEXT_CHECKS, SCHEDULED_GET,
                                              TASK_LIST, TASK_STATUS, WORKSPACE_STATUS,
-                                             RECURRING_LIST, SCHEDULED_LIST)
+                                             RECURRING_LIST, SCHEDULED_LIST,
+                                             DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR)
         read_operation = read_tool = None
         read_provider = "agentops"
         if self.exact_task_status_read(name, arguments, routes):
@@ -483,6 +484,15 @@ class FederatedProviders:
         elif name == "agentops__workspace_session_status" and self._exact_https_read(
                 name, arguments, routes, "workspace_session_status", WORKSPACE_STATUS, "workspace_status"):
             read_operation, read_tool = WORKSPACE_STATUS, "workspace_session_status"
+        elif name == "agentops__daily_health_status" and self._exact_https_read(
+                name, arguments, routes, "daily_health_status", DAILY_HEALTH_STATUS, "daily_health"):
+            read_operation, read_tool = DAILY_HEALTH_STATUS, "daily_health_status"
+        elif name == "repo__github_workflow_list" and self._exact_https_read(
+                name, arguments, routes, "github_workflow_list", WORKFLOW_LIST, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", WORKFLOW_LIST, "github_workflow_list"
+        elif name == "repo__pr" and self._exact_https_read(
+                name, arguments, routes, "pr", REPO_PR, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", REPO_PR, "pr"
         elif name == "repo__context" and self._exact_https_read(
                 name, arguments, routes, "context", REPO_CONTEXT_CHECKS, "repo_reads", provider="repo"):
             read_provider, read_operation, read_tool = "repo", REPO_CONTEXT_CHECKS, "context"

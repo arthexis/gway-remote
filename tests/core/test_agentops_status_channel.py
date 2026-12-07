@@ -31,6 +31,14 @@ class WireModeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sc.ledger_pages_enabled({flag: "1"})
 
+    def test_daily_health_opt_in_requires_v3(self):
+        env = {sc.EXTENDED_FLAG: "1", sc.PAGE_FLAG: "1"}
+        self.assertFalse(sc.daily_health_enabled(env))
+        self.assertTrue(sc.daily_health_enabled({**env, sc.DAILY_HEALTH_FLAG: "1"}))
+        for invalid in ({sc.DAILY_HEALTH_FLAG: "1"}, {**env, sc.DAILY_HEALTH_FLAG: "2"}):
+            with self.assertRaises(ValueError):
+                sc.daily_health_enabled(invalid)
+
     def test_independent_page_flag_preserves_v1_and_v2(self):
         self.assertEqual(sc.wire_version({}), 1)
         self.assertEqual(sc.wire_version({sc.EXTENDED_FLAG: "1"}), 2)
@@ -397,6 +405,52 @@ class RoutingTests(unittest.TestCase):
             channel.call.side_effect = sc.NotDispatched
             call(page)
             self.ssh.invoke.assert_called_once()
+
+    def test_next_three_reads_discover_first_and_keep_existing_fallback(self):
+        repo = {"repository": "arthexis/gway-remote"}
+        channel = self.fed.agentops_status_channel
+        for provider, tool, op, args, bad in (
+                ("repo", "github_workflow_list", sc.WORKFLOW_LIST,
+                 {**repo, "limit": 5, "page": 1},
+                 [repo, {**repo, "limit": 11}, {**repo, "limit": True}, {**repo, "limit": 5, "page": 51}]),
+                ("repo", "pr", sc.REPO_PR, {**repo, "number": 977},
+                 [repo, {**repo, "number": True}, {**repo, "number": 0}, {**repo, "number": 977, "include_files": True}]),
+                ("agentops", "daily_health_status", sc.DAILY_HEALTH_STATUS, {},
+                 [{"task_id": "any"}, {"include_logs": True}])):
+            with self.subTest(tool=tool):
+                name = provider + "__" + tool
+                route = ("gway-001", provider, tool, "read", True)
+                routes = {name: (*route, {"gway-001": route})}
+                call = lambda values: self.fed.call(name, {"node": "gway-001", **values},
+                                                   authorized_scope="read", routes=routes)
+                channel.reset_mock(side_effect=True)
+                self.ssh.reset_mock()
+                channel.repo_reads = frozenset()
+                channel.daily_health = False
+                call(args)
+                channel.repo_reads = {op}
+                channel.daily_health = op == sc.DAILY_HEALTH_STATUS
+                for values in bad:
+                    call(values)
+                channel.call.assert_not_called()
+                self.assertEqual(self.ssh.invoke.call_count, 1 + len(bad))
+                self.ssh.reset_mock()
+                self.assertIsNone(self.fed.bounded_read_provider(name, {"node": "gway-001", **args}))
+                call(args)
+                channel.call.assert_called_once_with(op, args)
+                channel.call.side_effect = TimeoutError
+                with self.assertRaises(TimeoutError):
+                    call(args)
+                self.ssh.invoke.assert_not_called()
+                channel.call.side_effect = sc.NotDispatched
+                call(args)
+                self.ssh.invoke.assert_called_once_with("gway-001", {
+                    "operation": "provider_read", "provider": provider,
+                    "tool": tool, "arguments": args,
+                }, trusted_scope="read")
+                with patch("gway_remote.mcp_principal_admission.owner_bound", return_value=True):
+                    with self.assertRaises(PermissionError):
+                        sc.read_request(op, args)
 
     def test_workspace_status_preserves_scope_validation_and_no_replay(self):
         from gway_remote.mcp_https_read_contract import WORKSPACE_STATUS
@@ -801,7 +855,8 @@ class LoopbackTLS(unittest.TestCase):
                 (TASK_STATUS, "task_reads", {"task_id": "f" * 32}),
                 (SCHEDULED_GET, "scheduled_get", {"schedule_id": "f" * 64}),
                 (sc.WORKSPACE_STATUS, "workspace_status", {"session_id": "f" * 32}),
-                (sc.TASK_LIST, "task_list", {"limit": 10})):
+                (sc.TASK_LIST, "task_list", {"limit": 10}),
+                (sc.DAILY_HEALTH_STATUS, "daily_health", {})):
             self._assert_exact_tls_lookup(operation, flag, args)
 
     def test_recurring_real_tls_preserves_utf8_and_the_stdio_result_bound(self):
@@ -830,7 +885,9 @@ class LoopbackTLS(unittest.TestCase):
         for operation, params in ((sc.COMMIT_CHECKS, {"sha": "c" * 40}),
                                   (sc.WORKFLOW_RUNS, {"page": 2, "limit": 5}),
                                   (sc.BRANCH_RULES, {"branch": "main"}),
-                                  (sc.REPO_CONTEXT_CHECKS, {"number": 977, "sections": ["checks"]})):
+                                  (sc.REPO_CONTEXT_CHECKS, {"number": 977, "sections": ["checks"]}),
+                                  (sc.WORKFLOW_LIST, {"limit": 5, "page": 1}),
+                                  (sc.REPO_PR, {"number": 977})):
             self._assert_exact_tls_lookup(operation, "repo_reads",
                                           {"repository": "arthexis/gway-remote", **params}, data)
 

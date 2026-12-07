@@ -15,11 +15,14 @@ SCHEDULED_LIST = "agentops_scheduled_list"
 RECURRING_LIST = "agentops_recurring_list"
 LEDGER_PAGES = frozenset({SCHEDULED_LIST, RECURRING_LIST})
 WORKSPACE_STATUS = "agentops_workspace_session_status"
+DAILY_HEALTH_STATUS = "agentops_daily_health_status"
+WORKFLOW_LIST = "github_workflow_list"
+REPO_PR = "github_pr"
 COMMIT_CHECKS = "github_commit_checks"
 WORKFLOW_RUNS = "github_workflow_runs"
 BRANCH_RULES = "github_branch_effective_rules"
 REPO_CONTEXT_CHECKS = "github_context_checks"
-REPO_READS = frozenset({COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS})
+REPO_READS = frozenset({COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS, WORKFLOW_LIST, REPO_PR})
 
 BASE_READS = frozenset({AGENTOPS})
 STATUS_READS = BASE_READS | {ANDROID, GITHUB}
@@ -42,6 +45,9 @@ _TOOLS = {
     WORKFLOW_RUNS: ("repo", "github_workflow_runs"),
     BRANCH_RULES: ("repo", "github_branch_effective_rules"),
     REPO_CONTEXT_CHECKS: ("repo", "context"),
+    WORKFLOW_LIST: ("repo", "github_workflow_list"),
+    REPO_PR: ("repo", "pr"),
+    DAILY_HEALTH_STATUS: ("agentops", "daily_health_status"),
 }
 
 # Already-classified direct reads only. Other routes never become eligible by
@@ -69,7 +75,7 @@ def _repo(value):
 
 
 def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=False, recurring_get=False,
-                repo_reads=frozenset(), workspace_status=False, task_list=False, ledger_pages=frozenset()):
+                repo_reads=frozenset(), workspace_status=False, task_list=False, ledger_pages=frozenset(), daily_health=False):
     """A worker offer is a capability hint, never an additional permission."""
     if type(value) is not list or not 1 <= len(value) <= 24 or any(
             not _matches(tag, r"[a-z][a-z0-9_]{0,63}") for tag in value):
@@ -86,6 +92,8 @@ def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=Fal
         allowed = allowed | {WORKSPACE_STATUS}
     if task_list:
         allowed = allowed | {TASK_LIST}
+    if daily_health:
+        allowed = allowed | {DAILY_HEALTH_STATUS}
     return offered & (allowed | (repo_reads & REPO_READS) | (ledger_pages & LEDGER_PAGES)
                       | ({TASK_CANCEL} if task_cancel else set()))
 
@@ -104,6 +112,16 @@ def read_request(operation, arguments):
                  and _repo(arguments["repository"]) and _integer(arguments["number"], 1, 2**31 - 1)
                  and type(arguments["sections"]) is list and arguments["sections"] == ["checks"]
                  and arguments.get("include_workflow_jobs", False) is False)
+    elif operation == REPO_PR:
+        valid = (keys == {"repository", "number"} and _repo(arguments.get("repository"))
+                 and _integer(arguments.get("number"), 1, 2**31 - 1))
+    elif operation == WORKFLOW_LIST:
+        valid = ({"repository", "limit"} <= keys <= {"repository", "limit", "page"}
+                 and _repo(arguments.get("repository"))
+                 and _integer(arguments.get("limit"), 1, 10)
+                 and _integer(arguments.get("page", 1), 1, 50))
+    elif operation == DAILY_HEALTH_STATUS:
+        valid = not arguments
     elif operation == COMMIT_CHECKS:
         valid = (keys == {"repository", "sha"} and _repo(arguments.get("repository"))
                  and _matches(arguments.get("sha"), r"[0-9a-f]{40}"))
