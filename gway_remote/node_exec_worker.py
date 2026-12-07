@@ -461,6 +461,31 @@ class Jobs:
                 db.execute("DELETE FROM job_cleanup WHERE id=?", (job_id,))
             return bool(changed)
 
+    def cleanup_recovery(self, job_id):
+        """Local operator diagnostic; bounded and never releases an unverified slot."""
+        row = self.row(job_id)
+        record = self.cleanup_record(job_id)
+        if record is None:
+            return {"status": row["status"], "cleanup": "not_tracked"}
+        if row["status"] != "running":
+            return {"status": row["status"], "cleanup": "ledger_inconsistent"}
+        self.reconcile(job_id)
+        row = self.row(job_id)
+        record = self.cleanup_record(job_id)
+        if record is None:
+            return {"status": row["status"], "cleanup": "confirmed"}
+        return {"status": row["status"], "cleanup": "pending_evidence_or_outcome",
+                "outcome_staged": record["outcome"] is not None,
+                "capacity_retained": True}
+
+    def rollback_ready(self):
+        """Read-only snapshot; caller must separately quiesce all admissions."""
+        with self.connection() as db:
+            active = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
+            pending = db.execute("SELECT count(*) FROM job_cleanup").fetchone()[0]
+        return {"ready": active == 0 and pending == 0, "active": active,
+                "cleanup_records": pending}
+
     def result(self, job_id, cursor=0):
         if type(cursor) is not int or not 0 <= cursor <= MAX_OUTPUT:
             raise ValueError("invalid cursor")
@@ -726,6 +751,8 @@ def main():
     group.add_argument("--run")
     group.add_argument("--status")
     group.add_argument("--cancel")
+    group.add_argument("--cleanup-check")
+    group.add_argument("--rollback-ready", action="store_true")
     args = p.parse_args()
     jobs = Jobs(args.database)
     if args.run:
@@ -734,7 +761,15 @@ def main():
         # This keeps the worker alive to kill its child group and save result.
         signal.signal(signal.SIGUSR1, lambda _signum, _frame: None)
         return worker(args.database, args.run, managed=True)
-    if args.cancel:
+    if args.rollback_ready:
+        require_account()
+        readiness = jobs.rollback_ready()
+        print(json.dumps(readiness, sort_keys=True))
+        return 0 if readiness["ready"] else 1
+    if args.cleanup_check:
+        require_account()
+        print(json.dumps(jobs.cleanup_recovery(args.cleanup_check), sort_keys=True))
+    elif args.cancel:
         print(jobs.cancel(args.cancel))
     else:
         jobs.reconcile(args.status)
