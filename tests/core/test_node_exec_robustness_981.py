@@ -300,6 +300,85 @@ with patch.object(w, 'require_account'), patch.object(w, 'Jobs', return_value=j)
             self.assertEqual(self.jobs.result(key)["status"], "unknown")
             self.assertIsNone(self.jobs.cleanup_record(key))
 
+    def test_real_crash_in_each_managed_commit_phase(self):
+        # Kill the separate process inside the real SQLite transaction, or
+        # immediately after context-manager commit. Reopen in this process.
+        script = """
+import os, signal, sys
+from contextlib import contextmanager, ExitStack
+from unittest.mock import patch
+from gway_remote import node_exec_worker as w
+path, key, phase, when = sys.argv[1:]
+j = w.Jobs(path, max_active=3)
+original = j.connection
+target = ("UPDATE job_cleanup SET outcome=" if phase == "stage"
+          else "UPDATE jobs SET status=?, finished_at=?, exit_code=")
+class Connection:
+    def __init__(self, db):
+        self.db = db
+        self.hit = False
+    def execute(self, sql, *args):
+        result = self.db.execute(sql, *args)
+        if target in sql:
+            self.hit = True
+            if when == "before":
+                os.kill(os.getpid(), signal.SIGKILL)
+        return result
+@contextmanager
+def fault():
+    with original() as db:
+        proxy = Connection(db)
+        yield proxy
+    if proxy.hit and when == "after":
+        os.kill(os.getpid(), signal.SIGKILL)
+with ExitStack() as patches:
+    for name, value in (("Jobs", j), ("require_account", None),
+                        ("command_environment", os.environ.copy()),
+                        ("_capture_cgroup", ("/synthetic/" + w.unit_name(key), "boot", "namespace")),
+                        ("_cleanup_evidence", True)):
+        patches.enter_context(patch.object(w, name, return_value=value))
+    patches.enter_context(patch.object(j, "connection", side_effect=fault))
+    if phase == "stage":
+        w.worker(path, key, managed=True)
+    else:
+        j.finalize_cleanup(key)
+"""
+        for phase in ("stage", "publish"):
+            for when in ("before", "after"):
+                with self.subTest(phase=phase, when=when):
+                    key = self.submit("printf synthetic")
+                    if phase == "publish":
+                        self.run_managed(key)
+                    proc = subprocess.run([sys.executable, "-c", script, str(self.path),
+                                           key, phase, when], capture_output=True,
+                                          text=True, timeout=8)
+                    self.assertEqual(proc.returncode, -signal.SIGKILL, proc.stderr)
+                    reopened = worker.Jobs(self.path, max_active=3)
+                    with reopened.connection() as db:
+                        self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                    record = reopened.cleanup_record(key)
+                    if phase == "publish" and when == "after":
+                        self.assertIsNone(record)
+                        self.assertEqual(reopened.result(key)["status"], "succeeded")
+                    else:
+                        self.assertIsNotNone(record)
+                        self.assertEqual(record["outcome"], None if
+                                         phase == "stage" and when == "before" else "succeeded")
+                        with patch.object(worker, "_cleanup_evidence", return_value=False):
+                            self.assertEqual(reopened.result(key)["status"], "running")
+                        self.age(key)
+                        with patch.object(worker, "_cleanup_evidence", return_value=True):
+                            result = reopened.result(key)
+                            self.assertEqual(result["status"], "unknown" if
+                                             record["outcome"] is None else "succeeded")
+                    receipt = reopened.result(key)
+                    self.assertEqual(receipt, reopened.result(key))
+                    if receipt["status"] == "succeeded":
+                        self.assertEqual((receipt["stdout"], receipt["exit_code"]), ("synthetic", 0))
+                    duplicate = Mock()
+                    reopened.submit("gway-001", "printf synthetic", request_id=key, execute=duplicate)
+                    duplicate.assert_not_called()
+
     def test_staged_capacity_reclaimed_without_waiting_ninety_seconds(self):
         for _ in range(3):
             key = self.submit()
