@@ -113,6 +113,60 @@ def unit_name(job_id):
     return "gway-exec-" + job_id + ".service"
 
 
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+
+def _cgroup_identity():
+    # Use the kernel's own cgroup-v2 view; no caller-supplied paths.
+    (CGROUP_ROOT / "cgroup.controllers").read_text()
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    namespace = str(Path("/proc/self/ns/cgroup").stat().st_ino)
+    return boot, namespace
+
+
+def _cgroup_path(group, job_id):
+    parts = group.split("/")
+    if (not group.startswith("/") or len(parts) < 2
+            or any(part in ("", ".", "..") for part in parts[1:])
+            or parts[-1] != unit_name(job_id)):
+        raise ValueError("unbound job cgroup")
+    return CGROUP_ROOT.joinpath(*parts[1:])
+
+
+def _capture_cgroup(job_id):
+    boot, namespace = _cgroup_identity()
+    groups = [line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
+              if line.startswith("0::")]
+    if len(groups) != 1:
+        raise RuntimeError("job cgroup unavailable")
+    path = _cgroup_path(groups[0], job_id)
+    # The worker itself must be a member before it starts any user command.
+    if str(os.getpid()) not in (path / "cgroup.procs").read_text().split():
+        raise RuntimeError("job cgroup membership unavailable")
+    return groups[0], boot, namespace
+
+
+def _cleanup_evidence(job_id, record):
+    """True only for an empty/removed bound cgroup, or a different kernel boot."""
+    try:
+        path = _cgroup_path(record["cgroup"], job_id)
+        boot, namespace = _cgroup_identity()
+        if boot != record["boot"]:
+            return True  # No task from the previous kernel boot survives.
+        if namespace != record["namespace"]:
+            return False
+        try:
+            path.stat()
+        except FileNotFoundError:
+            # A cgroup with live tasks cannot be removed by the kernel.
+            return True
+        values = [line.split() for line in (path / "cgroup.events").read_text().splitlines()]
+        populated = [value for key, value in values if key == "populated"]
+        return populated == ["0"]
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 class Jobs:
     def __init__(self, path=None, *, max_active=None):
         self.path = Path(path if path is not None else state_dir(selected_user()) / "jobs.sqlite3")
@@ -158,6 +212,14 @@ class Jobs:
             db.execute("""CREATE TABLE IF NOT EXISTS job_tombstones (
                 id TEXT PRIMARY KEY, node TEXT NOT NULL, command_sha256 TEXT NOT NULL,
                 status TEXT NOT NULL
+            )""")
+            # Separate table makes the migration idempotent and preserves the
+            # schema-1 public result. A staged outcome still consumes capacity.
+            db.execute("""CREATE TABLE IF NOT EXISTS job_cleanup (
+                id TEXT PRIMARY KEY, cgroup TEXT NOT NULL, boot TEXT NOT NULL,
+                namespace TEXT NOT NULL, outcome TEXT,
+                exit_code INTEGER, output BLOB NOT NULL DEFAULT X'',
+                truncated INTEGER NOT NULL DEFAULT 0
             )""")
             db.execute("CREATE TABLE IF NOT EXISTS health_probe_jobs (id TEXT PRIMARY KEY)")
             db.execute("CREATE TABLE IF NOT EXISTS periodic_health_jobs (id TEXT PRIMARY KEY, slot INTEGER NOT NULL)")
@@ -353,6 +415,38 @@ class Jobs:
             raise ValueError("job not found")
         return dict(record)
 
+    def cleanup_record(self, job_id):
+        with self.connection() as db:
+            item = db.execute("SELECT * FROM job_cleanup WHERE id=?", (job_id,)).fetchone()
+        return dict(item) if item is not None else None
+
+    def finalize_cleanup(self, job_id, *, allow_unknown=False):
+        """Publish a staged outcome only after independent kernel cleanup evidence."""
+        record = self.cleanup_record(job_id)
+        if record is None or not _cleanup_evidence(job_id, record):
+            return False
+        if record["outcome"] is None and not allow_unknown:
+            return False
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # Re-read under the write lock: a concurrent stage may have won.
+            current = db.execute("SELECT * FROM job_cleanup WHERE id=?", (job_id,)).fetchone()
+            if current is None or any(current[k] != record[k] for k in ("cgroup", "boot", "namespace")):
+                return False
+            outcome = current["outcome"]
+            if outcome is None and not allow_unknown:
+                return False
+            state = outcome or "unknown"
+            validate_transition("running", state)
+            changed = db.execute(
+                "UPDATE jobs SET status=?, finished_at=?, exit_code=?, output=?, truncated=? "
+                "WHERE id=? AND status='running'",
+                (state, utcnow(), current["exit_code"], current["output"],
+                 current["truncated"], job_id)).rowcount
+            if changed:
+                db.execute("DELETE FROM job_cleanup WHERE id=?", (job_id,))
+            return bool(changed)
+
     def result(self, job_id, cursor=0):
         if type(cursor) is not int or not 0 <= cursor <= MAX_OUTPUT:
             raise ValueError("invalid cursor")
@@ -379,7 +473,9 @@ class Jobs:
                     datetime.now(timezone.utc) - timedelta(seconds=JOB_TIMEOUT + 30))
             except (TypeError, ValueError):
                 stale = False
-            if stale:
+            if row["status"] == "running" and self.finalize_cleanup(job_id, allow_unknown=stale):
+                row = self.row(job_id)
+            elif stale:
                 self.reconcile(job_id)
                 row = self.row(job_id)
         output = row["output"]
@@ -398,8 +494,17 @@ class Jobs:
         if row["status"] in ("succeeded", "failed", "cancelled", "timed_out", "unknown"):
             return row["status"]
         with self.connection() as db:
-            db.execute("UPDATE jobs SET cancel_requested=1 WHERE id=? AND status IN ('queued','running')",
-                       (job_id,))
+            # Cancellation after the command outcome is staged cannot rewrite
+            # that outcome; it only waits for the already-running unit cleanup.
+            db.execute("UPDATE jobs SET cancel_requested=1 WHERE id=? AND status IN ('queued','running') "
+                       "AND NOT EXISTS (SELECT 1 FROM job_cleanup WHERE id=? AND outcome IS NOT NULL)",
+                       (job_id, job_id))
+            staged = db.execute("SELECT 1 FROM job_cleanup WHERE id=? AND outcome IS NOT NULL",
+                                (job_id,)).fetchone()
+        if staged:
+            self.finalize_cleanup(job_id)
+            state = self.row(job_id)["status"]
+            return "cancel_requested" if state == "running" else state
         try:
             execute(["systemctl", "--user", "kill", "--kill-whom=main",
                      "--signal=SIGUSR1", unit_name(job_id)],
@@ -414,6 +519,16 @@ class Jobs:
         row = self.row(job_id)
         if row["status"] not in ("queued", "running"):
             return row["status"]
+        if self.cleanup_record(job_id) is not None:
+            # Never let the legacy ActiveState probe finalize a managed job.
+            try:
+                created = datetime.fromisoformat(row["created_at"])
+                stale = created.tzinfo is not None and created <= (
+                    datetime.now(timezone.utc) - timedelta(seconds=JOB_TIMEOUT + 30))
+            except (TypeError, ValueError):
+                stale = False
+            self.finalize_cleanup(job_id, allow_unknown=stale)
+            return self.row(job_id)["status"]
         try:
             p = execute(["systemctl", "--user", "show", unit_name(job_id),
                          "--property=ActiveState", "--value"],
@@ -435,8 +550,9 @@ class Jobs:
         # A concurrent claim or terminal commit must not be overwritten.
         with self.connection() as db:
             db.execute("UPDATE jobs SET status=?, finished_at=? "
-                       "WHERE id=? AND status=? AND started_at IS ?",
-                       (final, utcnow(), job_id, row["status"], row["started_at"]))
+                       "WHERE id=? AND status=? AND started_at IS ? "
+                       "AND NOT EXISTS (SELECT 1 FROM job_cleanup WHERE id=?)",
+                       (final, utcnow(), job_id, row["status"], row["started_at"], job_id))
         return self.row(job_id)["status"]
 
 
@@ -474,12 +590,36 @@ def _stop_group(process):
     _kill_group_and_wait(process)
 
 
-def worker(database, job_id):
+def _save_outcome(jobs, job_id, state, code, output, truncated, *, managed):
+    with jobs.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        item = db.execute("SELECT cancel_requested,status FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if item["status"] != "running":
+            return
+        if item["cancel_requested"]:
+            state, code = "cancelled", None
+        validate_transition("running", state)
+        if managed:
+            changed = db.execute(
+                "UPDATE job_cleanup SET outcome=?, exit_code=?, output=?, truncated=? "
+                "WHERE id=? AND outcome IS NULL",
+                (state, code, bytes(output), int(truncated), job_id)).rowcount
+            if changed != 1:
+                raise RuntimeError("job cleanup binding unavailable")
+        else:
+            # Direct in-process worker fixtures only; the CLI always requires
+            # a bound systemd cgroup before running commands.
+            db.execute("UPDATE jobs SET status=?, finished_at=?, exit_code=?, output=?, truncated=? WHERE id=? AND status='running'",
+                       (state, utcnow(), code, bytes(output), int(truncated), job_id))
+
+
+def worker(database, job_id, *, managed=False):
     require_account()
     jobs = Jobs(database)
     row = jobs.row(job_id)
     if row["status"] != "queued":
         return 1
+    binding = _capture_cgroup(job_id) if managed else None
     with jobs.connection() as db:
         updated = db.execute("UPDATE jobs SET status='running', started_at=?, launch_diagnostic='' WHERE id=? AND status='queued' AND cancel_requested=0",
                              (utcnow(), job_id)).rowcount
@@ -488,6 +628,9 @@ def worker(database, job_id):
             db.execute("UPDATE jobs SET status='cancelled', finished_at=? WHERE id=? AND status='queued' AND cancel_requested=1",
                        (utcnow(), job_id))
             return 0
+        if binding is not None:
+            db.execute("INSERT INTO job_cleanup (id,cgroup,boot,namespace) VALUES (?,?,?,?)",
+                       (job_id, *binding))
     # Capture into a bounded spool. No command output enters the service journal.
     output = bytearray()
     truncated = False
@@ -497,9 +640,7 @@ def worker(database, job_id):
                                    stderr=subprocess.STDOUT, start_new_session=True,
                                    env=command_environment(pwd.getpwuid(os.geteuid()).pw_name))
     except OSError:
-        with jobs.connection() as db:
-            db.execute("UPDATE jobs SET status='failed', finished_at=? WHERE id=? AND status='running'",
-                       (utcnow(), job_id))
+        _save_outcome(jobs, job_id, "failed", None, b"", False, managed=managed)
         return 1
     sel = None
     try:
@@ -556,14 +697,7 @@ def worker(database, job_id):
         if sel is not None:
             sel.close()
         process.stdout.close()
-    with jobs.connection() as db:
-        item = db.execute("SELECT cancel_requested,status FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if item["status"] == "running":
-            if item["cancel_requested"]:
-                state, code = "cancelled", None
-            validate_transition("running", state)
-            db.execute("UPDATE jobs SET status=?, finished_at=?, exit_code=?, output=?, truncated=? WHERE id=? AND status='running'",
-                       (state, utcnow(), code, bytes(output), int(truncated), job_id))
+    _save_outcome(jobs, job_id, state, code, output, truncated, managed=managed)
     return 0
 
 
@@ -581,7 +715,7 @@ def main():
         # SQLite cancellation flag is authoritative and polled by the worker.
         # This keeps the worker alive to kill its child group and save result.
         signal.signal(signal.SIGUSR1, lambda _signum, _frame: None)
-        return worker(args.database, args.run)
+        return worker(args.database, args.run, managed=True)
     if args.cancel:
         print(jobs.cancel(args.cancel))
     else:
