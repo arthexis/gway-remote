@@ -23,6 +23,14 @@ class WireModeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sc.repo_reads_enabled({flag: "1"})
 
+    def test_ledger_pages_have_separate_flags_and_require_v3(self):
+        self.assertEqual(sc.ledger_pages_enabled({}), frozenset())
+        env = {sc.EXTENDED_FLAG: "1", sc.PAGE_FLAG: "1"}
+        for operation, flag in sc.LEDGER_FLAGS.items():
+            self.assertEqual(sc.ledger_pages_enabled({**env, flag: "1"}), {operation})
+            with self.assertRaises(ValueError):
+                sc.ledger_pages_enabled({flag: "1"})
+
     def test_independent_page_flag_preserves_v1_and_v2(self):
         self.assertEqual(sc.wire_version({}), 1)
         self.assertEqual(sc.wire_version({sc.EXTENDED_FLAG: "1"}), 2)
@@ -352,6 +360,43 @@ class RoutingTests(unittest.TestCase):
         channel.call.side_effect = sc.NotDispatched
         call(**page)
         self.ssh.invoke.assert_called_once()
+
+    def test_opt_in_ledger_pagers_keep_legacy_and_audit_off_https(self):
+        channel = self.fed.agentops_status_channel
+        for op, tool, page in (
+            (sc.SCHEDULED_LIST, "scheduled_list", {"limit": 2}),
+            (sc.RECURRING_LIST, "recurring_list", {"section": "issues", "limit": 2}),
+        ):
+            name = "agentops__" + tool
+            route = ("gway-001", "agentops", tool, "read", True)
+            routes = {name: (*route, {"gway-001": route})}
+
+            def call(args):
+                return self.fed.call(name, {"node": "gway-001", **args},
+                                     authorized_scope="read", routes=routes)
+
+            self.ssh.reset_mock()
+            channel.reset_mock(side_effect=True)
+            channel.ledger_pages = frozenset()
+            call(page)
+            channel.ledger_pages = {op}
+            for invalid in ({}, {**page, "limit": True}, {**page, "limit": 11},
+                            {**page, "cursor": "bad/"},
+                            {**page, "section": "audit"}):
+                call(invalid)
+            channel.call.assert_not_called()
+            self.assertEqual(self.ssh.invoke.call_count, 6)
+
+            self.ssh.reset_mock()
+            call(page)
+            channel.call.assert_called_once_with(op, page)
+            channel.call.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                call(page)
+            self.ssh.invoke.assert_not_called()
+            channel.call.side_effect = sc.NotDispatched
+            call(page)
+            self.ssh.invoke.assert_called_once()
 
     def test_workspace_status_preserves_scope_validation_and_no_replay(self):
         from gway_remote.mcp_https_read_contract import WORKSPACE_STATUS
@@ -767,6 +812,13 @@ class LoopbackTLS(unittest.TestCase):
         self._assert_exact_tls_lookup(RECURRING_GET, "recurring_get",
                                       {"definition_id": "b" * 64}, synthetic)
 
+    def test_ledger_pages_negotiate_each_operation_and_preserve_utf8(self):
+        self.channel.extended_reads = self.channel.page_reads = True
+        data = {"content": [{"type": "text", "text": "界" * 20000}]}
+        for operation, args in ((sc.SCHEDULED_LIST, {"limit": 2}),
+                                (sc.RECURRING_LIST, {"section": "issues", "limit": 2})):
+            self._assert_exact_tls_lookup(operation, "ledger_pages", args, data)
+
     def test_repo_real_tls_preserves_near_limit_result_only_for_negotiated_op(self):
         self.channel.extended_reads = self.channel.page_reads = True
         # Near the carrier limit; the typed envelope may exceed 256 KiB,
@@ -787,7 +839,7 @@ class LoopbackTLS(unittest.TestCase):
             synthetic = {"receipt": {"state": "complete", "target": "synthetic"}}
         for listener_opt_in, worker_opt_in in ((False, True), (True, False), (True, True)):
             options = {flag: worker_opt_in}
-            if flag == "repo_reads":
+            if flag in ("repo_reads", "ledger_pages"):
                 setattr(self.channel, flag, frozenset({operation}) if listener_opt_in else frozenset())
                 options[flag] = frozenset({operation}) if worker_opt_in else frozenset()
             else:
@@ -818,7 +870,7 @@ class LoopbackTLS(unittest.TestCase):
                 connection.close()
             with self.channel._lock:
                 self.assertTrue(self.channel._lock.wait_for(lambda: not self.channel._active, timeout=2))
-        setattr(self.channel, flag, frozenset() if flag == "repo_reads" else False)
+        setattr(self.channel, flag, frozenset() if flag in ("repo_reads", "ledger_pages") else False)
 
     def test_same_tls_connection_can_deliver_two_status_reads(self):
         c = self.connect()

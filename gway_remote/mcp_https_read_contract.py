@@ -11,6 +11,9 @@ TASK_CANCEL = "agentops_task_cancel"
 SCHEDULED_GET = "agentops_scheduled_get"
 RECURRING_GET = "agentops_recurring_get"
 TASK_LIST = "agentops_task_list"
+SCHEDULED_LIST = "agentops_scheduled_list"
+RECURRING_LIST = "agentops_recurring_list"
+LEDGER_PAGES = frozenset({SCHEDULED_LIST, RECURRING_LIST})
 WORKSPACE_STATUS = "agentops_workspace_session_status"
 COMMIT_CHECKS = "github_commit_checks"
 WORKFLOW_RUNS = "github_workflow_runs"
@@ -33,6 +36,8 @@ _TOOLS = {
     RECURRING_GET: ("agentops", "recurring_get"),
     WORKSPACE_STATUS: ("agentops", "workspace_session_status"),
     TASK_LIST: ("agentops", "task_list"),
+    SCHEDULED_LIST: ("agentops", "scheduled_list"),
+    RECURRING_LIST: ("agentops", "recurring_list"),
     COMMIT_CHECKS: ("repo", "github_commit_checks"),
     WORKFLOW_RUNS: ("repo", "github_workflow_runs"),
     BRANCH_RULES: ("repo", "github_branch_effective_rules"),
@@ -64,7 +69,7 @@ def _repo(value):
 
 
 def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=False, recurring_get=False,
-                repo_reads=frozenset(), workspace_status=False, task_list=False):
+                repo_reads=frozenset(), workspace_status=False, task_list=False, ledger_pages=frozenset()):
     """A worker offer is a capability hint, never an additional permission."""
     if type(value) is not list or not 1 <= len(value) <= 24 or any(
             not _matches(tag, r"[a-z][a-z0-9_]{0,63}") for tag in value):
@@ -81,7 +86,8 @@ def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=Fal
         allowed = allowed | {WORKSPACE_STATUS}
     if task_list:
         allowed = allowed | {TASK_LIST}
-    return offered & (allowed | (repo_reads & REPO_READS) | ({TASK_CANCEL} if task_cancel else set()))
+    return offered & (allowed | (repo_reads & REPO_READS) | (ledger_pages & LEDGER_PAGES)
+                      | ({TASK_CANCEL} if task_cancel else set()))
 
 
 def read_request(operation, arguments):
@@ -129,6 +135,15 @@ def read_request(operation, arguments):
         valid = (keys <= {"limit", "cursor"} and _integer(arguments.get("limit"), 1, 10)
                  and ("cursor" not in keys or _matches(arguments["cursor"],
                       r"v1\.[0-9a-f]{16}\.[0-9a-f]{32}")))
+    elif operation in LEDGER_PAGES:
+        allowed = {"limit", "cursor"}
+        section_ok = True
+        if operation == RECURRING_LIST:
+            allowed.add("section")
+            section_ok = arguments.get("section") in ("definitions", "issues")
+        valid = (keys <= allowed and section_ok and _integer(arguments.get("limit"), 1, 10)
+                 and ("cursor" not in keys or _matches(arguments["cursor"],
+                      r"[A-Za-z0-9_-]{1,768}")))
     elif operation == WORKSPACE_STATUS:
         valid = keys == {"session_id"} and _matches(arguments.get("session_id"), r"[0-9a-f]{32}")
     elif operation == RECURRING_GET:

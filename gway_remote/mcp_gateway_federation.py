@@ -427,7 +427,7 @@ class FederatedProviders:
 
     def _exact_https_read(self, name, arguments, routes, tool, operation, flag, *, provider="agentops"):
         channel = self.agentops_status_channel
-        if provider == "repo":
+        if provider == "repo" or flag == "ledger_pages":
             configured = getattr(channel, flag, ())
             enabled = isinstance(configured, (set, frozenset)) and operation in configured
         else:
@@ -459,7 +459,8 @@ class FederatedProviders:
         invoke = self.transport.invoke
         channel = self.agentops_status_channel
         from .mcp_https_read_contract import (RECURRING_GET, REPO_CONTEXT_CHECKS, SCHEDULED_GET,
-                                             TASK_LIST, TASK_STATUS, WORKSPACE_STATUS)
+                                             TASK_LIST, TASK_STATUS, WORKSPACE_STATUS,
+                                             RECURRING_LIST, SCHEDULED_LIST)
         read_operation = read_tool = None
         read_provider = "agentops"
         if self.exact_task_status_read(name, arguments, routes):
@@ -473,6 +474,12 @@ class FederatedProviders:
         elif name == "agentops__task_list" and self._exact_https_read(
                 name, arguments, routes, "task_list", TASK_LIST, "task_list"):
             read_operation, read_tool = TASK_LIST, "task_list"
+        elif name == "agentops__scheduled_list" and self._exact_https_read(
+                name, arguments, routes, "scheduled_list", SCHEDULED_LIST, "ledger_pages"):
+            read_operation, read_tool = SCHEDULED_LIST, "scheduled_list"
+        elif name == "agentops__recurring_list" and self._exact_https_read(
+                name, arguments, routes, "recurring_list", RECURRING_LIST, "ledger_pages"):
+            read_operation, read_tool = RECURRING_LIST, "recurring_list"
         elif name == "agentops__workspace_session_status" and self._exact_https_read(
                 name, arguments, routes, "workspace_session_status", WORKSPACE_STATUS, "workspace_status"):
             read_operation, read_tool = WORKSPACE_STATUS, "workspace_session_status"
