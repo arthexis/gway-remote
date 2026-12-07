@@ -12,7 +12,8 @@ SCHEDULED_GET = "agentops_scheduled_get"
 RECURRING_GET = "agentops_recurring_get"
 COMMIT_CHECKS = "github_commit_checks"
 WORKFLOW_RUNS = "github_workflow_runs"
-REPO_READS = frozenset({COMMIT_CHECKS, WORKFLOW_RUNS})
+BRANCH_RULES = "github_branch_effective_rules"
+REPO_READS = frozenset({COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES})
 
 BASE_READS = frozenset({AGENTOPS})
 STATUS_READS = BASE_READS | {ANDROID, GITHUB}
@@ -29,6 +30,7 @@ _TOOLS = {
     RECURRING_GET: ("agentops", "recurring_get"),
     COMMIT_CHECKS: ("repo", "github_commit_checks"),
     WORKFLOW_RUNS: ("repo", "github_workflow_runs"),
+    BRANCH_RULES: ("repo", "github_branch_effective_rules"),
 }
 
 # Already-classified direct reads only. Other routes never become eligible by
@@ -37,6 +39,7 @@ DIRECT_OPERATIONS = {
     "repo__github_workflow_status": GITHUB,
     "repo__github_commit_checks": COMMIT_CHECKS,
     "repo__github_workflow_runs": WORKFLOW_RUNS,
+    "repo__github_branch_effective_rules": BRANCH_RULES,
     "agentops__assignment_candidates": ASSIGNMENTS,
 }
 
@@ -82,6 +85,11 @@ def read_request(operation, arguments):
     elif operation == COMMIT_CHECKS:
         valid = (keys == {"repository", "sha"} and _repo(arguments.get("repository"))
                  and _matches(arguments.get("sha"), r"[0-9a-f]{40}"))
+    elif operation == BRANCH_RULES:
+        branch = arguments.get("branch")
+        valid = (keys == {"repository", "branch"} and _repo(arguments.get("repository"))
+                 and _matches(branch, r"[A-Za-z0-9_./-]{1,200}")
+                 and ".." not in branch and not branch.startswith(("/", ".")))
     elif operation == WORKFLOW_RUNS:
         valid = (
             keys <= {"repository", "branch", "status", "event", "limit", "page", "workflow_id"}
