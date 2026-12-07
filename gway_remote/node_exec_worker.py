@@ -120,7 +120,18 @@ def _cgroup_identity():
     # Use the kernel's own cgroup-v2 view; no caller-supplied paths.
     (CGROUP_ROOT / "cgroup.controllers").read_text()
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    namespace = str(Path("/proc/self/ns/cgroup").stat().st_ino)
+    # Require the same cgroup AND mount namespace: a different view could
+    # falsely report an existing cgroup as absent.
+    namespace = ":".join(str(Path("/proc/self/ns/" + kind).stat().st_ino)
+                         for kind in ("cgroup", "mnt"))
+    mounts = []
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        left, right = line.split(" - ", 1)
+        fields = left.split()
+        if fields[4] == str(CGROUP_ROOT):
+            mounts.append((fields[3], right.split()[0]))
+    if mounts != [("/", "cgroup2")]:
+        raise RuntimeError("unverified cgroup mount")
     return boot, namespace
 
 
@@ -361,6 +372,8 @@ class Jobs:
                 "--property=TasksMax=" + str(DEFAULT_LIMITS["tasks_max"]),
                 "--property=RuntimeMaxSec=" + str(JOB_TIMEOUT + 10),
                 "--property=KillMode=control-group",
+                "--property=TimeoutStopSec=2s",
+                "--property=Restart=no",
                 python, "-m", "gway_remote.node_exec_worker", "--database", str(self.path),
                 "--run", job_id]
         try:
