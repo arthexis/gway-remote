@@ -461,7 +461,8 @@ class FederatedProviders:
         from .mcp_https_read_contract import (RECURRING_GET, REPO_CONTEXT_CHECKS, SCHEDULED_GET,
                                              TASK_LIST, TASK_STATUS, WORKSPACE_STATUS,
                                              RECURRING_LIST, SCHEDULED_LIST,
-                                             DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR)
+                                             DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR,
+                                             REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY)
         read_operation = read_tool = None
         read_provider = "agentops"
         if self.exact_task_status_read(name, arguments, routes):
@@ -490,6 +491,15 @@ class FederatedProviders:
         elif name == "repo__github_workflow_list" and self._exact_https_read(
                 name, arguments, routes, "github_workflow_list", WORKFLOW_LIST, "repo_reads", provider="repo"):
             read_provider, read_operation, read_tool = "repo", WORKFLOW_LIST, "github_workflow_list"
+        elif name == "repo__issue" and self._exact_https_read(
+                name, arguments, routes, "issue", REPO_ISSUE, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", REPO_ISSUE, "issue"
+        elif name == "repo__github_workflow_health" and self._exact_https_read(
+                name, arguments, routes, "github_workflow_health", WORKFLOW_HEALTH, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", WORKFLOW_HEALTH, "github_workflow_health"
+        elif name == "repo__reviews" and self._exact_https_read(
+                name, arguments, routes, "reviews", REVIEW_SUMMARY, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", REVIEW_SUMMARY, "reviews"
         elif name == "repo__pr" and self._exact_https_read(
                 name, arguments, routes, "pr", REPO_PR, "repo_reads", provider="repo"):
             read_provider, read_operation, read_tool = "repo", REPO_PR, "pr"

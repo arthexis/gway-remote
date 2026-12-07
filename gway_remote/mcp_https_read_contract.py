@@ -18,11 +18,15 @@ WORKSPACE_STATUS = "agentops_workspace_session_status"
 DAILY_HEALTH_STATUS = "agentops_daily_health_status"
 WORKFLOW_LIST = "github_workflow_list"
 REPO_PR = "github_pr"
+REPO_ISSUE = "github_issue"
+WORKFLOW_HEALTH = "github_workflow_health"
+REVIEW_SUMMARY = "github_review_summary"
 COMMIT_CHECKS = "github_commit_checks"
 WORKFLOW_RUNS = "github_workflow_runs"
 BRANCH_RULES = "github_branch_effective_rules"
 REPO_CONTEXT_CHECKS = "github_context_checks"
-REPO_READS = frozenset({COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS, WORKFLOW_LIST, REPO_PR})
+REPO_READS = frozenset({COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS, WORKFLOW_LIST, REPO_PR,
+                        REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY})
 
 BASE_READS = frozenset({AGENTOPS})
 STATUS_READS = BASE_READS | {ANDROID, GITHUB}
@@ -47,6 +51,9 @@ _TOOLS = {
     REPO_CONTEXT_CHECKS: ("repo", "context"),
     WORKFLOW_LIST: ("repo", "github_workflow_list"),
     REPO_PR: ("repo", "pr"),
+    REPO_ISSUE: ("repo", "issue"),
+    WORKFLOW_HEALTH: ("repo", "github_workflow_health"),
+    REVIEW_SUMMARY: ("repo", "reviews"),
     DAILY_HEALTH_STATUS: ("agentops", "daily_health_status"),
 }
 
@@ -112,7 +119,17 @@ def read_request(operation, arguments):
                  and _repo(arguments["repository"]) and _integer(arguments["number"], 1, 2**31 - 1)
                  and type(arguments["sections"]) is list and arguments["sections"] == ["checks"]
                  and arguments.get("include_workflow_jobs", False) is False)
-    elif operation == REPO_PR:
+    elif operation == WORKFLOW_HEALTH:
+        valid = ({"repository", "limit"} <= keys <= {"repository", "limit", "branch"}
+                 and _repo(arguments["repository"])
+                 and _integer(arguments["limit"], 1, 20)
+                 and ("branch" not in keys or _matches(arguments["branch"], r"[A-Za-z0-9_./-]{1,100}")))
+    elif operation == REVIEW_SUMMARY:
+        valid = (keys == {"repository", "number", "summary_only"}
+                 and _repo(arguments["repository"])
+                 and _integer(arguments["number"], 1, 2**31 - 1)
+                 and arguments["summary_only"] is True)
+    elif operation in (REPO_PR, REPO_ISSUE):
         valid = (keys == {"repository", "number"} and _repo(arguments.get("repository"))
                  and _integer(arguments.get("number"), 1, 2**31 - 1))
     elif operation == WORKFLOW_LIST:

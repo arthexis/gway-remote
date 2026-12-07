@@ -413,6 +413,15 @@ class RoutingTests(unittest.TestCase):
                 ("repo", "github_workflow_list", sc.WORKFLOW_LIST,
                  {**repo, "limit": 5, "page": 1},
                  [repo, {**repo, "limit": 11}, {**repo, "limit": True}, {**repo, "limit": 5, "page": 51}]),
+                ("repo", "issue", sc.REPO_ISSUE, {**repo, "number": 981},
+                 [repo, {**repo, "number": True}, {**repo, "number": 981, "path": "."}]),
+                ("repo", "github_workflow_health", sc.WORKFLOW_HEALTH,
+                 {**repo, "branch": "main", "limit": 5},
+                 [repo, {**repo, "limit": 21}, {**repo, "limit": 5, "page": 2}]),
+                ("repo", "reviews", sc.REVIEW_SUMMARY,
+                 {**repo, "number": 977, "summary_only": True},
+                 [{**repo, "number": 977}, {**repo, "number": 977, "summary_only": False},
+                  {**repo, "number": 977, "summary_only": 1}]),
                 ("repo", "pr", sc.REPO_PR, {**repo, "number": 977},
                  [repo, {**repo, "number": True}, {**repo, "number": 0}, {**repo, "number": 977, "include_files": True}]),
                 ("agentops", "daily_health_status", sc.DAILY_HEALTH_STATUS, {},
@@ -887,7 +896,10 @@ class LoopbackTLS(unittest.TestCase):
                                   (sc.BRANCH_RULES, {"branch": "main"}),
                                   (sc.REPO_CONTEXT_CHECKS, {"number": 977, "sections": ["checks"]}),
                                   (sc.WORKFLOW_LIST, {"limit": 5, "page": 1}),
-                                  (sc.REPO_PR, {"number": 977})):
+                                  (sc.REPO_PR, {"number": 977}),
+                                  (sc.REPO_ISSUE, {"number": 981}),
+                                  (sc.WORKFLOW_HEALTH, {"limit": 5, "branch": "main"}),
+                                  (sc.REVIEW_SUMMARY, {"number": 977, "summary_only": True})):
             self._assert_exact_tls_lookup(operation, "repo_reads",
                                           {"repository": "arthexis/gway-remote", **params}, data)
 

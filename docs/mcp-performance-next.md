@@ -127,3 +127,24 @@ existing repo response budget, ordering, truncation markers, and payload
 remain unchanged. Use fixed, independently reversible runtime phases. Before
 leaving any flag on, verify live parity for the same bounded request, HTTPS
 receipts, and improved wall time without mixing fallback samples.
+
+## Issue detail, workflow health, and review summaries
+
+Three independent flags are off by default on both TLS peers. All require
+the existing discovered read route on explicit `node: "gway-001"`:
+
+- `repo__issue`: exact repository and issue number. Same provider and body bounds.
+- `repo__github_workflow_health`: explicit limit 1–20 and optional bounded
+  branch. Reuses the provider that already reads one page of workflow runs
+  and computes the health summary, with no new upstream query.
+- `repo__reviews`: exact repository, PR number, and `summary_only: true`.
+  Before enabling, verify that the active gway-repo provider advertises the
+  boolean option on `tools/list` and returns a summary without review/comment
+  bodies. Full reviews stay on the previous transport.
+
+Use the dedicated preflight, enable, verify, and rollback phases after the
+exact runtime has deployed. Measure an identical request before and after;
+compare shape and contents with settled upstream values and verify the
+typed receipt. Keep the activation off if the provider is not ready or if
+parity fails. Nothing in this change restarts services or activates flags
+automatically.
