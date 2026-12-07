@@ -437,9 +437,9 @@ class Jobs:
     def finalize_cleanup(self, job_id, *, allow_unknown=False):
         """Publish a staged outcome only after independent kernel cleanup evidence."""
         record = self.cleanup_record(job_id)
-        if record is None or not _cleanup_evidence(job_id, record):
+        if record is None or (record["outcome"] is None and not allow_unknown):
             return False
-        if record["outcome"] is None and not allow_unknown:
+        if not _cleanup_evidence(job_id, record):
             return False
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -487,11 +487,12 @@ class Jobs:
                     datetime.now(timezone.utc) - timedelta(seconds=JOB_TIMEOUT + 30))
             except (TypeError, ValueError):
                 stale = False
-            if row["status"] == "running":
-                self.finalize_cleanup(job_id, allow_unknown=stale)
             if stale:
                 self.reconcile(job_id)
-            row = self.row(job_id)
+                row = self.row(job_id)
+            elif row["status"] == "running":
+                self.finalize_cleanup(job_id)
+                row = self.row(job_id)
         output = row["output"]
         chunk = output[cursor:cursor + DEFAULT_LIMITS["max_output_chunk_bytes"]]
         next_cursor = cursor + len(chunk)
