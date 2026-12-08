@@ -104,6 +104,10 @@ class RequestLedger:
                 seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
                 dispatch_allowed INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_allowed IN (0,1))
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_rejection (
+                request_id TEXT PRIMARY KEY,
+                reason TEXT NOT NULL CHECK(reason='capacity_or_admission')
+            )""")
             db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_immutable
                 BEFORE UPDATE OF profile,seconds ON request_runtime_profile
                 BEGIN SELECT RAISE(ABORT, 'runtime profile immutable'); END""")
@@ -213,6 +217,30 @@ class RequestLedger:
             row = db.execute("SELECT profile,seconds FROM request_runtime_profile WHERE request_id=?",
                              (request_id,)).fetchone()
         return dict(row) if row is not None else None
+
+    def record_profile_rejection(self, request_id, profile):
+        """A correlated node rejection proves that this submission did not admit."""
+        validate_request_id(request_id)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            bound = db.execute("SELECT profile FROM request_runtime_profile WHERE request_id=?",
+                               (request_id,)).fetchone()
+            row = db.execute("SELECT state FROM requests WHERE request_id=?", (request_id,)).fetchone()
+            if (bound is None or bound["profile"] != profile or row is None
+                    or row["state"] != "dispatching"):
+                raise ValueError("invalid profile rejection transition")
+            db.execute("INSERT INTO request_runtime_rejection VALUES (?,?)",
+                       (request_id, "capacity_or_admission"))
+            db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?", (request_id,))
+            db.execute("UPDATE requests SET state='failed',updated_at=? WHERE request_id=?", (_now(),request_id))
+            db.execute("UPDATE request_runtime_profile SET dispatch_allowed=0 WHERE request_id=?", (request_id,))
+
+    def profile_rejection(self, request_id):
+        validate_request_id(request_id)
+        with self.connection() as db:
+            row = db.execute("SELECT reason FROM request_runtime_rejection WHERE request_id=?",
+                             (request_id,)).fetchone()
+        return row["reason"] if row is not None else None
 
     def claim_dispatch(self, request_id, *, profile=None):
         """Only the first caller wins; crashes leave an uncertain non-replayable claim."""
@@ -525,6 +553,10 @@ class DormantRelay:
                 and response.get("failure_stage") == "worker_readiness"):
             self.ledger.mark_dispatched(request_id, confirmed=False)
             return {"status": "uncertain", "failure_stage": "worker_readiness"}
+        if (binding and response.get("status") == "rejected"
+                and response.get("reason") == "capacity_or_admission"):
+            self.ledger.record_profile_rejection(request_id, profile)
+            return {"status":"failed", "reason":"capacity_or_admission"}
         if response.get("status") not in {"accepted","queued","running","succeeded"}:
             self.ledger.mark_dispatched(request_id, confirmed=False)
             return "uncertain"
@@ -540,6 +572,17 @@ class DormantRelay:
                 and type(data.get("runtime_seconds")) is int
                 and data["runtime_seconds"] == binding["seconds"])
 
+    def _rejection_receipt(self, row, binding):
+        if not binding:
+            return None
+        reason = self.ledger.profile_rejection(row["request_id"])
+        if reason is None:
+            return None
+        return {"node":row["node"], "request_id":row["request_id"],
+                "status":"failed", "reason":reason, "result_available":False,
+                "profile_version":PROFILE_PROTOCOL_VERSION,
+                "runtime_seconds":binding["seconds"]}
+
     def result(self, request_id, cursor=0):
         row = self._authorized_row(request_id)
         if row["state"] == "reserved":
@@ -547,6 +590,9 @@ class DormantRelay:
         if type(cursor) is not int or not 0 <= cursor <= 1048576:
             raise ValueError("invalid cursor")
         binding = self.ledger.profile_binding(request_id)
+        rejection = self._rejection_receipt(row, binding)
+        if rejection is not None:
+            return rejection
         payload = {"operation":"result","node":row["node"],"request_id":request_id,"cursor":cursor}
         if binding:
             payload.update(operation="result_profile", runtime_seconds=binding["seconds"],
@@ -570,6 +616,9 @@ class DormantRelay:
         if row["state"] == "reserved":
             raise ValueError("request not dispatched")
         binding = self.ledger.profile_binding(request_id)
+        rejection = self._rejection_receipt(row, binding)
+        if rejection is not None:
+            return rejection
         payload = {"operation":"cancel","node":row["node"],"request_id":request_id}
         if binding:
             payload.update(operation="cancel_profile", runtime_seconds=binding["seconds"],
