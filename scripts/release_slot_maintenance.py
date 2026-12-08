@@ -91,6 +91,11 @@ def require_exclusive_processes(proc=Path("/proc")):
             break
         if parent in ancestors:
             raise RuntimeError("invalid maintenance process ancestry")
+        parent_proc=proc/str(parent)
+        executable=os.readlink(parent_proc/"exe")
+        cgroup=(parent_proc/"cgroup").read_text()
+        if ("sshd" in Path(executable).name or "gway-exec-" in cgroup):
+            raise RuntimeError("remote/executor ancestry cannot authorize offline maintenance")
         ancestors.add(parent)
         pid=parent
     else:
@@ -118,6 +123,8 @@ def require_exclusive_processes(proc=Path("/proc")):
 
 
 def require_quiescence(root):
+    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
+        raise RuntimeError("independent local maintenance session required")
     require_rescue()
     # All active GWay units and user managers must be stopped. This is
     # intentionally stricter than checking only the two gateway services.
