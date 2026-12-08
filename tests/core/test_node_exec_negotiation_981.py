@@ -258,10 +258,57 @@ class NegotiatedProfiles981(unittest.TestCase):
                     expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
                     profile="extended")
                 receipt=self.relay.dispatch(key,deadline=-1)
-        self.assertEqual(receipt,{"status":"reserved","reason":"dispatch_deadline_exhausted"})
-        self.assertEqual(self.start(key,"extended")["status"],"reserved")
+        self.assertEqual(receipt,{"status":"failed","reason":"dispatch_deadline_exhausted"})
+        reopened=RequestLedger(self.ledger.path)
+        self.assertEqual(reopened.get(key)["state"],"failed")
+        self.assertEqual(reopened.profile_rejection(key),"dispatch_deadline_exhausted")
+        self.assertEqual(self.start(key,"extended")["status"],"failed")
+        receipt=self.auth.result(principal=self.principal,request_id=key)
+        self.assertEqual((receipt["status"],receipt["reason"]),("failed","dispatch_deadline_exhausted"))
+        self.assertFalse(receipt["result_available"])
+        self.assertEqual(self.auth.cancel(principal=self.principal,request_id=key),receipt)
         self.assertEqual(self.calls,[])
         self.launch.assert_not_called()
+
+    def test_restart_wall_expiry_only_closes_unclaimed_reservation(self):
+        from datetime import datetime,timezone,timedelta
+        from concurrent.futures import ThreadPoolExecutor
+        for key,claimed in (("0"*32,False),("1"*32,True)):
+            self.ledger.reserve(request_id=key,node=self.node.node,command="true",
+                principal=self.principal,host_key_sha256=self.node.host_key_sha256,
+                expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+                profile="standard")
+            if claimed:
+                self.assertTrue(self.ledger.claim_dispatch(key,profile="standard"))
+                self.ledger.mark_dispatched(key,confirmed=False)
+            with self.ledger.connection() as db:
+                db.execute("UPDATE requests SET expires_at=? WHERE request_id=?",
+                    ((datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat(),key))
+            reopened=RequestLedger(self.ledger.path)
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                outcomes=list(pool.map(lambda _:reopened.expire_profile_reservation(key),range(3)))
+            self.assertEqual(sum(outcomes),int(not claimed))
+            self.assertEqual(reopened.get(key)["state"],"uncertain" if claimed else "failed")
+            self.assertEqual(reopened.profile_rejection(key),None if claimed else "dispatch_deadline_exhausted")
+            self.assertFalse(reopened.claim_dispatch(key,profile="standard"))
+        self.assertEqual(self.calls,[])
+
+    def test_expiry_races_dispatch_claim(self):
+        from datetime import datetime,timezone,timedelta
+        from concurrent.futures import ThreadPoolExecutor
+        key="0"*32
+        self.ledger.reserve(request_id=key,node=self.node.node,command="true",
+            principal=self.principal,host_key_sha256=self.node.host_key_sha256,
+            expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+            profile="standard")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            expire=pool.submit(self.ledger.expire_profile_reservation,key,deadline=-1)
+            claim=pool.submit(self.ledger.claim_dispatch,key,profile="standard")
+            self.assertNotEqual(expire.result(),claim.result())
+        state=self.ledger.get(key)["state"]
+        self.assertIn(state,("dispatching","failed"))
+        self.assertEqual(self.ledger.profile_rejection(key),
+            "dispatch_deadline_exhausted" if state=="failed" else None)
 
     def test_extended_limit_with_spare_capacity_and_single_slot(self):
         self.start("a"*32,"extended")
