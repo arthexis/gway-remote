@@ -8,9 +8,10 @@ import re
 import secrets
 import sqlite3
 import subprocess
+import time
 
 from .node_exec_contract import (validate_command, PROFILE_PROTOCOL_VERSION,
-    experimental_runtime_seconds, RELAY_ONLY_NODE)
+    experimental_runtime_seconds, RELAY_ONLY_NODE, PROFILE_START_WORK_SECONDS)
 from .node_exec_worker import validate_request_id
 from .watchtower_exec_transport import RequestLedger, DormantRelay, HEX_SHA256, pinned_transport
 from . import node_registry_inventory
@@ -49,14 +50,17 @@ class AuthorizedExecution:
                 rows[0]["address"] != pinned.wireguard_address):
             raise PermissionError("current enrolled execution eligibility denied")
 
-    def _negotiate_profile(self, node, profile):
+    def _negotiate_profile(self, node, profile, deadline):
         from .node_exec_profile_policy import allowed_profiles
         budget = experimental_runtime_seconds(profile)
         if node == RELAY_ONLY_NODE or allowed_profiles(node).get(profile) != budget:
             raise PermissionError("gateway runtime profile not enabled")
         rid = secrets.token_hex(16)
         try:
-            reply = self.relay.transport.invoke({"operation":"runtime_profiles", "node":node, "request_id":rid})
+            if time.monotonic() >= deadline:
+                raise TimeoutError("profile negotiation deadline exhausted")
+            reply = self.relay.transport.invoke({"operation":"runtime_profiles", "node":node, "request_id":rid},
+                                                deadline=deadline)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             raise PermissionError("node runtime profile negotiation unavailable") from None
         if (type(reply) is not dict or reply.get("node") != node or reply.get("request_id") != rid
@@ -80,14 +84,19 @@ class AuthorizedExecution:
                 response["reason"] = reason
         return response
 
-    def exec(self, *, principal, request_id, node, command, wait_seconds=10, profile=None):
+    def exec(self, *, principal, request_id, node, command, wait_seconds=10, profile=None,
+             _profile_deadline=None):
         if type(wait_seconds) is not int or not 0 <= wait_seconds <= 10:
             raise ValueError("invalid inline wait")
         self._allow(principal)
         validate_request_id(request_id)
         validate_command(node, command)
+        deadline = None
         if profile is not None:
             experimental_runtime_seconds(profile)
+            deadline = time.monotonic() + PROFILE_START_WORK_SECONDS
+            if _profile_deadline is not None:
+                deadline = min(deadline, _profile_deadline)
         self._current_eligibility(node)
         # First insertion wins. Retrying an already known request ID never
         # redispatches, even when its status is uncertain or the process restarted.
@@ -109,7 +118,9 @@ class AuthorizedExecution:
         if profile is not None:
             # Do not negotiate/retry an existing ID. An old node must fail
             # before a new reservation, never fall back to a v1 submit.
-            self._negotiate_profile(node, profile)
+            self._negotiate_profile(node, profile, deadline)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("profile negotiation deadline exhausted")
         expiry = (_now() + timedelta(seconds=120)).isoformat()
         try:
             self.ledger.reserve(request_id=request_id, node=node, command=command,
@@ -132,7 +143,8 @@ class AuthorizedExecution:
             from .node_exec_profile_policy import allowed_profiles
             if allowed_profiles(node).get(profile) != experimental_runtime_seconds(profile):
                 raise PermissionError("gateway runtime profile revoked")
-        dispatched = self.relay.dispatch(request_id)
+        dispatched = self.relay.dispatch(request_id, **(
+            {"deadline":deadline} if deadline is not None else {}))
         evidence = dispatched if type(dispatched) is dict else {}
         status = evidence.get("status") if evidence else dispatched
         response = {"request_id": request_id, "node": node, "status": status}
@@ -143,10 +155,10 @@ class AuthorizedExecution:
             # Profile calls are always asynchronous: negotiation and dispatch
             # have separate bounded RPCs; no inline result RPC is started.
             return self._execution_start_receipt(request_id, node, status, profile) | (
-                {"failure_stage":response["failure_stage"]} if "failure_stage" in response else {})
+                {"failure_stage":response["failure_stage"]} if "failure_stage" in response else {}) | (
+                {"reason":evidence["reason"]} if evidence.get("reason") == "dispatch_deadline_exhausted" else {})
         if status != "dispatched" or wait_seconds == 0:
             return response
-        import time
         deadline = time.monotonic() + wait_seconds
         while True:
             result = self.relay.result(request_id)
