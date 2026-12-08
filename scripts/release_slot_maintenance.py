@@ -17,6 +17,8 @@ def systemctl(*args):
 # process audit. The inventory is provisioned by the reviewed installer.
 INVENTORY=".slot-consumers.json"
 BLOCK=".slot-start-blocked"
+VERIFY_BLOCK=".slot-verify-blocked"
+VERIFY_UNITS={"gway-mcp-gateway.service","gway-mcp-link.service"}
 ENTRY_LOCK=".slot-entry.lock"
 UNIT_NAME=re.compile(r"(?:gway-[A-Za-z0-9_.@-]+|agentops-[A-Za-z0-9_.@-]+)[.](?:service|timer|socket|path)")
 
@@ -114,7 +116,8 @@ def _sync_marker(path):
 def _dropin(root,name,unit_root):
     folder=unit_root/(name+".d")
     path=folder/"90-gway-slot-maintenance.conf"
-    content=("[Unit]\\nConditionPathExists=!"+str(root/BLOCK)+"\\n").encode()
+    marker=VERIFY_BLOCK if name in VERIFY_UNITS else BLOCK
+    content=("[Unit]\\nConditionPathExists=!"+str(root/marker)+"\\n").encode()
     return folder,path,content
 
 
@@ -122,10 +125,11 @@ def block_start(root,record,*,unit_root=Path("/etc/systemd/system")):
     root=Path(root)
     if inventory(root)!=record["inventory"]:
         raise RuntimeError("consumer inventory changed")
-    marker=root/BLOCK
-    if not os.path.lexists(marker):
-        _sync_marker(marker)
-    s._safe(marker)
+    for flag in (BLOCK,VERIFY_BLOCK):
+        marker=root/flag
+        if not os.path.lexists(marker):
+            _sync_marker(marker)
+        s._safe(marker)
     for name in record["states"]:
         folder,path,content=_dropin(root,name,unit_root)
         folder.mkdir(mode=0o755,exist_ok=True)
@@ -163,7 +167,7 @@ def stop_consumers(root,record,*,unit_root=Path("/etc/systemd/system")):
 def require_quiescence(root,record,*,unit_root=Path("/etc/systemd/system")):
     require_independent()
     root=Path(root)
-    if inventory(root)!=record["inventory"] or not (root/BLOCK).is_file():
+    if inventory(root)!=record["inventory"] or not all((root/flag).is_file() for flag in (BLOCK,VERIFY_BLOCK)):
         raise RuntimeError("managed startup barrier absent or inventory changed")
     for name,original in record["states"].items():
         info=unit_status(name)
@@ -190,10 +194,11 @@ def restore_consumers(root,record,*,verification=False):
         raise RuntimeError("consumer inventory changed")
     names=record["states"]
     if verification:
-        names={n:v for n,v in names.items() if n in ("gway-mcp-gateway.service","gway-mcp-link.service")}
+        names={n:v for n,v in names.items() if n in VERIFY_UNITS}
         if len(names)!=2 or not all(v["active"] for v in names.values()):
             raise RuntimeError("live Watchtower acceptance requires both original services active")
-    (root/BLOCK).unlink(missing_ok=True)
+    for flag in ((VERIFY_BLOCK,) if verification else (BLOCK,VERIFY_BLOCK)):
+        (root/flag).unlink(missing_ok=True)
     s.sync_dir(root)
     for name in sorted(names,key=lambda n:(not n.endswith(".service"),n)):
         desired=record["states"][name]["active"]
