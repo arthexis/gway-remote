@@ -133,6 +133,8 @@ fi
 revision=$(git -C "$ROOT" rev-parse --verify HEAD)
 marker="$HOME/.local/state/gway-remote/deployed-commit"
 if [ "$#" -eq 0 ] &&
+   [ ! -e /opt/gway-remote/.executor-identity-transition.json ] &&
+   [ ! -L /opt/gway-remote/.executor-identity-transition.json ] &&
    [ "${GWAY_REMOTE_FORCE_CLI_REPAIR:-0}" != "1" ] &&
    [ "$(cat "$marker" 2>/dev/null || true)" = "$revision" ] &&
    [ -x /usr/local/bin/gway-remote ] &&
