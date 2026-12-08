@@ -243,6 +243,35 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertFalse(gate.journal.exists())
         self.assertEqual((self.root / "gway_remote/__main__.py").read_text(), "answer = 2\n")
 
+    def test_explicit_downgrade_uses_retained_gate_aware_release(self):
+        ledger, old, gate = self.guarded_fixture()
+        installed = self.install(gate=gate)
+        from gway_remote import node_exec_worker as w
+        key = "9"*32
+        with ledger.connection() as db:
+            db.execute("INSERT INTO jobs(id,node,command,status,created_at,finished_at,output) "
+                       "VALUES (?,?,?,?,?,?,?)",
+                       (key,"gway-001","true","succeeded",w.utcnow(),w.utcnow(),b"preserved"))
+        before = ledger.result(key)
+        # The old source contains no gate module. The new installer must
+        # retain the currently installed immutable helper throughout rollback.
+        subprocess.run(["git","-C",str(self.repo),"checkout","--detach","HEAD^"],
+                       capture_output=True,check=True)
+        downgrade = self.guarded_gate(ledger)
+        old_helper = self.root / ".package-releases" / installed["sha256"]
+        original = downgrade.verify
+        def verify(package):
+            self.assertEqual(downgrade.helper,old_helper)
+            self.assertTrue(downgrade.call("status")["frozen"])
+            self.assertEqual(ledger.result(key),before)
+            original(package)
+        downgrade.verify = verify
+        self.assertEqual(self.install(gate=downgrade)["sha256"],old["sha256"])
+        self.assertFalse(downgrade.call("status")["frozen"])
+        self.assertFalse(downgrade.journal.exists())
+        self.assertEqual(ledger.result(key),before)
+        self.assertTrue((old_helper/"gway_remote/node_exec_update_gate.py").is_file())
+
     def test_failed_activation_restores_old_pointer_before_thaw(self):
         ledger, old, gate = self.guarded_fixture()
         previous = ".package-releases/" + old["sha256"] + "/gway_remote"
