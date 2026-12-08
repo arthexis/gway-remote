@@ -131,5 +131,80 @@ class SchemaAndFairness981(unittest.TestCase):
                 abb.submit("ocpp-abb-1",p.COMMAND,request_id=p.request_id("ocpp-abb-1",slot),periodic_slot=slot,execute=Mock())
 
 
+@unittest.skipUnless(__import__("os").environ.get("GWAY981_REAL_CGROUP")=="1",
+                     "explicit authorized real transient unit fixture required")
+class RealPeriodicPriority981(unittest.TestCase):
+    def test_real_saturation_and_next_tick_priority(self):
+        import os
+        import socket
+        import subprocess
+        import time
+        import uuid
+        node=socket.gethostname()
+        if node!="gway-001":
+            self.skipTest("authorized gway-001 canary fixture only")
+        root=Path(w.__file__).resolve().parent.parent
+        env=w.user_manager_env()
+        with tempfile.TemporaryDirectory(prefix="gway981-priority-") as d:
+            jobs=w.Jobs(Path(d)/"jobs.sqlite3",max_active=1)
+            slot=p.current_slot()
+            now=[slot*p.INTERVAL+10]
+            processes={}
+            def launch(argv,**kwargs):
+                # All real jobs are short, foreground-supervised fixtures.
+                args=["--setenv=PYTHONPATH="+str(root) if x.startswith("--setenv=PYTHONPATH=")
+                      else "--working-directory="+d if x.startswith("--working-directory=")
+                      else "--property=RuntimeMaxSec=8s" if x.startswith("--property=RuntimeMaxSec=")
+                      else x for x in argv]
+                args[1:1]=["--wait","--quiet"]
+                unit=next(x.split("=",1)[1] for x in args if x.startswith("--unit="))
+                processes[unit]=subprocess.Popen(args,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            def await_status(key,states,seconds=6):
+                deadline=time.monotonic()+seconds
+                while time.monotonic()<deadline:
+                    result=jobs.result(key)
+                    if result["status"] in states:
+                        return result
+                    time.sleep(.03)
+                self.fail("fixture status deadline expired")
+            ordinary=uuid.uuid4().hex
+            later=uuid.uuid4().hex
+            try:
+                # Only the timer wall clock is virtual; unit lifetimes and
+                # worker monotonic deadlines remain real and bounded.
+                with patch.object(p.time,"time",side_effect=lambda:now[0]):
+                    jobs.submit(node,"sleep 1.5; printf synthetic",request_id=ordinary,execute=launch)
+                    self.assertEqual(await_status(ordinary,{"running"})["status"],"running")
+                    with self.assertRaisesRegex(RuntimeError,"executor busy"):
+                        jobs.submit(node,p.COMMAND,request_id=p.request_id(node,slot),
+                                    periodic_slot=slot,execute=launch)
+                    self.assertEqual(len(processes),1)
+                    original=await_status(ordinary,{"succeeded"})
+                    self.assertEqual(original["stdout"],"synthetic")
+                    now[0]=(slot+1)*p.INTERVAL-94
+                    with self.assertRaisesRegex(RuntimeError,"executor busy"):
+                        jobs.submit(node,"true",request_id=later,execute=launch)
+                    self.assertEqual(len(processes),1)
+                    now[0]=(slot+1)*p.INTERVAL+2
+                    rid=p.request_id(node,slot+1)
+                    jobs.submit(node,p.COMMAND,request_id=rid,periodic_slot=slot+1,execute=launch)
+                    jobs.submit(node,p.COMMAND,request_id=rid,periodic_slot=slot+1,execute=launch)
+                    self.assertEqual(len(processes),2)
+                    self.assertEqual(await_status(rid,{"succeeded"})["status"],"succeeded")
+                    self.assertEqual(jobs.periodic_result(node,rid)["status"],"succeeded")
+                    jobs.submit(node,"printf resumed",request_id=later,execute=launch)
+                    self.assertEqual(await_status(later,{"succeeded"})["stdout"],"resumed")
+                    self.assertEqual(jobs.result(ordinary),original)
+                    self.assertTrue(jobs.rollback_ready()["ready"])
+                self.assertTrue(all(proc.wait(timeout=3)==0 for proc in processes.values()))
+            finally:
+                for unit,proc in processes.items():
+                    subprocess.run(["systemctl","--user","stop",unit],env=env,capture_output=True,timeout=3)
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=2)
+
+
+
 if __name__=="__main__":
     unittest.main()
