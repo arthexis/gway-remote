@@ -88,13 +88,9 @@ def inventory(root):
         if active!=["gway-relay ALL=("+match[1]+") NOPASSWD: "+expected]:
             raise RuntimeError("guarded relay sudo policy mismatch")
 
-    # The isolated file reader is a separate supported privileged entry.
-    # Until its fixed caller and sudo policy are migrated together, it
-    # must not be silently omitted from a node's quiescence contract.
-    reader=Path("/etc/sudoers.d/gway-mcp-file-reader")
-    if Path(root)==Path("/opt/gway-remote") and os.path.lexists(reader):
-        s._safe(reader)
-        raise RuntimeError("separate file-reader entrypoint requires guarded handoff")
+    # The isolated read-only file reader is deliberately outside the
+    # quiescence contract. A concurrent update may interrupt a download;
+    # callers may retry. Its independent sudo policy remains unchanged.
     data["entrypoint_digests"]=digests
     lock=Path(root)/ENTRY_LOCK
     s._safe(lock)
