@@ -61,3 +61,56 @@ seconds and cleanup grace 2 seconds. The 300-second profile remains
 test-only. The bounded installer drain is a separate administrative
 deadline (100 seconds plus bounded initial verification); it does not
 extend any job's execution budget.
+
+
+## Identity and Watchtower transition barriers
+
+The candidate identity role now calls `scripts/executor-identity-transition.py`
+before the policy change. It shares the archive installer lock, writes a
+root-owned fsynced journal, and freezes both account ledgers with the same
+token. The prior account must have no live executor units; the selected
+account is checked again before thaw. Both ledgers must be empty of all
+retained request IDs, tombstones, cleanup, profiles and periodic replay
+markers. This is a conservative empty-ledger cutover, not a history
+migration. An attempted switch with known retained history is refused
+before creating the journal; the atomic freeze repeats that check.
+The inactive account remains fenced even after successful activation or
+verified rollback, to reject late calls from previously authenticated
+processes. The completed journal records that ownership. Additional
+cross-identity changes require independently reviewed migration/recovery.
+Ordinary package activation refuses a pending identity journal; the
+unprivileged deploy fast path does not certify any identity journal.
+
+If acquisition of either gate was interrupted, the root operator may
+explicitly resume the *same* journal token while the original identity
+is still selected. This only repeats idempotent fence acquisition. It
+never launches a job or changes identity. After the actual policy and
+relay have been verified, finish/rollback reopen only the selected
+account. Interrupted policy changes, inconsistent receipts or a crash
+after thaw but before writing the completion journal still require
+operator review; no automatic force release is implemented.
+
+Watchtower's playbook stages the candidate without switching the pointer,
+then invokes the immutable candidate gate helper as the existing gateway
+service account. The canonical requests ledger rejects new reservations
+and dispatch claims using durable triggers (including legacy clients).
+The preflight atomically refuses a transition if a dispatch claim remains
+inflight or any negotiated profile binding is retained: an older gateway
+may not interpret even a terminal profiled receipt correctly. Existing
+ordinary receipt polling remains possible. After activation or a fully
+verified healthy rollback, the exact correlation token reopens the gate.
+An unhealthy or interrupted rollback retains the fence. The helper's
+status/thaw operations require that original token; the operator must
+verify the release and gateway/relay health before thaw. This is not a
+complete barrier for separate health/coordination ledgers or for arbitrary
+administrative pointer changes. Missing canonical gateway ledger blocks
+the guarded playbook. Do not use old or standalone unguarded stage
+installers to update an existing Watchtower. Actual privileged deployment
+and rollback acceptance remain pending.
+
+Immutable node helpers declare a literal capability version and supported
+budgets. The installer chooses the highest declared version, preferring
+the installed helper on ties; pre-manifest helpers are legacy capability
+1. Manifests are inspected without executing target code. No capability
+enables experimental profiles. The gate-aware installer must still be
+used for downgrades.
