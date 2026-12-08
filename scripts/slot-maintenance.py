@@ -344,6 +344,52 @@ class Coordinator:
         self.write(r)
         return r["selected"]
 
+    def apply(self,token,revision=None,legacy_revision=None):
+        """Advance one owned transaction; never guess an ambiguous selection."""
+        if not os.path.lexists(self.path):
+            if revision is None:
+                raise RuntimeError("new transaction requires exact revision")
+            self.begin(revision,token,legacy_revision)
+        r=self.owned(token)
+        if revision is not None and revision!=r["revision"]:
+            raise RuntimeError("maintenance revision mismatch")
+        if r["phase"]=="prepared" or (r["phase"]=="frozen" and os.path.lexists(self.root/adoption.JOURNAL)):
+            self.resume(token)
+            r=self.owned(token)
+        if r["phase"]=="frozen":
+            # If physical preparation was interrupted before adoption
+            # completed, reconcile the original journal first.
+            if r["before"] is None and not os.path.lexists(self.root/"current/.slot-manifest.json"):
+                self.resume(token)
+            self.select(token,restore=r["intent"]=="original")
+            r=self.owned(token)
+        if r["phase"]=="selected":
+            physical=self.store.journal()
+            if physical is None:
+                raise RuntimeError("missing physical selection journal")
+            # The outer intent was durable before the exchange. Recover
+            # lost ACK without choosing a different revision.
+            if (physical["selected"]!=r["intent"] or s.inspect(self.root/"current")!=r["selected"]):
+                self.select(token,restore=r["intent"]=="original")
+            try:
+                self.verify(token)
+            except Exception:
+                # Only verification failure can trigger rollback. No
+                # fallback on ambiguous exchange, missing ownership, etc.
+                r=self.owned(token)
+                if r["intent"]!="candidate":
+                    raise
+                self.select(token,restore=True)
+                self.verify(token)
+                self.finish(token)
+                raise RuntimeError("candidate verification failed; original restored")
+        r=self.owned(token)
+        restored=r["intent"]=="original"
+        result=self.finish(token)
+        if restored:
+            raise RuntimeError("candidate not selected; original restored")
+        return result
+
     def finish(self,token):
         maintenance.require_independent()
         r=self.owned(token)
@@ -400,7 +446,7 @@ def main():
     parser.add_argument("--kind",choices=("node","watchtower"),required=True)
     parser.add_argument("--root",type=Path)
     parser.add_argument("--source",type=Path,required=True)
-    parser.add_argument("--operation",choices=("begin","resume","select","restore","verify","finish"),required=True)
+    parser.add_argument("--operation",choices=("begin","resume","select","restore","verify","finish","apply"),required=True)
     parser.add_argument("--token",required=True)
     parser.add_argument("--revision")
     parser.add_argument("--legacy-revision")
@@ -426,6 +472,10 @@ def main():
         entry_fd=maintenance.entry_lock(args.root)
         if args.operation=="begin":
             result=coordinator.begin(args.revision,args.token,args.legacy_revision)
+        elif args.operation=="apply":
+            if args.revision is not None and not s.REVISION.fullmatch(args.revision):
+                parser.error("exact target revision required")
+            result=coordinator.apply(args.token,args.revision,args.legacy_revision)
         elif args.operation in ("select","restore"):
             result=coordinator.select(args.token,restore=args.operation=="restore")
         else:
