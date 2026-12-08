@@ -431,6 +431,9 @@ def stage(source, revision, prefix, *, stage_only=False):
         ["git", "-C", str(source), "archive", revision, "gway_remote", "deploy/mcp-bearer"]
     )
     prefix = Path(prefix)
+    if any(os.path.lexists(prefix/name) for name in (".slot-staging",".slot-build",".slot-transition.json",".slot-transition.lock")) or any(
+            os.path.lexists(prefix/name/".slot-manifest.json") for name in ("current","previous")):
+        raise RuntimeError("physical slot layout requires slot-aware activation")
     releases = prefix / "releases"
     for directory in (prefix.absolute(), *prefix.absolute().parents, releases):
         if directory.is_symlink():
