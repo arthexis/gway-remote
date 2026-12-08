@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import re
 import statistics
 import subprocess
 import sys
@@ -33,10 +34,32 @@ real_connect=w.sqlite3.connect
 real_schema=w.ensure_schema
 real_connection=j.connection
 
+class TimedConnection(w.sqlite3.Connection):
+    def execute(self, sql, *args, **kwargs):
+        stage = "begin_immediate" if sql.strip().upper()=="BEGIN IMMEDIATE" else None
+        start=time.monotonic_ns()
+        try:
+            return super().execute(sql,*args,**kwargs)
+        finally:
+            if stage:
+                current.append((stage,(time.monotonic_ns()-start)/1e6))
+    def __exit__(self,*args):
+        start=time.monotonic_ns()
+        try:
+            return super().__exit__(*args)
+        finally:
+            current.append(("transaction_exit",(time.monotonic_ns()-start)/1e6))
+    def commit(self):
+        start=time.monotonic_ns()
+        try:
+            return super().commit()
+        finally:
+            current.append(("explicit_commit",(time.monotonic_ns()-start)/1e6))
+
 def connect(*args,**kwargs):
     start=time.monotonic_ns()
     try:
-        return real_connect(*args,**kwargs)
+        return real_connect(*args,factory=TimedConnection,**kwargs)
     finally:
         current.append(("connect",(time.monotonic_ns()-start)/1e6))
 
@@ -72,7 +95,7 @@ for digit in ("1","2"):
     start=time.monotonic_ns()
     j.submit("gway-001","true",request_id=digit*32,execute=lambda *a,**k:None)
     finish=time.monotonic_ns()
-    result={"admission":(finish-start)/1e6}
+    result={"admission":(finish-start)/1e6,"begin_immediate":0,"transaction_exit":0,"explicit_commit":0}
     for name,value in current:
         result[name]=result.get(name,0)+value
     result["connections"]=sum(name=="connect" for name,_ in current)
@@ -112,6 +135,9 @@ class ImportAdmission981(unittest.TestCase):
             rounds=int(os.environ.get("GWAY981_IMPORT_ROUNDS","3"))
             if not 1<=rounds<=3:
                 raise ValueError("bounded rounds must be 1..3")
+            trace=os.environ.get("GWAY981_STORAGE_TRACE")=="1"
+            if trace and not shutil.which("strace"):
+                self.skipTest("strace not installed; no attempt to install it")
             for condition in conditions:
                 if condition=="warm_bytecode":
                     for name in roots:
@@ -124,19 +150,43 @@ class ImportAdmission981(unittest.TestCase):
                     root=base/name
                     with tempfile.TemporaryDirectory(dir=base) as db:
                         start=__import__("time").monotonic_ns()
-                        proc=subprocess.run([sys.executable,"-c",MEASURE,db],
+                        argv=[sys.executable,"-c",MEASURE,db]
+                        trace_path=Path(db)/"storage.trace"
+                        if trace:
+                            # Only trace our synthetic child, never attach to
+                            # installed processes or weaken OS restrictions.
+                            argv=["strace","-qq","-T","-yy","-e",
+                                  "trace=fsync,fdatasync,pwrite64,fcntl",
+                                  "-o",str(trace_path),*argv]
+                        proc=subprocess.run(argv,
                             cwd=root,env=dict(os.environ,PYTHONPATH=str(root),PYTHONDONTWRITEBYTECODE="1"),
                             capture_output=True,text=True,check=True,timeout=8)
                         elapsed=(__import__("time").monotonic_ns()-start)/1e6
                         data=json.loads(proc.stdout)
                         data["process_ms"]=elapsed
+                        if trace:
+                            values={name:[] for name in ("fsync","fdatasync","pwrite64","fcntl")}
+                            for line in trace_path.read_text().splitlines():
+                                match=re.match(r"(fsync|fdatasync|pwrite64|fcntl)\\(.*<([0-9.]+)>$",line)
+                                if match and str(db)+"/jobs.sqlite3" in line:
+                                    values[match[1]].append(float(match[2])*1000)
+                            syncs=values["fsync"]+values["fdatasync"]
+                            if not syncs:
+                                raise AssertionError("no SQLite sync syscalls observed; no durability inference")
+                            data["storage"]={"sync_count":len(syncs),"sync_total_ms":sum(syncs),
+                                "sync_max_ms":max(syncs),"write_total_ms":sum(values["pwrite64"]),
+                                "fcntl_total_ms":sum(values["fcntl"])}
                         rows.setdefault((condition,name),[]).append(data)
             for (condition,name),items in rows.items():
                 metrics={key:dist([r[key] for r in items]) for key in ("import_ms","process_ms")}
                 for stage in ("fresh_db","warm_db"):
                     for key in items[0][stage]:
                         metrics[stage+"_"+key]=dist([r[stage][key] for r in items])
-                print(json.dumps({"condition":condition,"version":name,"metrics":metrics}),flush=True)
+                if trace:
+                    for key in items[0]["storage"]:
+                        metrics["storage_"+key]=dist([r["storage"][key] for r in items])
+                print(json.dumps({"condition":condition,"version":name,"metrics":metrics,
+                                  "syscall_traced":trace}),flush=True)
 
 
 if __name__=="__main__":
