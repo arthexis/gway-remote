@@ -48,7 +48,10 @@ class NegotiatedProfiles981(unittest.TestCase):
         original = self.jobs.submit
         stack.enter_context(patch.object(self.jobs,"submit",side_effect=lambda *a,**kw:original(*a,**kw,execute=self.launch)))
 
-    def invoke(self,payload):
+    def invoke(self,payload,*,deadline=None):
+        if deadline is not None:
+            import time
+            self.assertGreater(deadline,time.monotonic())
         self.calls.append(dict(payload))
         if self.mode == "old" and payload["operation"] == "runtime_profiles":
             raise ValueError("invalid operation")
@@ -210,11 +213,55 @@ class NegotiatedProfiles981(unittest.TestCase):
         transport=SSHTransport(pinned,run=runner)
         common={"node":self.node.node,"request_id":"a"*32}
         transport.invoke({**common,"operation":"runtime_profiles"})
+        import time
+        with self.assertRaises(OSError):
+            transport.invoke({**common,"operation":"runtime_profiles"},deadline=time.monotonic()-1)
+        calls=[]
+        def limited_runner(argv,**kw):
+            calls.append(kw["timeout"])
+            payload=json.loads(kw["input"])
+            return SimpleNamespace(stdout=json.dumps({"node":payload["node"],
+                       "request_id":payload["request_id"]}).encode())
+        limited=SSHTransport(pinned,run=limited_runner)
+        limited.invoke({**common,"operation":"runtime_profiles"},deadline=time.monotonic()+2)
+        self.assertGreater(calls[0],0)
+        self.assertLessEqual(calls[0],2)
         for profile,budget in (("standard",300),("extended",900)):
             fields={**common,"profile_version":2,"runtime_seconds":budget}
             transport.invoke({**fields,"operation":"submit_profile","profile":profile,"command":"true"})
             transport.invoke({**fields,"operation":"result_profile","cursor":0})
             transport.invoke({**fields,"operation":"cancel_profile"})
+
+    def test_expired_profile_deadline_does_not_submit(self):
+        import time
+        key="0"*32
+        with self.assertRaises(PermissionError):
+            self.auth.exec(principal=self.principal,request_id=key,node=self.node.node,
+                command="true",profile="standard",_profile_deadline=time.monotonic()-1)
+        self.assertEqual(self.calls,[])
+        self.launch.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.ledger.get(key)
+
+    def test_expiry_after_negotiation_before_dispatch_keeps_receipt(self):
+        import time
+        key="0"*32
+        original=self.ledger.reserve
+        with patch.object(self.ledger,"reserve",side_effect=lambda **kw:original(**kw)):
+            with patch("gway_remote.watchtower_exec_transport.time.monotonic",
+                       return_value=0):
+                # Call the actual relay on a durably reserved ID with an
+                # already-expired absolute deadline.
+                from datetime import datetime,timezone,timedelta
+                self.ledger.reserve(request_id=key,node=self.node.node,command="true",
+                    principal=self.principal,host_key_sha256=self.node.host_key_sha256,
+                    expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+                    profile="extended")
+                receipt=self.relay.dispatch(key,deadline=-1)
+        self.assertEqual(receipt,{"status":"reserved","reason":"dispatch_deadline_exhausted"})
+        self.assertEqual(self.start(key,"extended")["status"],"reserved")
+        self.assertEqual(self.calls,[])
+        self.launch.assert_not_called()
 
     def test_extended_limit_with_spare_capacity_and_single_slot(self):
         self.start("a"*32,"extended")
