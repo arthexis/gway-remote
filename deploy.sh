@@ -52,10 +52,10 @@ if [ "${1:-}" = "--stage-release" ]; then
   exec ansible-playbook "$ROOT/ansible/playbooks/stage-release.yml" -i localhost, -c local
 fi
 
-# A physical-slot installation or interrupted adoption must use the
+# An interrupted physical-slot transaction must use the
 # independent maintenance playbook, not a legacy pointer update.
 for slot_root in /opt/gway-mcp /opt/gway-remote; do
-  for slot_marker in .slot-maintenance.json .slot-adoption.json .slot-transition.json .slot-control .slot-build .slot-staging current/.slot-manifest.json; do
+  for slot_marker in .slot-maintenance.json .slot-adoption.json .slot-transition.json .slot-control .slot-build .slot-staging .slot-bootstrap.json .slot-start-blocked .slot-verify-blocked; do
     if [ -e "$slot_root/$slot_marker" ] || [ -L "$slot_root/$slot_marker" ]; then
       echo "Physical-slot maintenance required: $slot_root" >&2
       exit 3
@@ -152,6 +152,7 @@ fi
 revision=$(git -C "$ROOT" rev-parse --verify HEAD)
 marker="$HOME/.local/state/gway-remote/deployed-commit"
 if [ "$#" -eq 0 ] &&
+   [ ! -e /opt/gway-remote/current/.slot-manifest.json ] &&
    [ ! -e /opt/gway-remote/.executor-identity-transition.json ] &&
    [ ! -L /opt/gway-remote/.executor-identity-transition.json ] &&
    [ "${GWAY_REMOTE_FORCE_CLI_REPAIR:-0}" != "1" ] &&
