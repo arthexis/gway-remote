@@ -76,6 +76,25 @@ def require_quiescence(root):
         name=line.split()[0] if line.split() else ""
         if re.match(r"(gway-|agentops|user@[0-9]+\.service)",name,re.I):
             raise RuntimeError("consumer unit or user manager active: "+name)
+    # Inspect populated transient worker cgroups even after the user
+    # manager disappears. A missing unified hierarchy is not evidence.
+    cgroup=Path("/sys/fs/cgroup")
+    if not (cgroup/"cgroup.controllers").is_file():
+        raise RuntimeError("unified cgroup hierarchy unavailable")
+    def fail(error):
+        raise error
+    for index,(folder,dirs,_) in enumerate(os.walk(cgroup,onerror=fail)):
+        if index>=16384:
+            raise RuntimeError("cgroup scan bound exceeded")
+        if re.fullmatch(r"gway-exec-[0-9a-f]{32}\.service",Path(folder).name):
+            try:
+                data=(Path(folder)/"cgroup.events").read_text().splitlines()
+            except FileNotFoundError:
+                if Path(folder).exists():
+                    raise
+                continue
+            if [x for x in data if x.startswith("populated ")]!=["populated 0"]:
+                raise RuntimeError("executor cgroup still populated")
     consumers=consumer_pids(root)
     if consumers:
         raise RuntimeError("runtime consumers still active: "+",".join(map(str,consumers)))
