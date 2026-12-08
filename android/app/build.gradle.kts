@@ -23,6 +23,14 @@ android {
             require(value.matches(Regex("[A-Za-z0-9:_-]{0,180}"))) { "Invalid FCM app configuration" }
             buildConfigField("String", "FCM_$key", "\"$value\"")
         }
+        // FirebaseInitProvider can restore the default app on a cold process
+        // started by a push. Messaging auto-init remains disabled in the manifest.
+        if (fcm.values.none { it.isEmpty() }) {
+            resValue("string", "google_app_id", fcm.getValue("APP_ID"))
+            resValue("string", "gcm_defaultSenderId", fcm.getValue("SENDER_ID"))
+            resValue("string", "google_api_key", fcm.getValue("API_KEY"))
+            resValue("string", "project_id", fcm.getValue("PROJECT_ID"))
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     val keyStorePath = System.getenv("GWAY_APK_KEYSTORE")
