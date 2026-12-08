@@ -142,6 +142,17 @@
         DBUS_SESSION_BUS_ADDRESS: "unix:path={{ mcp_runtime_dir }}/bus"
       changed_when: false
 
+    - name: Read converged release pointer
+      become: true
+      ansible.builtin.command:
+        argv: [readlink, /opt/gway-mcp/current]
+      changed_when: false
+      register: active_release
+    - name: Require exact converged revision
+      ansible.builtin.assert:
+        that:
+          - active_release.stdout == 'releases/' ~ mcp_target_sha
+
     # This manifest is owned by GWay Remote itself; unlike Odoo/AgentOps,
     # Remote may publish only its own "android" provider after staging.
     # It references an immutable SHA, never the mutable current symlink.
