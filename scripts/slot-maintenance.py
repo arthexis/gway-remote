@@ -121,7 +121,7 @@ class Coordinator:
             raise PermissionError("unsafe maintenance journal")
         r=json.loads(self.path.read_bytes())
         if (type(r) is not dict or set(r)!={"kind","token","revision","legacy_revision","helper","user",
-                "phase","before","selected","auxiliary","control_inode"}
+                "phase","before","selected","auxiliary","control_inode","units"}
                 or r["kind"]!=self.kind or not s.TOKEN.fullmatch(r["token"])
                 or not s.REVISION.fullmatch(r["revision"])
                 or r["phase"] not in ("prepared","frozen","selected","verified","physical-complete","thawed")
@@ -196,7 +196,11 @@ class Coordinator:
             if os.path.lexists(self.root/name):
                 raise RuntimeError("unfinished or conflicting transaction: "+name)
         self.control.mkdir(mode=0o755)
+        self.control.chmod(0o755)
         build_package(self.source,revision,self.control)
+        for p in self.control.rglob("*"):
+            if p.is_dir():
+                p.chmod(0o755)
         s.seal(self.control,revision)
         # A newer compatible installed slot must not be replaced as helper
         # simply because the requested target is older.
@@ -206,10 +210,11 @@ class Coordinator:
                 helper,evidence=maintenance.choose_helper(self.root,self.kind)
             except RuntimeError:
                 helper=evidence=None
-            if helper is not None and (version is None or maintenance.helper_capability(helper,self.kind)>version):
+            if helper is not None and (version is None or maintenance.helper_capability(helper,self.kind)>=version):
                 # This copy is temporary control code, not another release.
                 shutil.rmtree(self.control)
                 self.control.mkdir(mode=0o755)
+                self.control.chmod(0o755)
                 shutil.copytree(helper/PACKAGE,self.control/PACKAGE)
                 s.seal(self.control,evidence["revision"])
                 version=maintenance.helper_capability(self.control,self.kind)
@@ -224,7 +229,8 @@ class Coordinator:
         inode=self.control.lstat()
         r={"kind":self.kind,"token":token,"revision":revision,"legacy_revision":legacy_revision,
            "helper":helper,"user":user,"phase":"prepared","before":None,"selected":None,
-           "auxiliary":owner.get("auxiliary",[]),"control_inode":[inode.st_dev,inode.st_ino]}
+           "auxiliary":owner.get("auxiliary",[]),"control_inode":[inode.st_dev,inode.st_ino],
+           "units":watch.snapshot_units(watch.UNIT_ROOT) if self.kind=="watchtower" else {}}
         self.write(r)
         return self.resume(token)
 
@@ -247,7 +253,7 @@ class Coordinator:
 
     def select(self,token,*,restore=False):
         r=self.owned(token)
-        if r["phase"] not in ("frozen","selected"):
+        if r["phase"] not in ("frozen","selected","verified") or (r["phase"]=="verified" and not restore):
             raise RuntimeError("maintenance not ready for selection")
         if not self.ready(r):
             raise RuntimeError("owned gate not ready")
@@ -302,6 +308,8 @@ class Coordinator:
             if Path(actual).resolve()!=self.root/"current/gway_remote/node_exec_worker.py":
                 raise RuntimeError("node import revision not verified")
         else:
+            if watch.snapshot_units(watch.UNIT_ROOT)!=r["units"]:
+                raise RuntimeError("systemd unit bytes changed during maintenance")
             watch.verify_processes(self.root,r["selected"]["revision"],watch.UNIT_ROOT,physical_slots=True)
             import urllib.request
             import urllib.error
@@ -329,6 +337,8 @@ class Coordinator:
             raise RuntimeError("selected runtime not verified")
         if s.inspect(self.root/"current")!=r["selected"]:
             raise RuntimeError("current revision changed")
+        if self.kind=="watchtower" and watch.snapshot_units(watch.UNIT_ROOT)!=r["units"]:
+            raise RuntimeError("systemd unit bytes changed after verification")
         before=r["before"]
         chosen=dict(before["before"])
         candidate=r["selected"]!=chosen["current"]
@@ -372,7 +382,7 @@ class Coordinator:
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kind",choices=("node","watchtower"),required=True)
-    parser.add_argument("--root",type=Path,required=True)
+    parser.add_argument("--root",type=Path)
     parser.add_argument("--source",type=Path,required=True)
     parser.add_argument("--operation",choices=("begin","resume","select","restore","verify","finish"),required=True)
     parser.add_argument("--token",required=True)
@@ -385,6 +395,7 @@ def main():
         parser.error("exact target revision required")
     if args.legacy_revision and not s.REVISION.fullmatch(args.legacy_revision):
         parser.error("exact legacy revision required")
+    args.root=args.root or Path("/opt/gway-remote" if args.kind=="node" else "/opt/gway-mcp")
     coordinator=Coordinator(args.root,args.kind,args.source)
     # Reuse the existing installer/deployment lock for every operation.
     import fcntl
