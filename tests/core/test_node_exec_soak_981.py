@@ -34,6 +34,25 @@ def require_operator_context():
     w._cgroup_identity()
 
 
+class OperatorGuard981(unittest.TestCase):
+    def test_refuses_nested_executor_context(self):
+        from unittest.mock import patch
+        with patch.object(Path,"read_text",return_value=
+                          "0::/user.slice/gway-exec-"+"a"*32+".service/child\n"), \
+             patch.object(w,"require_account") as account:
+            with self.assertRaisesRegex(PermissionError,"cannot run inside"):
+                require_operator_context()
+            account.assert_not_called()
+
+    def test_refuses_missing_unified_context(self):
+        from unittest.mock import patch
+        with patch.object(Path,"read_text",return_value="2:cpu:/legacy\n"), \
+             patch.object(w,"require_account") as account:
+            with self.assertRaisesRegex(PermissionError,"context unavailable"):
+                require_operator_context()
+            account.assert_not_called()
+
+
 @unittest.skipUnless(os.environ.get("GWAY981_REAL_SOAK") == "1",
                      "explicit independently authorized operator acceptance required")
 class RealDuration981(unittest.TestCase):
