@@ -310,6 +310,29 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertFalse(gate.journal.exists())
         self.assertFalse((self.root / ".gway_remote.next").is_symlink())
 
+    def test_drain_uses_frozen_runtime_budget_without_extending_it(self):
+        from unittest.mock import Mock
+        for budget in (100, 340, 940):
+            with self.subTest(budget=budget):
+                gate = object.__new__(module.ExecutorGate)
+                clock = [0.0]
+                def sleep(seconds):
+                    clock[0] += seconds
+                def call(operation, *, timeout):
+                    self.assertEqual(operation, "drain")
+                    self.assertGreater(timeout, 0)
+                    self.assertLessEqual(timeout, 15)
+                    clock[0] += min(timeout, 10)
+                    return {"ready": False, "budget_seconds":
+                            budget if clock[0] == 10 else 940}
+                gate.call = Mock(side_effect=call)
+                with patch.object(module.time, "monotonic", side_effect=lambda: clock[0]), \
+                     patch.object(module.time, "sleep", side_effect=sleep):
+                    with self.assertRaisesRegex(RuntimeError, "admission remains frozen"):
+                        gate.drain()
+                self.assertAlmostEqual(clock[0], budget)
+                self.assertGreater(gate.call.call_count, 1)
+
     def test_invalid_python_cannot_be_activated(self):
         self.install()
         (self.repo / "gway_remote/__main__.py").write_text("def broken(:\n")
