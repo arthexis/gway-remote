@@ -9,6 +9,11 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import fcntl
+import pwd
+import re
+import secrets
+import time
 import io
 import json
 import os
@@ -89,7 +94,77 @@ def _unpack(archive: bytes, package_dir: Path):
             ast.parse((package_dir / name).read_text(encoding="utf-8"), filename=name)
 
 
-def install(source: Path, root: Path, *, before_activate=None, expected_uid=0):
+class ExecutorGate:
+    """Root-controlled package transaction, using the selected non-root ledger."""
+
+    def __init__(self, root):
+        policy = Path("/etc/gway-remote/executor-identity.json")
+        try:
+            info = policy.lstat()
+        except FileNotFoundError:
+            user = "gway-exec"
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise PermissionError("unsafe executor identity policy")
+            data = json.loads(policy.read_text())
+            if type(data) is not dict or set(data) != {"user"}:
+                raise ValueError("invalid executor identity policy")
+            user = data["user"]
+        if (not isinstance(user, str) or not re.fullmatch("[a-z_][a-z0-9_-]*", user)
+                or user == "gway-relay" or pwd.getpwnam(user).pw_uid == 0):
+            raise PermissionError("invalid executor account")
+        self.user = user
+        self.root = root
+        self.token = secrets.token_hex(16)
+        self.helper = None
+
+    def _run(self, package_parent, code, *args, timeout=15):
+        return subprocess.run(
+            ["/usr/bin/sudo", "-n", "-H", "-u", self.user,
+             "/usr/bin/python3", "-I", "-c",
+             "import sys;sys.path.insert(0,sys.argv.pop(1));" + code,
+             str(package_parent), *args],
+            cwd="/", capture_output=True, text=True, check=True, timeout=timeout,
+        ).stdout
+
+    def bind(self, candidate, current):
+        # A guarded rollback to an older release uses the still-installed
+        # gate-aware immutable package as helper, not the older target.
+        for package in (candidate, current.resolve()):
+            if (package / "node_exec_update_gate.py").is_file():
+                self.helper = package.parent
+                return
+        raise RuntimeError("no gate-aware immutable helper for activation")
+
+    def call(self, operation, *, timeout=15):
+        return json.loads(self._run(
+            self.helper, "from gway_remote.node_exec_update_gate import main;main()",
+            operation, self.token, timeout=timeout))
+
+    def freeze_and_drain(self):
+        self.call("freeze")
+        deadline = time.monotonic() + 100
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if self.call("drain", timeout=min(15, remaining))["ready"]:
+                return
+            time.sleep(min(.25, max(0, deadline - time.monotonic())))
+        raise RuntimeError("executor drain incomplete; admission remains frozen")
+
+    def verify(self, package):
+        actual = self._run(
+            self.root, "from gway_remote import node_exec_worker as w;"
+                       "w.require_account();print(w.__file__)").strip()
+        if Path(actual).resolve() != (package.resolve() / "node_exec_worker.py"):
+            raise RuntimeError("installed executor import does not match selected package")
+
+    def thaw(self):
+        self.call("thaw")
+
+
+def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None):
     _validate_root(root, expected_uid=expected_uid)
     archive = _archive(source)
     digest = hashlib.sha256(archive).hexdigest()
@@ -122,6 +197,11 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0):
         repaired = ensure_traversable_release(target)
         if not (root / relative / "__main__.py").is_file():
             raise ValueError("live release is missing its package")
+        if gate is not None:
+            gate.bind(target / PACKAGE, current)
+            if gate.call("status")["frozen"]:
+                raise RuntimeError("executor admission frozen; recovery required")
+            gate.verify(current)
         return {"changed": repaired, "sha256": digest}
 
     if current.is_symlink() and not os.readlink(current).startswith(RELEASES + "/"):
@@ -151,22 +231,43 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0):
     pending = root / ".gway_remote.next"
     if pending.exists() or pending.is_symlink():
         raise ValueError("stale pending symlink; refusing to overwrite")
-    pending.symlink_to(relative)
+    previous = os.readlink(current) if current.is_symlink() else None
+    if gate is not None:
+        gate.bind(target / PACKAGE, current)
+        gate.freeze_and_drain()
     legacy = root / LEGACY
     moved_legacy = False
+    switched = False
     try:
+        pending.symlink_to(relative)
         if current.exists() and not current.is_symlink():
             if legacy.exists() or legacy.is_symlink():
                 raise ValueError("legacy package backup already exists")
             current.rename(legacy)
             moved_legacy = True
         os.replace(pending, current)  # atomic on all symlink-based deployments
+        switched = True
+        if gate is not None:
+            gate.verify(target / PACKAGE)
     except Exception:
         pending.unlink(missing_ok=True)
-        if moved_legacy:
+        # Restore and verify the previous package while admissions remain
+        # closed. Any failure leaves the durable SQLite barrier intact.
+        if switched and previous is not None:
+            pending.symlink_to(previous)
+            os.replace(pending, current)
+        elif moved_legacy:
+            if switched:
+                current.unlink()
             legacy.rename(current)
+        elif switched:
+            current.unlink()
+        if gate is not None and current.exists():
+            gate.verify(current)
+            gate.thaw()
         raise
-
+    if gate is not None:
+        gate.thaw()
     return {"changed": True, "sha256": digest}
 
 
@@ -174,10 +275,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--guard-executor", action="store_true")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("root is required for package installation")
-    print(json.dumps(install(args.source, args.root), sort_keys=True))
+    _validate_root(args.root)
+    # Serialize root package transitions, including direct installer calls.
+    fd = os.open(args.root / ".package-install.lock",
+                 os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            raise PermissionError("unsafe package transaction lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        guarded = args.guard_executor or Path("/etc/gway-remote/executor-identity.json").exists()
+        gate = ExecutorGate(args.root) if guarded else None
+        print(json.dumps(install(args.source, args.root, gate=gate), sort_keys=True))
+    finally:
+        os.close(fd)
 
 
 if __name__ == "__main__":
