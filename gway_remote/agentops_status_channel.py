@@ -24,8 +24,8 @@ from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, 
                                      COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS, REPO_READS, TASK_LIST, WORKSPACE_STATUS,
                                      LEDGER_PAGES, SCHEDULED_LIST, RECURRING_LIST,
                                      DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR,
-                                     REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY, OBSERVE_SUMMARY,
-                                     observe_summary_evidence, poll_offers, read_request)
+                                     REPO_ISSUE, REPO_PRS, WORKFLOW_HEALTH, REVIEW_SUMMARY, OBSERVE_SUMMARY,
+                                     observe_summary_evidence, repo_prs_evidence, poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PATH = "/internal/agentops-status/v1"
@@ -58,6 +58,7 @@ REPO_FLAGS = {
     WORKFLOW_LIST: "GWAY_REPO_HTTPS_WORKFLOW_LIST",
     REPO_PR: "GWAY_REPO_HTTPS_PR",
     REPO_ISSUE: "GWAY_REPO_HTTPS_ISSUE",
+    REPO_PRS: "GWAY_REPO_HTTPS_PRS",
     WORKFLOW_HEALTH: "GWAY_REPO_HTTPS_WORKFLOW_HEALTH",
     REVIEW_SUMMARY: "GWAY_REPO_HTTPS_REVIEW_SUMMARY",
 }
@@ -203,6 +204,8 @@ class StatusChannel:
                     # Keep the original error/result for the caller. It is not
                     # a successful cutover sample and must never be replayed.
                     outcome = "invalid_summary"
+                elif operation == REPO_PRS and not repo_prs_evidence(slot.result, request_plan["arguments"]):
+                    outcome = "invalid_result"
                 else:
                     outcome = "returned"
                 return slot.result

@@ -22,6 +22,7 @@ OBSERVE_SUMMARY = "agentops_observe_summary"
 WORKFLOW_LIST = "github_workflow_list"
 REPO_PR = "github_pr"
 REPO_ISSUE = "github_issue"
+REPO_PRS = "github_issue_prs"
 WORKFLOW_HEALTH = "github_workflow_health"
 REVIEW_SUMMARY = "github_review_summary"
 COMMIT_CHECKS = "github_commit_checks"
@@ -29,7 +30,7 @@ WORKFLOW_RUNS = "github_workflow_runs"
 BRANCH_RULES = "github_branch_effective_rules"
 REPO_CONTEXT_CHECKS = "github_context_checks"
 REPO_READS = frozenset({COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS, WORKFLOW_LIST, REPO_PR,
-                        REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY})
+                        REPO_ISSUE, REPO_PRS, WORKFLOW_HEALTH, REVIEW_SUMMARY})
 
 BASE_READS = frozenset({AGENTOPS})
 STATUS_READS = BASE_READS | {ANDROID, GITHUB}
@@ -55,6 +56,7 @@ _TOOLS = {
     WORKFLOW_LIST: ("repo", "github_workflow_list"),
     REPO_PR: ("repo", "pr"),
     REPO_ISSUE: ("repo", "issue"),
+    REPO_PRS: ("repo", "prs"),
     WORKFLOW_HEALTH: ("repo", "github_workflow_health"),
     REVIEW_SUMMARY: ("repo", "reviews"),
     DAILY_HEALTH_STATUS: ("agentops", "daily_health_status"),
@@ -135,7 +137,7 @@ def read_request(operation, arguments):
                  and _repo(arguments["repository"])
                  and _integer(arguments["number"], 1, 2**31 - 1)
                  and arguments["summary_only"] is True)
-    elif operation in (REPO_PR, REPO_ISSUE):
+    elif operation in (REPO_PR, REPO_ISSUE, REPO_PRS):
         valid = (keys == {"repository", "number"} and _repo(arguments.get("repository"))
                  and _integer(arguments.get("number"), 1, 2**31 - 1))
     elif operation == WORKFLOW_LIST:
@@ -269,3 +271,35 @@ def observe_summary_evidence(result, arguments, request_id):
             and value["mcp_trace_id"] == request_id
             and type(value["state"]) is str and value["state"] in _OBSERVE_STATES
             and all(type(value[key]) is bool for key in value.keys() & _OBSERVE_FLAGS))
+
+
+
+def repo_prs_evidence(result, arguments):
+    """Verify a linked-PR result without changing or logging its contents."""
+    if type(result) is not dict or result.get("isError", False) is not False:
+        return False
+    content = result.get("content")
+    if type(content) is not list or len(content) != 1:
+        return False
+    item = content[0]
+    if type(item) is not dict or item.get("type") != "text" or type(item.get("text")) is not str:
+        return False
+    try:
+        value = json.loads(item["text"])
+    except (ValueError, RecursionError):
+        return False
+    if (type(value) is not dict or value.get("kind") != "issue_pull_requests"
+            or type(value.get("repository")) is not str
+            or value["repository"].lower() != arguments["repository"].lower()
+            or type(value.get("issue")) is not int or value["issue"] != arguments["number"]):
+        return False
+    summary, pulls = value.get("summary"), value.get("pull_requests")
+    if type(summary) is not dict or type(pulls) is not list:
+        return False
+    count, scanned = summary.get("pull_requests"), summary.get("events_scanned")
+    return (_integer(scanned, 0, 300) and _integer(count, 0, scanned)
+            and type(summary.get("timeline_truncated")) is bool
+            and summary["timeline_truncated"] == (scanned == 300)
+            and len(pulls) == min(count, 20)
+            and all(type(pull) is dict for pull in pulls)
+            and value.get("pull_requests_truncated") is (count > 20))
