@@ -127,16 +127,44 @@ runtime health proof. An unhealthy rollback retains the fence; a
 prepared journal with a rejected freeze or missing ledger requires
 operator review. Do not remove a journal or force-thaw.
 
-Separate health/coordination ledgers remain outside this barrier.
-Actual privileged service rollback, durable copies of the pre-transition
-unit bytes for recovery across controller loss, and runtime process
-revision attestation still need acceptance. Old/hand-edited installers
-and arbitrary root pointer writes remain unsupported; the new stager
-cannot constrain arbitrary root actions.
+The journal now also records the original gateway and OAuth service
+unit bytes (bounded, private mode 0600 journal; only known root-owned
+0644 regular unit files are accepted). Rollback restores those bytes
+with file and directory fsync. Finish checks restored bytes or the
+selected release unit contents. The candidate launcher re-execs the
+two long-lived service modules using the immutable absolute run.py path
+before import. Finish verifies systemd MainPID, ActiveState, FragmentPath,
+the service UID, interpreter inode, immutable argv and stable process
+starttime. This is process identity evidence for the trusted service
+accounts, not cryptographic attestation of arbitrary process memory.
+Legacy launchers using only current/run.py cannot satisfy this check;
+a rollback to them remains fenced pending independent operator review.
+Additional timer/bridge unit backups, same-revision rollback with
+different unit bytes, and privileged acceptance remain pending.
+
+The canonical ledger now fences periodic health receipt INSERTs and
+refuses unresolved uncertain/dispatched probe claims. Existing result
+updates are allowed. The configured AgentOps coordination and canary
+ledgers receive token-owned admission triggers on reservations and
+quota probes; an outstanding reservation prevents freeze, not release.
+The root journal records auxiliary ledger membership before acquiring
+the first gate. Partial acquisition is recoverable only with the same
+token and unchanged membership; no automatic replay. Coordination
+preflight requires existing configured private databases. Federation
+read-only observations and remote producer receipt operations are not
+a general service-quiescence barrier. A stale unresolved periodic
+receipt or retained active coordination reservation can block a
+transition; never discard the evidence to force progress.
+
+Old/hand-edited installers and arbitrary root pointer writes remain
+unsupported; the new stager cannot constrain arbitrary root actions.
 
 The history migration design is in
 [executor-identity-receipt-migration-981.md](executor-identity-receipt-migration-981.md).
-No history migration is yet implemented or enabled.
+The isolated `node_exec_receipt_migration.py` prototype snapshots an
+owned fenced ledger and creates a NEW fenced private destination.
+No live database replacement, cross-account orchestration, policy
+switch or production history migration is enabled.
 
 Immutable node helpers declare a literal capability version and supported
 budgets. The installer chooses the highest declared version, preferring
