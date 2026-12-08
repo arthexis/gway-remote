@@ -121,6 +121,14 @@ except (OSError, ValueError, TypeError, KeyError):
   fi
 }
 
+# A failed/interrupted package transaction cannot be reported healthy by the
+# same-revision fast path. Recovery is explicit under the installer lock.
+if [ -e /opt/gway-remote/.executor-update.json ] ||
+   [ -L /opt/gway-remote/.executor-update.json ]; then
+  echo "Unfinished executor package transaction; explicit installer recovery required." >&2
+  exit 3
+fi
+
 # This marker is only a hint: every fast-path check validates live artifacts.
 revision=$(git -C "$ROOT" rev-parse --verify HEAD)
 marker="$HOME/.local/state/gway-remote/deployed-commit"
