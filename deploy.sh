@@ -52,6 +52,14 @@ if [ "${1:-}" = "--stage-release" ]; then
   exec ansible-playbook "$ROOT/ansible/playbooks/stage-release.yml" -i localhost, -c local
 fi
 
+# A pending Watchtower transition cannot be certified or bypassed by
+# GWAY_REMOTE_SKIP_MCP or the ordinary same-revision fast path.
+if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
+   [ -L /opt/gway-mcp/.runtime-transition.json ]; then
+  echo "Unfinished Watchtower runtime transition; explicit recovery required." >&2
+  exit 3
+fi
+
 # On a Watchtower with an already provisioned and enabled private OAuth link,
 # converge its isolated MCP release through Ansible before the ordinary
 # same-revision fast path. Do not infer Watchtower from a hostname.
