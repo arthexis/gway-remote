@@ -114,6 +114,9 @@ class AuthorizedExecution:
                     prior["command_sha256"] != _digest(node, command, principal,
                         pinned_transport(self.relay.transport, node).node.host_key_sha256, profile)):
                 raise PermissionError("request ID already bound to another job")
+            if profile is not None and prior["state"] == "reserved":
+                self.ledger.expire_profile_reservation(request_id)
+                prior = self.ledger.get(request_id)
             return self._execution_start_receipt(request_id, node, prior["state"], profile)
         if profile is not None:
             # Do not negotiate/retry an existing ID. An old node must fail
@@ -121,7 +124,11 @@ class AuthorizedExecution:
             self._negotiate_profile(node, profile, deadline)
             if time.monotonic() >= deadline:
                 raise TimeoutError("profile negotiation deadline exhausted")
-        expiry = (_now() + timedelta(seconds=120)).isoformat()
+        # Persist the original dispatch window for restart recovery.
+        remaining = 120 if deadline is None else min(120, deadline-time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError("profile negotiation deadline exhausted")
+        expiry = (_now() + timedelta(seconds=remaining)).isoformat()
         try:
             self.ledger.reserve(request_id=request_id, node=node, command=command,
                                 principal=principal,
@@ -137,6 +144,9 @@ class AuthorizedExecution:
                     or existing["command_sha256"] != _digest(node, command, principal,
                         pinned_transport(self.relay.transport, node).node.host_key_sha256, profile)):
                 raise PermissionError("request ID already bound to another job")
+            if profile is not None and existing["state"] == "reserved":
+                self.ledger.expire_profile_reservation(request_id)
+                existing = self.ledger.get(request_id)
             return self._execution_start_receipt(request_id, node, existing["state"], profile)
         self._current_eligibility(node)
         if profile is not None:
