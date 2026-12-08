@@ -153,6 +153,59 @@ class MCPRuntimeStageTests(unittest.TestCase):
             STAGE.transition(self.prefix,"finish",self.sha,token,verified=True)
             self.assertIsNone(STAGE.read_journal(self.prefix))
 
+    def test_lost_freeze_ack_reopens_same_owned_gateway_ledger(self):
+        from datetime import datetime,timezone,timedelta
+        import sqlite3
+        from gway_remote.watchtower_exec_transport import RequestLedger
+        STAGE.stage(self.source,self.sha,self.prefix)
+        state=self.root/"private-state"
+        state.mkdir(mode=0o700)
+        ledger=RequestLedger(state/"requests.sqlite3")
+        token="e"*32
+        key="f"*32
+        ledger.reserve(request_id=key,node="gway-001",command="true",
+            principal="synthetic",host_key_sha256="a"*64,
+            expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat())
+        before=ledger.get(key)
+        def call(prefix,record,op):
+            reopened=RequestLedger(ledger.path)
+            if op=="freeze":
+                return reopened.freeze_for_legacy_transition(record["token"])
+            if op=="status":
+                return reopened.transition_status(record["token"])
+            if op=="owner":
+                return reopened.transition_owner_status(record["token"])
+            if op=="thaw":
+                reopened.thaw_admission(record["token"])
+                return {"thawed":True}
+            self.fail(op)
+        def lost(prefix,record,op):
+            call(prefix,record,op)
+            raise OSError("lost freeze acknowledgement")
+        with patch.object(STAGE,"gate_call",side_effect=lost):
+            with self.assertRaisesRegex(OSError,"lost freeze"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"prepared")
+        self.assertTrue(ledger.transition_owner_status(token)["frozen"])
+        with self.assertRaisesRegex(sqlite3.IntegrityError,"dispatch closed"):
+            ledger.claim_dispatch(key)
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            STAGE.transition(self.prefix,"resume",self.sha,token)
+            STAGE.transition(self.prefix,"activate",self.sha,token)
+            STAGE.transition(self.prefix,"finish",self.sha,token,verified=True)
+        self.assertFalse(ledger.transition_owner_status(token)["frozen"])
+        self.assertEqual(ledger.get(key),before)
+        self.assertTrue(ledger.claim_dispatch(key))
+
+    def test_missing_pointer_with_previous_history_refuses_bootstrap(self):
+        release=STAGE.stage(self.source,self.sha,self.prefix)
+        (self.prefix/"previous").symlink_to(Path("releases")/self.sha)
+        (self.prefix/"current").unlink()
+        with self.assertRaisesRegex(RuntimeError,"retained history"):
+            STAGE.stage(self.source,self.sha,self.prefix)
+        self.assertEqual((self.prefix/"previous").resolve(),release)
+        self.assertFalse((self.prefix/"current").exists())
+
     def test_repeated_stage_preserves_release_and_rejects_tampering(self):
         release = STAGE.stage(self.source, self.sha, self.prefix)
         STAGE.stage(self.source, self.sha, self.prefix)
