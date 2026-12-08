@@ -627,6 +627,22 @@ class Jobs:
                 raise RuntimeError("executor already frozen; recovery required")
             db.execute("INSERT OR IGNORE INTO job_admission_gate VALUES (1,?)", (token,))
 
+    def identity_transition_status(self, token):
+        """Snapshot only under a durable freeze; retained IDs forbid blind migration."""
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            owner = db.execute("SELECT token FROM job_admission_gate").fetchone()
+            if owner is None or owner["token"] != token:
+                raise RuntimeError("executor freeze ownership mismatch")
+            jobs = db.execute("SELECT count(*) FROM jobs").fetchone()[0]
+            tombstones = db.execute("SELECT count(*) FROM job_tombstones").fetchone()[0]
+            cleanup = db.execute("SELECT count(*) FROM job_cleanup").fetchone()[0]
+            profiles = db.execute("SELECT count(*) FROM job_runtime_profile").fetchone()[0]
+            return {"jobs":jobs,"tombstones":tombstones,"cleanup":cleanup,
+                    "profile_bindings":profiles,
+                    "empty_identity_ledger":not any((jobs,tombstones,cleanup,profiles))}
+
     def thaw_admission(self, token):
         validate_request_id(token)
         with self.connection() as db:
