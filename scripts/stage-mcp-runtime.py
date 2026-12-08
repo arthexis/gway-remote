@@ -454,7 +454,7 @@ def stage(source, revision, prefix, *, stage_only=False):
         ["git", "-C", str(source), "archive", revision, "gway_remote", "deploy/mcp-bearer"]
     )
     prefix = Path(prefix)
-    if any(os.path.lexists(prefix/name) for name in (".slot-staging",".slot-build",".slot-transition.json",".slot-transition.lock")) or any(
+    if any(os.path.lexists(prefix/name) for name in (".slot-staging",".slot-build",".slot-transition.json",".slot-transition.lock",".slot-maintenance.json",".slot-adoption.json",".slot-control")) or any(
             os.path.lexists(prefix/name/".slot-manifest.json") for name in ("current","previous")):
         raise RuntimeError("physical slot layout requires slot-aware activation")
     releases = prefix / "releases"
@@ -510,6 +510,12 @@ def stage(source, revision, prefix, *, stage_only=False):
 
 
 def main():
+    # Explicit maintenance uses the same installer entrypoint but the
+    # independent root-owned physical-slot transaction coordinator.
+    import sys
+    if sys.argv[1:2]==["--slot-maintenance"]:
+        script=Path(__file__).with_name("slot-maintenance.py")
+        os.execv(sys.executable,[sys.executable,str(script),"--kind","watchtower",*sys.argv[2:]])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--revision", required=True)
