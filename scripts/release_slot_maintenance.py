@@ -66,6 +66,57 @@ def consumer_pids(root, *, proc=Path("/proc")):
     return sorted(found)
 
 
+# A closed-world rescue session is required because an imported Python
+# module need not retain a visible file descriptor or a path in argv.
+# These are host OS maintenance daemons, not arbitrary interpreter paths.
+BASE_DAEMONS={
+    "/usr/lib/systemd/systemd","/usr/lib/systemd/systemd-journald",
+    "/usr/lib/systemd/systemd-udevd","/usr/lib/systemd/systemd-logind",
+    "/usr/lib/systemd/systemd-resolved","/usr/lib/systemd/systemd-networkd",
+    "/usr/lib/systemd/systemd-timesyncd","/usr/lib/systemd/systemd-sulogin-shell",
+    "/usr/sbin/sulogin","/usr/sbin/agetty","/usr/bin/dbus-daemon",
+    "/usr/bin/dbus-broker","/usr/bin/dbus-broker-launch","/usr/sbin/rsyslogd",
+}
+
+
+def require_exclusive_processes(proc=Path("/proc")):
+    """Refuse every unknown live userspace process, even if paths are hidden."""
+    def fields(path):
+        return (path/"stat").read_text().rsplit(")",1)[1].split()
+    ancestors={os.getpid(),1}
+    pid=os.getpid()
+    for _ in range(128):
+        parent=int(fields(proc/str(pid))[1])
+        if parent<=1:
+            break
+        if parent in ancestors:
+            raise RuntimeError("invalid maintenance process ancestry")
+        ancestors.add(parent)
+        pid=parent
+    else:
+        raise RuntimeError("maintenance process ancestry bound exceeded")
+    for p in proc.iterdir():
+        if not p.name.isdigit() or int(p.name) in ancestors:
+            continue
+        try:
+            values=fields(p)
+            if values[0]=="Z" or int(values[6])&0x00200000:
+                continue  # zombie or PF_KTHREAD, neither imports application code
+            exe=os.readlink(p/"exe")
+            if exe not in BASE_DAEMONS:
+                raise RuntimeError("unclassified userspace process: "+p.name)
+            info=(p/"exe").stat()
+            if info.st_uid!=0 or info.st_mode&0o022:
+                raise RuntimeError("untrusted maintenance daemon: "+p.name)
+        except FileNotFoundError:
+            if p.exists():
+                raise RuntimeError("process identity changed: "+p.name)
+        except PermissionError:
+            if p.exists():
+                raise RuntimeError("process identity unreadable: "+p.name)
+    return True
+
+
 def require_quiescence(root):
     require_rescue()
     # All active GWay units and user managers must be stopped. This is
@@ -95,6 +146,7 @@ def require_quiescence(root):
                 continue
             if [x for x in data if x.startswith("populated ")]!=["populated 0"]:
                 raise RuntimeError("executor cgroup still populated")
+    require_exclusive_processes()
     consumers=consumer_pids(root)
     if consumers:
         raise RuntimeError("runtime consumers still active: "+",".join(map(str,consumers)))
