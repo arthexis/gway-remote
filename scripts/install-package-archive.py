@@ -129,17 +129,41 @@ class ExecutorGate:
             cwd="/", capture_output=True, text=True, check=True, timeout=timeout,
         ).stdout
 
+    @staticmethod
+    def capabilities(helper):
+        tree = ast.parse(helper.read_text(encoding="utf-8"))
+        values = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in (
+                            "GATE_CAPABILITY_VERSION", "GATE_RUNTIME_BUDGETS"):
+                        if target.id in values:
+                            raise ValueError("ambiguous gate capability manifest")
+                        values[target.id] = ast.literal_eval(node.value)
+        if not values:
+            return (1, (60,))
+        version = values.get("GATE_CAPABILITY_VERSION")
+        budgets = values.get("GATE_RUNTIME_BUDGETS")
+        if type(version) is not int or version < 2 or budgets != (60,300,900):
+            raise ValueError("unsupported gate capability manifest")
+        return version, budgets
+
     def bind(self, candidate, current):
-        # A guarded rollback to an older release uses the still-installed
-        # gate-aware immutable package as helper, not the older target.
-        for package in (candidate, current.resolve()):
+        # Prefer the highest compatible immutable helper; ties retain the
+        # installed helper. Never run an older helper merely because it is
+        # part of the rollback target.
+        choices = []
+        for package in (current.resolve(), candidate):
             helper = package / "node_exec_update_gate.py"
             relative = str(package.relative_to(self.root)) if package.is_relative_to(self.root) else ""
             if (re.fullmatch(re.escape(RELEASES) + r"/[0-9a-f]{64}/" + PACKAGE, relative)
                     and helper.is_file() and not helper.is_symlink()):
-                self.helper = package.parent
-                return
-        raise RuntimeError("no gate-aware immutable helper for activation")
+                version,budgets = self.capabilities(helper)
+                choices.append((version,package.parent))
+        if not choices:
+            raise RuntimeError("no gate-aware immutable helper for activation")
+        self.helper = max(choices,key=lambda item:item[0])[1]
 
     def call(self, operation, *, timeout=15):
         return json.loads(self._run(
