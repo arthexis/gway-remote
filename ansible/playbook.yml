@@ -2,5 +2,24 @@
 - name: Provision Gway Remote CLI
   hosts: gway_remote
   become: true
+  pre_tasks:
+    - name: Inspect physical-slot maintenance markers before ordinary convergence
+      ansible.builtin.stat:
+        path: "{{ gway_remote_install_root | default('/opt/gway-remote') }}/{{ item }}"
+        follow: false
+      loop:
+        - .slot-maintenance.json
+        - .slot-adoption.json
+        - .slot-transition.json
+        - .slot-control
+        - .slot-build
+        - .slot-staging
+        - current/.slot-manifest.json
+      register: gway_slot_markers
+    - name: Refuse ordinary provisioning on a physical-slot transaction or layout
+      ansible.builtin.assert:
+        that: not (item.stat.exists | default(false)) and not (item.stat.islnk | default(false))
+        fail_msg: Use the explicit release-slots-maintenance playbook.
+      loop: "{{ gway_slot_markers.results }}"
   roles:
     - gway_remote
