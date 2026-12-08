@@ -1,5 +1,7 @@
 """Managed consumer lifecycle and manifest-bound gate helper selection."""
 import ast
+import hashlib
+import stat
 import os
 from pathlib import Path
 import re
@@ -52,12 +54,15 @@ def inventory(root):
     # Do not certify a legacy forced command just because its ledger is idle.
     if len(data["entrypoints"])>16:
         raise ValueError("entrypoint inventory too large")
+    digests={}
     for path in data["entrypoints"]:
         if not isinstance(path,str) or not Path(path).is_absolute():
             raise ValueError("invalid entrypoint evidence")
         s._safe(Path(path))
-        if not Path(path).is_file() or "gway-slot-entry-v1" not in Path(path).read_text():
+        raw=Path(path).read_bytes()
+        if len(raw)>65536 or b"gway-slot-entry-v1" not in raw:
             raise RuntimeError("managed entrypoint fence not provisioned")
+        digests[path]=hashlib.sha256(raw).hexdigest()
     # Verify the actual dedicated SSH relay policy when installed, rather
     # than treating the mere presence of a launcher as configuration proof.
     relay=Path("/etc/ssh/sshd_config.d/40-gway-exec-relay.conf")
@@ -65,10 +70,19 @@ def inventory(root):
         s._safe(relay)
         launcher=Path(root)/"scripts/slot-entry.py"
         expected="/usr/bin/python3 -I "+str(launcher)+" "+str(root)
-        commands=[line.strip() for line in relay.read_text().splitlines() if line.strip().startswith("ForceCommand ")]
+        policy=relay.read_bytes()
+        digests[str(relay)]=hashlib.sha256(policy).hexdigest()
+        commands=[line.strip() for line in policy.decode().splitlines() if line.strip().startswith("ForceCommand ")]
         if (str(launcher) not in data["entrypoints"] or len(commands)!=1
                 or not commands[0].endswith(" "+expected)):
             raise RuntimeError("legacy relay entrypoint requires guarded provisioning")
+    data["entrypoint_digests"]=digests
+    lock=Path(root)/ENTRY_LOCK
+    s._safe(lock)
+    info=lock.stat()
+    if stat.S_IMODE(info.st_mode)!=0o644:
+        raise PermissionError("stable entry lock must be root-owned 0644")
+    data["entry_lock_identity"]=[info.st_dev,info.st_ino]
     return data
 
 
