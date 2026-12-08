@@ -25,8 +25,13 @@ DEFAULT_LIMITS = {
     "tasks_max": 32,
     "concurrent_jobs_per_node": 1,
 }
-# Candidate profiles are intentionally NOT advertised by preview or accepted
-# through the v1 MCP/relay wire. Only isolated local experiments opt in.
+# Candidate profiles require independent, explicit gateway and node opt-in.
+# The ordinary v1 operation and its 60-second default remain unchanged.
+PROFILE_PROTOCOL_VERSION = 2
+PROFILE_SUBMIT_OPERATION = "submit_profile"
+PROFILE_CAPABILITIES_OPERATION = "runtime_profiles"
+PROFILE_POLICY = "/etc/gway-remote/experimental-runtime-profiles.json"
+PROFILE_RPC_SECONDS = 15
 EXPERIMENTAL_RUNTIME_PROFILES = {"standard": 300, "extended": 900}
 SYSTEMD_RUNTIME_MARGIN_SECONDS = 10
 STALE_RUNTIME_MARGIN_SECONDS = 30
