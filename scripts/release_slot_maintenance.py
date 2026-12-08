@@ -71,11 +71,30 @@ def inventory(root):
         launcher=Path(root)/"scripts/slot-entry.py"
         expected="/usr/bin/python3 -I "+str(launcher)+" "+str(root)
         policy=relay.read_bytes()
+        sudo=Path("/etc/sudoers.d/gway-exec-relay")
+        s._safe(sudo)
+        grant=sudo.read_bytes()
+        digests[str(sudo)]=hashlib.sha256(grant).hexdigest()
         digests[str(relay)]=hashlib.sha256(policy).hexdigest()
         commands=[line.strip() for line in policy.decode().splitlines() if line.strip().startswith("ForceCommand ")]
         if (str(launcher) not in data["entrypoints"] or len(commands)!=1
                 or not commands[0].endswith(" "+expected)):
             raise RuntimeError("legacy relay entrypoint requires guarded provisioning")
+        match=re.fullmatch(r"ForceCommand /usr/bin/sudo -n -u ([a-z_][a-z0-9_-]*) "+re.escape(expected),commands[0])
+        if match is None or match[1] in ("root","gway-relay"):
+            raise RuntimeError("invalid guarded relay account")
+        active=[line.strip() for line in grant.decode().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")]
+        if active!=["gway-relay ALL=("+match[1]+") NOPASSWD: "+expected]:
+            raise RuntimeError("guarded relay sudo policy mismatch")
+
+    # The isolated file reader is a separate supported privileged entry.
+    # Until its fixed caller and sudo policy are migrated together, it
+    # must not be silently omitted from a node's quiescence contract.
+    reader=Path("/etc/sudoers.d/gway-mcp-file-reader")
+    if Path(root)==Path("/opt/gway-remote") and os.path.lexists(reader):
+        s._safe(reader)
+        raise RuntimeError("separate file-reader entrypoint requires guarded handoff")
     data["entrypoint_digests"]=digests
     lock=Path(root)/ENTRY_LOCK
     s._safe(lock)
