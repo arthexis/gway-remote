@@ -47,6 +47,46 @@
     - "{{ gway_remote_install_root }}"
     - "{{ gway_remote_install_root }}/scripts"
 
+- name: Inspect legacy package and physical current slot
+  ansible.builtin.stat:
+    path: "{{ gway_remote_install_root }}/{{ item }}"
+    follow: false
+  loop:
+    - gway_remote
+    - current/.slot-manifest.json
+    - .slot-bootstrap.json
+  register: gway_slot_layout
+
+- name: Choose physical package convergence for bootstrap and adopted roots
+  ansible.builtin.set_fact:
+    gway_slot_package: >-
+      {{ not gway_slot_layout.results[0].stat.exists or
+         gway_slot_layout.results[1].stat.exists or
+         gway_slot_layout.results[2].stat.exists or
+         gway_slot_legacy_revision is defined }}
+
+- name: Provision stable relay launcher before slot consumer inventory
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../scripts/slot-entry.py"
+    dest: "{{ gway_remote_install_root }}/scripts/slot-entry.py"
+    owner: root
+    group: root
+    mode: "0755"
+  when: gway_slot_package | bool
+
+- name: Build managed slot inventory from configured unit definitions
+  ansible.builtin.command:
+    argv: >-
+      {{ ['/usr/bin/python3', playbook_dir ~ '/../scripts/provision-slot-consumers.py',
+          '--root', gway_remote_install_root, '--kind', 'node']
+         + (gway_slot_user_consumers | default([]) | map('regex_replace', '^', '--user=') | list) }}
+  register: gway_slot_inventory
+  changed_when: (gway_slot_inventory.stdout | from_json).changed | bool
+  when:
+    - gway_slot_package | bool
+    - not gway_slot_layout.results[2].stat.exists
+
+
 - name: Create runtime deployment policy directory
   ansible.builtin.file:
     path: /etc/gway-remote
@@ -88,9 +128,13 @@
 - name: Install committed application package from one local archive
   ansible.builtin.command:
     argv: >-
-      {{ ['/usr/bin/python3', playbook_dir ~ '/../scripts/install-package-archive.py',
+      {{ (['/usr/bin/python3', playbook_dir ~ '/../scripts/converge-release-slots.py',
+          '--kind', 'node', '--source', playbook_dir ~ '/..', '--root', gway_remote_install_root]
+         + (['--legacy-revision', gway_slot_legacy_revision] if gway_slot_legacy_revision is defined else []))
+         if (gway_slot_package | bool) else
+         (['/usr/bin/python3', playbook_dir ~ '/../scripts/install-package-archive.py',
           '--source', playbook_dir ~ '/..', '--root', gway_remote_install_root]
-         + (['--guard-executor'] if (ansible_hostname | default('')) is match('^gway-[0-9]+$') else []) }}
+         + (['--guard-executor'] if (ansible_hostname | default('')) is match('^gway-[0-9]+$') else [])) }}
   register: gway_remote_source
   changed_when: (gway_remote_source.stdout | from_json).changed | bool
 
