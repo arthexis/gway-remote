@@ -49,12 +49,17 @@ uncertain; no automatic retry or downgrade.
 The node serializes all admissions in SQLite. Experimental jobs cannot occupy
 the last ordinary slot, and no more than one 900-second job can be queued or
 running at once. Staged-but-not-cleaned jobs still count. A one-slot node
-does not advertise experimental profiles. The existing periodic probe has
-an exclusive-admission rule against ordinary jobs. When every active job is
-a negotiated long-profile job, the fixed hostname probe may use the spare
-slot. A probe never takes a long profile or starts during an ordinary job.
-This prevents starvation caused solely by long-profile reservations, but
-does not guarantee periodic probe scheduling under continuous ordinary load.
+does not advertise experimental profiles. The fixed periodic hostname probe may use a free slot beside ordinary
+or profiled work on managed nodes; only one periodic probe can be active.
+ABB retains its exclusive idle-only admission. A confirmed busy tick on
+a managed node persists priority for the next five-minute slot: one spare
+slot is protected from 95 seconds before its boundary until 60 seconds
+after, or until admission of that slot's probe. No retry or preemption is
+introduced; the timer's one-submit-per-slot contract remains unchanged.
+On a single-slot node this can temporarily block new ordinary admissions.
+Old node versions may ignore the priority marker but cannot exceed their
+existing capacity cap. Missing cleanup evidence or a late/unavailable
+timer can still prevent probe admission; the priority window expires.
 
 Profile starts are always asynchronous, even when the old inline-wait
 argument is supplied. Capability, submit, result and cancel use individual
@@ -67,11 +72,15 @@ reply cannot extend it. The checked Watchtower Nginx configuration for
 `/mcp` has a 35-second upstream inactivity timeout. This margin is not an
 absolute end-to-end HTTPS guarantee; proxy processing, SQLite lock waits
 and receipt persistence can still outlast a client connection.
-Expired-before-reservation starts are denied; after reservation but before
-claim, the ID remains reserved and non-replayable; after a dispatch claim,
-missing acknowledgement remains uncertain. No RPC is stretched to 300 or
-900 seconds.
-The reservation's 120-second dispatch expiry is independent of job duration.
+Expired-before-reservation starts are denied. A profile reservation persists
+the original remaining dispatch window (at most 29 seconds), independently
+of the job duration. Expiry while still reserved is an atomic terminal
+admission failure, with reason dispatch_deadline_exhausted and
+result_available=false. A result/cancel/duplicate can recover this receipt
+after restart without a node call. Expiry and dispatch claim serialize in
+the same SQLite write transaction; after a claim, uncertainty is preserved
+and no replay is permitted. The legacy 120-second reservation expiry is
+unchanged. No RPC is stretched to 300 or 900 seconds.
 The node persists the actual execution budget; unit cap is budget + 10s,
 cleanup grace 2s, stale margin +30s, frozen-ledger administrative drain cap
 budget +40s. Production defaults and authorization remain unchanged.
@@ -101,5 +110,10 @@ is cached. The existing fence/receipt triggers remain installed across
 mixed versions. A fresh running result can return its initial valid
 snapshot after a no-op cleanup attempt, avoiding an extra connection.
 Benchmarks remain local, interleaved, with real transient short units and
-three concurrent active readers; actual HTTPS profile testing needs an
-independently authorized test deployment, not a production policy change.
+three concurrent active readers. The instrumented benchmark distinguishes
+connection/schema open, SQL body, and the worker's recorded claim timestamp
+(the latter is a wall-clock estimate, not an internal startup trace).
+The loopback HTTPS regression exercises real TLS certificate verification,
+actual gateway and signed Unix bridge with synthetic authorization and node
+transport. Live external HTTPS profile testing still needs independently
+authorized isolated acceptance, not a production policy change.
