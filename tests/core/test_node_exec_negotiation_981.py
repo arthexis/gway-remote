@@ -282,6 +282,26 @@ class NegotiatedProfiles981(unittest.TestCase):
                         self.assertEqual((receipt["status"],receipt["runtime_seconds"]),("succeeded",900))
                         self.assertEqual(result("node_cancel",{"request_id":args["request_id"]})["status"],"succeeded")
                         self.assertEqual(self.ledger.get(args["request_id"])["state"],"succeeded")
+                        # Simulate a gateway restart after persisting a
+                        # reservation but before ever claiming its dispatch.
+                        from datetime import datetime,timezone,timedelta
+                        expired={**args,"request_id":"3"*32,"profile":"standard"}
+                        self.ledger.reserve(request_id=expired["request_id"],node=self.node.node,
+                            command="true",principal=self.principal,
+                            host_key_sha256=self.node.host_key_sha256,
+                            expires_at=(datetime.now(timezone.utc)+timedelta(seconds=60)).isoformat(),
+                            profile="standard")
+                        with self.ledger.connection() as db:
+                            db.execute("UPDATE requests SET expires_at=? WHERE request_id=?",
+                                ((datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat(),expired["request_id"]))
+                        before=len(self.calls)
+                        receipt=result("node_result",{"request_id":expired["request_id"]})
+                        self.assertEqual((receipt["status"],receipt["reason"]),("failed","dispatch_deadline_exhausted"))
+                        self.assertFalse(receipt["result_available"])
+                        self.assertEqual(result("node_exec",expired)["reason"],receipt["reason"])
+                        self.assertEqual(result("node_cancel",{"request_id":expired["request_id"]}),receipt)
+                        self.assertEqual(len(self.calls),before)
+                        self.assertEqual(self.launch.call_count,1)
                         self.assertEqual(sessions.sessions,{})
                     finally:
                         gateway.shutdown()
