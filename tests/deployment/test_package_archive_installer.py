@@ -191,6 +191,95 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertEqual(os.readlink(self.root / "gway_remote"),
                          ".package-releases/" + old["sha256"] + "/gway_remote")
 
+    def guarded_gate(self, ledger):
+        # Exercise the actual installer/journal and SQLite transitions, with
+        # only sudo/systemd/real installed-import verification mocked.
+        from gway_remote import node_exec_worker as w
+        gate = object.__new__(module.ExecutorGate)
+        gate.user = "synthetic"
+        gate.expected_uid = os.getuid()
+        gate.root = self.root
+        gate.token = "a" * 32
+        gate.helper = None
+        def call(operation, **kwargs):
+            if operation == "status":
+                with ledger.connection() as db:
+                    return {"frozen": db.execute("SELECT 1 FROM job_admission_gate").fetchone() is not None}
+            if operation == "freeze":
+                ledger.freeze_admission(gate.token)
+                return {"ok": True}
+            if operation == "drain":
+                return ledger.drain_step(gate.token)
+            if operation == "thaw":
+                ledger.thaw_admission(gate.token)
+                return {"ok": True}
+            raise AssertionError(operation)
+        gate.call = call
+        gate.verify = lambda package: self.assertEqual(
+            (self.root / "gway_remote").resolve(), package.resolve())
+        return gate
+
+    def guarded_fixture(self):
+        from gway_remote import node_exec_worker as w
+        state = self.base / "ledger"
+        state.mkdir(mode=0o700)
+        ledger = w.Jobs(state / "jobs.sqlite3", max_active=3)
+        old = self.install()
+        (self.repo / "gway_remote/node_exec_update_gate.py").write_text("fixture = True\n")
+        (self.repo / "gway_remote/__main__.py").write_text("answer = 2\n")
+        self.commit()
+        return ledger, old, self.guarded_gate(ledger)
+
+    def test_guarded_activation_freezes_until_verified(self):
+        ledger, old, gate = self.guarded_fixture()
+        original = gate.verify
+        def verify(package):
+            self.assertTrue(gate.call("status")["frozen"])
+            self.assertTrue(ledger.rollback_ready()["ready"])
+            original(package)
+        gate.verify = verify
+        self.assertTrue(self.install(gate=gate)["changed"])
+        self.assertFalse(gate.call("status")["frozen"])
+        self.assertFalse(gate.journal.exists())
+        self.assertEqual((self.root / "gway_remote/__main__.py").read_text(), "answer = 2\n")
+
+    def test_failed_activation_restores_old_pointer_before_thaw(self):
+        ledger, old, gate = self.guarded_fixture()
+        previous = ".package-releases/" + old["sha256"] + "/gway_remote"
+        def verify(package):
+            self.assertTrue(gate.call("status")["frozen"])
+            if os.readlink(self.root / "gway_remote") != previous:
+                raise RuntimeError("candidate verification failed")
+        gate.verify = verify
+        with self.assertRaisesRegex(RuntimeError, "candidate verification failed"):
+            self.install(gate=gate)
+        self.assertEqual(os.readlink(self.root / "gway_remote"), previous)
+        self.assertFalse(gate.call("status")["frozen"])
+        self.assertFalse(gate.journal.exists())
+
+    def test_failed_rollback_keeps_journal_and_freeze_until_explicit_recovery(self):
+        from gway_remote import node_exec_worker as w
+        ledger, old, gate = self.guarded_fixture()
+        previous = ".package-releases/" + old["sha256"] + "/gway_remote"
+        def failed(package):
+            raise RuntimeError("verification failed")
+        gate.verify = failed
+        with self.assertRaisesRegex(RuntimeError, "verification failed"):
+            self.install(gate=gate)
+        self.assertTrue(gate.journal.exists())
+        self.assertTrue(gate.call("status")["frozen"])
+        self.assertEqual(os.readlink(self.root / "gway_remote"), previous)
+        reopened = self.guarded_gate(w.Jobs(ledger.path, max_active=3))
+        reopened.token = "b" * 32
+        with self.assertRaisesRegex(RuntimeError, "explicit recovery required"):
+            self.install(gate=reopened)
+        with self.assertRaisesRegex(RuntimeError, "explicitly selected"):
+            reopened.recover("wrong")
+        self.assertTrue(reopened.call("status")["frozen"])
+        reopened.recover(previous)
+        self.assertFalse(reopened.call("status")["frozen"])
+        self.assertFalse(reopened.journal.exists())
+
     def test_invalid_python_cannot_be_activated(self):
         self.install()
         (self.repo / "gway_remote/__main__.py").write_text("def broken(:\n")
