@@ -418,6 +418,7 @@ def main():
         if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o077:
             raise PermissionError("unsafe deployment lock")
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        entry_fd=maintenance.entry_lock(args.root)
         if args.operation=="begin":
             result=coordinator.begin(args.revision,args.token,args.legacy_revision)
         elif args.operation in ("select","restore"):
@@ -426,6 +427,8 @@ def main():
             result=getattr(coordinator,args.operation)(args.token)
         print(json.dumps(result,sort_keys=True))
     finally:
+        if "entry_fd" in locals():
+            os.close(entry_fd)
         os.close(fd)
 
 if __name__=="__main__":
