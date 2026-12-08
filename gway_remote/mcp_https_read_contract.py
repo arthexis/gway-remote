@@ -1,5 +1,7 @@
 """Fixed, reviewed calls admitted over the private gway-001 HTTPS transport."""
+import json
 import re
+from datetime import datetime
 
 NODE = "gway-001"
 AGENTOPS = "agentops_status"
@@ -16,6 +18,7 @@ RECURRING_LIST = "agentops_recurring_list"
 LEDGER_PAGES = frozenset({SCHEDULED_LIST, RECURRING_LIST})
 WORKSPACE_STATUS = "agentops_workspace_session_status"
 DAILY_HEALTH_STATUS = "agentops_daily_health_status"
+OBSERVE_SUMMARY = "agentops_observe_summary"
 WORKFLOW_LIST = "github_workflow_list"
 REPO_PR = "github_pr"
 REPO_ISSUE = "github_issue"
@@ -55,6 +58,7 @@ _TOOLS = {
     WORKFLOW_HEALTH: ("repo", "github_workflow_health"),
     REVIEW_SUMMARY: ("repo", "reviews"),
     DAILY_HEALTH_STATUS: ("agentops", "daily_health_status"),
+    OBSERVE_SUMMARY: ("agentops", "observe"),
 }
 
 # Already-classified direct reads only. Other routes never become eligible by
@@ -82,7 +86,7 @@ def _repo(value):
 
 
 def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=False, recurring_get=False,
-                repo_reads=frozenset(), workspace_status=False, task_list=False, ledger_pages=frozenset(), daily_health=False):
+                repo_reads=frozenset(), workspace_status=False, task_list=False, ledger_pages=frozenset(), daily_health=False, observe_summary=False):
     """A worker offer is a capability hint, never an additional permission."""
     if type(value) is not list or not 1 <= len(value) <= 24 or any(
             not _matches(tag, r"[a-z][a-z0-9_]{0,63}") for tag in value):
@@ -101,6 +105,8 @@ def poll_offers(value, *, task_reads=False, task_cancel=False, scheduled_get=Fal
         allowed = allowed | {TASK_LIST}
     if daily_health:
         allowed = allowed | {DAILY_HEALTH_STATUS}
+    if observe_summary:
+        allowed = allowed | {OBSERVE_SUMMARY}
     return offered & (allowed | (repo_reads & REPO_READS) | (ledger_pages & LEDGER_PAGES)
                       | ({TASK_CANCEL} if task_cancel else set()))
 
@@ -137,6 +143,19 @@ def read_request(operation, arguments):
                  and _repo(arguments.get("repository"))
                  and _integer(arguments.get("limit"), 1, 10)
                  and _integer(arguments.get("page", 1), 1, 50))
+    elif operation == OBSERVE_SUMMARY:
+        ref, at = arguments.get("ref"), arguments.get("at")
+        valid = (keys == {"ref", "at", "summary_only"}
+                 and arguments["summary_only"] is True
+                 and type(ref) is str and len(ref) <= 220
+                 and _matches(ref, r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}")
+                 and _repo(ref.rsplit("#", 1)[0])
+                 and _matches(at, r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?Z"))
+        if valid:
+            try:
+                datetime.fromisoformat(at[:-1] + "+00:00")
+            except ValueError:
+                valid = False
     elif operation == DAILY_HEALTH_STATUS:
         valid = not arguments
     elif operation == COMMIT_CHECKS:
@@ -208,3 +227,45 @@ def execute_request(operation, arguments, *, trusted_scope):
         raise PermissionError("principal_bound_transport_required")
     return {"operation": "provider_call", "provider": "agentops", "tool": "task_cancel",
             "arguments": dict(arguments)}
+
+
+_OBSERVE_STATES = frozenset({
+    "accepted", "awaiting_dispatch", "awaiting_grant", "codex_failed",
+    "coordination_unavailable", "external_waiting",
+    "finished", "interrupted", "launch_unconfirmed", "preacceptance_failed",
+    "provisioning", "quota_resume_queued", "quota_resume_uncertain",
+    "quota_suspended", "released", "reported_unknown", "requested", "unknown", "yielded",
+})
+_OBSERVE_FLAGS = frozenset({
+    "delivery_attempted", "delivery_confirmed", "execution_terminal",
+    "request_terminal", "segment_terminal", "reported",
+})
+
+
+def observe_summary_evidence(result, arguments, request_id):
+    """Check the declared compact result before emitting success evidence."""
+    if (type(result) is not dict or set(result) - {"content", "isError"}
+            or result.get("isError", False) is not False):
+        return False
+    content = result.get("content")
+    if type(content) is not list or len(content) != 1:
+        return False
+    item = content[0]
+    if type(item) is not dict or set(item) != {"type", "text"} or item["type"] != "text":
+        return False
+    raw = item["text"]
+    if type(raw) is not str or len(raw) > 2048:
+        return False
+    try:
+        value = json.loads(raw)
+        expected_at = datetime.fromisoformat(arguments["at"][:-1] + "+00:00").isoformat(
+            timespec="microseconds").replace("+00:00", "Z")
+    except (ValueError, RecursionError):
+        return False
+    required = {"schema", "issue", "at", "state", "mcp_trace_id"}
+    return (type(value) is dict and required <= value.keys() <= required | _OBSERVE_FLAGS
+            and value["schema"] == "agentops/observe-summary/v1"
+            and value["issue"] == arguments["ref"] and value["at"] == expected_at
+            and value["mcp_trace_id"] == request_id
+            and type(value["state"]) is str and value["state"] in _OBSERVE_STATES
+            and all(type(value[key]) is bool for key in value.keys() & _OBSERVE_FLAGS))
