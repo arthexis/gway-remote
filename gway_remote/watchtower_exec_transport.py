@@ -20,7 +20,8 @@ import sqlite3
 import stat
 import subprocess
 
-from .node_exec_contract import validate_command, RELAY_ONLY_NODE, validate_abb_relay_request
+from .node_exec_contract import (validate_command, RELAY_ONLY_NODE, validate_abb_relay_request,
+    PROFILE_PROTOCOL_VERSION, PROFILE_RPC_SECONDS, experimental_runtime_seconds)
 from .node_exec_worker import validate_request_id
 
 DEFAULT_LEDGER = Path("/var/lib/gway-mcp-exec/requests.sqlite3")
@@ -47,8 +48,11 @@ def _parse_expiry(value):
     return value
 
 
-def _digest(node, command, principal, host_key):
-    data = json.dumps([node, command, principal, host_key],
+def _digest(node, command, principal, host_key, profile=None):
+    binding = [node, command, principal, host_key]
+    if profile is not None:
+        binding.extend([PROFILE_PROTOCOL_VERSION, profile, experimental_runtime_seconds(profile)])
+    data = json.dumps(binding,
                       ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(data).hexdigest()
 
@@ -95,15 +99,30 @@ class RequestLedger:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_profile (
+                request_id TEXT PRIMARY KEY, profile TEXT NOT NULL,
+                seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
+                dispatch_allowed INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_allowed IN (0,1))
+            )""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_immutable
+                BEFORE UPDATE OF profile,seconds ON request_runtime_profile
+                BEGIN SELECT RAISE(ABORT, 'runtime profile immutable'); END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_dispatch_guard
+                BEFORE UPDATE OF state ON requests
+                WHEN OLD.state='reserved' AND NEW.state='dispatching'
+                AND EXISTS (SELECT 1 FROM request_runtime_profile WHERE request_id=OLD.request_id AND dispatch_allowed=0)
+                BEGIN SELECT RAISE(ABORT, 'profile-aware relay required'); END""")
             with db:
                 yield db
         finally:
             db.close()
 
     def reserve(self, *, request_id, node, command, principal,
-                host_key_sha256, expires_at):
+                host_key_sha256, expires_at, profile=None):
         validate_request_id(request_id)
         validate_command(node, command)
+        if profile is not None:
+            experimental_runtime_seconds(profile)
         from .periodic_health_contract import slot_for
         if slot_for(node, request_id) is not None:
             raise PermissionError("request ID reserved for periodic probe")
@@ -111,7 +130,7 @@ class RequestLedger:
             raise ValueError("invalid principal")
         if type(host_key_sha256) is not str or not HEX_SHA256.fullmatch(host_key_sha256):
             raise ValueError("invalid pinned host identity")
-        identity_digest = _digest(node, command, principal, host_key_sha256)
+        identity_digest = _digest(node, command, principal, host_key_sha256, profile)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='health_probe_requests'").fetchone() and db.execute('SELECT 1 FROM health_probe_requests WHERE request_id=?',(request_id,)).fetchone():
@@ -135,6 +154,9 @@ class RequestLedger:
                 VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (request_id,node,principal,host_key_sha256,identity_digest,
                  command,expires_at,"reserved",now,now))
+            if profile is not None:
+                db.execute("INSERT INTO request_runtime_profile (request_id,profile,seconds) VALUES (?,?,?)",
+                           (request_id, profile, experimental_runtime_seconds(profile)))
             return dict(db.execute("SELECT * FROM requests WHERE request_id=?",
                                    (request_id,)).fetchone())
 
@@ -179,7 +201,14 @@ class RequestLedger:
             return dict(db.execute("SELECT * FROM requests WHERE request_id=?",
                                    (request_id,)).fetchone())
 
-    def claim_dispatch(self, request_id):
+    def profile_binding(self, request_id):
+        validate_request_id(request_id)
+        with self.connection() as db:
+            row = db.execute("SELECT profile,seconds FROM request_runtime_profile WHERE request_id=?",
+                             (request_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def claim_dispatch(self, request_id, *, profile=None):
         """Only the first caller wins; crashes leave an uncertain non-replayable claim."""
         validate_request_id(request_id)
         with self.connection() as db:
@@ -191,8 +220,16 @@ class RequestLedger:
             if row["state"] != "reserved":
                 return False
             _parse_expiry(row["expires_at"])
+            bound = db.execute("SELECT profile FROM request_runtime_profile WHERE request_id=?",
+                               (request_id,)).fetchone()
+            if (bound["profile"] if bound is not None else None) != profile:
+                raise PermissionError("runtime dispatch binding mismatch")
+            if bound is not None:
+                db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?", (request_id,))
             db.execute("UPDATE requests SET state='dispatching', updated_at=? WHERE request_id=?",
                        (_now(),request_id))
+            if bound is not None:
+                db.execute("UPDATE request_runtime_profile SET dispatch_allowed=0 WHERE request_id=?", (request_id,))
             return True
 
     def mark_dispatched(self, request_id, *, confirmed):
@@ -296,7 +333,7 @@ class SSHTransport:
 
     def invoke(self, payload):
         from .agentops_coordination import OPS as COORDINATION_OPS
-        if type(payload) is not dict or payload.get("operation") not in {"periodic_health_submit","periodic_health_result","submit","result","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
+        if type(payload) is not dict or payload.get("operation") not in {"periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
             raise ValueError("invalid node operation")
         fields = {"periodic_health_submit":{"operation","node","request_id"},
                   "periodic_health_result":{"operation","node","request_id"},"probe_provision_status":{"operation","node","request_id"},
@@ -308,6 +345,10 @@ class SSHTransport:
                   "feed_provision_status":{"operation","node","request_id"},
                   "feed_provision_install":{"operation","node","request_id","principal","credential"},
                   "submit":{"operation","node","request_id","command"},
+                  "runtime_profiles":{"operation","node","request_id"},
+                  "submit_profile":{"operation","node","request_id","command","profile","runtime_seconds","profile_version"},
+                  "result_profile":{"operation","node","request_id","cursor","runtime_seconds","profile_version"},
+                  "cancel_profile":{"operation","node","request_id","runtime_seconds","profile_version"},
                   "health_probe_submit":{"operation","node","request_id"},
                   "health_probe_result":{"operation","node","request_id"},
                   "lcd_sound_event":{"operation","node","request_id","event"},
@@ -361,7 +402,8 @@ class SSHTransport:
                 "-i",str(self.node.identity_file),
                 "-l",self.node.remote_user,
                 self.node.wireguard_address, "gway-exec-protocol-v1"]
-        timeout = 15
+        timeout = PROFILE_RPC_SECONDS if payload["operation"] in (
+            "runtime_profiles", "submit_profile", "result_profile", "cancel_profile") else 15
         if payload['operation'] == 'observer_provision_install':
             timeout = 70
         # The node's 30s PDF stdio budget includes initialization; allow
@@ -444,11 +486,19 @@ class DormantRelay:
 
     def dispatch(self, request_id):
         row = self._authorized_row(request_id)
-        if not self.ledger.claim_dispatch(request_id):
+        binding = self.ledger.profile_binding(request_id)
+        profile = binding["profile"] if binding else None
+        if not self.ledger.claim_dispatch(request_id, profile=profile):
             return self.ledger.get(request_id)["state"]
+        payload = {"operation":"submit","node":row["node"],
+                   "request_id":request_id,"command":row["command"]}
+        if binding:
+            payload.update(operation="submit_profile", profile=profile,
+                           runtime_seconds=binding["seconds"], profile_version=PROFILE_PROTOCOL_VERSION)
         try:
-            response = self.transport.invoke({"operation":"submit","node":row["node"],
-                                               "request_id":request_id,"command":row["command"]})
+            response = self.transport.invoke(payload)
+            if binding and not self._profile_reply(response, row, binding):
+                raise ValueError("unverified runtime profile acknowledgement")
         except SSHTransportFailure:
             self.ledger.mark_dispatched(request_id, confirmed=False)
             return {"status": "uncertain", "failure_stage": "ssh_transport"}
@@ -467,15 +517,30 @@ class DormantRelay:
         self.ledger.mark_dispatched(request_id, confirmed=True)
         return "dispatched"
 
+    @staticmethod
+    def _profile_reply(data, row, binding):
+        return (type(data) is dict and data.get("request_id") == row["request_id"]
+                and data.get("node") == row["node"]
+                and type(data.get("profile_version")) is int
+                and data["profile_version"] == PROFILE_PROTOCOL_VERSION
+                and type(data.get("runtime_seconds")) is int
+                and data["runtime_seconds"] == binding["seconds"])
+
     def result(self, request_id, cursor=0):
         row = self._authorized_row(request_id)
         if row["state"] == "reserved":
             raise ValueError("request not dispatched")
         if type(cursor) is not int or not 0 <= cursor <= 1048576:
             raise ValueError("invalid cursor")
+        binding = self.ledger.profile_binding(request_id)
+        payload = {"operation":"result","node":row["node"],"request_id":request_id,"cursor":cursor}
+        if binding:
+            payload.update(operation="result_profile", runtime_seconds=binding["seconds"],
+                           profile_version=PROFILE_PROTOCOL_VERSION)
         try:
-            data = self.transport.invoke({"operation":"result","node":row["node"],
-                                          "request_id":request_id,"cursor":cursor})
+            data = self.transport.invoke(payload)
+            if binding and not self._profile_reply(data, row, binding):
+                raise ValueError("unverified runtime profile receipt")
         except (OSError, ValueError, subprocess.SubprocessError):
             # A failed read does not prove the remote command never ran.
             # Never replay submit, erase the ledger, or expose SSH stderr.
@@ -490,5 +555,12 @@ class DormantRelay:
         row = self._authorized_row(request_id)
         if row["state"] == "reserved":
             raise ValueError("request not dispatched")
-        return self.transport.invoke({"operation":"cancel","node":row["node"],
-                                      "request_id":request_id})
+        binding = self.ledger.profile_binding(request_id)
+        payload = {"operation":"cancel","node":row["node"],"request_id":request_id}
+        if binding:
+            payload.update(operation="cancel_profile", runtime_seconds=binding["seconds"],
+                           profile_version=PROFILE_PROTOCOL_VERSION)
+        data = self.transport.invoke(payload)
+        if binding and not self._profile_reply(data, row, binding):
+            raise ValueError("unverified runtime profile cancellation")
+        return data
