@@ -132,7 +132,10 @@ class ExecutorGate:
         # A guarded rollback to an older release uses the still-installed
         # gate-aware immutable package as helper, not the older target.
         for package in (candidate, current.resolve()):
-            if (package / "node_exec_update_gate.py").is_file():
+            helper = package / "node_exec_update_gate.py"
+            relative = str(package.relative_to(self.root)) if package.is_relative_to(self.root) else ""
+            if (re.fullmatch(re.escape(RELEASES) + r"/[0-9a-f]{64}/" + PACKAGE, relative)
+                    and helper.is_file() and not helper.is_symlink()):
                 self.helper = package.parent
                 return
         raise RuntimeError("no gate-aware immutable helper for activation")
@@ -192,6 +195,8 @@ class ExecutorGate:
             raise RuntimeError("installed executor import does not match selected package")
 
     def thaw(self):
+        # Make the selected/restored pointer durable before reopening SQLite.
+        self._sync_root()
         self.call("thaw")
         self.journal.unlink()
         self._sync_root()
@@ -283,7 +288,8 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
             gate.verify(current)
         return {"changed": repaired, "sha256": digest}
 
-    if current.is_symlink() and not os.readlink(current).startswith(RELEASES + "/"):
+    if current.is_symlink() and not re.fullmatch(
+            re.escape(RELEASES) + r"/[0-9a-f]{64}/" + PACKAGE, os.readlink(current)):
         raise ValueError("unmanaged package symlink")
     if current.exists() and not (current.is_dir() or current.is_symlink()):
         raise ValueError("unsafe existing package")
