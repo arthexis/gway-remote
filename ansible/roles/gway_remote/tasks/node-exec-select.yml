@@ -229,7 +229,7 @@
         mode: '0440'
         validate: /usr/sbin/visudo -cf %s
         content: |
-          gway-relay ALL=({{ gway_remote_exec_run_user }}) NOPASSWD: {{ '/usr/bin/python3 -I /opt/gway-remote/scripts/slot-entry.py /opt/gway-remote' if '/scripts/slot-entry.py ' in (exec_relay_sshd_original.content | b64decode) else '/usr/bin/env PYTHONPATH=/opt/gway-remote GWAY_MCP_SOURCE_POLICY=/etc/gway-mcp-gateway/sources.json /usr/bin/python3 -m gway_remote.node_exec_protocol' }}
+          gway-relay ALL=({{ gway_remote_exec_run_user }}) NOPASSWD: /usr/bin/env PYTHONPATH=/opt/gway-remote GWAY_MCP_SOURCE_POLICY=/etc/gway-mcp-gateway/sources.json /usr/bin/python3 -m gway_remote.node_exec_protocol
       when: exec_relay_files.results[1].stat.exists | default(false)
 
     - name: Update restricted SSH ForceCommand without changing other SSH settings
@@ -239,7 +239,7 @@
         group: root
         mode: '0644'
         content: >-
-          {{ (exec_relay_sshd_original.content | b64decode) | regex_replace('(?<=-u )[a-z_][a-z0-9_-]*(?= /usr/bin/(?:env PYTHONPATH=|python3 -I ))', gway_remote_exec_run_user) }}
+          {{ (exec_relay_sshd_original.content | b64decode) | regex_replace('(?<=-u )[a-z_][a-z0-9_-]*(?= /usr/bin/env PYTHONPATH=)', gway_remote_exec_run_user) }}
       register: exec_relay_sshd_changed
       when: exec_relay_files.results[0].stat.exists | default(false)
 

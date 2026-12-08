@@ -14,22 +14,11 @@ esac
 [ "$(id -un)" = ubuntu ] || { echo "Unexpected Watchtower operator" >&2; exit 2; }
 [ "$(id -u)" -ne 0 ] || { echo "Root deployment caller denied" >&2; exit 2; }
 
-# An interrupted physical-slot transaction must use the
-# independent maintenance playbook, not a legacy pointer update.
-for slot_root in /opt/gway-mcp; do
-  for slot_marker in .slot-maintenance.json .slot-adoption.json .slot-transition.json .slot-control .slot-build .slot-staging .slot-bootstrap.json .slot-start-blocked .slot-verify-blocked; do
-    if [ -e "$slot_root/$slot_marker" ] || [ -L "$slot_root/$slot_marker" ]; then
-      echo "Physical-slot maintenance required: $slot_root" >&2
-      exit 3
-    fi
-  done
-done
-
 # Fail closed on hosts that were never explicitly provisioned. Do not install
 # credentials, create OAuth services or enable any existing disabled service.
 [ -f /etc/gway-mcp-gateway/link.env ] || { echo "Watchtower OAuth not provisioned" >&2; exit 2; }
 [ -f /etc/systemd/system/gway-mcp-link.service ] || exit 2
-{ [ -L /opt/gway-mcp/current ] || [ -f /opt/gway-mcp/current/.slot-manifest.json ]; } || exit 2
+[ -L /opt/gway-mcp/current ] || exit 2
 [ ! -e /opt/gway-mcp/.runtime-transition.json ] &&
 [ ! -L /opt/gway-mcp/.runtime-transition.json ] || {
   echo "Unfinished Watchtower runtime transition; explicit recovery required" >&2; exit 3;
@@ -101,11 +90,7 @@ ansible-playbook -i localhost, -c local \
 ansible-playbook -i localhost, -c local \
   "$tmp/source/ansible/playbooks/watchtower-abb-csms-read.yml"
 
-if [ -f /opt/gway-mcp/current/.slot-manifest.json ] && [ ! -L /opt/gway-mcp/current ]; then
-  actual=$(python3 -c 'import json; print("releases/"+json.load(open("/opt/gway-mcp/current/.slot-manifest.json"))["revision"])')
-else
-  actual=$(readlink /opt/gway-mcp/current)
-fi
+actual=$(readlink /opt/gway-mcp/current)
 [ "$actual" = "releases/$sha" ] || {
   echo "Watchtower current release does not match requested SHA" >&2; exit 1;
 }

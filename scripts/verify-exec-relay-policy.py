@@ -14,7 +14,6 @@ import stat
 SSHD_CONFIG = Path("/etc/ssh/sshd_config.d/40-gway-exec-relay.conf")
 SUDOERS_CONFIG = Path("/etc/sudoers.d/gway-exec-relay")
 PROTOCOL = "/usr/bin/env PYTHONPATH=/opt/gway-remote GWAY_MCP_SOURCE_POLICY=/etc/gway-mcp-gateway/sources.json /usr/bin/python3 -m gway_remote.node_exec_protocol"
-SLOT_PROTOCOL = "/usr/bin/python3 -I /opt/gway-remote/scripts/slot-entry.py /opt/gway-remote"
 ACCOUNT_PATTERN = r"([a-z_][a-z0-9_-]*)"
 ACCOUNT_NAME = re.compile(r"^[a-z_][a-z0-9_-]*$")
 FORBIDDEN_EXECUTORS = {"root", "gway-relay"}
@@ -62,9 +61,9 @@ def verify(sshd, sudoers, expected_user=None):
             ACCOUNT_NAME.fullmatch(expected_user) is None or
             expected_user in FORBIDDEN_EXECUTORS):
         raise ValueError("invalid_expected_executor")
-    if ssh_command not in (PROTOCOL, SLOT_PROTOCOL):
+    if ssh_command != PROTOCOL:
         raise ValueError("ssh_protocol_mismatch")
-    if sudo_command != ssh_command:
+    if sudo_command != PROTOCOL:
         raise ValueError("sudo_protocol_mismatch")
     if expected_user is not None and ssh_user != expected_user:
         raise ValueError("selected_identity_mismatch")
