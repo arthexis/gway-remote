@@ -143,7 +143,7 @@ def unit_bytes(root,name):
     with os.fdopen(fd,"rb") as stream:
         info=os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid()
-                or info.st_mode&0o022 or info.st_size>32768):
+                or stat.S_IMODE(info.st_mode)!=0o644 or info.st_size>32768):
             raise PermissionError("unsafe runtime unit")
         return stream.read()
 
@@ -321,6 +321,15 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             if unit_root is not None:
                 if set(record["units"])!=set(UNIT_MODULES):
                     raise RuntimeError("missing durable unit snapshot")
+                # A rollback must restore the durable unit bytes, not a
+                # controller's potentially stale in-memory copy.
+                if revision==record["previous"] and revision!=record["target"]:
+                    if snapshot_units(unit_root)!=record["units"]:
+                        raise RuntimeError("restored units differ from durable snapshot")
+                else:
+                    expected=prefix/"releases"/revision/"deploy/mcp-bearer"
+                    if any(unit_bytes(unit_root,n)!=(expected/n).read_bytes() for n in UNIT_MODULES):
+                        raise RuntimeError("installed units differ from selected release")
                 verify_processes(prefix,revision,unit_root)
             if record["phase"]=="frozen":
                 if not gate_ready(prefix,record):
