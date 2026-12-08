@@ -478,13 +478,9 @@ class Jobs:
                 db.execute("INSERT INTO job_tombstones VALUES (?,?,?,?)", (oldest["id"], oldest["node"],
                     hashlib.sha256(oldest["command"].encode("utf-8")).hexdigest(), oldest["status"]))
                 db.execute("DELETE FROM jobs WHERE id=?", (oldest["id"],))
-            # One local DB belongs to one executor appliance. Count globally
-            # so changing a caller-supplied node string cannot bypass the cap.
-            active = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
-            if active >= self.max_active:
-                raise RuntimeError("executor busy")
-            if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
-                raise RuntimeError("executor admission closed")
+            # The capacity and admission checks above are still protected
+            # by this same BEGIN IMMEDIATE. History compaction only deletes
+            # terminal jobs; it cannot add active work or change the gate.
             if marked:raise PermissionError('orphan probe purpose')
             if is_periodic:
                 if periodic is not None or db.execute('SELECT count(*) FROM periodic_health_jobs').fetchone()[0] >= 2 * NODE_RETENTION + 4:
@@ -857,21 +853,25 @@ def worker(database, job_id, *, managed=False):
         raise RuntimeError("experimental runtime requires managed cgroup")
     budget = _runtime_seconds(row)
     binding = _capture_cgroup(job_id) if managed else None
+    profiled = row["runtime_seconds"] is not None
     with jobs.connection() as db:
         db.execute("BEGIN IMMEDIATE")
-        _permit_profile_transition(db, job_id, True)
+        if profiled:
+            _permit_profile_transition(db, job_id, True)
         updated = db.execute("UPDATE jobs SET status='running', started_at=?, launch_diagnostic='' WHERE id=? AND status='queued' AND cancel_requested=0",
                              (utcnow(), job_id)).rowcount
         if not updated:
             # A job cancelled before starting must never execute.
             db.execute("UPDATE jobs SET status='cancelled', finished_at=? WHERE id=? AND status='queued' AND cancel_requested=1",
                        (utcnow(), job_id))
-            _permit_profile_transition(db, job_id, False)
+            if profiled:
+                _permit_profile_transition(db, job_id, False)
             return 0
         if binding is not None:
             db.execute("INSERT INTO job_cleanup (id,cgroup,boot,namespace) VALUES (?,?,?,?)",
                        (job_id, *binding))
-        _permit_profile_transition(db, job_id, False)
+        if profiled:
+            _permit_profile_transition(db, job_id, False)
     # Capture into a bounded spool. No command output enters the service journal.
     output = bytearray()
     truncated = False
@@ -952,13 +952,13 @@ def main():
     group.add_argument("--cleanup-check")
     group.add_argument("--rollback-ready", action="store_true")
     args = p.parse_args()
-    jobs = Jobs(args.database)
     if args.run:
         # SIGUSR1 is a wake-up hint (not a termination signal); the durable
         # SQLite cancellation flag is authoritative and polled by the worker.
         # This keeps the worker alive to kill its child group and save result.
         signal.signal(signal.SIGUSR1, lambda _signum, _frame: None)
         return worker(args.database, args.run, managed=True)
+    jobs = Jobs(args.database)
     if args.rollback_ready:
         require_account()
         readiness = jobs.rollback_ready()
