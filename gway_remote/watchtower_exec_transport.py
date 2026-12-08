@@ -164,14 +164,23 @@ class RequestLedger:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             owner = db.execute("SELECT token FROM request_admission_gate").fetchone()
-            if owner is not None:
+            if owner is not None and owner["token"] != token:
                 raise RuntimeError("gateway already frozen; explicit recovery required")
-            db.execute("INSERT INTO request_admission_gate VALUES (1,?)", (token,))
+            db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
             report = self._transition_status(db, token)
             if not report["legacy_rollback_ready"]:
                 # No transition was started. Roll back the newly inserted gate.
                 raise RuntimeError("gateway transition evidence incomplete")
             return report
+
+    def transition_owner_status(self, token):
+        """Report only ownership, never the other owner's token."""
+        validate_request_id(token)
+        with self.connection() as db:
+            row = db.execute("SELECT token FROM request_admission_gate").fetchone()
+            if row is not None and row["token"] != token:
+                raise RuntimeError("gateway freeze ownership mismatch")
+            return {"frozen":row is not None}
 
     def transition_status(self, token):
         validate_request_id(token)
