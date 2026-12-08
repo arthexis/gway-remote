@@ -304,3 +304,14 @@ class MissingProbeTests(ProbeLedgerTests):
         with TemporaryDirectory() as d, patch.object(w,'require_account'):
             jobs=w.Jobs(Path(d)/'jobs.sqlite3',max_active=2)
             self.assertEqual(jobs.probe_result(RID)['status'],'missing')
+
+class MissingProbeIngressTests(unittest.TestCase):
+    def test_new_diagnostic_stages_are_projected_without_raw_errors(self):
+        from gway_remote.mcp_health_probe_ingress import dispatch
+        server=Mock();server.bridge_transport=None
+        server.registry.health_probe_principal.return_value='c'*24
+        for stage in ('ssh_timeout','remote_rejected','receipt_missing'):
+            with patch('gway_remote.mcp_health_probe_ingress.ProbeExecution') as adapter:
+                expected={'request_id':RID,'status':'failure','stage':stage}
+                adapter.return_value.diagnostic.return_value=expected
+                self.assertEqual(dispatch(server,'token','node_exec_diagnostic',{'request_id':RID}),expected)

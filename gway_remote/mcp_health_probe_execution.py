@@ -86,7 +86,8 @@ class ProbeExecution:
         except SSHTransportFailure as exc:
             self._failure(rid,exc.stage)
             return self._projection(row)
-        if value == {'schema':1,'node':NODE,'request_id':rid,'status':'missing','nonce_match':False}:
+        if (type(value) is dict and type(value.get('schema')) is int and value.get('nonce_match') is False
+                and value == {'schema':1,'node':NODE,'request_id':rid,'status':'missing','nonce_match':False}):
             self._failure(rid,'receipt_missing')
             # Keep the durable claim nonterminal. No submit or synthetic success.
             return self._projection(row)
