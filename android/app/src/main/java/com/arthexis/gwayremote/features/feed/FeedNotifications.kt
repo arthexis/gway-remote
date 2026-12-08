@@ -14,6 +14,7 @@ import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
@@ -60,6 +61,7 @@ internal object FeedNotifications {
     fun schedule(context: Context) {
         if (context.packageName != PRODUCTION_PACKAGE) return
         createChannel(context)
+        FeedPush.scheduleRegistration(context)
         val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         val manager = WorkManager.getInstance(context)
         manager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
@@ -103,6 +105,20 @@ class FeedNotificationWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
     private companion object { val lock = Mutex() }
 
+    // WorkManager uses a short-lived foreground service for expedited jobs on API < 31.
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val context = applicationContext
+        val channel = "gway_feed_sync"
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel, "GWay sync", NotificationManager.IMPORTANCE_LOW))
+        return ForegroundInfo(7409, NotificationCompat.Builder(context, channel)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Checking GWay alerts")
+            .setOngoing(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .build())
+    }
+
     override suspend fun doWork(): Result = lock.withLock {
         val context = applicationContext
         if (context.packageName != PRODUCTION_PACKAGE) return@withLock Result.success()
@@ -110,6 +126,9 @@ class FeedNotificationWorker(context: Context, params: WorkerParameters) :
         if (!FeedNotifications.enabled(context)) return@withLock Result.success()
         val secrets = SecretStore(context)
         val token = secrets.token
+        val pushBinding = inputData.getString("pushBinding")
+        if (pushBinding != null && !FeedPush.validWake(context, mapOf("kind" to FeedPush.KIND, "binding" to pushBinding)))
+            return@withLock Result.success()
         if (!validMobileFeedKey(token)) return@withLock Result.success()
         try {
             val origin = mobileFeedOrigin(secrets.endpoint.ifBlank { FEED_ORIGIN })

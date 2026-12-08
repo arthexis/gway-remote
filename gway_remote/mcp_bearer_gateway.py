@@ -456,6 +456,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        from .mobile_feed_push import PATH as PUSH_PATH, handle_registration
+        if self.path.split("?", 1)[0] == PUSH_PATH:
+            return handle_registration(self)
         from .operator_requests_http import is_request_path, handle as handle_request
         if is_request_path(self.path):
             return handle_request(self, "POST")
@@ -1314,6 +1317,16 @@ def main():
         else:
             load_feed_grants()  # fail closed before creating storage
             activity_feed = ActivityFeedAPI(ActivityFeedStore(feed_path), verifier, load_feed_grants)
+    mobile_push = None
+    if os.environ.get("GWAY_MOBILE_FCM_ENABLED") == "1" and activity_feed is not None:
+        from .mobile_feed_push import FcmSender, PushRelay
+        try:
+            mobile_push = PushRelay(
+                "/var/lib/gwayfeed/mobile-push/installations.sqlite3", activity_feed.store,
+                FcmSender(os.environ.get("GWAY_MOBILE_FCM_PROJECT", "")))
+        except Exception:
+            # Fail closed without logging credentials or blocking the existing Feed.
+            print("mobile_feed_push_unavailable", file=sys.stderr, flush=True)
     operator_requests = None
     request_switch = os.environ.get("GWAY_OPERATOR_REQUESTS_ENABLED", "0")
     if request_switch not in ("0", "1"):
@@ -1398,7 +1411,10 @@ def main():
                          federation=federation,
                          lcd_sound_ingress_enabled=ingress_enabled, activity_feed=activity_feed,
                          health_probe_enabled=os.environ.get("GWAY_MCP_HEALTH_PROBE_ENABLED")=="1", artifact_api=artifact_api, operator_requests=operator_requests, **options) as service:
-            service.serve_forever()
+            service.mobile_feed_push = mobile_push
+            from contextlib import nullcontext
+            with mobile_push or nullcontext():
+                service.serve_forever()
     finally:
         if outbound is not None:
             listener, thread = outbound
