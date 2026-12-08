@@ -123,6 +123,46 @@ class MCPRuntimeStageTests(unittest.TestCase):
                                         "mcp_bearer_gateway"],text=True,timeout=5)
         self.assertEqual(output.strip(),str(release/"run.py"))
 
+    def test_process_revision_checks_real_proc_identity(self):
+        import select
+        from types import SimpleNamespace
+        for module in STAGE.UNIT_MODULES.values():
+            (self.source/"gway_remote"/(module+".py")).write_text(
+                "import time\nif __name__=='__main__':\n print('ready',flush=True)\n time.sleep(6)\n")
+        subprocess.run(["git","-C",str(self.source),"-c","user.name=Test","-c",
+                        "user.email=test@example.invalid","commit","-qam","live fixture"],check=True)
+        rev=subprocess.check_output(["git","-C",str(self.source),"rev-parse","HEAD"],text=True).strip()
+        STAGE.stage(self.source,rev,self.prefix)
+        unit_root=self.root/"units"
+        unit_root.mkdir()
+        children={}
+        try:
+            for name,module in STAGE.UNIT_MODULES.items():
+                (unit_root/name).write_text("[Service]\n")
+                (unit_root/name).chmod(0o644)
+                child=subprocess.Popen(["/usr/bin/python3","-I",str(self.prefix/"current/run.py"),
+                                       module,"synthetic"],stdout=subprocess.PIPE,text=True)
+                children[name]=child
+                self.assertTrue(select.select([child.stdout],[],[],3)[0])
+                self.assertEqual(child.stdout.readline().strip(),"ready")
+            def show(argv,**kwargs):
+                self.assertEqual(argv[:2],["/usr/bin/systemctl","show"])
+                name=argv[2]
+                return SimpleNamespace(stdout="MainPID="+str(children[name].pid)+
+                    "\nActiveState=active\nFragmentPath="+str(unit_root/name)+"\n")
+            # systemd and account lookups are synthetic; /proc PID, executable,
+            # argv, starttime and actual immutable reexec are not mocked.
+            with patch.object(STAGE.subprocess,"run",side_effect=show), \
+                 patch("pwd.getpwnam",return_value=SimpleNamespace(pw_uid=os.geteuid())):
+                STAGE.verify_processes(self.prefix,rev,unit_root)
+                with self.assertRaisesRegex(RuntimeError,"revision not proven"):
+                    STAGE.verify_processes(self.prefix,"f"*40,unit_root)
+        finally:
+            for child in children.values():
+                child.terminate()
+                child.wait(timeout=3)
+                child.stdout.close()
+
     def test_stage_only_retains_original_pointer(self):
         old=STAGE.stage(self.source,self.sha,self.prefix)
         (self.source/"gway_remote/mcp_http.py").write_text("print('new-runtime')\n")
