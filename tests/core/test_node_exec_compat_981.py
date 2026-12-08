@@ -143,6 +143,38 @@ else:
         self.assertEqual(reopened.get(key)["state"],"succeeded")
         self.assertEqual(reopened.profile_binding(key),{"profile":"extended","seconds":900})
 
+    def test_legacy_gateway_cannot_cross_transition_fence(self):
+        from datetime import datetime,timezone,timedelta
+        from gway_remote.watchtower_exec_transport import RequestLedger
+        ledger=RequestLedger(self.db)
+        key="9"*32
+        expiry=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat()
+        ledger.reserve(request_id=key,node="gway-001",command="true",principal="synthetic",
+                       host_key_sha256="b"*64,expires_at=expiry)
+        ledger.freeze_for_legacy_transition("a"*32)
+        script="""
+import sys
+from gway_remote.watchtower_exec_transport import RequestLedger
+ledger=RequestLedger(sys.argv[1])
+if sys.argv[2]=="claim":
+    ledger.claim_dispatch("9"*32)
+else:
+    ledger.reserve(request_id="8"*32,node="gway-001",command="true",principal="synthetic",
+                   host_key_sha256="b"*64,expires_at=sys.argv[3])
+"""
+        def old(op):
+            return subprocess.run([sys.executable,"-c",script,str(self.db),op,expiry],
+                cwd=self.legacy,env=dict(os.environ,PYTHONPATH=str(self.legacy)),
+                capture_output=True,text=True,timeout=8)
+        for op,reason in (("claim","gateway dispatch closed"),("reserve","gateway admission closed")):
+            result=old(op)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn(reason,result.stderr)
+        self.assertEqual(ledger.get(key)["state"],"reserved")
+        ledger.thaw_admission("a"*32)
+        self.assertEqual(old("claim").returncode,0)
+        self.assertEqual(ledger.get(key)["state"],"dispatching")
+
     def test_undrained_rollback_is_unsafe_and_detected(self):
         key="c"*32
         j=w.Jobs(self.db,max_active=3)
