@@ -232,6 +232,24 @@ class Jobs:
                 exit_code INTEGER, output BLOB NOT NULL DEFAULT X'',
                 truncated INTEGER NOT NULL DEFAULT 0
             )""")
+            # SQLite triggers protect against already-imported older workers
+            # and dispatchers too. Keep the gate even when rolling back code.
+            db.execute("""CREATE TABLE IF NOT EXISTS job_admission_gate (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                token TEXT NOT NULL
+            )""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS job_admission_closed
+                BEFORE INSERT ON jobs WHEN EXISTS (SELECT 1 FROM job_admission_gate)
+                BEGIN SELECT RAISE(ABORT, 'executor admission closed'); END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS job_cleanup_protect_update
+                BEFORE UPDATE OF status ON jobs
+                WHEN NEW.status NOT IN ('queued','running')
+                AND EXISTS (SELECT 1 FROM job_cleanup WHERE id=OLD.id)
+                BEGIN SELECT RAISE(ABORT, 'cleanup evidence required'); END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS job_cleanup_protect_delete
+                BEFORE DELETE ON jobs
+                WHEN EXISTS (SELECT 1 FROM job_cleanup WHERE id=OLD.id)
+                BEGIN SELECT RAISE(ABORT, 'cleanup evidence required'); END""")
             db.execute("CREATE TABLE IF NOT EXISTS health_probe_jobs (id TEXT PRIMARY KEY)")
             db.execute("CREATE TABLE IF NOT EXISTS periodic_health_jobs (id TEXT PRIMARY KEY, slot INTEGER NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS periodic_health_clock (singleton INTEGER PRIMARY KEY CHECK(singleton=1), slot INTEGER NOT NULL)")
@@ -354,6 +372,8 @@ class Jobs:
             active = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
             if active >= self.max_active:
                 raise RuntimeError("executor busy")
+            if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
+                raise RuntimeError("executor admission closed")
             if marked:raise PermissionError('orphan probe purpose')
             if is_periodic:
                 if periodic is not None or db.execute('SELECT count(*) FROM periodic_health_jobs').fetchone()[0] >= 2 * NODE_RETENTION + 4:
@@ -452,14 +472,21 @@ class Jobs:
                 return False
             state = outcome or "unknown"
             validate_transition("running", state)
+            job = db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if job is None or job["status"] != "running":
+                return False
+            # The trigger rejects legacy terminal writes while evidence is
+            # pending. Delete and publish inside the SAME transaction; a crash
+            # rolls both back, and other connections never see the gap.
+            db.execute("DELETE FROM job_cleanup WHERE id=?", (job_id,))
             changed = db.execute(
                 "UPDATE jobs SET status=?, finished_at=?, exit_code=?, output=?, truncated=? "
                 "WHERE id=? AND status='running'",
                 (state, utcnow(), current["exit_code"], current["output"],
                  current["truncated"], job_id)).rowcount
-            if changed:
-                db.execute("DELETE FROM job_cleanup WHERE id=?", (job_id,))
-            return bool(changed)
+            if changed != 1:
+                raise RuntimeError("cleanup publication lost its claim")
+            return True
 
     def cleanup_recovery(self, job_id):
         """Local operator diagnostic; bounded and never releases an unverified slot."""
@@ -477,6 +504,39 @@ class Jobs:
         return {"status": row["status"], "cleanup": "pending_evidence_or_outcome",
                 "outcome_staged": record["outcome"] is not None,
                 "capacity_retained": True}
+
+    def freeze_admission(self, token):
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT token FROM job_admission_gate").fetchone()
+            if row is not None and row["token"] != token:
+                raise RuntimeError("executor already frozen; recovery required")
+            db.execute("INSERT OR IGNORE INTO job_admission_gate VALUES (1,?)", (token,))
+
+    def thaw_admission(self, token):
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            active = db.execute("SELECT 1 FROM jobs WHERE status IN ('queued','running') LIMIT 1").fetchone()
+            pending = db.execute("SELECT 1 FROM job_cleanup LIMIT 1").fetchone()
+            if active or pending:
+                raise RuntimeError("executor not drained")
+            if db.execute("DELETE FROM job_admission_gate WHERE token=?", (token,)).rowcount != 1:
+                raise RuntimeError("executor freeze ownership mismatch")
+
+    def drain_step(self, token):
+        validate_request_id(token)
+        with self.connection() as db:
+            row = db.execute("SELECT token FROM job_admission_gate").fetchone()
+            if row is None or row["token"] != token:
+                raise RuntimeError("executor freeze ownership mismatch")
+            ids = [row[0] for row in db.execute(
+                "SELECT id FROM jobs WHERE status IN ('queued','running') ORDER BY created_at,id LIMIT 2")]
+        # At most two bounded probes; never cancel or rerun a job to drain it.
+        for job_id in ids:
+            self.result(job_id)
+        return self.rollback_ready()
 
     def rollback_ready(self):
         """Read-only snapshot; caller must separately quiesce all admissions."""
