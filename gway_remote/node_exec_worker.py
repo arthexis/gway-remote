@@ -411,8 +411,18 @@ class Jobs:
                     raise ValueError("request ID conflict")
                 return job_id
             active = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
-            if active >= self.max_active or (is_periodic and active):
+            if active >= self.max_active:
                 raise RuntimeError("executor busy")
+            if is_periodic and active:
+                # Preserve legacy exclusivity against ordinary jobs. Permit
+                # only the fixed hostname probe beside negotiated long jobs
+                # (which must leave a slot free). No new profile is admitted
+                # during a probe if it would consume the last ordinary slot.
+                long_active = db.execute(
+                    "SELECT count(*) FROM jobs j JOIN job_runtime_profile r ON r.id=j.id "
+                    "WHERE j.status IN ('queued','running')").fetchone()[0]
+                if long_active != active:
+                    raise RuntimeError("executor busy")
             if experimental_profile is not None:
                 # Long jobs never occupy the last ordinary slot; at most one
                 # extended job per appliance, including staged receipts.
@@ -658,8 +668,10 @@ class Jobs:
                 self.reconcile(job_id)
                 row = self.row(job_id)
             elif row["status"] == "running":
-                self.finalize_cleanup(job_id)
-                row = self.row(job_id)
+                # A failed/no-op finalization leaves the first read a valid
+                # snapshot. Avoid a third connection on active polling.
+                if self.finalize_cleanup(job_id):
+                    row = self.row(job_id)
         output = row["output"]
         chunk = output[cursor:cursor + DEFAULT_LIMITS["max_output_chunk_bytes"]]
         next_cursor = cursor + len(chunk)
