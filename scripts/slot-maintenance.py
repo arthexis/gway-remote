@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import release_slots as s
 import release_slot_adoption as adoption
@@ -87,6 +88,7 @@ jobs=w.Jobs(path)
 if op=="freeze":
     jobs.freeze_admission(token)
 if op=="drain":
+    budget=jobs.drain_budget()
     jobs.drain_step(token)
 with jobs.connection() as db:
     owner=db.execute("SELECT token FROM job_admission_gate").fetchone()
@@ -99,14 +101,17 @@ ready=not (active or cleanup or profiles)
 if ready and op in ("drain","status","thaw"):
     from gway_remote.node_exec_update_gate import units_drained
     ready=units_drained()
-if op in ("drain","status") and (owner is None or not ready):
+if op=="drain" and owner is None:
+    raise RuntimeError("executor fence ownership missing")
+if op=="status" and (owner is None or not ready):
     raise RuntimeError("offline executor drain or legacy compatibility incomplete")
 if op=="thaw" and owner is not None:
     if not ready:
         raise RuntimeError("executor not drained")
     jobs.thaw_admission(token)
     owner=None
-print(json.dumps({"frozen":owner is not None,"ready":ready}))
+print(json.dumps({"frozen":owner is not None,"ready":ready,
+                  "budget_seconds":budget if op=="drain" else None}))
 """
 
 
@@ -248,7 +253,14 @@ class Coordinator:
         self.gate(r,"freeze")
         # Workers drain naturally; never cancel or replay an active request.
         if self.kind=="node":
-            self.gate(r,"drain")
+            deadline=time.monotonic()+100
+            while True:
+                report=self.gate(r,"drain")
+                if report.get("ready") is True:
+                    break
+                if time.monotonic()>=deadline:
+                    raise RuntimeError("executor drain incomplete; original token required for recovery")
+                time.sleep(min(1,max(0,deadline-time.monotonic())))
         maintenance.stop_consumers(self.root,r["consumers"])
         r["phase"]="frozen"
         self.write(r)
