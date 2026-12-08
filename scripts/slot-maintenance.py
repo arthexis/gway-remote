@@ -349,22 +349,31 @@ class Coordinator:
         else:
             if watch.snapshot_units(watch.UNIT_ROOT)!=r["units"]:
                 raise RuntimeError("systemd unit bytes changed during maintenance")
-            watch.verify_processes(self.root,r["selected"]["revision"],watch.UNIT_ROOT,physical_slots=True)
+            active={name for name in maintenance.VERIFY_UNITS
+                    if r["consumers"]["states"][name]["active"]}
+            # Static validation covers intentionally inactive services.
+            subprocess.run(["/usr/bin/python3","-I",str(self.root/"current/run.py"),"--check"],
+                           check=True,capture_output=True,timeout=15)
+            watch.verify_processes(self.root,r["selected"]["revision"],watch.UNIT_ROOT,
+                                   physical_slots=True,active_units=active)
             import urllib.request
             import urllib.error
             opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            try:
-                with opener.open("http://127.0.0.1:19010/mcp",timeout=8):
-                    raise RuntimeError("unexpected gateway response")
-            except urllib.error.HTTPError as exc:
-                if exc.code!=405:
-                    raise
-            with opener.open("http://127.0.0.1:19012/.well-known/oauth-authorization-server",timeout=8) as response:
-                metadata=json.load(response)
-            if (metadata.get("issuer")!="https://remote.arthexis.com"
-                    or metadata.get("authorization_response_iss_parameter_supported") is not True
-                    or "S256" not in metadata.get("code_challenge_methods_supported",[])):
-                raise RuntimeError("OAuth metadata not verified")
+            if "gway-mcp-gateway.service" in active:
+                try:
+                    with opener.open("http://127.0.0.1:19010/mcp",timeout=8):
+                        raise RuntimeError("unexpected gateway response")
+                except urllib.error.HTTPError as exc:
+                    if exc.code!=405:
+                        raise
+            if "gway-mcp-link.service" in active:
+                with opener.open("http://127.0.0.1:19012/.well-known/oauth-authorization-server",timeout=8) as response:
+                    metadata=json.load(response)
+                if (metadata.get("issuer")!="https://remote.arthexis.com"
+                        or metadata.get("authorization_response_iss_parameter_supported") is not True
+                        or "S256" not in metadata.get("code_challenge_methods_supported",[])):
+                    raise RuntimeError("OAuth metadata not verified")
+
     def apply(self,token,revision=None,legacy_revision=None):
         """Advance one owned transaction; never guess an ambiguous selection."""
         if not os.path.lexists(self.path):
