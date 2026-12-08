@@ -75,15 +75,34 @@ class CrossVersion981(unittest.TestCase):
         self.assertEqual(self.old(old,"read"),baseline)
         self.assertEqual(w.Jobs(self.db,max_active=3).result(new),expected)
 
+    def test_legacy_admission_fenced_across_processes(self):
+        j=w.Jobs(self.db,max_active=3)
+        token="d"*32
+        j.freeze_admission(token)
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.old("e"*32,"create")
+        self.assertIn("executor admission closed",failure.exception.stderr)
+        # A fresh process and a different transaction cannot steal the freeze.
+        reopened=w.Jobs(self.db,max_active=3)
+        with self.assertRaisesRegex(RuntimeError,"already frozen"):
+            reopened.freeze_admission("f"*32)
+        with self.assertRaisesRegex(RuntimeError,"ownership mismatch"):
+            reopened.thaw_admission("f"*32)
+        self.assertTrue(reopened.drain_step(token)["ready"])
+        reopened.thaw_admission(token)
+        self.assertEqual(self.old("e"*32,"create")["stdout"],"legacy")
+
     def test_undrained_rollback_is_unsafe_and_detected(self):
         key="c"*32
         j=w.Jobs(self.db,max_active=3)
         self.stage(j,key)
         self.assertFalse(j.rollback_ready()["ready"])
-        # On a disposable DB only: legacy reconciliation cannot see stage.
-        legacy=self.old(key,"reconcile")
-        self.assertEqual(legacy["status"],"unknown")
-        self.assertEqual(j.cleanup_recovery(key)["cleanup"],"ledger_inconsistent")
+        # An older dispatcher attempts to overwrite a provisional receipt;
+        # the durable SQL trigger refuses even though old Python is unaware.
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.old(key,"reconcile")
+        self.assertIn("cleanup evidence required", failure.exception.stderr)
+        self.assertEqual(j.row(key)["status"],"running")
         self.assertFalse(j.rollback_ready()["ready"])
         self.assertEqual(j.cleanup_record(key)["outcome"],"succeeded")
 
