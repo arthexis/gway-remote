@@ -14,7 +14,7 @@ from .watchtower_exec_transport import RequestLedger, DEFAULT_LEDGER
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("freeze", "status", "thaw"))
+    parser.add_argument("operation", choices=("freeze", "status", "owner", "thaw"))
     parser.add_argument("token")
     args = parser.parse_args()
     if os.geteuid() != pwd.getpwnam("gway-mcp-gateway").pw_uid or os.geteuid() == 0:
@@ -26,6 +26,8 @@ def main():
         result = ledger.freeze_for_legacy_transition(args.token)
     elif args.operation == "status":
         result = ledger.transition_status(args.token)
+    elif args.operation == "owner":
+        result = ledger.transition_owner_status(args.token)
     else:
         ledger.thaw_admission(args.token)
         result = {"thawed": True}
