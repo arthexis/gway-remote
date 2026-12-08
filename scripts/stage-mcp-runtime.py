@@ -51,6 +51,25 @@ else:
 '''
 
 
+# Physical slot names are stable, so the process itself must record the
+# revision read from the sealed runtime BEFORE importing service code.
+SLOT_LAUNCHER = '''import json
+import os
+from pathlib import Path
+import sys
+root=Path(__file__).resolve().parent
+revision=json.loads((root/"manifest.json").read_text())["revision"]
+services=("mcp_bearer_gateway","mcp_link_http")
+if len(sys.argv)>1 and sys.argv[1] in services:
+    os.execv(sys.executable,[sys.executable,"-I",str(root/"run.py"),
+                             "--gway-release",revision,*sys.argv[1:]])
+if len(sys.argv)>1 and sys.argv[1]=="--gway-release":
+    if len(sys.argv)<4 or sys.argv[2]!=revision or sys.argv[3] not in services:
+        raise SystemExit("Runtime revision marker mismatch")
+    del sys.argv[1:3]
+''' + LAUNCHER
+
+
 JOURNAL = ".runtime-transition.json"
 LOCK = ".runtime-transition.lock"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -171,10 +190,10 @@ def restore_units(root,units):
             path.unlink(missing_ok=True)
 
 
-def verify_processes(prefix,revision,unit_root):
+def verify_processes(prefix,revision,unit_root,*,physical_slots=False):
     """Evidence for the two long-lived services, not a general code attestation."""
     import pwd
-    expected=str(prefix/"releases"/revision/"run.py")
+    expected=str(prefix/"current/run.py" if physical_slots else prefix/"releases"/revision/"run.py")
     for name,module in UNIT_MODULES.items():
         user="gway-mcp-gateway" if module=="mcp_bearer_gateway" else "gway-mcp-auth"
         def main_pid():
@@ -195,9 +214,13 @@ def verify_processes(prefix,revision,unit_root):
         argv=(proc/"cmdline").read_bytes().split(bytes(1))
         executable=(proc/"exe").stat()
         python=Path("/usr/bin/python3").stat()
+        expected_argv=[b"-I",os.fsencode(expected)]
+        if physical_slots:
+            expected_argv.extend([b"--gway-release",revision.encode()])
+        expected_argv.append(module.encode())
         if (proc.stat().st_uid!=pwd.getpwnam(user).pw_uid
                 or (executable.st_dev,executable.st_ino)!=(python.st_dev,python.st_ino)
-                or len(argv)<5 or argv[1:4]!=[b"-I",os.fsencode(expected),module.encode()]
+                or argv[1:1+len(expected_argv)]!=expected_argv
                 or main_pid()!=pid or start()!=before):
             raise RuntimeError("active process revision not proven: "+name)
         unit_bytes(unit_root,name)
@@ -369,7 +392,7 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
     return record
 
 
-def build_runtime(archive,candidate,revision):
+def build_runtime(archive,candidate,revision,*,physical_slots=False):
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         for member in tar:
             path = Path(member.name)
@@ -387,7 +410,7 @@ def build_runtime(archive,candidate,revision):
                     break
             target.write_bytes(tar.extractfile(member).read())
             target.chmod(0o644)
-    (candidate / "run.py").write_text(LAUNCHER)
+    (candidate / "run.py").write_text(SLOT_LAUNCHER if physical_slots else LAUNCHER)
     (candidate / "run.py").chmod(0o644)
     manifest = {"revision": revision, "sha256": {
         str(path.relative_to(candidate)): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -416,7 +439,7 @@ def stage_slot_candidate(source,revision,prefix):
     prefix=Path(prefix)
     if os.path.lexists(prefix/JOURNAL) or os.path.lexists(prefix/"releases"):
         raise RuntimeError("legacy runtime requires separately authorized migration")
-    return slots.Slots(prefix).stage(revision,lambda target:build_runtime(archive,target,revision))
+    return slots.Slots(prefix).stage(revision,lambda target:build_runtime(archive,target,revision,physical_slots=True))
 
 
 def stage(source, revision, prefix, *, stage_only=False):
