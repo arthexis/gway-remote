@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage an exact Git revision as an isolated MCP runtime; never activate it."""
 import argparse
+import base64
 from contextlib import contextmanager
 import fcntl
 import stat
@@ -16,8 +17,14 @@ import tempfile
 
 LAUNCHER = '''import importlib
 from pathlib import Path
+import os
 import runpy
 import sys
+# Pin the actual interpreter argv to the immutable release before importing a service.
+if len(sys.argv)>1 and sys.argv[1] in ('mcp_bearer_gateway','mcp_link_http'):
+    pinned=str(Path(__file__).resolve())
+    if sys.argv[0]!=pinned:
+        os.execv(sys.executable,[sys.executable,'-I',pinned,*sys.argv[1:]])
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 modules = ("mcp_http", "mcp_bearer_gateway", "mcp_link_http", "periodic_execution_health", "agentops_coordination", "agentops_status_channel")
@@ -124,6 +131,72 @@ def verify_release(prefix, revision, *, sync=False):
     return hashlib.sha256(manifest).hexdigest()
 
 
+UNIT_MODULES = {"gway-mcp-gateway.service":"mcp_bearer_gateway",
+                "gway-mcp-link.service":"mcp_link_http"}
+UNIT_ROOT = Path("/etc/systemd/system")
+
+
+def unit_bytes(root,name):
+    if name not in UNIT_MODULES:
+        raise ValueError("unknown runtime unit")
+    fd=os.open(root/name,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as stream:
+        info=os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid()
+                or info.st_mode&0o022 or info.st_size>32768):
+            raise PermissionError("unsafe runtime unit")
+        return stream.read()
+
+
+def snapshot_units(root):
+    return {name:base64.b64encode(unit_bytes(root,name)).decode("ascii")
+            for name in UNIT_MODULES}
+
+
+def restore_units(root,units):
+    for name,data in units.items():
+        raw=base64.b64decode(data,validate=True)
+        unit_bytes(root,name)  # reject unsafe replacement paths
+        fd,tmp=tempfile.mkstemp(prefix=".runtime-unit-",dir=root)
+        path=Path(tmp)
+        try:
+            with os.fdopen(fd,"wb") as stream:
+                stream.write(raw)
+                os.fchmod(stream.fileno(),0o644)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(path,root/name)
+            sync_directory(root)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def verify_processes(prefix,revision,unit_root):
+    """Evidence for the two long-lived services, not a general code attestation."""
+    import pwd
+    expected=str(prefix/"releases"/revision/"run.py")
+    for name,module in UNIT_MODULES.items():
+        user="gway-mcp-gateway" if module=="mcp_bearer_gateway" else "gway-mcp-auth"
+        def main_pid():
+            result=subprocess.run(["/usr/bin/systemctl","show",name,
+                "--property=MainPID","--value"],capture_output=True,text=True,check=True,timeout=5)
+            pid=int(result.stdout.strip())
+            if pid<=1:
+                raise RuntimeError("runtime service has no main PID")
+            return pid
+        pid=main_pid()
+        proc=Path("/proc")/str(pid)
+        def start():
+            return (proc/"stat").read_text().rsplit(")",1)[1].split()[19]
+        before=start()
+        argv=(proc/"cmdline").read_bytes().split(b"\\0")
+        if (proc.stat().st_uid!=pwd.getpwnam(user).pw_uid
+                or len(argv)<5 or argv[1:4]!=[b"-I",os.fsencode(expected),module.encode()]
+                or main_pid()!=pid or start()!=before):
+            raise RuntimeError("active process revision not proven: "+name)
+        unit_bytes(unit_root,name)
+
+
 def read_journal(prefix):
     try:
         fd = os.open(prefix / JOURNAL, os.O_RDONLY | os.O_NOFOLLOW)
@@ -131,15 +204,18 @@ def read_journal(prefix):
         return None
     with os.fdopen(fd) as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 4096:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 100000:
             raise PermissionError("unsafe runtime transition journal")
         record = json.load(stream)
-    if (type(record) is not dict or set(record) != {"token","previous","target","digests","phase","selected"}
+    if (type(record) is not dict or set(record) != {"token","previous","target","digests","phase","selected","units"}
             or not isinstance(record["token"],str) or not TOKEN.fullmatch(record["token"])
             or not all(isinstance(record[k],str) and SHA.fullmatch(record[k]) for k in ("previous","target"))
             or type(record["digests"]) is not dict
             or set(record["digests"]) != {record["previous"],record["target"]}
             or not all(isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",v) for v in record["digests"].values())
+            or type(record["units"]) is not dict
+            or set(record["units"]) not in (set(),set(UNIT_MODULES))
+            or not all(isinstance(v,str) and len(v)<=44000 for v in record["units"].values())
             or record["phase"] not in ("prepared","frozen","verified")
             or record["selected"] not in (record["previous"],record["target"])):
         raise ValueError("invalid runtime transition journal")
@@ -178,7 +254,7 @@ def switch_pointer(prefix, revision):
     sync_directory(prefix)
 
 
-def transition(prefix, operation, revision, token, *, previous=None, verified=False):
+def transition(prefix, operation, revision, token, *, previous=None, verified=False, unit_root=None):
     prefix=Path(prefix)
     if not SHA.fullmatch(revision) or not TOKEN.fullmatch(token):
         raise ValueError("exact revision and token required")
@@ -194,7 +270,8 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             if not (prefix/"releases"/revision/"gway_remote/watchtower_exec_update_gate.py").is_file():
                 raise RuntimeError("candidate gate helper unavailable")
             record={"token":token,"previous":previous,"target":revision,"digests":digests,
-                    "phase":"prepared","selected":previous}
+                    "phase":"prepared","selected":previous,
+                    "units":snapshot_units(unit_root) if unit_root is not None else {}}
             write_journal(prefix,record)
         elif record is None or record["token"]!=token:
             raise RuntimeError("runtime transition ownership mismatch")
@@ -224,9 +301,17 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
                 pending.replace(prefix/"previous")
                 sync_directory(prefix)
             switch_pointer(prefix,revision)
+            if operation=="rollback" and unit_root is not None:
+                if set(record["units"])!=set(UNIT_MODULES):
+                    raise RuntimeError("missing durable unit snapshot")
+                restore_units(unit_root,record["units"])
         elif operation=="finish":
             if not verified or revision!=current:
                 raise RuntimeError("explicit verified current revision required")
+            if unit_root is not None:
+                if set(record["units"])!=set(UNIT_MODULES):
+                    raise RuntimeError("missing durable unit snapshot")
+                verify_processes(prefix,revision,unit_root)
             if record["phase"]=="frozen":
                 if gate_call(prefix,record,"status").get("legacy_rollback_ready") is not True:
                     raise RuntimeError("gateway drain evidence incomplete")
@@ -352,7 +437,7 @@ def main():
         if os.geteuid()!=0 or args.stage_only or args.token is None:
             parser.error("root, token and explicit transition operation required")
         transition(args.prefix,args.operation,args.revision,args.token,
-                   previous=args.previous,verified=args.verified)
+                   previous=args.previous,verified=args.verified,unit_root=UNIT_ROOT)
     else:
         stage(args.source, args.revision, args.prefix, stage_only=args.stage_only)
 
