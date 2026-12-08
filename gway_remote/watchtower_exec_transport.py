@@ -205,8 +205,14 @@ class RequestLedger:
             raise RuntimeError("gateway freeze ownership mismatch")
         inflight = db.execute("SELECT count(*) FROM requests WHERE state='dispatching'").fetchone()[0]
         profiles = db.execute("SELECT count(*) FROM request_runtime_profile").fetchone()[0]
+        # A historical uncertain probe outside the node result window cannot
+        # submit or retrieve a live probe. Keep the claim and its state intact.
+        # One extra slot covers an already-started bounded RPC at the boundary.
+        from .periodic_health_contract import current_slot, NODE_RETENTION
+        cutoff = current_slot() - NODE_RETENTION - 1
         periodic = db.execute("SELECT count(*) FROM periodic_health_receipts "
-                              "WHERE state IN ('uncertain','dispatched')").fetchone()[0]
+                              "WHERE state IN ('uncertain','dispatched') AND slot >= ?",
+                              (cutoff,)).fetchone()[0]
         return {"dispatching":inflight,"profile_bindings":profiles,"periodic_inflight":periodic,
                 "legacy_rollback_ready":inflight==0 and profiles==0 and periodic==0}
 

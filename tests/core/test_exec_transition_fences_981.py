@@ -73,7 +73,8 @@ class TransitionFences981(unittest.TestCase):
         node="gway-001"
         row={"repo":"a"*64,"identity":"b"*64,"token":"c"*32,"state":"pending"}
         self.assertEqual(aux.resolve(node,row)["state"],"reserved")
-        slot=123456
+        from gway_remote.periodic_health_contract import current_slot
+        slot=current_slot()
         self.assertTrue(p.claim(self.ledger,node,slot,"b"*64))
         with self.assertRaisesRegex(RuntimeError,"evidence incomplete"):
             transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
@@ -95,6 +96,66 @@ class TransitionFences981(unittest.TestCase):
         self.assertFalse(transition_all(self.ledger,{"coordination":aux},"owner",self.token)["frozen"])
         self.assertTrue(p.claim(self.ledger,node,slot+1,"b"*64))
         self.assertEqual(aux.resolve(node,{**row,"identity":"d"*64})["state"],"reserved")
+
+    def test_historical_periodic_uncertainty_is_not_erased(self):
+        from gway_remote import periodic_execution_health as p
+        from gway_remote.periodic_health_contract import current_slot, NODE_RETENTION
+        slot = current_slot() - NODE_RETENTION - 2
+        self.assertTrue(p.claim(self.ledger, "gway-001", slot, "b"*64))
+        with self.ledger.connection() as db:
+            before = tuple(db.execute("SELECT * FROM periodic_health_receipts").fetchone())
+        self.assertTrue(self.ledger.freeze_for_legacy_transition(self.token)["legacy_rollback_ready"])
+        self.ledger.thaw_admission(self.token)
+        with self.ledger.connection() as db:
+            self.assertEqual(tuple(db.execute("SELECT * FROM periodic_health_receipts").fetchone()), before)
+        self.assertFalse(p.claim(self.ledger, "gway-001", slot, "b"*64))
+        # Even the extra boundary slot is conservatively treated as live.
+        self.assertTrue(p.claim(self.ledger, "gway-001", slot + 1, "b"*64))
+        with self.assertRaisesRegex(RuntimeError, "evidence incomplete"):
+            self.ledger.freeze_for_legacy_transition(self.token)
+
+    def test_abandoned_claim_recovery_preserves_bindings_and_new_claims(self):
+        from types import SimpleNamespace
+        from gway_remote.watchtower_exec_update_gate import reconcile_abandoned
+        from unittest.mock import Mock
+        keys = ["1"*32, "2"*32, "3"*32, "4"*32]
+        for key in keys:
+            self.reserve(key)
+            self.assertTrue(self.ledger.claim_dispatch(key))
+        old = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        with self.ledger.connection() as db:
+            db.executemany("UPDATE requests SET updated_at=?,expires_at=? WHERE request_id=?",
+                           [(old, old, key) for key in keys[:3]])
+        before = {key: self.ledger.get(key) for key in keys}
+        def invoke(payload):
+            self.assertEqual(payload["operation"], "result")
+            rid = payload["request_id"]
+            if rid == keys[1]:
+                raise OSError("no receipt")
+            if rid == keys[2]:
+                return {"node": "gway-001", "request_id": keys[3], "status": "succeeded"}
+            return {"node": "gway-001", "request_id": rid, "status": "succeeded",
+                    "stdout": "not included in report"}
+        transport = SimpleNamespace(node=SimpleNamespace(node="gway-001", host_key_sha256="b"*64),
+                                    invoke=Mock(side_effect=invoke))
+        execution = SimpleNamespace(ledger=self.ledger, relay=SimpleNamespace(transport=transport),
+                                    _current_eligibility=Mock())
+        report = reconcile_abandoned(execution, cutoff)
+        self.assertEqual(report, {"reconciled": {"succeeded": 1, "uncertain": 2},
+                                  "remaining_dispatching": 1})
+        self.assertEqual(transport.invoke.call_count, 3)
+        for key, expected in zip(keys, ("succeeded", "uncertain", "uncertain", "dispatching")):
+            after = self.ledger.get(key)
+            self.assertEqual(after["state"], expected)
+            self.assertEqual({k:v for k,v in after.items() if k not in ("state", "updated_at")},
+                             {k:v for k,v in before[key].items() if k not in ("state", "updated_at")})
+            self.assertFalse(self.ledger.claim_dispatch(key))
+        with self.assertRaisesRegex(RuntimeError, "evidence incomplete"):
+            self.ledger.freeze_for_legacy_transition(self.token)
+        self.ledger.mark_dispatched(keys[3], confirmed=False)
+        self.assertTrue(self.ledger.freeze_for_legacy_transition(self.token)["legacy_rollback_ready"])
+        self.ledger.thaw_admission(self.token)
 
     def test_freeze_and_claim_are_serialized(self):
         key="3"*32

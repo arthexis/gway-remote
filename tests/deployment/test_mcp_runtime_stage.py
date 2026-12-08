@@ -163,6 +163,65 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 child.wait(timeout=3)
                 child.stdout.close()
 
+    def test_local_convergence_preserves_immutable_releases_and_rollback(self):
+        original = STAGE.stage(self.source, self.sha, self.prefix)
+        (self.source / "gway_remote/mcp_http.py").write_text("print('candidate')\n")
+        subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "-qam", "candidate"], check=True)
+        target = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
+        candidate = STAGE.stage(self.source, target, self.prefix, stage_only=True)
+        actions = []
+        def service(action):
+            actions.append(action)
+            if action == "show":
+                inactive = actions[-2:-1] == ["stop"]
+                return {"ActiveState": "inactive" if inactive else "active",
+                        "MainPID": "0" if inactive else "123", "ControlPID": "0"}
+        def verify(prefix, rev, *, legacy=False):
+            self.assertEqual(STAGE.current_revision(prefix), rev)
+            if rev == target:
+                raise RuntimeError("candidate unhealthy")
+        with patch.object(STAGE, "local_service", side_effect=service), \
+             patch.object(STAGE, "verify_local", side_effect=verify), \
+             patch.object(STAGE, "gate_call", side_effect=AssertionError("not a gateway")):
+            with self.assertRaisesRegex(RuntimeError, "candidate unhealthy"):
+                STAGE.local_converge(self.prefix, target)
+        self.assertEqual((self.prefix / "current").resolve(), original)
+        self.assertTrue(candidate.exists())
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(actions.count("stop"), 2)
+        with patch.object(STAGE, "local_service", side_effect=service), \
+             patch.object(STAGE, "verify_local"):
+            STAGE.local_converge(self.prefix, target)
+        self.assertEqual((self.prefix / "current").resolve(), candidate)
+        self.assertEqual((self.prefix / "previous").resolve(), original)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_abort_prepared_requires_exact_unfrozen_original(self):
+        STAGE.stage(self.source, self.sha, self.prefix)
+        token = "a" * 32
+        unit_root = self.root / "units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root / name).write_text("[Service]\n")
+            (unit_root / name).chmod(0o644)
+        def call(prefix, record, op):
+            if op == "freeze":
+                raise RuntimeError("blocked by legacy claims")
+            return {"frozen": False, "auxiliary": []}
+        with patch.object(STAGE, "gate_call", side_effect=call):
+            with self.assertRaisesRegex(RuntimeError, "blocked"):
+                STAGE.transition(self.prefix, "begin", self.sha, token, previous=self.sha, unit_root=unit_root)
+            with self.assertRaisesRegex(RuntimeError, "untouched owned"):
+                STAGE.abort_prepared(self.prefix, self.sha, "b" * 32, unit_root)
+            with patch.object(STAGE, "gate_call", return_value={"frozen": True, "auxiliary": []}):
+                with self.assertRaisesRegex(RuntimeError, "acquired"):
+                    STAGE.abort_prepared(self.prefix, self.sha, token, unit_root)
+            self.assertIsNotNone(STAGE.read_journal(self.prefix))
+            STAGE.abort_prepared(self.prefix, self.sha, token, unit_root)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(STAGE.current_revision(self.prefix), self.sha)
+
     def test_stage_only_retains_original_pointer(self):
         old=STAGE.stage(self.source,self.sha,self.prefix)
         (self.source/"gway_remote/mcp_http.py").write_text("print('new-runtime')\n")
