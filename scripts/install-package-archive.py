@@ -293,7 +293,7 @@ def stage_slot_candidate(source: Path,root: Path):
     slots=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(slots)
     root=Path(root)
-    if any(os.path.lexists(root/name) for name in (RELEASES,LEGACY,GATE_JOURNAL,".executor-identity-transition.json")):
+    if any(os.path.lexists(root/name) for name in (GATE_JOURNAL,".executor-identity-transition.json",".slot-adoption.json")) or (any(os.path.lexists(root/name) for name in (RELEASES,LEGACY)) and not (root/"current/.slot-manifest.json").is_file()):
         raise RuntimeError("legacy node package requires separately authorized migration")
     alias=root/PACKAGE
     if os.path.lexists(alias) and (not alias.is_symlink() or os.readlink(alias)!="current/"+PACKAGE):
