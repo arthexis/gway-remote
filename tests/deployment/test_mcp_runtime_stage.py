@@ -55,6 +55,20 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual((release / "gway_remote").stat().st_mode & 0o777, 0o755)
         self.assertFalse((self.prefix / "previous").exists())
 
+    def test_stage_only_retains_original_pointer(self):
+        old=STAGE.stage(self.source,self.sha,self.prefix)
+        (self.source/"gway_remote/mcp_http.py").write_text("print('new-runtime')\n")
+        subprocess.run(["git","-C",str(self.source),"add","."],check=True)
+        subprocess.run(["git","-C",str(self.source),"-c","user.name=Test","-c",
+                        "user.email=test@example.invalid","commit","-qm","candidate"],check=True)
+        sha=subprocess.check_output(["git","-C",str(self.source),"rev-parse","HEAD"],text=True).strip()
+        staged=STAGE.stage(self.source,sha,self.prefix,stage_only=True)
+        self.assertNotEqual(old,staged)
+        self.assertEqual((self.prefix/"current").resolve(),old)
+        self.assertFalse((self.prefix/"previous").exists())
+        self.assertEqual(STAGE.stage(self.source,sha,self.prefix),staged)
+        self.assertEqual((self.prefix/"current").resolve(),staged)
+
     def test_repeated_stage_preserves_release_and_rejects_tampering(self):
         release = STAGE.stage(self.source, self.sha, self.prefix)
         STAGE.stage(self.source, self.sha, self.prefix)
