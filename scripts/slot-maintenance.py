@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Explicit two-slot maintenance coordinator.
+"""Two-slot coordinator for supported GWay consumers only.
 
-Run only from an independent local maintenance session. No systemd service
-is started/stopped here; a rescue-mode operator owns that boundary. The
-ordinary deployment route is not a substitute for this operation.
+No host rescue transition, unrelated service control or global process scan.
+The supported consumer inventory and stable entry fences must be provisioned.
 """
 import argparse
 import hashlib
@@ -87,6 +86,8 @@ if not path.is_file() or path.is_symlink():
 jobs=w.Jobs(path)
 if op=="freeze":
     jobs.freeze_admission(token)
+if op=="drain":
+    jobs.drain_step(token)
 with jobs.connection() as db:
     owner=db.execute("SELECT token FROM job_admission_gate").fetchone()
     if owner is not None and owner["token"]!=token:
@@ -95,7 +96,7 @@ with jobs.connection() as db:
     cleanup=db.execute("SELECT count(*) FROM job_cleanup").fetchone()[0]
     profiles=db.execute("SELECT count(*) FROM job_runtime_profile").fetchone()[0]
 ready=not (active or cleanup or profiles)
-if op in ("freeze","status") and (owner is None or not ready):
+if op in ("drain","status") and (owner is None or not ready):
     raise RuntimeError("offline executor drain or legacy compatibility incomplete")
 if op=="thaw" and owner is not None:
     if not ready:
@@ -117,11 +118,11 @@ class Coordinator:
 
     def read(self):
         s._safe(self.path)
-        if self.path.stat().st_mode&0o077 or self.path.stat().st_size>16384:
+        if self.path.stat().st_mode&0o077 or self.path.stat().st_size>262144:
             raise PermissionError("unsafe maintenance journal")
         r=json.loads(self.path.read_bytes())
         if (type(r) is not dict or set(r)!={"kind","token","revision","legacy_revision","helper","user",
-                "phase","before","selected","auxiliary","control_inode","units"}
+                "phase","before","selected","auxiliary","control_inode","units","consumers"}
                 or r["kind"]!=self.kind or not s.TOKEN.fullmatch(r["token"])
                 or not s.REVISION.fullmatch(r["revision"])
                 or r["phase"] not in ("prepared","frozen","selected","verified","physical-complete","thawed")
@@ -161,7 +162,7 @@ class Coordinator:
 
     def ready(self,r,*,offline=True):
         if offline:
-            maintenance.require_quiescence(self.root)
+            maintenance.require_quiescence(self.root,r["consumers"])
         report=self.gate(r,"status")
         return report.get("ready") is True if self.kind=="node" else report.get("legacy_rollback_ready") is True
 
@@ -188,13 +189,14 @@ class Coordinator:
         adoption.adopt(self.root,self.kind,r["token"],builders,quiescent=lambda _:self.ready(r))
 
     def begin(self,revision,token,legacy_revision):
-        maintenance.require_quiescence(self.root)
+        maintenance.require_independent()
         if os.path.lexists(self.path):
             raise RuntimeError("unfinished maintenance; use original token")
         for name in (".runtime-transition.json",".executor-update.json",
                      ".executor-identity-transition.json",adoption.JOURNAL,s.JOURNAL,s.BUILD,s.STAGING,CONTROL):
             if os.path.lexists(self.root/name):
                 raise RuntimeError("unfinished or conflicting transaction: "+name)
+        consumers=maintenance.snapshot(self.root)
         self.control.mkdir(mode=0o755)
         self.control.chmod(0o755)
         build_package(self.source,revision,self.control)
@@ -230,16 +232,21 @@ class Coordinator:
         r={"kind":self.kind,"token":token,"revision":revision,"legacy_revision":legacy_revision,
            "helper":helper,"user":user,"phase":"prepared","before":None,"selected":None,
            "auxiliary":owner.get("auxiliary",[]),"control_inode":[inode.st_dev,inode.st_ino],
-           "units":watch.snapshot_units(watch.UNIT_ROOT) if self.kind=="watchtower" else {}}
+           "units":watch.snapshot_units(watch.UNIT_ROOT) if self.kind=="watchtower" else {},
+           "consumers":consumers}
         self.write(r)
         return self.resume(token)
 
     def resume(self,token):
-        maintenance.require_quiescence(self.root)
+        maintenance.require_independent()
         r=self.owned(token)
         if r["phase"] not in ("prepared","frozen"):
             raise RuntimeError("selection already started; use select or finish")
         self.gate(r,"freeze")
+        # Workers drain naturally; never cancel or replay an active request.
+        if self.kind=="node":
+            self.gate(r,"drain")
+        maintenance.stop_consumers(self.root,r["consumers"])
         r["phase"]="frozen"
         self.write(r)
         self.adopt(r)
@@ -255,6 +262,7 @@ class Coordinator:
         r=self.owned(token)
         if r["phase"] not in ("frozen","selected","verified") or (r["phase"]=="verified" and not restore):
             raise RuntimeError("maintenance not ready for selection")
+        maintenance.stop_consumers(self.root,r["consumers"])
         if not self.ready(r):
             raise RuntimeError("owned gate not ready")
         if os.path.lexists(self.root/adoption.JOURNAL):
@@ -301,7 +309,7 @@ class Coordinator:
         if s.inspect(self.root/"current")!=r["selected"]:
             raise RuntimeError("current revision differs from journal")
         if self.kind=="node":
-            maintenance.require_quiescence(self.root)
+            maintenance.require_quiescence(self.root,r["consumers"])
             actual=self.run_as(r["user"],
                 "from gway_remote import node_exec_worker as w;w.require_account();print(w.__file__)",
                 self.root/"current").strip()
@@ -310,6 +318,7 @@ class Coordinator:
         else:
             if watch.snapshot_units(watch.UNIT_ROOT)!=r["units"]:
                 raise RuntimeError("systemd unit bytes changed during maintenance")
+            maintenance.restore_consumers(self.root,r["consumers"],verification=True)
             watch.verify_processes(self.root,r["selected"]["revision"],watch.UNIT_ROOT,physical_slots=True)
             import urllib.request
             import urllib.error
@@ -331,7 +340,7 @@ class Coordinator:
         return r["selected"]
 
     def finish(self,token):
-        maintenance.require_quiescence(self.root)
+        maintenance.require_independent()
         r=self.owned(token)
         if r["phase"] not in ("verified","physical-complete","thawed"):
             raise RuntimeError("selected runtime not verified")
@@ -348,6 +357,7 @@ class Coordinator:
                 chosen["previous"]=chosen[s.STAGING]
         chosen[s.STAGING]=None
         if r["phase"]=="verified":
+            maintenance.stop_consumers(self.root,r["consumers"])
             if not self.ready(r):
                 raise RuntimeError("owned gate not ready")
             if self.store.journal() is not None:
@@ -367,6 +377,7 @@ class Coordinator:
                 raise RuntimeError("invalid gate ownership")
             r["phase"]="thawed"
             self.write(r)
+        maintenance.restore_consumers(self.root,r["consumers"])
         if os.path.lexists(self.control):
             s._safe(self.control,True)
             info=self.control.lstat()
