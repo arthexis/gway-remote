@@ -84,6 +84,16 @@ def _migrate_schema(db):
         WHEN OLD.state='reserved' AND NEW.state='dispatching'
         AND EXISTS (SELECT 1 FROM request_admission_gate)
         BEGIN SELECT RAISE(ABORT, 'gateway dispatch closed'); END""")
+    # Periodic probes bypass ordinary requests but share this ledger.
+    # Install the fence before an old timer process can claim another slot.
+    db.execute("""CREATE TABLE IF NOT EXISTS periodic_health_receipts (
+        node TEXT NOT NULL, slot INTEGER NOT NULL, request_id TEXT UNIQUE NOT NULL,
+        host_key_sha256 TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY(node,slot))""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS periodic_admission_closed
+        BEFORE INSERT ON periodic_health_receipts
+        WHEN EXISTS (SELECT 1 FROM request_admission_gate)
+        BEGIN SELECT RAISE(ABORT, 'periodic admission closed'); END""")
     db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_profile (
         request_id TEXT PRIMARY KEY, profile TEXT NOT NULL,
         seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
@@ -143,7 +153,7 @@ class RequestLedger:
             os.umask(old_mask)
         db.row_factory = sqlite3.Row
         try:
-            ensure_schema(db, "gateway_requests", 3, _migrate_schema)
+            ensure_schema(db, "gateway_requests", 4, _migrate_schema)
             with db:
                 yield db
         finally:
@@ -195,15 +205,17 @@ class RequestLedger:
             raise RuntimeError("gateway freeze ownership mismatch")
         inflight = db.execute("SELECT count(*) FROM requests WHERE state='dispatching'").fetchone()[0]
         profiles = db.execute("SELECT count(*) FROM request_runtime_profile").fetchone()[0]
-        return {"dispatching":inflight,"profile_bindings":profiles,
-                "legacy_rollback_ready":inflight==0 and profiles==0}
+        periodic = db.execute("SELECT count(*) FROM periodic_health_receipts "
+                              "WHERE state IN ('uncertain','dispatched')").fetchone()[0]
+        return {"dispatching":inflight,"profile_bindings":profiles,"periodic_inflight":periodic,
+                "legacy_rollback_ready":inflight==0 and profiles==0 and periodic==0}
 
     def thaw_admission(self, token, *, profile_aware=False):
         validate_request_id(token)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             report = self._transition_status(db, token)
-            if report["dispatching"] or (report["profile_bindings"] and not profile_aware):
+            if report["dispatching"] or report["periodic_inflight"] or (report["profile_bindings"] and not profile_aware):
                 raise RuntimeError("gateway transition evidence incomplete")
             db.execute("DELETE FROM request_admission_gate WHERE token=?", (token,))
 
