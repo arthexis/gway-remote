@@ -55,6 +55,20 @@
       ansible.builtin.assert:
         that: mcp_original_target.stdout is match('^releases/[0-9a-f]{40}$')
 
+    - name: Inspect any unfinished runtime transition before convergence
+      become: true
+      ansible.builtin.stat:
+        path: /opt/gway-mcp/.runtime-transition.json
+        follow: false
+      register: mcp_pending_transition
+
+    - name: Refuse new activation while recovery is required
+      ansible.builtin.assert:
+        that:
+          - not (mcp_pending_transition.stat.exists | default(false))
+          - not (mcp_pending_transition.stat.islnk | default(false))
+        fail_msg: Unfinished Watchtower runtime transition; use explicit journal recovery.
+
     - name: Verify original isolated runtime before convergence
       become: true
       ansible.builtin.command:
