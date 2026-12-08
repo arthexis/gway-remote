@@ -280,6 +280,36 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertFalse(reopened.call("status")["frozen"])
         self.assertFalse(reopened.journal.exists())
 
+    def test_failed_pointer_rollback_never_thaws(self):
+        ledger, old, gate = self.guarded_fixture()
+        original_replace = os.replace
+        previous = ".package-releases/" + old["sha256"] + "/gway_remote"
+        replacements = 0
+        def replace(src, dst):
+            nonlocal replacements
+            replacements += 1
+            if replacements == 2:
+                raise OSError("rollback pointer switch failed")
+            return original_replace(src, dst)
+        def verify(package):
+            raise RuntimeError("candidate verification failed")
+        gate.verify = verify
+        with patch.object(module.os, "replace", side_effect=replace):
+            with self.assertRaisesRegex(OSError, "rollback pointer switch failed"):
+                self.install(gate=gate)
+        self.assertTrue(gate.journal.exists())
+        self.assertTrue(gate.call("status")["frozen"])
+        self.assertTrue((self.root / ".gway_remote.next").is_symlink())
+        active = os.readlink(self.root / "gway_remote")
+        self.assertNotEqual(active, previous)
+        recovery = self.guarded_gate(ledger)
+        with self.assertRaisesRegex(RuntimeError, "explicitly selected"):
+            recovery.recover(previous)
+        recovery.recover(active)
+        self.assertFalse(gate.call("status")["frozen"])
+        self.assertFalse(gate.journal.exists())
+        self.assertFalse((self.root / ".gway_remote.next").is_symlink())
+
     def test_invalid_python_cannot_be_activated(self):
         self.install()
         (self.repo / "gway_remote/__main__.py").write_text("def broken(:\n")
