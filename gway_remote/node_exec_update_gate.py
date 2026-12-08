@@ -11,6 +11,11 @@ import subprocess
 
 from . import node_exec_worker as w
 
+# Literal manifest read by the archive installer without executing target code.
+# Higher revisions must retain all earlier guarantees.
+GATE_CAPABILITY_VERSION = 2
+GATE_RUNTIME_BUDGETS = (60, 300, 900)
+
 
 def units_drained():
     """Verify both manager state and kernel population, including legacy jobs."""
