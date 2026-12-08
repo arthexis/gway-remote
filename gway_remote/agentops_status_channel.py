@@ -24,8 +24,8 @@ from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, 
                                      COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS, REPO_READS, TASK_LIST, WORKSPACE_STATUS,
                                      LEDGER_PAGES, SCHEDULED_LIST, RECURRING_LIST,
                                      DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR,
-                                     REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY,
-                                     poll_offers, read_request)
+                                     REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY, OBSERVE_SUMMARY,
+                                     observe_summary_evidence, poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PATH = "/internal/agentops-status/v1"
@@ -48,6 +48,7 @@ LEDGER_FLAGS = {
     RECURRING_LIST: "GWAY_AGENTOPS_STATUS_RECURRING_LIST",
 }
 DAILY_HEALTH_FLAG = "GWAY_AGENTOPS_STATUS_DAILY_HEALTH"
+OBSERVE_SUMMARY_FLAG = "GWAY_AGENTOPS_STATUS_OBSERVE_SUMMARY"
 WORKSPACE_FLAG = "GWAY_AGENTOPS_STATUS_WORKSPACE_SESSION"
 REPO_FLAGS = {
     COMMIT_CHECKS: "GWAY_REPO_HTTPS_COMMIT_CHECKS",
@@ -88,7 +89,7 @@ class _Slot:
 class StatusChannel:
     def __init__(self, *, workers=2, poll_seconds=8, call_seconds=7, extended_reads=False, page_reads=False, task_reads=False, task_cancel=False,
                  scheduled_get=False, recurring_get=False, repo_reads=frozenset(), workspace_status=False, task_list=False,
-                 ledger_pages=frozenset(), daily_health=False):
+                 ledger_pages=frozenset(), daily_health=False, observe_summary=False):
         if not 1 <= workers <= 4 or not 0 < poll_seconds <= 10 or not 0 < call_seconds <= 10:
             raise ValueError("invalid channel limits")
         self.workers = workers
@@ -102,6 +103,7 @@ class StatusChannel:
         self.recurring_get = recurring_get is True and self.page_reads
         self.task_list = task_list is True and self.page_reads
         self.daily_health = daily_health is True and self.page_reads
+        self.observe_summary = observe_summary is True and self.page_reads
         self.ledger_pages = ledger_pages & LEDGER_PAGES if self.page_reads else frozenset()
         self.workspace_status = workspace_status is True and self.page_reads
         self.repo_reads = (repo_reads & REPO_READS) if self.page_reads else frozenset()
@@ -158,6 +160,8 @@ class StatusChannel:
             reads = reads | self.repo_reads | self.ledger_pages
             if self.daily_health:
                 reads = reads | {DAILY_HEALTH_STATUS}
+            if self.observe_summary:
+                reads = reads | {OBSERVE_SUMMARY}
             if self.workspace_status:
                 reads = reads | {WORKSPACE_STATUS}
             if self.task_list:
@@ -194,7 +198,13 @@ class StatusChannel:
                     raise TimeoutError("outbound read delivery uncertain")
                 if slot.result is None:
                     raise RuntimeError("outbound node rejected read")
-                outcome = "returned"
+                if operation == OBSERVE_SUMMARY and not observe_summary_evidence(
+                        slot.result, request_plan["arguments"], request):
+                    # Keep the original error/result for the caller. It is not
+                    # a successful cutover sample and must never be replayed.
+                    outcome = "invalid_summary"
+                else:
+                    outcome = "returned"
                 return slot.result
             finally:
                 trace(outcome)
@@ -286,7 +296,8 @@ class _Handler(BaseHTTPRequestHandler):
                                        workspace_status=self.server.channel.workspace_status,
                                        task_list=self.server.channel.task_list,
                                        ledger_pages=self.server.channel.ledger_pages,
-                                       daily_health=self.server.channel.daily_health) if version == 3
+                                       daily_health=self.server.channel.daily_health,
+                                       observe_summary=self.server.channel.observe_summary) if version == 3
                            else STATUS_READS if version == 2 else BASE_READS)
                 if self.slot.offered is not None and self.slot.offered != offered:
                     raise ValueError("changed capabilities on active session")
@@ -458,6 +469,13 @@ def repo_reads_enabled(env):
     return frozenset(enabled)
 
 
+def observe_summary_enabled(env):
+    flag = env.get(OBSERVE_SUMMARY_FLAG, "0")
+    if flag not in ("0", "1") or (flag == "1" and wire_version(env) != 3):
+        raise ValueError("observe summary requires v3")
+    return flag == "1"
+
+
 def daily_health_enabled(env):
     flag = env.get(DAILY_HEALTH_FLAG, "0")
     if flag not in ("0", "1") or (flag == "1" and wire_version(env) != 3):
@@ -503,7 +521,8 @@ def start_listener(federation, env=os.environ):
                             task_reads=task_reads_enabled(env), task_cancel=task_cancel_enabled(env),
                             scheduled_get=scheduled_get_enabled(env), recurring_get=recurring_get_enabled(env), repo_reads=repo_reads_enabled(env),
                             workspace_status=workspace_status_enabled(env), task_list=task_list_enabled(env),
-                            ledger_pages=ledger_pages_enabled(env), daily_health=daily_health_enabled(env))
+                            ledger_pages=ledger_pages_enabled(env), daily_health=daily_health_enabled(env),
+                            observe_summary=observe_summary_enabled(env))
     listener = make_listener(
         (str(address), int(port)), channel,
         cert=env["GWAY_AGENTOPS_STATUS_SERVER_CERT"], key=env["GWAY_AGENTOPS_STATUS_SERVER_KEY"],
@@ -547,11 +566,13 @@ def _run_https_provider(contract, request):
 def worker_session(connection, read_status=_agentops_status, *, max_age=45, clock=time.monotonic,
                    extended_reads=False, read_extended=_run_https_read, page_reads=False, task_reads=False,
                    task_cancel=False, scheduled_get=False, recurring_get=False, repo_reads=frozenset(),
-                   workspace_status=False, task_list=False, ledger_pages=frozenset(), daily_health=False,
+                   workspace_status=False, task_list=False, ledger_pages=frozenset(), daily_health=False, observe_summary=False,
                    execute_extended=_run_https_execute):
     """One authenticated keep-alive, with no replay of a delivered call."""
     if task_cancel and not task_reads:
         raise ValueError("task cancellation requires the v3 task transport")
+    if observe_summary and not page_reads:
+        raise ValueError("observe summary requires v3")
     if daily_health and not page_reads:
         raise ValueError("daily health requires v3")
     if ledger_pages and (not page_reads or ledger_pages - LEDGER_PAGES):
@@ -583,6 +604,8 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
     offers = offers | repo_reads | ledger_pages
     if daily_health:
         offers = offers | {DAILY_HEALTH_STATUS}
+    if observe_summary:
+        offers = offers | {OBSERVE_SUMMARY}
     if workspace_status:
         offers = offers | {WORKSPACE_STATUS}
     if task_list:
@@ -699,6 +722,7 @@ def worker_main(argv=None):
         task_list = task_list_enabled(os.environ)
         ledger_pages = ledger_pages_enabled(os.environ)
         daily_health = daily_health_enabled(os.environ)
+        observe_summary = observe_summary_enabled(os.environ)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -723,7 +747,8 @@ def worker_main(argv=None):
                                        workspace_status=workspace_status and version == 3,
                                        task_list=task_list and version == 3,
                                        ledger_pages=ledger_pages if version == 3 else frozenset(),
-                                       daily_health=daily_health and version == 3)
+                                       daily_health=daily_health and version == 3,
+                                       observe_summary=observe_summary and version == 3)
                         break
                     except UnsupportedWire:
                         continue

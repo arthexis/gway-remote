@@ -340,3 +340,13 @@ class CutoverTests(unittest.TestCase):
                    return_value=b'cutover_v2_evidence={"android_status":2,"github_workflow_status":0}')):
             with self.assertRaises(RuntimeError):
                 cutover.main()
+
+
+    def test_observe_summary_compatibility_gate(self):
+        tool = {"annotations": {"readOnlyHint": True},
+                "inputSchema": {"properties": {}}}
+        self.assertFalse(cutover.advertises_observe_summary(tool))
+        tool["inputSchema"]["properties"]["summary_only"] = {"type": "boolean"}
+        self.assertTrue(cutover.advertises_observe_summary(tool))
+        tool["annotations"]["readOnlyHint"] = False
+        self.assertFalse(cutover.advertises_observe_summary(tool))

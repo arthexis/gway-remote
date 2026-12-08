@@ -462,7 +462,7 @@ class FederatedProviders:
                                              TASK_LIST, TASK_STATUS, WORKSPACE_STATUS,
                                              RECURRING_LIST, SCHEDULED_LIST,
                                              DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR,
-                                             REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY)
+                                             REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY, OBSERVE_SUMMARY)
         read_operation = read_tool = None
         read_provider = "agentops"
         if self.exact_task_status_read(name, arguments, routes):
@@ -485,6 +485,9 @@ class FederatedProviders:
         elif name == "agentops__workspace_session_status" and self._exact_https_read(
                 name, arguments, routes, "workspace_session_status", WORKSPACE_STATUS, "workspace_status"):
             read_operation, read_tool = WORKSPACE_STATUS, "workspace_session_status"
+        elif name == "agentops__observe" and self._exact_https_read(
+                name, arguments, routes, "observe", OBSERVE_SUMMARY, "observe_summary"):
+            read_operation, read_tool = OBSERVE_SUMMARY, "observe"
         elif name == "agentops__daily_health_status" and self._exact_https_read(
                 name, arguments, routes, "daily_health_status", DAILY_HEALTH_STATUS, "daily_health"):
             read_operation, read_tool = DAILY_HEALTH_STATUS, "daily_health_status"

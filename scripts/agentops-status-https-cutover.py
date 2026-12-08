@@ -11,6 +11,7 @@ from pathlib import Path
 import pwd
 import re
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1154,6 +1155,7 @@ TASK_LIST_PROVIDER = "56417cec1c444af477db9bc1b2547cdedd6cca88"
 LEDGER_PAGES_PROVIDER = "ca870b64781102f4b9f027690bdae0bf119bc982"
 NEXT_ROUTES = {
     "daily-health-status": ("agentops_daily_health_status", b"GWAY_AGENTOPS_STATUS_DAILY_HEALTH=1", b"read"),
+    "observe-summary": ("agentops_observe_summary", b"GWAY_AGENTOPS_STATUS_OBSERVE_SUMMARY=1", b"read"),
     "github-workflow-list": ("github_workflow_list", b"GWAY_REPO_HTTPS_WORKFLOW_LIST=1", b"read"),
     "github-pr": ("github_pr", b"GWAY_REPO_HTTPS_PR=1", b"read"),
     "github-issue": ("github_issue", b"GWAY_REPO_HTTPS_ISSUE=1", b"read"),
@@ -1272,6 +1274,34 @@ def next_route_apply(role, name, enabled):
         raise
 
 
+def require_observe_summary_provider():
+    manifest = Path("/etc/gway-mcp-providers/agentops.json")
+    info = manifest.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise RuntimeError("untrusted AgentOps provider declaration")
+    declaration = json.loads(manifest.read_bytes())
+    active = Path.home() / ".local/share/gway-agent-ops/current/bin/agent-mcp"
+    revision = declaration.get("revision")
+    if (declaration.get("source_id") != "agentops"
+            or declaration.get("executable") != str(active)
+            or declaration.get("argv") != [str(active)]
+            or type(revision) is not str or re.fullmatch(r"[0-9a-f]{40}", revision) is None):
+        raise RuntimeError("unexpected AgentOps provider declaration")
+    require_task_provider(revision)
+    reply = run(str(active), data=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n', limit=8)
+    if len(reply) > 65536:
+        raise RuntimeError("oversized AgentOps tool catalog")
+    tools = json.loads(reply)["result"]["tools"]
+    selected = [tool for tool in tools if tool.get("name") == "observe"]
+    if len(selected) != 1 or not advertises_observe_summary(selected[0]):
+        raise RuntimeError("AgentOps observe summary is not installed")
+
+
+def advertises_observe_summary(tool):
+    return (tool.get("annotations", {}).get("readOnlyHint") is True
+            and tool.get("inputSchema", {}).get("properties", {}).get("summary_only", {}).get("type") == "boolean")
+
+
 def next_route_phase(phase, runtime):
     if re.fullmatch(r"[0-9a-f]{40}", runtime) is None:
         raise ValueError("invalid typed-route runtime")
@@ -1282,7 +1312,9 @@ def next_route_phase(phase, runtime):
     action, name = phase.split("-", 1)
     role = "watchtower" if nested else "node"
     verify_runtime(role, runtime)
-    if not nested and not name.startswith("github-") and action != "rollback":
+    if not nested and name == "observe-summary" and action != "rollback":
+        require_observe_summary_provider()
+    elif not nested and not name.startswith("github-") and action != "rollback":
         provider = {
             "task-list": TASK_LIST_PROVIDER,
             "scheduled-list": LEDGER_PAGES_PROVIDER,
