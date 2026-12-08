@@ -310,13 +310,18 @@ def stage_slot_candidate(source: Path,root: Path):
     return slots.Slots(root).stage(revision,builder)
 
 
-def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None):
+def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None, allow_existing_upgrade=True):
     _validate_root(root, expected_uid=expected_uid)
     if any(os.path.lexists(root/name) for name in (".slot-staging",".slot-build",".slot-transition.json",".slot-transition.lock",".slot-maintenance.json",".slot-adoption.json",".slot-control")) or any(
             os.path.lexists(root/name/".slot-manifest.json") for name in ("current","previous")):
         raise RuntimeError("physical slot layout requires slot-aware activation")
     archive = _archive(source)
     digest = hashlib.sha256(archive).hexdigest()
+    current=root/PACKAGE
+    if not allow_existing_upgrade and os.path.lexists(current):
+        expected=f"{RELEASES}/{digest}/{PACKAGE}"
+        if not current.is_symlink() or os.readlink(current)!=expected:
+            raise RuntimeError("existing package upgrade requires physical-slot maintenance")
     releases = root / RELEASES
     if releases.is_symlink():
         raise ValueError("release directory must not be a symlink")
@@ -473,16 +478,8 @@ def main():
         else:
             if args.source is None:
                 parser.error("--source required for installation")
-            # Existing managed installs must not accumulate another
-            # content-addressed release. Keep same-digest convergence and
-            # explicit legacy journal recovery; upgrades require adoption.
-            current=args.root/PACKAGE
-            if os.path.lexists(current):
-                expected=f"{RELEASES}/{hashlib.sha256(_archive(args.source)).hexdigest()}/{PACKAGE}"
-                if not current.is_symlink() or os.readlink(current)!=expected:
-                    raise RuntimeError("existing package upgrade requires physical-slot maintenance")
             gate = ExecutorGate(args.root) if guarded else None
-            print(json.dumps(install(args.source, args.root, gate=gate), sort_keys=True))
+            print(json.dumps(install(args.source, args.root, gate=gate, allow_existing_upgrade=False), sort_keys=True))
     finally:
         os.close(fd)
 
