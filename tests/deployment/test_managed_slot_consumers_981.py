@@ -67,6 +67,25 @@ class ManagedConsumerLifecycle981(unittest.TestCase):
         self.assertEqual(self.states,original)
         self.assertFalse((self.root/m.BLOCK).exists())
 
+    def test_originally_inactive_watchtower_pair_is_not_started(self):
+        self.states["gway-mcp-gateway.service"]="inactive"
+        self.states["gway-mcp-link.service"]="inactive"
+        original=dict(self.states)
+        record=m.snapshot(self.root)
+        m.stop_consumers(self.root,record,unit_root=self.units)
+        for name in self.names:
+            dropin=self.units/(name+".d")/"90-gway-slot-maintenance.conf"
+            raw=dropin.read_text()
+            self.assertEqual(raw.splitlines()[0],"[Unit]")
+            self.assertEqual(len(raw.splitlines()),2)
+            self.assertIn("ConditionPathExists=!",raw.splitlines()[1])
+        m.restore_consumers(self.root,record,verification=True)
+        self.assertTrue((self.root/m.BLOCK).exists())
+        self.assertFalse(any(a[0]=="start" and a[1] in m.VERIFY_UNITS for a in self.calls))
+        m.stop_consumers(self.root,record,unit_root=self.units)
+        m.restore_consumers(self.root,record)
+        self.assertEqual(self.states,original)
+
     def test_inventory_changed_or_active_consumer_prevents_exchange(self):
         record=m.snapshot(self.root)
         m.stop_consumers(self.root,record,unit_root=self.units)
