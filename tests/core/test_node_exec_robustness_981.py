@@ -53,6 +53,23 @@ class NodeExecRobustness981(unittest.TestCase):
         with self.jobs.connection() as db:
             db.execute("UPDATE jobs SET created_at=? WHERE id=?", (created, key))
 
+    def test_canonical_worker_cli_preserves_managed_entry_and_validates_id(self):
+        key = self.key()
+        for argv in (["worker","--database",str(self.path),"--run",key],
+                     ["worker","--run",key,"--database",str(self.path)]):
+            with patch.object(worker.sys,"argv",argv), \
+                 patch.object(worker,"worker",return_value=0) as execute, \
+                 patch.object(worker.signal,"signal") as handler, \
+                 patch.object(worker,"Jobs",side_effect=AssertionError("duplicate Jobs initialization")):
+                self.assertEqual(worker.main(),0)
+                execute.assert_called_once_with(str(self.path),key,managed=True)
+                self.assertEqual(handler.call_args.args[0],worker.signal.SIGUSR1)
+        with patch.object(worker.sys,"argv",["worker","--database",str(self.path),"--run","bad"]), \
+             patch.object(worker,"worker") as execute:
+            with self.assertRaises(ValueError):
+                worker.main()
+            execute.assert_not_called()
+
     def test_eof_does_not_end_running_child(self):
         command = "exec " + shlex.join([sys.executable, "-c",
             "import os,time;os.close(1);os.close(2);time.sleep(2.5)"])
