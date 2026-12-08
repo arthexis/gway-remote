@@ -52,6 +52,17 @@ if [ "${1:-}" = "--stage-release" ]; then
   exec ansible-playbook "$ROOT/ansible/playbooks/stage-release.yml" -i localhost, -c local
 fi
 
+# A physical-slot installation or interrupted adoption must use the
+# independent maintenance playbook, not a legacy pointer update.
+for slot_root in /opt/gway-mcp /opt/gway-remote; do
+  for slot_marker in .slot-maintenance.json .slot-adoption.json .slot-transition.json .slot-control .slot-build .slot-staging current/.slot-manifest.json; do
+    if [ -e "$slot_root/$slot_marker" ] || [ -L "$slot_root/$slot_marker" ]; then
+      echo "Physical-slot maintenance required: $slot_root" >&2
+      exit 3
+    fi
+  done
+done
+
 # A pending Watchtower transition cannot be certified or bypassed by
 # GWAY_REMOTE_SKIP_MCP or the ordinary same-revision fast path.
 if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
