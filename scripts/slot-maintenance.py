@@ -23,6 +23,7 @@ import release_slot_maintenance as maintenance
 
 JOURNAL=".slot-maintenance.json"
 CONTROL=".slot-control"
+COMPLETION=".slot-completion.json"
 PACKAGE="gway_remote"
 
 def load(name,file):
@@ -138,7 +139,8 @@ class Coordinator:
             raise ValueError("invalid maintenance journal")
         return r
 
-    def write(self,record):
+    def write(self,record,*,path=None):
+        destination=path or self.path
         fd,name=tempfile.mkstemp(prefix=".maintenance-journal-",dir=self.root)
         path=Path(name)
         try:
@@ -146,7 +148,7 @@ class Coordinator:
                 json.dump(record,stream,sort_keys=True)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(path,self.path)
+            os.replace(path,destination)
             s.sync_dir(self.root)
         finally:
             path.unlink(missing_ok=True)
@@ -201,9 +203,12 @@ class Coordinator:
         if os.path.lexists(self.path):
             raise RuntimeError("unfinished maintenance; use original token")
         for name in (".runtime-transition.json",".executor-update.json",
-                     ".executor-identity-transition.json",adoption.JOURNAL,s.JOURNAL,s.BUILD,s.STAGING,CONTROL):
+                     ".executor-identity-transition.json",adoption.JOURNAL,s.JOURNAL,s.BUILD,s.STAGING,CONTROL,
+                     maintenance.BLOCK,maintenance.VERIFY_BLOCK):
             if os.path.lexists(self.root/name):
                 raise RuntimeError("unfinished or conflicting transaction: "+name)
+        if (self.root/"current/.slot-manifest.json").is_file() and s.inspect(self.root/"current")["revision"]==revision:
+            raise RuntimeError("revision already selected; no maintenance started")
         consumers=maintenance.snapshot(self.root)
         self.control.mkdir(mode=0o755)
         self.control.chmod(0o755)
@@ -327,6 +332,15 @@ class Coordinator:
             raise RuntimeError("current revision differs from journal")
         if self.kind=="node":
             maintenance.require_quiescence(self.root,r["consumers"])
+        else:
+            maintenance.restore_consumers(self.root,r["consumers"],verification=True)
+        self.verify_runtime(r)
+        r["phase"]="verified"
+        self.write(r)
+        return r["selected"]
+
+    def verify_runtime(self,r):
+        if self.kind=="node":
             actual=self.run_as(r["user"],
                 "from gway_remote import node_exec_worker as w;w.require_account();print(w.__file__)",
                 self.root/"current").strip()
@@ -335,7 +349,6 @@ class Coordinator:
         else:
             if watch.snapshot_units(watch.UNIT_ROOT)!=r["units"]:
                 raise RuntimeError("systemd unit bytes changed during maintenance")
-            maintenance.restore_consumers(self.root,r["consumers"],verification=True)
             watch.verify_processes(self.root,r["selected"]["revision"],watch.UNIT_ROOT,physical_slots=True)
             import urllib.request
             import urllib.error
@@ -352,13 +365,21 @@ class Coordinator:
                     or metadata.get("authorization_response_iss_parameter_supported") is not True
                     or "S256" not in metadata.get("code_challenge_methods_supported",[])):
                 raise RuntimeError("OAuth metadata not verified")
-        r["phase"]="verified"
-        self.write(r)
-        return r["selected"]
-
     def apply(self,token,revision=None,legacy_revision=None):
         """Advance one owned transaction; never guess an ambiguous selection."""
         if not os.path.lexists(self.path):
+            receipt=self.root/COMPLETION
+            if os.path.lexists(receipt):
+                s._safe(receipt)
+                if receipt.stat().st_mode&0o077 or receipt.stat().st_size>16384:
+                    raise PermissionError("unsafe completion receipt")
+                done=json.loads(receipt.read_bytes())
+                if done["token"]==token:
+                    if (revision is not None and revision!=done["revision"]) or self.store.state()!=done["layout"]:
+                        raise RuntimeError("completed transaction identity mismatch")
+                    if done["restored"]:
+                        raise RuntimeError("candidate not selected; original restored")
+                    return done["layout"]
             if revision is None:
                 raise RuntimeError("new transaction requires exact revision")
             self.begin(revision,token,legacy_revision)
@@ -433,6 +454,11 @@ class Coordinator:
         if self.store.state()!=chosen:
             raise RuntimeError("completed layout changed")
         if r["phase"]=="physical-complete":
+            # Restart the selected services and verify their actual state
+            # while durable admission remains closed. A failed restart
+            # retains the journal and fence for explicit same-token recovery.
+            maintenance.restore_consumers(self.root,r["consumers"])
+            self.verify_runtime(r)
             owner=self.gate(r,"owner")
             if owner.get("frozen") is True:
                 self.gate(r,"thaw")
@@ -448,6 +474,8 @@ class Coordinator:
                 raise RuntimeError("control directory changed")
             shutil.rmtree(self.control)
             s.sync_dir(self.root)
+        self.write({"token":token,"revision":r["revision"],"restored":r["intent"]=="original",
+                    "layout":chosen},path=self.root/COMPLETION)
         self.path.unlink()
         s.sync_dir(self.root)
         return chosen
