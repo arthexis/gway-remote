@@ -91,22 +91,52 @@ after thaw but before writing the completion journal still require
 operator review; no automatic force release is implemented.
 
 Watchtower's playbook stages the candidate without switching the pointer,
-then invokes the immutable candidate gate helper as the existing gateway
-service account. The canonical requests ledger rejects new reservations
-and dispatch claims using durable triggers (including legacy clients).
-The preflight atomically refuses a transition if a dispatch claim remains
-inflight or any negotiated profile binding is retained: an older gateway
-may not interpret even a terminal profiled receipt correctly. Existing
-ordinary receipt polling remains possible. After activation or a fully
-verified healthy rollback, the exact correlation token reopens the gate.
-An unhealthy or interrupted rollback retains the fence. The helper's
-status/thaw operations require that original token; the operator must
-verify the release and gateway/relay health before thaw. This is not a
-complete barrier for separate health/coordination ledgers or for arbitrary
-administrative pointer changes. Missing canonical gateway ledger blocks
-the guarded playbook. Do not use old or standalone unguarded stage
-installers to update an existing Watchtower. Actual privileged deployment
-and rollback acceptance remain pending.
+then creates a root-owned mode-0600 `/opt/gway-mcp/.runtime-transition.json`
+under the runtime transition flock. It binds the correlation token, exact
+previous and target commit SHAs, and both immutable manifest SHA-256
+digests. All release files/directories and parent are synced before
+publishing the prepared journal. Every guarded operation rechecks the
+manifest contents. The canonical requests ledger rejects new reservations
+and claims with durable triggers (including legacy clients). Preflight
+refuses an inflight dispatch claim or any retained negotiated profile
+binding, even terminal. Existing ordinary receipt polling remains possible.
+
+Only the journal-bound target may be activated, and only the journal-bound
+previous release may be restored. Pointer replacement and its parent
+directory are synced. The standalone stager may stage files, bootstrap
+an empty prefix, or verify the same revision; it cannot advance an existing
+pointer without the guarded operation. Pending journal blocks ordinary
+deploy, Watchtower automatic deploy and direct playbook convergence,
+including the ordinary fast path. A missing current pointer with retained
+previous history is not a bootstrap.
+
+For authorized independent recovery, use the reviewed stager script with
+`--operation resume --revision TARGET_SHA --token ORIGINAL_TOKEN` while
+the original pointer is still selected, if the prepared freeze was
+interrupted. This only re-acquires the original idempotent fence. After
+the journal is frozen, `activate` requires the target SHA; `rollback`
+requires the previous SHA. Never use a third SHA. After verifying the
+selected pointer, original/restored unit files, actual service revision
+and gateway/OAuth health, an authorized root operator may call
+`--operation finish --revision SELECTED_SHA --token ORIGINAL_TOKEN --verified`.
+The verified phase is fsynced before thaw. A lost thaw acknowledgement
+can be recovered using the exact same selection; if the owner gate is
+already absent, finish removes only the journal, not a new gate or
+pointer. The flag is an explicit operator attestation, not itself a
+runtime health proof. An unhealthy rollback retains the fence; a
+prepared journal with a rejected freeze or missing ledger requires
+operator review. Do not remove a journal or force-thaw.
+
+Separate health/coordination ledgers remain outside this barrier.
+Actual privileged service rollback, durable copies of the pre-transition
+unit bytes for recovery across controller loss, and runtime process
+revision attestation still need acceptance. Old/hand-edited installers
+and arbitrary root pointer writes remain unsupported; the new stager
+cannot constrain arbitrary root actions.
+
+The history migration design is in
+[executor-identity-receipt-migration-981.md](executor-identity-receipt-migration-981.md).
+No history migration is yet implemented or enabled.
 
 Immutable node helpers declare a literal capability version and supported
 budgets. The installer chooses the highest declared version, preferring
