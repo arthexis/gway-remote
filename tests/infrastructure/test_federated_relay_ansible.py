@@ -18,12 +18,14 @@ MAIN = ROOT / "ansible/roles/gway_remote/tasks/main.yml"
 class FederatedRelayAnsibleTests(unittest.TestCase):
     def test_relay_passes_node_policy_through_forced_command_and_sudoers(self):
         data = RELAY.read_text()
-        command = ("PYTHONPATH={{ gway_remote_install_root }} "
-                   "GWAY_MCP_SOURCE_POLICY=/etc/gway-mcp-gateway/sources.json "
-                   "/usr/bin/python3 -m gway_remote.node_exec_protocol")
+        command = ("/usr/bin/python3 -I {{ gway_remote_install_root }}/scripts/slot-entry.py "
+                   "{{ gway_remote_install_root }}")
         self.assertEqual(data.count(command), 2)
         self.assertIn("ForceCommand /usr/bin/sudo -n -u", data)
-        self.assertIn("NOPASSWD: /usr/bin/env ", data)
+        self.assertIn("NOPASSWD: /usr/bin/python3 -I ", data)
+        launcher=(ROOT/"scripts/slot-entry.py").read_text()
+        self.assertIn('os.environ["GWAY_MCP_SOURCE_POLICY"]="/etc/gway-mcp-gateway/sources.json"',launcher)
+        self.assertIn("fcntl.LOCK_SH",launcher)
         self.assertIn("gway_exec_relay_public_key is defined", data)
 
     def test_relay_opt_in_supports_enrolled_nodes(self):
@@ -33,7 +35,7 @@ class FederatedRelayAnsibleTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
     def test_relay_preflight_accepts_managed_nodes_and_rejects_invalid_inputs(self):
         # Run the actual first task in isolation; no account or SSH changes.
-        parts = RELAY.read_text().split("\n# Install SSH's enforced restrictions", 1)
+        parts = RELAY.read_text().split("\n# The stable launcher", 1)
         self.assertEqual(len(parts), 2, "relay preflight boundary changed")
         first_task = parts[0]
         self.assertEqual(first_task.count("\n- name:"), 1)
