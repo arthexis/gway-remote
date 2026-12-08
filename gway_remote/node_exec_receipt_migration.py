@@ -121,6 +121,8 @@ def snapshot(path,token,node):
     path=Path(path)
     _private(path.parent,directory=True)
     _private(path)
+    if path.stat().st_size>2*MAX_BYTES:
+        raise ValueError("history database exceeds fixture size limit")
     with closing(sqlite3.connect(path.absolute().as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
         db.execute("BEGIN")
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -157,10 +159,18 @@ def publish_new(rows,expected,token,node,destination):
     if os.path.lexists(dest):
         if snapshot(dest,token,node)[1]!=expected:
             raise ValueError("destination conflict")
+        # A previous publication may have lost its directory-sync ACK.
+        with dest.open("rb") as stream:
+            os.fsync(stream.fileno())
+        fd=os.open(dest.parent,os.O_RDONLY|os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         return "recovered"
     with tempfile.TemporaryDirectory(prefix=".migration-",dir=dest.parent) as tmp:
         staged=Path(tmp)/"jobs.sqlite3"
-        jobs=Jobs(staged)
+        jobs=Jobs(staged,max_active=1)
         with jobs.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             for table,columns in TABLES.items():
