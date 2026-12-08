@@ -304,8 +304,12 @@ def gateway_generation(prefix, revision):
     launchers = [os.fsencode(prefix / "current/run.py"),
                  os.fsencode(prefix / "releases" / revision / "run.py")]
     if (proc.stat().st_uid != pwd.getpwnam("gway-mcp-gateway").pw_uid
-            or len(argv) != 4 or argv[:2] != [b"/usr/bin/python3", b"-I"]
-            or argv[2] not in launchers or argv[3] != b"mcp_bearer_gateway"
+            or len(argv) != 10 or argv[:2] != [b"/usr/bin/python3", b"-I"]
+            or argv[2] not in launchers
+            or argv[3:] != [b"mcp_bearer_gateway", b"--database",
+                            b"/var/lib/gway-mcp-auth/credentials.sqlite3",
+                            b"--port", b"19010", b"--upstream",
+                            b"http://127.0.0.1:19011/mcp"]
             or "0::" + p["ControlGroup"] not in (proc / "cgroup").read_text().splitlines()):
         raise RuntimeError("gateway process identity not proven")
     mono = int(p["ExecMainStartTimestampMonotonic"]) / 1000000
