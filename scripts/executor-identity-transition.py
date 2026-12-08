@@ -32,7 +32,10 @@ user,op,token=sys.argv[1:]
 if os.geteuid()!=validated_account(user).pw_uid:
     raise PermissionError("identity helper account mismatch")
 jobs=Jobs(state_dir(user)/"jobs.sqlite3")
-if op=="freeze":
+if op=="inspect":
+    if not jobs.identity_history_empty():
+        raise RuntimeError("identity ledger has retained receipts; migration required")
+elif op=="freeze":
     jobs.freeze_empty_identity(token)
 elif op=="status":
     if not jobs.identity_transition_status(token)["empty_identity_ledger"]:
@@ -55,6 +58,7 @@ class Transition:
     def __init__(self,root):
         self.root=Path(root)
         self.path=self.root/JOURNAL
+        self.expected_uid=0
 
     def sync(self):
         fd=os.open(self.root,os.O_RDONLY|os.O_DIRECTORY)
@@ -68,7 +72,7 @@ class Transition:
             return None
         with os.fdopen(fd) as stream:
             info=os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o077 or info.st_size>4096:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=self.expected_uid or info.st_mode&0o077 or info.st_size>4096:
                 raise PermissionError("unsafe identity transition journal")
             data=json.load(stream)
         if (type(data) is not dict or set(data)!={"previous","target","token","phase","selected"}
@@ -119,6 +123,10 @@ class Transition:
         if os.path.lexists(self.root/".executor-update.json"):
             raise RuntimeError("unfinished package transition")
         token=secrets.token_hex(16)
+        # Advisory rejection avoids leaving a journal on a known nonempty
+        # ledger. The authoritative check is still atomic with each freeze.
+        self.call(previous,"inspect",token)
+        self.call(target,"inspect",token)
         record={"previous":previous,"target":target,"token":token,
                 "phase":"pending","selected":previous}
         # Persist ownership before touching either ledger. An uncertain helper
