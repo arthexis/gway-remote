@@ -9,6 +9,8 @@ import time
 from .mcp_health_probe_contract import NODE, validate_call
 from .watchtower_exec_transport import pinned_transport, SSHTransportFailure
 
+FAILURE_STAGES = frozenset(('ssh_transport','worker_readiness','ssh_timeout','remote_rejected','receipt_missing'))
+
 TERMINAL = frozenset(('succeeded','failed','cancelled','timed_out','unknown'))
 
 class ProbeExecution:
@@ -53,8 +55,8 @@ class ProbeExecution:
         # Claim is committed. Exceptions leave uncertain; never resubmit.
         try:
             response=self.execution.relay.transport.invoke({'operation':'health_probe_submit','node':NODE,'request_id':rid})
-        except SSHTransportFailure:
-            self._failure(rid,'ssh_transport')
+        except SSHTransportFailure as exc:
+            self._failure(rid,exc.stage)
             return {'schema':1,'node':NODE,'request_id':rid,'status':'uncertain','nonce_match':False}
         if type(response) is not dict or response.get('node')!=NODE or response.get('request_id')!=rid:
             raise PermissionError('probe_receipt_mismatch')
@@ -79,7 +81,15 @@ class ProbeExecution:
                 raise PermissionError('probe_receipt_denied')
             if row['status'] in TERMINAL:
                 return self._projection(row)
-        value=self.execution.relay.transport.invoke({'operation':'health_probe_result','node':NODE,'request_id':rid})
+        try:
+            value=self.execution.relay.transport.invoke({'operation':'health_probe_result','node':NODE,'request_id':rid})
+        except SSHTransportFailure as exc:
+            self._failure(rid,exc.stage)
+            return self._projection(row)
+        if value == {'schema':1,'node':NODE,'request_id':rid,'status':'missing','nonce_match':False}:
+            self._failure(rid,'receipt_missing')
+            # Keep the durable claim nonterminal. No submit or synthetic success.
+            return self._projection(row)
         if (type(value) is not dict or set(value)!={'schema','node','request_id','status','nonce_match'} or value['schema']!=1
                 or value['node']!=NODE or value['request_id']!=rid or type(value['nonce_match']) is not bool
                 or value['status'] not in TERMINAL|{'queued','running'} or (value['nonce_match'] and value['status']!='succeeded')):
@@ -96,7 +106,7 @@ class ProbeExecution:
 
 
     def _failure(self, rid, stage):
-        if stage not in ('ssh_transport','worker_readiness'):
+        if stage not in FAILURE_STAGES:
             raise ValueError('invalid_probe_failure_stage')
         with self.ledger.connection() as db:
             db.execute('UPDATE health_probe_requests SET failure_stage=? WHERE request_id=? AND failure_stage IS NULL',(stage,rid))
@@ -109,6 +119,6 @@ class ProbeExecution:
             row=db.execute('SELECT * FROM health_probe_requests WHERE request_id=?',(rid,)).fetchone()
             if not row or row['principal']!=principal or row['host_key']!=host:
                 raise PermissionError('probe_receipt_denied')
-            if row['failure_stage'] in ('ssh_transport','worker_readiness'):
+            if row['failure_stage'] in FAILURE_STAGES:
                 return {'request_id':rid,'status':'failure','stage':row['failure_stage']}
         return {'request_id':rid,'status':'unknown'}

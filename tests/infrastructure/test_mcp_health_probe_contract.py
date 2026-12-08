@@ -277,3 +277,30 @@ class ProbeFullChainCanary(unittest.TestCase):
                             with self.assertRaises(HTTPError):call(next_pair['access_token'],'node_result',{'request_id':RID})
                         finally:server.shutdown();ht.join(5)
                 finally:bridge.shutdown();bt.join(5)
+
+class MissingProbeTests(ProbeLedgerTests):
+    def test_missing_receipt_keeps_claim_and_blocks_replay(self):
+        self.start(RID)
+        self.transport.invoke.return_value={'schema':1,'node':'gway-001','request_id':RID,'status':'missing','nonce_match':False}
+        self.assertEqual(self.probe.result(self.principal,{'request_id':RID})['status'],'dispatched')
+        self.assertEqual(self.probe.diagnostic(self.principal,{'request_id':RID})['stage'],'receipt_missing')
+        self.assertEqual(self.start(RID)['status'],'dispatched')
+        self.assertEqual(self.transport.invoke.call_count,2)
+        with self.assertRaises(PermissionError):
+            self.start('e'*32)
+
+    def test_result_transport_failure_preserves_claim(self):
+        from gway_remote.watchtower_exec_transport import SSHTransportFailure
+        self.start(RID)
+        failure=SSHTransportFailure('private');failure.stage='remote_rejected'
+        self.transport.invoke.side_effect=failure
+        self.assertEqual(self.probe.result(self.principal,{'request_id':RID})['status'],'dispatched')
+        self.assertEqual(self.probe.diagnostic(self.principal,{'request_id':RID})['stage'],'remote_rejected')
+
+    def test_node_missing_without_tag_or_tombstone(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from gway_remote import node_exec_worker as w
+        with TemporaryDirectory() as d, patch.object(w,'require_account'):
+            jobs=w.Jobs(Path(d)/'jobs.sqlite3',max_active=2)
+            self.assertEqual(jobs.probe_result(RID)['status'],'missing')

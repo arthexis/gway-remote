@@ -535,7 +535,13 @@ class Jobs:
         from .mcp_health_probe_contract import NODE, nonce_command, project_result
         command=nonce_command(job_id)
         with self.connection() as db:
-            if not db.execute('SELECT 1 FROM health_probe_jobs WHERE id=?',(job_id,)).fetchone():raise PermissionError('probe receipt denied')
+            if not db.execute('SELECT 1 FROM health_probe_jobs WHERE id=?',(job_id,)).fetchone():
+                if (db.execute('SELECT 1 FROM jobs WHERE id=?',(job_id,)).fetchone()
+                        or db.execute('SELECT 1 FROM job_tombstones WHERE id=?',(job_id,)).fetchone()):
+                    raise PermissionError('probe receipt denied')
+                # Absence is not proof of non-execution and never permits replay.
+                return {'schema':1,'node':NODE,'request_id':job_id,
+                        'status':'missing','nonce_match':False}
             row=db.execute('SELECT node,command FROM jobs WHERE id=?',(job_id,)).fetchone()
             if row is not None:
                 if row['node']!=NODE or row['command']!=command:raise PermissionError('probe binding denied')
