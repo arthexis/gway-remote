@@ -364,8 +364,6 @@ class Jobs:
         raise RuntimeError("executor busy")
 
     def submit(self, node, command, *, request_id=None, execute=subprocess.run, python=sys.executable, health_probe=False, periodic_slot=None, experimental_profile=None):
-        import hashlib
-        import secrets
         validate_command(node, command)
         # No v1 protocol, gateway, preview or MCP argument forwards this
         # local experiment. Health and periodic probes remain at 60 seconds.
@@ -377,7 +375,11 @@ class Jobs:
         require_account()
         # The upstream relay owns a stable request ID across retries. Reusing
         # it with different command bytes/node is an error, never another job.
-        job_id = validate_request_id(request_id) if request_id is not None else secrets.token_hex(16)
+        if request_id is None:
+            import secrets
+            job_id = secrets.token_hex(16)
+        else:
+            job_id = validate_request_id(request_id)
         if type(health_probe) is not bool:
             raise ValueError('invalid job purpose')
         if health_probe:
@@ -430,8 +432,9 @@ class Jobs:
                     raise ValueError("request ID conflict")
                 return job_id
             tombstone = db.execute("SELECT node, command_sha256 FROM job_tombstones WHERE id=?", (job_id,)).fetchone()
-            digest = hashlib.sha256(command.encode("utf-8")).hexdigest()
             if tombstone is not None:
+                import hashlib
+                digest = hashlib.sha256(command.encode("utf-8")).hexdigest()
                 if stored_budget != wanted_budget:
                     raise ValueError("request ID runtime profile conflict")
                 if tombstone["node"] != node or tombstone["command_sha256"] != digest or marked != health_probe or is_periodic:
@@ -474,6 +477,7 @@ class Jobs:
                                     "AND id NOT IN (SELECT id FROM periodic_health_jobs) ORDER BY created_at,id LIMIT 1").fetchone()
                 if oldest is None or db.execute("SELECT count(*) FROM job_tombstones").fetchone()[0] >= MAX_TOMBSTONES:
                     raise RuntimeError("job history capacity exceeded")
+                import hashlib
                 db.execute("INSERT INTO job_tombstones VALUES (?,?,?,?)", (oldest["id"], oldest["node"],
                     hashlib.sha256(oldest["command"].encode("utf-8")).hexdigest(), oldest["status"]))
                 db.execute("DELETE FROM jobs WHERE id=?", (oldest["id"],))
@@ -627,6 +631,19 @@ class Jobs:
                 raise RuntimeError("executor already frozen; recovery required")
             db.execute("INSERT OR IGNORE INTO job_admission_gate VALUES (1,?)", (token,))
 
+    @staticmethod
+    def _identity_history_empty(db):
+        return not any(db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone()
+                       for table in ("jobs","job_tombstones","job_cleanup","job_runtime_profile",
+                                     "periodic_health_jobs","health_probe_jobs",
+                                     "periodic_health_clock","periodic_health_priority"))
+
+    def identity_history_empty(self):
+        # Advisory preflight only; freeze repeats this check under the writer lock.
+        with self.connection() as db:
+            db.execute("BEGIN")
+            return self._identity_history_empty(db)
+
     def freeze_empty_identity(self, token):
         """Freeze an identity only if no request IDs would become inaccessible."""
         validate_request_id(token)
@@ -635,10 +652,8 @@ class Jobs:
             owner = db.execute("SELECT token FROM job_admission_gate").fetchone()
             if owner is not None and owner["token"] != token:
                 raise RuntimeError("executor already frozen; recovery required")
-            for table in ("jobs","job_tombstones","job_cleanup","job_runtime_profile",
-                          "periodic_health_jobs","health_probe_jobs"):
-                if db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone():
-                    raise RuntimeError("identity ledger has retained receipts; migration required")
+            if not self._identity_history_empty(db):
+                raise RuntimeError("identity ledger has retained receipts; migration required")
             db.execute("INSERT OR IGNORE INTO job_admission_gate VALUES (1,?)", (token,))
 
     def identity_transition_status(self, token):
@@ -655,7 +670,7 @@ class Jobs:
             profiles = db.execute("SELECT count(*) FROM job_runtime_profile").fetchone()[0]
             return {"jobs":jobs,"tombstones":tombstones,"cleanup":cleanup,
                     "profile_bindings":profiles,
-                    "empty_identity_ledger":not any((jobs,tombstones,cleanup,profiles))}
+                    "empty_identity_ledger":self._identity_history_empty(db)}
 
     def thaw_admission(self, token):
         validate_request_id(token)
