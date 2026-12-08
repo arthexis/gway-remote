@@ -207,12 +207,15 @@ def read_journal(prefix):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 100000:
             raise PermissionError("unsafe runtime transition journal")
         record = json.load(stream)
-    if (type(record) is not dict or set(record) != {"token","previous","target","digests","phase","selected","units"}
+    if (type(record) is not dict or set(record) != {"token","previous","target","digests","phase","selected","units","auxiliary"}
             or not isinstance(record["token"],str) or not TOKEN.fullmatch(record["token"])
             or not all(isinstance(record[k],str) and SHA.fullmatch(record[k]) for k in ("previous","target"))
             or type(record["digests"]) is not dict
             or set(record["digests"]) != {record["previous"],record["target"]}
             or not all(isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",v) for v in record["digests"].values())
+            or type(record["auxiliary"]) is not list
+            or record["auxiliary"] != sorted(set(record["auxiliary"]))
+            or not set(record["auxiliary"]) <= {"coordination","coordination_canary"}
             or type(record["units"]) is not dict
             or set(record["units"]) not in (set(),set(UNIT_MODULES))
             or not all(isinstance(v,str) and len(v)<=44000 for v in record["units"].values())
@@ -246,6 +249,12 @@ def gate_call(prefix, record, operation):
     return json.loads(result.stdout)
 
 
+def gate_ready(prefix,record):
+    report=gate_call(prefix,record,"status")
+    return (report.get("legacy_rollback_ready") is True
+            and report.get("auxiliary",[])==record["auxiliary"])
+
+
 def switch_pointer(prefix, revision):
     pending=prefix/".current-new"
     pending.unlink(missing_ok=True)
@@ -271,7 +280,7 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
                 raise RuntimeError("candidate gate helper unavailable")
             record={"token":token,"previous":previous,"target":revision,"digests":digests,
                     "phase":"prepared","selected":previous,
-                    "units":snapshot_units(unit_root) if unit_root is not None else {}}
+                    "units":snapshot_units(unit_root) if unit_root is not None else {}, "auxiliary":[]}
             write_journal(prefix,record)
         elif record is None or record["token"]!=token:
             raise RuntimeError("runtime transition ownership mismatch")
@@ -286,13 +295,14 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             report=gate_call(prefix,record,"freeze")
             if report.get("legacy_rollback_ready") is not True:
                 raise RuntimeError("gateway drain evidence incomplete")
+            record["auxiliary"]=report.get("auxiliary",[])
             record["phase"]="frozen"
             write_journal(prefix,record)
         elif operation in ("activate","rollback"):
             expected=record["target"] if operation=="activate" else record["previous"]
             if record["phase"]!="frozen" or revision!=expected:
                 raise RuntimeError("runtime transition not frozen or wrong target")
-            if gate_call(prefix,record,"status").get("legacy_rollback_ready") is not True:
+            if not gate_ready(prefix,record):
                 raise RuntimeError("gateway drain evidence incomplete")
             if operation=="activate" and current!=revision:
                 pending=prefix/".previous-new"
@@ -313,7 +323,7 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
                     raise RuntimeError("missing durable unit snapshot")
                 verify_processes(prefix,revision,unit_root)
             if record["phase"]=="frozen":
-                if gate_call(prefix,record,"status").get("legacy_rollback_ready") is not True:
+                if not gate_ready(prefix,record):
                     raise RuntimeError("gateway drain evidence incomplete")
                 record.update(phase="verified",selected=revision)
                 write_journal(prefix,record)
@@ -322,8 +332,12 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             # Crash after thaw but before unlink: do not reacquire the gate
             # or move the pointer; finish only the same verified selection.
             owner=gate_call(prefix,record,"owner")
+            if owner.get("auxiliary",[])!=record["auxiliary"]:
+                raise RuntimeError("auxiliary ledger membership changed")
             if owner.get("frozen") is True:
-                gate_call(prefix,record,"thaw")
+                result=gate_call(prefix,record,"thaw")
+                if result.get("auxiliary",[])!=record["auxiliary"]:
+                    raise RuntimeError("auxiliary ledger membership changed")
             elif owner.get("frozen") is not False:
                 raise RuntimeError("invalid gate ownership evidence")
             (prefix/JOURNAL).unlink()
