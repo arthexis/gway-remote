@@ -159,6 +159,25 @@ class TransitionFences981(unittest.TestCase):
             self.assertTrue(jobs.identity_transition_status(journal["token"])["empty_identity_ledger"])
             with self.assertRaisesRegex(RuntimeError,"explicit operator review"):
                 tx.begin("target")
+            other=self.root/"target"
+            other.mkdir(mode=0o700)
+            target=Jobs(other/"jobs.sqlite3",max_active=1)
+            def recovered(user,op,token):
+                ledger=jobs if user=="previous" else target
+                if op=="freeze":
+                    ledger.freeze_empty_identity(token)
+                elif op=="status":
+                    self.assertTrue(ledger.identity_transition_status(token)["empty_identity_ledger"])
+                elif op=="units":
+                    self.assertEqual(user,"previous")
+                else:
+                    self.fail(op)
+            tx.call=recovered
+            with self.assertRaisesRegex(RuntimeError,"ownership mismatch"):
+                tx.resume("b"*32)
+            tx.resume(journal["token"])
+            self.assertTrue(target.identity_transition_status(journal["token"])["empty_identity_ledger"])
+
 
 
 if __name__=="__main__":
