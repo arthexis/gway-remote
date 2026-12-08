@@ -51,6 +51,20 @@ def inventory(root):
     return data
 
 
+def entry_lock(root):
+    """Serialize with stable shared-lock entrypoints before any slot mutation."""
+    import fcntl
+    path=Path(root)/ENTRY_LOCK
+    s._safe(path)
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def require_independent():
     # Reject only the updater itself running in a GWay execution unit:
     # stopping/draining one's own worker cannot be a successful update.
@@ -75,7 +89,8 @@ def snapshot(root):
         info=unit_status(name)
         if info["ActiveState"] not in ("active","inactive"):
             raise RuntimeError("managed unit not in stable state: "+name)
-        states[name]={"active":info["ActiveState"]=="active","fragment":info["FragmentPath"]}
+        states[name]={"active":info["ActiveState"]=="active","fragment":info["FragmentPath"],
+                      "cgroup":info.get("ControlGroup","")}
     return {"inventory":data,"states":states}
 
 
@@ -147,9 +162,12 @@ def require_quiescence(root,record):
         if (info["FragmentPath"]!=original["fragment"] or info["ActiveState"]!="inactive"
                 or info.get("MainPID")!="0" or info.get("Job","") not in ("","0","0 /")):
             raise RuntimeError("managed consumer not stopped: "+name)
+        _,path,content=_dropin(root,name,Path("/etc/systemd/system"))
+        if not path.is_file() or path.read_bytes()!=content or str(path) not in systemctl("show",name,"--property=DropInPaths","--value").split():
+            raise RuntimeError("managed startup barrier not loaded: "+name)
         # Only inspect the managed unit's cgroup, never unrelated processes.
-        group=info.get("ControlGroup","")
-        if group:
+        groups={info.get("ControlGroup",""),original["cgroup"]}-{""}
+        for group in groups:
             if not group.startswith("/") or ".." in Path(group).parts:
                 raise RuntimeError("invalid managed control group")
             path=Path("/sys/fs/cgroup")/group.lstrip("/")
@@ -158,13 +176,18 @@ def require_quiescence(root,record):
     return True
 
 
-def restore_consumers(root,record):
+def restore_consumers(root,record,*,verification=False):
     root=Path(root)
     if inventory(root)!=record["inventory"]:
         raise RuntimeError("consumer inventory changed")
+    names=record["states"]
+    if verification:
+        names={n:v for n,v in names.items() if n in ("gway-mcp-gateway.service","gway-mcp-link.service")}
+        if len(names)!=2 or not all(v["active"] for v in names.values()):
+            raise RuntimeError("live Watchtower acceptance requires both original services active")
     (root/BLOCK).unlink(missing_ok=True)
     s.sync_dir(root)
-    for name in sorted(record["states"],key=lambda n:(not n.endswith(".service"),n)):
+    for name in sorted(names,key=lambda n:(not n.endswith(".service"),n)):
         desired=record["states"][name]["active"]
         info=unit_status(name)
         if info["FragmentPath"]!=record["states"][name]["fragment"]:
@@ -173,8 +196,8 @@ def restore_consumers(root,record):
             systemctl("start",name)
         elif not desired and info["ActiveState"]!="inactive":
             systemctl("stop",name)
-    for name,state in record["states"].items():
-        # Oneshoot services can complete during verification; fail closed
+    for name,state in names.items():
+        # Oneshot services can complete during verification; fail closed
         # rather than silently certify a different state.
         if unit_status(name)["ActiveState"]!=("active" if state["active"] else "inactive"):
             raise RuntimeError("managed service restoration not verified: "+name)
