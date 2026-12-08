@@ -178,6 +178,39 @@ m.Slots(Path(sys.argv[2])).select(sys.argv[3],candidate=True,quiescent=lambda t:
         self.finish(token,"2"*40)
         self.assert_layout("2","1")
 
+    def test_sqlite_fences_survive_real_slot_swap(self):
+        import sqlite3
+        from gway_remote.node_exec_worker import Jobs
+        from gway_remote.watchtower_exec_transport import RequestLedger
+        state=self.root/"state"
+        state.mkdir(mode=0o700)
+        jobs=Jobs(state/"jobs.sqlite3",max_active=1)
+        gateway=RequestLedger(state/"requests.sqlite3")
+        self.update("1")
+        self.stage("2")
+        token="2"*32
+        self.store.prepare(token)
+        jobs.freeze_admission(token)
+        gateway.freeze_for_legacy_transition(token)
+        def gated(t):
+            return (jobs.identity_transition_status(t)["empty_identity_ledger"]
+                    and gateway.transition_status(t)["legacy_rollback_ready"])
+        self.store.select(token,candidate=True,quiescent=gated)
+        with jobs.connection() as db:
+            with self.assertRaisesRegex(sqlite3.IntegrityError,"admission closed"):
+                db.execute("INSERT INTO jobs(id,node,command,status,created_at) VALUES ('x','gway-001','true','queued','now')")
+        with gateway.connection() as db:
+            with self.assertRaisesRegex(sqlite3.IntegrityError,"gateway admission closed"):
+                db.execute("INSERT INTO requests(request_id) VALUES (?)",("f"*32,))
+        self.store.finish(token,verified=lambda r:r["revision"]=="2"*40,retired_unused=gated)
+        self.assertTrue(gated(token))
+        jobs.thaw_admission(token)
+        gateway.thaw_admission(token)
+        self.assertEqual((self.root/"current/code").read_text(),"2")
+        self.assertEqual((self.root/"previous/code").read_text(),"1")
+        self.assertTrue((state/"jobs.sqlite3").exists())
+        self.assertTrue((state/"requests.sqlite3").exists())
+
     def test_both_archive_adapters_stage_and_rotate_without_commit_dirs(self):
         source=self.root/"source"
         source.mkdir()
@@ -211,6 +244,24 @@ m.Slots(Path(sys.argv[2])).select(sys.argv[3],candidate=True,quiescent=lambda t:
                 self.assertEqual({p.name for p in root.iterdir() if p.is_dir()},
                                  {"current"}|({"previous"} if digit!="1" else set()))
                 self.assertEqual((root/"current/gway_remote/__main__.py").read_text(),"value="+digit+"\n")
+        # Physical Watchtower launcher carries an exact revision argument,
+        # independent of the fixed current path, in real /proc cmdline.
+        runtime=roots["watch"]
+        module=package/"mcp_bearer_gateway.py"
+        module.write_text("from pathlib import Path\nif __name__=='__main__':\n print(Path('/proc/self/cmdline').read_bytes().split(bytes(1))[3:5])\n")
+        subprocess.run(["git","-C",str(source),"add","."],check=True)
+        subprocess.run(["git","-C",str(source),"-c","user.name=Test","-c",
+            "user.email=test@example.invalid","commit","-qm","marker"],check=True)
+        revision=subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip()
+        identity=watch.stage_slot_candidate(source,revision,runtime)
+        store=slots.Slots(runtime)
+        store.prepare("5"*32)
+        store.select("5"*32,candidate=True,quiescent=lambda t:True)
+        output=subprocess.check_output(["/usr/bin/python3","-I",str(runtime/"current/run.py"),
+                                      "mcp_bearer_gateway"],text=True,timeout=5)
+        self.assertIn("--gway-release",output)
+        self.assertIn(revision,output)
+        store.finish("5"*32,verified=lambda r:r==identity,retired_unused=lambda t:True)
         # New and old activation paths must never accidentally mix.
         with self.assertRaisesRegex(RuntimeError,"slot-aware activation"):
             node.install(source,roots["node"],expected_uid=os.geteuid())
