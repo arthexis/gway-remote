@@ -537,6 +537,10 @@ def main():
         transition(args.prefix,args.operation,args.revision,args.token,
                    previous=args.previous,verified=args.verified,unit_root=UNIT_ROOT)
     else:
+        # No new commit-named directories for an already installed
+        # runtime through the legacy CLI (including stage-only).
+        if os.path.lexists(args.prefix/"current") and current_revision(args.prefix)!=args.revision:
+            raise RuntimeError("existing runtime upgrade requires physical-slot maintenance")
         stage(args.source, args.revision, args.prefix, stage_only=args.stage_only)
 
 
