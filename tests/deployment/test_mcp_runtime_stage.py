@@ -79,6 +79,50 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertFalse(frozen[0])
         self.assertFalse((self.prefix/STAGE.JOURNAL).exists())
 
+    def test_unit_backup_survives_controller_loss_and_wrong_process_blocks_thaw(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        unit_root=self.root/"units"
+        unit_root.mkdir()
+        originals={}
+        for name in STAGE.UNIT_MODULES:
+            originals[name]=("[Service]\n# "+name+"\n").encode()
+            (unit_root/name).write_bytes(originals[name])
+            (unit_root/name).chmod(0o644)
+        token="a"*32
+        frozen=[False]
+        def call(prefix,record,operation):
+            if operation=="freeze":
+                frozen[0]=True
+            elif operation=="owner":
+                return {"frozen":frozen[0]}
+            elif operation=="thaw":
+                frozen[0]=False
+            return {"legacy_rollback_ready":True}
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root)
+            for name in originals:
+                (unit_root/name).write_bytes(b"changed")
+            STAGE.transition(self.prefix,"rollback",self.sha,token,unit_root=unit_root)
+            self.assertEqual({n:(unit_root/n).read_bytes() for n in originals},originals)
+            # Wrong runtime unit bytes cannot be certified even with the
+            # caller's attestation. The durable snapshot remains.
+            with self.assertRaises((OSError,RuntimeError)):
+                STAGE.transition(self.prefix,"finish",self.sha,token,verified=True,unit_root=unit_root)
+            self.assertTrue(frozen[0])
+            self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"frozen")
+
+    def test_service_launcher_reexec_pins_immutable_process_argv(self):
+        # Run the tiny synthetic module, not an installed service.
+        module=self.source/"gway_remote/mcp_bearer_gateway.py"
+        module.write_text("from pathlib import Path\nif __name__=='__main__':\n print(Path('/proc/self/cmdline').read_bytes().split(bytes(1))[2].decode())\n")
+        subprocess.run(["git","-C",str(self.source),"-c","user.name=Test","-c",
+                        "user.email=test@example.invalid","commit","-qam","pinned argv"],check=True)
+        rev=subprocess.check_output(["git","-C",str(self.source),"rev-parse","HEAD"],text=True).strip()
+        release=STAGE.stage(self.source,rev,self.prefix)
+        output=subprocess.check_output(["/usr/bin/python3","-I",str(self.prefix/"current/run.py"),
+                                        "mcp_bearer_gateway"],text=True,timeout=5)
+        self.assertEqual(output.strip(),str(release/"run.py"))
+
     def test_stage_only_retains_original_pointer(self):
         old=STAGE.stage(self.source,self.sha,self.prefix)
         (self.source/"gway_remote/mcp_http.py").write_text("print('new-runtime')\n")
