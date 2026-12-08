@@ -243,6 +243,24 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertFalse(gate.journal.exists())
         self.assertEqual((self.root / "gway_remote/__main__.py").read_text(), "answer = 2\n")
 
+    def test_gate_helper_prefers_installed_capability_over_older_target(self):
+        ledger, old, gate = self.guarded_fixture()
+        helper = self.repo/"gway_remote/node_exec_update_gate.py"
+        helper.write_text("GATE_CAPABILITY_VERSION = 2\nGATE_RUNTIME_BUDGETS = (60,300,900)\n")
+        self.commit()
+        installed=self.install(gate=gate)
+        live=self.root/".package-releases"/installed["sha256"]
+        helper.write_text("fixture = True\n")
+        self.commit()
+        downgrade=self.guarded_gate(ledger)
+        original=downgrade.verify
+        def verify(package):
+            self.assertEqual(downgrade.helper,live)
+            original(package)
+        downgrade.verify=verify
+        self.assertTrue(self.install(gate=downgrade)["changed"])
+        self.assertFalse(downgrade.call("status")["frozen"])
+
     def test_explicit_downgrade_uses_retained_gate_aware_release(self):
         ledger, old, gate = self.guarded_fixture()
         installed = self.install(gate=gate)
