@@ -1,9 +1,4 @@
-"""Offline maintenance checks and manifest-bound gate helper selection.
-
-These checks are deliberately restrictive. They do not enter rescue mode,
-stop processes, or confer authority. An independent local operator must
-establish exclusive maintenance; ordinary remote execution is not enough.
-"""
+"""Managed consumer lifecycle and manifest-bound gate helper selection."""
 import ast
 import os
 from pathlib import Path
@@ -42,12 +37,25 @@ def inventory(root):
         raise ValueError("invalid managed systemd unit names")
     # Direct CLI/protocol consumers need a stable pre-import entry fence.
     # Do not certify a legacy forced command just because its ledger is idle.
+    if len(data["entrypoints"])>16:
+        raise ValueError("entrypoint inventory too large")
     for path in data["entrypoints"]:
         if not isinstance(path,str) or not Path(path).is_absolute():
             raise ValueError("invalid entrypoint evidence")
         s._safe(Path(path))
         if not Path(path).is_file() or "gway-slot-entry-v1" not in Path(path).read_text():
             raise RuntimeError("managed entrypoint fence not provisioned")
+    # Verify the actual dedicated SSH relay policy when installed, rather
+    # than treating the mere presence of a launcher as configuration proof.
+    relay=Path("/etc/ssh/sshd_config.d/40-gway-exec-relay.conf")
+    if Path(root)==Path("/opt/gway-remote") and os.path.lexists(relay):
+        s._safe(relay)
+        launcher=Path(root)/"scripts/slot-entry.py"
+        expected="/usr/bin/python3 -I "+str(launcher)+" "+str(root)
+        commands=[line.strip() for line in relay.read_text().splitlines() if line.strip().startswith("ForceCommand ")]
+        if (str(launcher) not in data["entrypoints"] or len(commands)!=1
+                or not commands[0].endswith(" "+expected)):
+            raise RuntimeError("legacy relay entrypoint requires guarded provisioning")
     return data
 
 
@@ -142,17 +150,17 @@ def block_start(root,record,*,unit_root=Path("/etc/systemd/system")):
             raise RuntimeError("startup barrier not loaded: "+name)
 
 
-def stop_consumers(root,record):
-    block_start(root,record)
+def stop_consumers(root,record,*,unit_root=Path("/etc/systemd/system")):
+    block_start(root,record,unit_root=unit_root)
     # Stop triggers before services; leave unrelated timers/services alone.
     names=sorted(record["states"],key=lambda n:(n.endswith(".service"),n))
     for name in names:
         if unit_status(name)["ActiveState"]!="inactive":
             systemctl("stop",name)
-    return require_quiescence(root,record)
+    return require_quiescence(root,record,unit_root=unit_root)
 
 
-def require_quiescence(root,record):
+def require_quiescence(root,record,*,unit_root=Path("/etc/systemd/system")):
     require_independent()
     root=Path(root)
     if inventory(root)!=record["inventory"] or not (root/BLOCK).is_file():
@@ -162,7 +170,7 @@ def require_quiescence(root,record):
         if (info["FragmentPath"]!=original["fragment"] or info["ActiveState"]!="inactive"
                 or info.get("MainPID")!="0" or info.get("Job","") not in ("","0","0 /")):
             raise RuntimeError("managed consumer not stopped: "+name)
-        _,path,content=_dropin(root,name,Path("/etc/systemd/system"))
+        _,path,content=_dropin(root,name,unit_root)
         if not path.is_file() or path.read_bytes()!=content or str(path) not in systemctl("show",name,"--property=DropInPaths","--value").split():
             raise RuntimeError("managed startup barrier not loaded: "+name)
         # Only inspect the managed unit's cgroup, never unrelated processes.
