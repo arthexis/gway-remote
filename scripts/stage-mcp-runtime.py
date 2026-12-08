@@ -179,10 +179,13 @@ def verify_processes(prefix,revision,unit_root):
         user="gway-mcp-gateway" if module=="mcp_bearer_gateway" else "gway-mcp-auth"
         def main_pid():
             result=subprocess.run(["/usr/bin/systemctl","show",name,
-                "--property=MainPID","--value"],capture_output=True,text=True,check=True,timeout=5)
-            pid=int(result.stdout.strip())
-            if pid<=1:
-                raise RuntimeError("runtime service has no main PID")
+                "--property=MainPID","--property=ActiveState","--property=FragmentPath"],
+                capture_output=True,text=True,check=True,timeout=5)
+            properties=dict(line.split("=",1) for line in result.stdout.splitlines() if "=" in line)
+            pid=int(properties.get("MainPID","0"))
+            if (pid<=1 or properties.get("ActiveState")!="active"
+                    or properties.get("FragmentPath")!=str(unit_root/name)):
+                raise RuntimeError("runtime service has no verified active main PID")
             return pid
         pid=main_pid()
         proc=Path("/proc")/str(pid)
@@ -190,7 +193,10 @@ def verify_processes(prefix,revision,unit_root):
             return (proc/"stat").read_text().rsplit(")",1)[1].split()[19]
         before=start()
         argv=(proc/"cmdline").read_bytes().split(bytes(1))
+        executable=(proc/"exe").stat()
+        python=Path("/usr/bin/python3").stat()
         if (proc.stat().st_uid!=pwd.getpwnam(user).pw_uid
+                or (executable.st_dev,executable.st_ino)!=(python.st_dev,python.st_ino)
                 or len(argv)<5 or argv[1:4]!=[b"-I",os.fsencode(expected),module.encode()]
                 or main_pid()!=pid or start()!=before):
             raise RuntimeError("active process revision not proven: "+name)
