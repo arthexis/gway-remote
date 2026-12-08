@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 import release_slots as s
 
@@ -29,7 +30,7 @@ def inventory(root):
     if path.stat().st_size>65536:
         raise ValueError("consumer inventory too large")
     data=__import__("json").loads(path.read_bytes())
-    if (type(data) is not dict or set(data)!={"version","units","entrypoints"}
+    if (type(data) is not dict or set(data) not in ({"version","units","entrypoints"},{"version","units","user_units","entrypoints"})
             or data["version"]!=1 or type(data["units"]) is not list
             or type(data["entrypoints"]) is not list):
         raise ValueError("invalid managed consumer inventory")
@@ -37,6 +38,16 @@ def inventory(root):
     if (len(units)>128 or any(not isinstance(n,str) or not UNIT_NAME.fullmatch(n) for n in units)
             or units!=sorted(set(units))):
         raise ValueError("invalid managed systemd unit names")
+    user_units=data.get("user_units",{})
+    if type(user_units) is not dict or len(user_units)>16:
+        raise ValueError("invalid user unit inventory")
+    import pwd
+    for user,names in user_units.items():
+        if (not isinstance(user,str) or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}",user)
+                or pwd.getpwnam(user).pw_uid==0 or type(names) is not list
+                or len(names)>128 or any(not isinstance(n,str) or not UNIT_NAME.fullmatch(n) for n in names)
+                or names!=sorted(set(names))):
+            raise ValueError("invalid managed user unit")
     # Direct CLI/protocol consumers need a stable pre-import entry fence.
     # Do not certify a legacy forced command just because its ledger is idle.
     if len(data["entrypoints"])>16:
@@ -82,8 +93,21 @@ def require_independent():
         raise RuntimeError("cannot update from a managed execution worker")
 
 
+def unit_parts(key):
+    if key.startswith("user:"):
+        _,user,name=key.split(":",2)
+        return user,name
+    return None,key
+
+
+def managedctl(key,verb,*args):
+    user,name=unit_parts(key)
+    prefix=("--user","--machine="+user+"@.host") if user else ()
+    return systemctl(*prefix,verb,name,*args)
+
+
 def unit_status(name):
-    raw=systemctl("show",name,"--property=LoadState,ActiveState,SubState,MainPID,ControlGroup,FragmentPath,Job")
+    raw=managedctl(name,"show","--property=LoadState,ActiveState,SubState,MainPID,ControlGroup,FragmentPath,Job")
     result=dict(line.split("=",1) for line in raw.splitlines() if "=" in line)
     if result.get("LoadState")!="loaded" or not result.get("FragmentPath"):
         raise RuntimeError("managed unit not loaded: "+name)
@@ -95,7 +119,9 @@ def unit_status(name):
 def snapshot(root):
     data=inventory(root)
     states={}
-    for name in data["units"]:
+    keys=list(data["units"])
+    keys.extend("user:"+user+":"+name for user,names in data.get("user_units",{}).items() for name in names)
+    for name in keys:
         info=unit_status(name)
         if info["ActiveState"] not in ("active","inactive"):
             raise RuntimeError("managed unit not in stable state: "+name)
@@ -113,15 +139,16 @@ def _sync_marker(path):
     s.sync_dir(path.parent)
 
 
-def _dropin(root,name,unit_root):
-    folder=unit_root/(name+".d")
+def _dropin(root,key,unit_root,user_unit_root):
+    user,name=unit_parts(key)
+    folder=(user_unit_root if user else unit_root)/(name+".d")
     path=folder/"90-gway-slot-maintenance.conf"
-    marker=VERIFY_BLOCK if name in VERIFY_UNITS else BLOCK
+    marker=VERIFY_BLOCK if not user and name in VERIFY_UNITS else BLOCK
     content=("[Unit]\\nConditionPathExists=!"+str(root/marker)+"\\n").encode()
     return folder,path,content
 
 
-def block_start(root,record,*,unit_root=Path("/etc/systemd/system")):
+def block_start(root,record,*,unit_root=Path("/etc/systemd/system"),user_unit_root=Path("/etc/systemd/user")):
     root=Path(root)
     if inventory(root)!=record["inventory"]:
         raise RuntimeError("consumer inventory changed")
@@ -131,7 +158,7 @@ def block_start(root,record,*,unit_root=Path("/etc/systemd/system")):
             _sync_marker(marker)
         s._safe(marker)
     for name in record["states"]:
-        folder,path,content=_dropin(root,name,unit_root)
+        folder,path,content=_dropin(root,name,unit_root,user_unit_root)
         folder.mkdir(mode=0o755,exist_ok=True)
         s._safe(folder,True)
         if os.path.lexists(path):
@@ -139,32 +166,40 @@ def block_start(root,record,*,unit_root=Path("/etc/systemd/system")):
             if path.read_bytes()!=content:
                 raise RuntimeError("managed startup drop-in conflict: "+name)
         else:
-            with path.open("xb") as stream:
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            s.sync_dir(folder)
-            s.sync_dir(unit_root)
+            fd,tmp=tempfile.mkstemp(prefix=".slot-dropin-",dir=folder)
+            try:
+                with os.fdopen(fd,"wb") as stream:
+                    stream.write(content)
+                    os.fchmod(stream.fileno(),0o644)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(tmp,path)
+                s.sync_dir(folder)
+                s.sync_dir(folder.parent)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
     systemctl("daemon-reload")
+    for user in record["inventory"].get("user_units",{}):
+        systemctl("--user","--machine="+user+"@.host","daemon-reload")
     for name in record["states"]:
         # Confirm systemd has loaded the guard, not merely that a file exists.
-        _,path,_=_dropin(root,name,unit_root)
-        paths=systemctl("show",name,"--property=DropInPaths","--value").split()
-        if str(path) not in paths:
+        _,path,_=_dropin(root,name,unit_root,user_unit_root)
+        paths=managedctl(name,"show","--property=DropInPaths","--value").split()
+        if not paths or paths[-1]!=str(path):
             raise RuntimeError("startup barrier not loaded: "+name)
 
 
-def stop_consumers(root,record,*,unit_root=Path("/etc/systemd/system")):
-    block_start(root,record,unit_root=unit_root)
+def stop_consumers(root,record,*,unit_root=Path("/etc/systemd/system"),user_unit_root=Path("/etc/systemd/user")):
+    block_start(root,record,unit_root=unit_root,user_unit_root=user_unit_root)
     # Stop triggers before services; leave unrelated timers/services alone.
     names=sorted(record["states"],key=lambda n:(n.endswith(".service"),n))
     for name in names:
         if unit_status(name)["ActiveState"]!="inactive":
-            systemctl("stop",name)
-    return require_quiescence(root,record,unit_root=unit_root)
+            managedctl(name,"stop")
+    return require_quiescence(root,record,unit_root=unit_root,user_unit_root=user_unit_root)
 
 
-def require_quiescence(root,record,*,unit_root=Path("/etc/systemd/system")):
+def require_quiescence(root,record,*,unit_root=Path("/etc/systemd/system"),user_unit_root=Path("/etc/systemd/user")):
     require_independent()
     root=Path(root)
     if inventory(root)!=record["inventory"] or not all((root/flag).is_file() for flag in (BLOCK,VERIFY_BLOCK)):
@@ -174,8 +209,8 @@ def require_quiescence(root,record,*,unit_root=Path("/etc/systemd/system")):
         if (info["FragmentPath"]!=original["fragment"] or info["ActiveState"]!="inactive"
                 or info.get("MainPID")!="0" or info.get("Job","") not in ("","0","0 /")):
             raise RuntimeError("managed consumer not stopped: "+name)
-        _,path,content=_dropin(root,name,unit_root)
-        if not path.is_file() or path.read_bytes()!=content or str(path) not in systemctl("show",name,"--property=DropInPaths","--value").split():
+        _,path,content=_dropin(root,name,unit_root,user_unit_root)
+        if not path.is_file() or path.read_bytes()!=content or managedctl(name,"show","--property=DropInPaths","--value").split()[-1:]!=[str(path)]:
             raise RuntimeError("managed startup barrier not loaded: "+name)
         # Only inspect the managed unit's cgroup, never unrelated processes.
         groups={info.get("ControlGroup",""),original["cgroup"]}-{""}
@@ -206,9 +241,9 @@ def restore_consumers(root,record,*,verification=False):
         if info["FragmentPath"]!=record["states"][name]["fragment"]:
             raise RuntimeError("managed unit fragment changed: "+name)
         if desired and info["ActiveState"]!="active":
-            systemctl("start",name)
+            managedctl(name,"start")
         elif not desired and info["ActiveState"]!="inactive":
-            systemctl("stop",name)
+            managedctl(name,"stop")
     for name,state in names.items():
         # Oneshot services can complete during verification; fail closed
         # rather than silently certify a different state.
