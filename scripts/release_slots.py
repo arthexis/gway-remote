@@ -63,7 +63,9 @@ def _tree(root, *, sync=False):
     _safe(root,True)
     entries={}
     dirs=[root]
-    for base,subdirs,files in os.walk(root,followlinks=False):
+    def fail(error):
+        raise error
+    for base,subdirs,files in os.walk(root,followlinks=False,onerror=fail):
         base=Path(base)
         for name in subdirs:
             p=base/name
@@ -190,6 +192,9 @@ class Slots:
             build.mkdir(mode=0o755)
             try:
                 builder(build)
+                _tree(build)  # reject unsafe members before chmod
+                for directory in [build,*[p for p in build.rglob("*") if p.is_dir()]]:
+                    directory.chmod(0o755)
                 seal(build,revision)
                 candidate=inspect(build)
                 if candidate in (state[CURRENT],state[PREVIOUS]):
@@ -290,6 +295,8 @@ class Slots:
             chosen=self._swapped(record) if record["selected"]=="candidate" else record["before"]
             if chosen[CURRENT] is None or verified(chosen[CURRENT]) is not True:
                 raise RuntimeError("selected revision not verified")
+            if retired_unused(token) is not True:
+                raise RuntimeError("owned gate and retired slot quiescence required")
             final=dict(chosen)
             if record["kind"]=="update" and record["selected"]=="candidate":
                 final[PREVIOUS]=chosen[STAGING]
@@ -308,7 +315,7 @@ class Slots:
                 # The old previous is not discarded until the candidate
                 # has passed verification. Recover by comparing manifests,
                 # not by blindly replaying a directory exchange.
-                if actual not in (chosen,final,completed):
+                if actual not in (chosen,final):
                     raise RuntimeError("slot finalization differs from journal")
                 if actual!=completed and retired_unused(token) is not True:
                     raise RuntimeError("retired slot still in use")
@@ -326,7 +333,7 @@ class Slots:
                 # Persist the final slot placement BEFORE removing the
                 # temporary retired tree. Cleanup may be interrupted.
                 actual=self.state()
-                if actual not in (final,completed):
+                if actual!=final:
                     raise RuntimeError("slot finalization not proven")
                 if actual[STAGING] is not None:
                     info=(self.root/STAGING).lstat()
