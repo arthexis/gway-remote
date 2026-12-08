@@ -123,7 +123,8 @@ def _private_session(roots, *, lab_sender=None, lab_binding=None):
             thread.start()
             yield {"reader":reader,"writer":writer,"principal":wk,"der":der,
                    "cert":cert,"store":store,"queue":Path(q),"backup":Path(b),
-                   "port":srv.server_port,"source":source,"event_type":event_type}
+                   "port":srv.server_port,"source":source,"event_type":event_type,
+                   "push_ready": (lambda: srv.mobile_feed_push.lab_ready()) if push_enabled else None}
         finally:
             try:
                 registry.revoke(rk)

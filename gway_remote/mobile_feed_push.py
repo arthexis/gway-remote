@@ -42,7 +42,7 @@ def envelope(project_package, token, binding):
 
 
 class FcmSender:
-    def __init__(self, project, *, package="com.arthexis.gwayremote"):
+    def __init__(self, project, *, package="com.arthexis.gwayremote", credentials_file=None):
         if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project):
             raise ValueError("invalid FCM project")
         if package not in ("com.arthexis.gwayremote", "com.arthexis.gwayremote.canary"):
@@ -52,7 +52,13 @@ class FcmSender:
         import google.auth
         from google.auth.transport.requests import AuthorizedSession
 
-        credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/firebase.messaging"])
+        scopes = ["https://www.googleapis.com/auth/firebase.messaging"]
+        if credentials_file is None:
+            credentials, _ = google.auth.default(scopes=scopes)
+        else:
+            if package != "com.arthexis.gwayremote.canary":
+                raise ValueError("explicit credentials are lab-only")
+            credentials, _ = google.auth.load_credentials_from_file(str(credentials_file), scopes=scopes)
         self.session = AuthorizedSession(credentials, refresh_timeout=4)
         self.url = f"https://fcm.googleapis.com/v1/projects/{project}/messages:send"
 
@@ -127,6 +133,13 @@ class PushRelay:
             db.execute("""INSERT INTO installations VALUES (?, ?, ?, ?)
                        ON CONFLICT(binding) DO UPDATE SET token=excluded.token, expires=excluded.expires""",
                        (binding, token, cursor, now + LEASE_SECONDS))
+
+    def lab_ready(self):
+        if self.canary_binding is None:
+            return False
+        with closing(self._db()) as db:
+            return db.execute("SELECT 1 FROM installations WHERE binding=? AND expires>?",
+                              (self.canary_binding, int(self.clock()))).fetchone() is not None
 
     def dispatch(self):
         now = self.clock()

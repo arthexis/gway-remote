@@ -140,7 +140,12 @@ its test process and checks the exact configured text and visible notification.
 It does not claim production WorkManager or cold-process acceptance. The
 manual APK workflow has an owner-only, opt-in `firebase_lab` build flag and
 reads only the four `GWAY_ANDROID_LAB_FCM_*` client variables. The production
-APK never uses those variables. The remaining field integration must invoke
-this mode with verified build provenance, a one-shot sender, and the isolated
-Feed. The live sender is not part of
+APK never uses those variables. A separate owner-dispatched `RUN_ISOLATED_FCM` install mode invokes it
+with a verified marked lab artifact, one network send attempt, private
+loopback Feed, and no APK reset. Its sanitized receipt measures publish to
+instrumentation completion, not lock-screen latency. The runner requires the
+existing dedicated Feed volumes and a pre-provisioned lab-only ADC file,
+`~/.config/gway-remote/fcm-lab/adc.json` (0600 in a 0700 directory), with
+Cloud Messaging send permission for this project and Google auth support.
+It does not create or copy credentials. The live sender is not part of
 the hermetic suite; use only a protected, send-only identity for a physical run.

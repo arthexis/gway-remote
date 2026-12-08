@@ -25,7 +25,7 @@ class ProvisionError(RuntimeError):
     pass
 
 
-def validate_artifact(*, pr, sha, run_id, directory):
+def validate_artifact(*, pr, sha, run_id, directory, firebase_lab=False):
     if not field.SHA.fullmatch(sha) or type(run_id) is not int or run_id <= 0:
         raise ProvisionError("invalid_source_identity")
     request = field.gh(f"repos/{field.REPO}/pulls/{pr}")
@@ -44,6 +44,10 @@ def validate_artifact(*, pr, sha, run_id, directory):
             or run.get("conclusion") != "success" or run.get("head_branch") != "main"
             or not str(run.get("path", "")).endswith("/android-canary.yml")):
         raise ProvisionError("manual_canary_run_not_accepted")
+    if firebase_lab and (
+            (run.get("actor") or {}).get("login") != "arthexis" or
+            (run.get("triggering_actor") or {}).get("login") != "arthexis"):
+        raise ProvisionError("lab_requires_owner_built_apk")
     artifact_name = f"android-canary-pr{pr}-{sha[:12]}"
     listing = field.gh(f"repos/{field.REPO}/actions/runs/{run_id}/artifacts?per_page=25")
     matching = [a for a in listing.get("artifacts", [])
@@ -51,7 +55,8 @@ def validate_artifact(*, pr, sha, run_id, directory):
                 and (a.get("workflow_run") or {}).get("id") == run_id]
     if len(matching) != 1:
         raise ProvisionError("approved_paired_artifact_missing")
-    field.provenance(directory, pr=pr, sha=sha, run_id=run_id)
+    provenance_options = {"firebase_lab": True} if firebase_lab else {}
+    field.provenance(directory, pr=pr, sha=sha, run_id=run_id, **provenance_options)
 
 
 def _private_command(serial, *args):
