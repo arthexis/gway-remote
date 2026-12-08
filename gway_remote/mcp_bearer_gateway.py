@@ -1328,7 +1328,8 @@ def main():
         try:
             mobile_push = PushRelay(
                 "/var/lib/gwayfeed/mobile-push/installations.sqlite3", activity_feed.store,
-                FcmSender(os.environ.get("GWAY_MOBILE_FCM_PROJECT", "")))
+                FcmSender(os.environ.get("GWAY_MOBILE_FCM_PROJECT", "")),
+                canary_binding=os.environ.get("GWAY_MOBILE_FCM_CANARY_BINDING"))
         except Exception:
             # Fail closed without logging credentials or blocking the existing Feed.
             print("mobile_feed_push_unavailable", file=sys.stderr, flush=True)

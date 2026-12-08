@@ -355,6 +355,15 @@ or app publication is provided by the code change. Rollout requirements:
   enqueue. It does not replace the timer or bypass publisher authorization.
   A concurrent drain or unavailable user systemd can fall back to the timer.
 
+For a Galaxy-only canary, set `GWAY_MOBILE_FCM_CANARY_BINDING` in the
+gateway's protected configuration to the verified installation binding (32
+lowercase hex digits). Registration refuses other bindings; the dispatcher
+also ignores any preexisting registrations for other devices. A malformed or
+empty configured value does not enable push. Supply the Firebase app config
+only to the signed internal build, not to a public build. The canary gates
+FCM only: an event published to the shared Feed is still visible to its
+authorized readers. Use an isolated test Feed for synthetic acceptance.
+
 Acceptance: on one signed test phone, with the app backgrounded and screen
 locked, use a labeled watch whose configured message differs from the MUD
 line. Verify enqueue, Watchtower receipt, pushed wake, and the exact remote

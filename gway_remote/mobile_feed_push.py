@@ -69,8 +69,16 @@ class FcmSender:
         return "retry"
 
 
+class CanaryBindingDenied(PermissionError):
+    """An authenticated registration is not for the configured lab device."""
+
+
 class PushRelay:
-    def __init__(self, path, feed, sender, *, clock=time.time):
+    def __init__(self, path, feed, sender, *, clock=time.time, canary_binding=None):
+        if canary_binding is not None and (
+                type(canary_binding) is not str or not re.fullmatch(r"[0-9a-f]{32}", canary_binding)):
+            raise ValueError("invalid canary binding")
+        self.canary_binding = canary_binding
         self.path, self.feed, self.sender, self.clock = Path(path), feed, sender, clock
         # Never create a public token database or write to the Feed DB itself.
         directory = self.path.parent.lstat()
@@ -101,6 +109,8 @@ class PushRelay:
         if (type(binding) is not str or not re.fullmatch(r"[0-9a-f]{32}", binding)
                 or type(token) is not str or not re.fullmatch(r"[A-Za-z0-9:_-]{24,512}", token)):
             raise ValueError("invalid registration")
+        if self.canary_binding is not None and binding != self.canary_binding:
+            raise CanaryBindingDenied("registration outside device canary")
         latest = self.feed.list_recent(limit=1, category="notification")["items"]
         cursor = latest[0]["seq"] if latest else 0
         now = int(self.clock())
@@ -119,7 +129,9 @@ class PushRelay:
         now = self.clock()
         with closing(self._db()) as db:
             devices = db.execute(
-                "SELECT binding,token,cursor FROM installations WHERE expires > ?", (int(now),)).fetchall()
+                "SELECT binding,token,cursor FROM installations WHERE expires > ?"
+                " AND (? IS NULL OR binding = ?)",
+                (int(now), self.canary_binding, self.canary_binding)).fetchall()
         self.retry_after = {item[0]: self.retry_after[item[0]] for item in devices
                             if self.retry_after.get(item[0], 0) > now}
         for binding, token, cursor in devices:
@@ -197,6 +209,8 @@ def handle_registration(handler, *, verify=verify_mobile_key):
         if type(data) is not dict or set(data) != {"binding", "token"}:
             raise ValueError("invalid registration")
         relay.register(data["binding"], data["token"])
+    except CanaryBindingDenied:
+        return _respond(handler, 403, {"error": "forbidden"})
     except (ValueError, RecursionError):
         return _respond(handler, 400, {"error": "invalid_request"})
     except (OSError, sqlite3.Error, OverflowError):

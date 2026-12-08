@@ -80,6 +80,24 @@ class MobileFeedPushTests(unittest.TestCase):
         self.relay.dispatch()
         self.assertEqual(self.send.call_count, 2)
 
+    def test_canary_refuses_other_registrations_and_ignores_existing_other_devices(self):
+        other = "b" * 32
+        other_token = "token_" + "b" * 32
+        self.relay.register(other, other_token)
+        canary = push.PushRelay(self.relay.path, self.store, self.send,
+                                clock=lambda: self.now.timestamp(), canary_binding=self.nonce)
+        with self.assertRaises(PermissionError):
+            canary.register(other, self.token)
+        canary.register(self.nonce, self.token)
+        self.feed.publish("p", self.event(1))
+        canary.dispatch()
+        self.send.assert_called_once_with(self.token, self.nonce)
+
+    def test_canary_binding_fails_closed_if_empty_or_malformed(self):
+        for binding in ("", "bad", "A" * 32):
+            with self.subTest(binding=binding), self.assertRaises(ValueError):
+                push.PushRelay(self.relay.path, self.store, self.send, canary_binding=binding)
+
     def test_public_proxy_has_only_the_opt_in_exact_registration(self):
         data = Path("ansible/playbooks/watchtower-mobile-feed-route.yml").read_text()
         self.assertIn("gway_mobile_push_proxy_enabled | default(false)", data)
