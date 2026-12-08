@@ -340,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _audit_rejection(self, status, reason):
+    def _audit_rejection(self, status, reason, *, federation_context=None):
         # Never trust inbound correlation IDs or record raw request values.
         allowed = frozenset(("origin_header","lcd_event_rejected","rpc_policy","feed_unavailable","execution_unavailable_or_invalid","legacy_tool_unregistered","federation_disabled","federated_route_missing","federated_call_rejected","insufficient_scope","authentication_required","federated_permission_denied","federated_transport_failure","federated_invalid_request","unspecified"))
         if reason not in allowed:
@@ -348,14 +348,16 @@ class Handler(BaseHTTPRequestHandler):
         route = "mcp" if self.path == "/mcp" else (
             "lcd_event" if self.path == "/v1/lcd-sound/event" else "other")
         request_id = secrets.token_hex(16)
-        print("gway_mcp_rejection " + json.dumps({
-            "request_id": request_id, "http_status": status,
-            "route": route, "origin": "watchtower_gateway",
-            "reason_code": reason,
-        }, separators=(",", ":")), file=sys.stderr, flush=True)
+        row = {"request_id": request_id, "http_status": status,
+               "route": route, "origin": "watchtower_gateway", "reason_code": reason}
+        if federation_context:
+            row.update(federation_context)
+        print("gway_mcp_rejection " + json.dumps(row, separators=(",", ":")),
+              file=sys.stderr, flush=True)
         return request_id
 
-    def reject(self, status, *, scope=None, failure_code=None, reason=None):
+    def reject(self, status, *, scope=None, failure_code=None, reason=None,
+               federation_context=None):
         # Do not reflect exception text, RPC arguments, bearer tokens or host
         # paths. A server-generated incident ID correlates the HTTP failure
         # with a private systemd journal entry.
@@ -374,7 +376,8 @@ class Handler(BaseHTTPRequestHandler):
             rejection_id = self._audit_rejection(
                 status, reason or ("insufficient_scope" if scope == "gway:execute"
                                    else "authentication_required" if status == 401
-                                   else "unspecified"))
+                                   else "unspecified"),
+                federation_context=federation_context)
         self.send_response(status)
         if rejection_id:
             self.send_header("X-Gway-Request-ID", rejection_id)
@@ -931,8 +934,44 @@ class Handler(BaseHTTPRequestHandler):
         # The federation object is provisioned by the trusted service bootstrap.
         if payload["method"] == "tools/call" and SOURCE_TOOL_NAME.fullmatch(
                 payload.get("params", {}).get("name", "")):
-            if self.server.federation is None:
-                return self.reject(403, reason="federation_disabled")
+            name = payload["params"]["name"]
+            arguments = payload["params"].get("arguments", {})
+            federation = self.server.federation
+            audit_stage = "request_validation"
+            audit_route = None
+
+            def reject_federated(status, *, reason=None, scope=None):
+                # Only the admitted catalog or these fixed operations can
+                # supply a tool name before discovery. Never echo unknown names.
+                context = {"stage": audit_stage}
+                if audit_route is not None or name in (
+                    "ocpp__charger_list", "gway_002_ocpp__charger_list",
+                    "gway_005_ocpp__charger_list",
+                ):
+                    context["tool"] = name
+                if type(arguments) is dict:
+                    candidate = arguments.get("node")
+                    if type(candidate) is str and re.fullmatch(r"[a-z][a-z0-9-]{1,63}", candidate):
+                        # Use the current catalog first. Before it exists, the
+                        # local registry can confirm an explicit target on rejection only.
+                        registered = False
+                        if audit_route is not None:
+                            registered = (candidate in audit_route[5] if len(audit_route) > 5
+                                          else candidate == audit_route[0])
+                        if not registered and federation is not None:
+                            try:
+                                registered = candidate in federation.nodes()
+                            except Exception:
+                                # Diagnostics must not turn a denial into an error.
+                                pass
+                        if registered:
+                            context["target_node"] = candidate
+                    elif "node" not in arguments and audit_route is not None and len(audit_route) < 6:
+                        context["target_node"] = audit_route[0]
+                return self.reject(status, reason=reason, scope=scope, federation_context=context)
+
+            if federation is None:
+                return reject_federated(403, reason="federation_disabled")
             route_diagnostic = os.environ.get("GWAY_MCP_ROUTE_TIMING") == "1" and isinstance(
                 payload["params"].get("arguments"), dict) and "node" in payload["params"]["arguments"]
             from . import mcp_perf_profile as perf
@@ -945,11 +984,10 @@ class Handler(BaseHTTPRequestHandler):
             outcome = "not_forwarded"
             android_path, timing_token = None, None
             try:
-                name = payload["params"]["name"]
-                arguments = payload["params"].get("arguments", {})
                 if type(arguments) is not dict:
                     return self.reject(400)
                 if name.startswith("odoo__"):
+                    audit_stage = "local_execution"
                     from .watchtower_odoo_local import local_result
                     selected = local_result(name, arguments, os.environ)
                     if selected is not None:
@@ -977,6 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
                     if path_timing.targeted(arguments.get("node"), "android", tool, tool_args):
                         android_path, timing_token = path_timing.start()
                         android_path["kind"] = "status" if tool == "status" else "navigation"
+                audit_stage = "discovery"
                 from .mcp_read_ssh_mux import read_request_scope
                 with read_request_scope(arguments):
                     direct_provider = None
@@ -997,7 +1036,8 @@ class Handler(BaseHTTPRequestHandler):
                         if "node" in arguments:
                             node = arguments["node"]
                             if type(node) is not str or not callable(resolver):
-                                return self.reject(403, reason="federated_invalid_request")
+                                audit_stage = "request_validation"
+                                return reject_federated(403, reason="federated_invalid_request")
                             if measure:
                                 phase_start = time.monotonic_ns()
                             _, routes = self.server.federation.discover_for_call(name, node=node)
@@ -1017,23 +1057,25 @@ class Handler(BaseHTTPRequestHandler):
                             if measure:
                                 discovery_ms = (time.monotonic_ns() - phase_start) // 1_000_000
                                 phase_start = None
+                        audit_stage = "route_admission"
+                        audit_route = routes.get(name)
                         unavailable_scope = getattr(routes, "unavailable_scope", None)
                         if not has_exec and (
                             (name in routes and routes[name][3] == "execute")
                             or ("node" in arguments and callable(unavailable_scope)
                                 and unavailable_scope(name, arguments) == "execute")
                         ):
-                            return self.reject(401, scope="gway:execute")
+                            return reject_federated(401, scope="gway:execute")
                         unavailable = getattr(routes, "temporarily_unavailable", None)
                         if callable(unavailable) and unavailable(name, arguments, has_exec=has_exec):
                             return self.reject(503, failure_code="federation_unavailable")
                         if name not in routes:
-                            return self.reject(403, reason="federated_route_missing")
+                            return reject_federated(403, reason="federated_route_missing")
                         if routes[name][1] == INTERNAL_SOURCE or (getattr(self.server, "artifact_api", None)
                                 is not None and routes[name][1:3] == ("desktop", "capture")):
-                            return self.reject(403, reason="internal_artifact_route")
+                            return reject_federated(403, reason="internal_artifact_route")
                         if routes[name][3] == "execute" and not has_exec:
-                            return self.reject(401, scope="gway:execute")
+                            return reject_federated(401, scope="gway:execute")
                         # Reuse the same authenticated route snapshot used for
                         # OAuth admission. A second discovery would introduce a
                         # transient availability/classification race inside one call.
@@ -1046,6 +1088,7 @@ class Handler(BaseHTTPRequestHandler):
                             options["verified_principal"] = verify_admission(
                                 self.server.registry, token, scope)
                         provider = routes[name][1]
+                    audit_stage = "provider_forwarding"
                     from .agentops_invocation_trace import ingress
                     with ingress(provider, registry=self.server.registry,
                                  credential=token, scope=scope, rpc_id=payload.get("id")):
@@ -1072,6 +1115,7 @@ class Handler(BaseHTTPRequestHandler):
                             forwarding_ms = (time.monotonic_ns() - phase_start) // 1_000_000
                             phase_start = None
                             outcome = "forwarded"
+                audit_stage = "response"
                 from .mcp_gateway_federation import federated_tool_result
                 result = federated_tool_result(selected)
                 profile_outcome = (
@@ -1089,15 +1133,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             except PermissionError:
-                return self.reject(403, reason="federated_permission_denied")
+                return reject_federated(403, reason="federated_permission_denied")
             except (OSError, subprocess.TimeoutExpired):
                 # No retry of a tool call: execution outcome may be uncertain.
                 return self.reject(503, failure_code="federation_unavailable")
             except (RuntimeError, subprocess.CalledProcessError):
                 # Remote rejection is not necessarily a transport outage.
-                return self.reject(403, reason="federated_transport_failure")
+                return reject_federated(403, reason="federated_transport_failure")
             except (ValueError, TypeError, KeyError):
-                return self.reject(403, reason="federated_invalid_request")
+                return reject_federated(403, reason="federated_invalid_request")
             finally:
                 if timing_token is not None:
                     path_timing.stop(timing_token)
