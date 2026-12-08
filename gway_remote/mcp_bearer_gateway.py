@@ -64,7 +64,9 @@ EXEC_TOOLS = (
      "inputSchema":{"type":"object","properties":{
          "node":{"type":"string"},"command":{"type":"string","maxLength":4096},
          "request_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
-         "wait_seconds":{"type":"integer","minimum":0,"maximum":10}},
+         "wait_seconds":{"type":"integer","minimum":0,"maximum":10},
+          "profile":{"type":"string","enum":["standard","extended"],
+                     "description":"Experimental opt-in only; asynchronous. Requires gateway and node authorization."}},
          "required":["node","command","request_id"],"additionalProperties":False}},
     {"name":"node_result", "_meta": EXEC_SECURITY, "description":"Read the requester's bounded remote job result.",
      "inputSchema":{"type":"object","properties":{
@@ -764,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
                     selected = _EXEC_FAILURES.inspect(args["request_id"], principal)
                 elif self.server.bridge_transport is not None:
                     selected = self._bridge_node_tool(name, args, token)
-                elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds"}):
+                elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds","profile"}):
                     selected = self.server.execution.exec(principal=principal, **args)
                 elif name in ("node_deploy", "node_deploy_status") and {"node", "application", "request_id"} <= set(args) and set(args) <= {"node", "application", "request_id", "revision"}:
                     selected = self.server.execution.deployment(
