@@ -17,12 +17,8 @@ TASK = "Install dedicated SSHD Match block with forced protocol only"
 def forced_command(user: str) -> str:
     if user not in ("gway-exec", "arthe"):
         raise ValueError("unsupported executor identity")
-    return (
-        f"/usr/bin/sudo -n -u {user} /usr/bin/env "
-        "PYTHONPATH=/opt/gway-remote "
-        "GWAY_MCP_SOURCE_POLICY=/etc/gway-mcp-gateway/sources.json /usr/bin/python3 "
-        "-m gway_remote.node_exec_protocol"
-    )
+    return (f"/usr/bin/sudo -n -u {user} /usr/bin/python3 -I "
+            "/opt/gway-remote/scripts/slot-entry.py /opt/gway-remote")
 EXPECTED = {
     "authenticationmethods": "publickey",
     "passwordauthentication": "no",
