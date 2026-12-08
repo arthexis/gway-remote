@@ -54,3 +54,11 @@ copies of the previous units and preserve the existing execute state directory.
 A successful scheduler run or deployment is not proof of a live renewal: report
 individual correlated receipts, the monitor's next sampled result, and physical
 LCD/audio acceptance separately where applicable.
+
+For an uncertain probe renewal, use the existing interactive root console on
+Watchtower: `gway-remote probe-provision gway-001 --inspect-renewal`.
+This read-only operation compares the installed parent's expiry and registry
+status and reports pending and refresh state, without exposing parent IDs or
+credentials. A valid current parent does not prove a previous attempt completed.
+The local uncertain marker remains blocked; never clear it based on this
+projection alone. No replay or issuance is authorized by inspection.

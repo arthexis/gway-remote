@@ -12,6 +12,10 @@ import subprocess
 import tempfile
 import time
 
+class RenewalReconciliationRequired(RuntimeError):
+    pass
+
+
 NODE = re.compile(r'(?:gway-[0-9]{3,}|ocpp-abb-1)\Z')
 REPO = re.compile(r'arthexis/[A-Za-z0-9_.-]{1,100}\Z')
 
@@ -138,7 +142,7 @@ def run(entry, state_dir, *, runner=None, bastion=None, probe=False, force=False
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 1024:
                     raise PermissionError('unsafe renewal state')
                 previous = json.load(stream)
-            if previous.get('state') != 'complete': raise RuntimeError('feed renewal requires reconciliation')
+            if previous.get('state') != 'complete': raise RenewalReconciliationRequired('renewal requires reconciliation')
         atomic(state, {'state': 'uncertain'})
         result = runner(entry)
         if result not in ('not_due', 'rotated'): raise RuntimeError('invalid renewal result')
