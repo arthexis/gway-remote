@@ -146,11 +146,13 @@ class Slots:
         if path.stat().st_mode&0o077 or path.stat().st_size>4096:
             raise PermissionError("unsafe slot journal")
         record=json.loads(path.read_bytes())
-        if (type(record) is not dict or set(record)!={"token","kind","before","phase","selected"}
+        if (type(record) is not dict or set(record)!={"token","kind","before","phase","selected","retired_inode"}
                 or not isinstance(record["token"],str) or not TOKEN.fullmatch(record["token"])
                 or record["kind"] not in ("update","rollback")
                 or record["phase"] not in ("prepared","switching","verified","committed")
                 or record["selected"] not in (None,"original","candidate")
+                or (record["retired_inode"] is not None and (type(record["retired_inode"]) is not list
+                    or len(record["retired_inode"])!=2 or any(type(x) is not int or x<0 for x in record["retired_inode"])))
                 or type(record["before"]) is not dict
                 or set(record["before"])!={CURRENT,PREVIOUS,STAGING}):
             raise ValueError("invalid slot journal")
@@ -225,7 +227,7 @@ class Slots:
             if len(set(ids))!=len(ids):
                 raise RuntimeError("ambiguous duplicate slot identities")
             record={"token":token,"kind":"rollback" if rollback else "update",
-                    "before":before,"phase":"prepared","selected":None}
+                    "before":before,"phase":"prepared","selected":None,"retired_inode":None}
             self.write(record)
             return record
 
@@ -270,6 +272,7 @@ class Slots:
             self.write(record)  # durable intent before rename/exchange
             if actual!=wanted:
                 self._exchange(PREVIOUS if record["kind"]=="rollback" else STAGING,actual)
+            sync_dir(self.root)
             if self.state()!=wanted:
                 raise RuntimeError("slot selection not proven")
             return wanted[CURRENT]
@@ -325,6 +328,9 @@ class Slots:
                 actual=self.state()
                 if actual not in (final,completed):
                     raise RuntimeError("slot finalization not proven")
+                if actual[STAGING] is not None:
+                    info=(self.root/STAGING).lstat()
+                    record["retired_inode"]=[info.st_dev,info.st_ino]
                 record["phase"]="committed"
                 self.write(record)
             # A partially removed staging tree cannot be inspected against
@@ -337,6 +343,9 @@ class Slots:
                 if retired_unused(token) is not True:
                     raise RuntimeError("retired slot still in use")
                 _safe(path,True)
+                info=path.lstat()
+                if [info.st_dev,info.st_ino]!=record["retired_inode"]:
+                    raise RuntimeError("retired slot inode differs from journal")
                 shutil.rmtree(path)
                 sync_dir(self.root)
             (self.root/JOURNAL).unlink()
