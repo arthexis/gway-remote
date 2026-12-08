@@ -276,6 +276,8 @@ class Slots:
             record.update(phase="switching",selected="candidate" if candidate else "original")
             self.write(record)  # durable intent before rename/exchange
             if actual!=wanted:
+                if quiescent(token) is not True:
+                    raise RuntimeError("consumer quiescence lost before exchange")
                 self._exchange(PREVIOUS if record["kind"]=="rollback" else STAGING,actual)
             sync_dir(self.root)
             if self.state()!=wanted:
@@ -320,6 +322,8 @@ class Slots:
                 if actual!=completed and retired_unused(token) is not True:
                     raise RuntimeError("retired slot still in use")
                 if actual==chosen and final!=chosen:
+                    if retired_unused(token) is not True:
+                        raise RuntimeError("consumer quiescence lost before backup rotation")
                     a,b=self.root/PREVIOUS,self.root/STAGING
                     if chosen[STAGING] is None:
                         if chosen[PREVIOUS] is not None:
