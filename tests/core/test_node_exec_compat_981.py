@@ -105,6 +105,44 @@ class CrossVersion981(unittest.TestCase):
         self.assertEqual(j.row(key)["status"],"queued")
         self.assertEqual(j.row(key)["runtime_seconds"],900)
 
+    def test_old_gateway_cannot_dispatch_or_finalize_negotiated_reservation(self):
+        from datetime import datetime, timezone, timedelta
+        from gway_remote.watchtower_exec_transport import RequestLedger
+        key="8"*32
+        ledger=RequestLedger(self.db)
+        ledger.reserve(request_id=key,node="gway-001",command="true",
+                       principal="a"*24,host_key_sha256="b"*64,
+                       expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+                       profile="extended")
+        script = """
+import sys
+from gway_remote.watchtower_exec_transport import RequestLedger
+ledger=RequestLedger(sys.argv[1])
+key=sys.argv[2]
+if sys.argv[3]=="dispatch":
+    ledger.claim_dispatch(key)
+else:
+    ledger.record_result_state(key,"unknown")
+"""
+        def old(op):
+            return subprocess.run([sys.executable,"-c",script,str(self.db),key,op],
+                                  cwd=self.legacy,env=dict(os.environ,PYTHONPATH=str(self.legacy)),
+                                  capture_output=True,text=True,timeout=8)
+        rejected=old("dispatch")
+        self.assertNotEqual(rejected.returncode,0)
+        self.assertIn("profile-aware relay required",rejected.stderr)
+        self.assertEqual(ledger.get(key)["state"],"reserved")
+        self.assertTrue(ledger.claim_dispatch(key,profile="extended"))
+        ledger.mark_dispatched(key,confirmed=False)
+        rejected=old("terminal")
+        self.assertNotEqual(rejected.returncode,0)
+        self.assertIn("profile-aware receipt required",rejected.stderr)
+        self.assertEqual(ledger.get(key)["state"],"uncertain")
+        ledger.record_result_state(key,"succeeded",profile="extended")
+        reopened=RequestLedger(self.db)
+        self.assertEqual(reopened.get(key)["state"],"succeeded")
+        self.assertEqual(reopened.profile_binding(key),{"profile":"extended","seconds":900})
+
     def test_undrained_rollback_is_unsafe_and_detected(self):
         key="c"*32
         j=w.Jobs(self.db,max_active=3)
