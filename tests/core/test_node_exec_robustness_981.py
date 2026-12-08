@@ -400,10 +400,51 @@ with ExitStack() as patches:
                          {"ready": True, "active": 0, "cleanup_records": 0})
         self.assertEqual(self.jobs.result(key)["stdout"], "synthetic")
 
+    def test_admission_fence_drains_without_losing_receipts(self):
+        key = self.submit("printf synthetic")
+        token = "a" * 32
+        self.jobs.freeze_admission(token)
+        with self.assertRaisesRegex(RuntimeError, "admission closed"):
+            self.submit()
+        with self.assertRaisesRegex(RuntimeError, "not drained"):
+            self.jobs.thaw_admission(token)
+        self.run_managed(key)
+        with patch.object(worker, "_cleanup_evidence", return_value=False):
+            self.assertFalse(self.jobs.drain_step(token)["ready"])
+        with patch.object(worker, "_cleanup_evidence", return_value=True):
+            self.assertTrue(self.jobs.drain_step(token)["ready"])
+        self.jobs.thaw_admission(token)
+        receipt = self.jobs.result(key)
+        self.assertEqual((receipt["status"], receipt["stdout"]), ("succeeded", "synthetic"))
+        self.assertEqual(self.jobs.row(self.submit())["status"], "queued")
+
+    def test_admission_fence_serializes_with_inflight_writer(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        token = "b" * 32
+        entered = threading.Event()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.jobs.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                key = self.key()
+                db.execute("INSERT INTO jobs (id,node,command,status,created_at) VALUES (?,?,?,?,?)",
+                           (key,"gway-001","true","queued",worker.utcnow()))
+                def freeze():
+                    entered.set()
+                    self.jobs.freeze_admission(token)
+                future = pool.submit(freeze)
+                self.assertTrue(entered.wait(2))
+            future.result(timeout=5)
+        self.assertFalse(self.jobs.drain_step(token)["ready"])
+        with self.assertRaisesRegex(RuntimeError, "admission closed"):
+            self.submit()
+
     def test_rollback_gate_detects_inconsistent_ledger(self):
         key = self.submit()
         self.run_managed(key)
         with self.jobs.connection() as db:
+            # Reproduce a pre-fence corrupted ledger, not a supported write.
+            db.execute("DROP TRIGGER job_cleanup_protect_update")
             db.execute("UPDATE jobs SET status='unknown' WHERE id=?", (key,))
         self.assertEqual(self.jobs.cleanup_recovery(key),
                          {"status": "unknown", "cleanup": "ledger_inconsistent"})
