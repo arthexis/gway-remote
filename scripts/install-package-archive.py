@@ -282,6 +282,34 @@ class ExecutorGate:
             self._sync_root()
 
 
+def stage_slot_candidate(source: Path,root: Path):
+    """Build a physical-slot node package without changing the installed alias.
+
+    Existing archive/legacy roots require explicit migration. The new
+    physical slot engine is not yet wired to the executor's live gates.
+    """
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("release_slots",Path(__file__).with_name("release_slots.py"))
+    slots=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(slots)
+    root=Path(root)
+    if any(os.path.lexists(root/name) for name in (RELEASES,LEGACY,GATE_JOURNAL,".executor-identity-transition.json")):
+        raise RuntimeError("legacy node package requires separately authorized migration")
+    alias=root/PACKAGE
+    if os.path.lexists(alias) and (not alias.is_symlink() or os.readlink(alias)!="current/"+PACKAGE):
+        raise RuntimeError("unmanaged existing package alias")
+    # Archive the exact resolved commit; avoid a concurrent HEAD change
+    # between recording the revision and extracting the package.
+    revision=subprocess.check_output(["git","-C",str(source),"rev-parse","--verify","HEAD^{commit}"],text=True).strip()
+    archive=subprocess.run(["git","-C",str(source),"archive","--format=tar",revision,"--",PACKAGE],
+                           check=True,capture_output=True,timeout=30).stdout
+    def builder(target):
+        package=target/PACKAGE
+        package.mkdir(mode=0o755)
+        _unpack(archive,package)
+    return slots.Slots(root).stage(revision,builder)
+
+
 def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None):
     _validate_root(root, expected_uid=expected_uid)
     archive = _archive(source)
@@ -396,11 +424,17 @@ def main():
     parser.add_argument("--source", type=Path)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--guard-executor", action="store_true")
+    parser.add_argument("--stage-two-slots",action="store_true",help="Stage only in a separate physical-slot root")
     parser.add_argument("--recover-executor", metavar="EXPECTED_RELATIVE_RELEASE")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("root is required for package installation")
     _validate_root(args.root)
+    if args.stage_two_slots:
+        if args.guard_executor or args.recover_executor or args.source is None or args.root==Path("/opt/gway-remote"):
+            parser.error("two-slot staging requires an explicit separate root and source; no activation")
+        print(json.dumps(stage_slot_candidate(args.source,args.root),sort_keys=True))
+        return
     # Serialize root package transitions, including direct installer calls.
     fd = os.open(args.root / ".package-install.lock",
                  os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
