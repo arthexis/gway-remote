@@ -767,6 +767,9 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.server.bridge_transport is not None:
                     selected = self._bridge_node_tool(name, args, token)
                 elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds","profile"}):
+                    if "profile" in args:
+                        from .node_exec_contract import experimental_runtime_seconds
+                        experimental_runtime_seconds(args["profile"])
                     selected = self.server.execution.exec(principal=principal, **args)
                 elif name in ("node_deploy", "node_deploy_status") and {"node", "application", "request_id"} <= set(args) and set(args) <= {"node", "application", "request_id", "revision"}:
                     selected = self.server.execution.deployment(
