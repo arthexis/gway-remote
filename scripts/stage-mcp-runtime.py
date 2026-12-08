@@ -329,6 +329,8 @@ def stage(source, revision, prefix, *, stage_only=False):
         if current is not None and current!=revision:
             raise RuntimeError("existing runtime requires guarded transition")
         if current is None:
+            if os.path.lexists(prefix/"previous"):
+                raise RuntimeError("missing current pointer with retained history; explicit recovery required")
             verify_release(prefix,revision,sync=True)
             switch_pointer(prefix,revision)
     print("STAGED MCP revision " + revision + "; no services started or enabled")
