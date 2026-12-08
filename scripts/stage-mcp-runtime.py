@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Stage an exact Git revision as an isolated MCP runtime; never activate it."""
 import argparse
+from contextlib import contextmanager
+import fcntl
+import stat
 import hashlib
 import io
 import json
@@ -39,6 +42,210 @@ elif command == "bearer":
 else:
     raise SystemExit("Expected --check, bearer, android_provider or an MCP service module")
 '''
+
+
+JOURNAL = ".runtime-transition.json"
+LOCK = ".runtime-transition.lock"
+SHA = re.compile(r"[0-9a-f]{40}")
+TOKEN = re.compile(r"[0-9a-f]{32}")
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def transition_lock(prefix):
+    if (not prefix.is_absolute() or any(p.is_symlink() for p in (prefix,*prefix.parents))
+            or not prefix.is_dir() or prefix.stat().st_uid != os.geteuid()
+            or prefix.stat().st_mode & 0o022):
+        raise PermissionError("unsafe runtime transition root")
+    fd = os.open(prefix / LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise PermissionError("unsafe runtime transition lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def current_revision(prefix):
+    current = prefix / "current"
+    if not os.path.lexists(current):
+        return None
+    if not current.is_symlink():
+        raise ValueError("runtime pointer must be a symlink")
+    target = os.readlink(current)
+    if not re.fullmatch(r"releases/[0-9a-f]{40}", target):
+        raise ValueError("invalid runtime pointer")
+    return target.split("/")[1]
+
+
+def verify_release(prefix, revision, *, sync=False):
+    if not SHA.fullmatch(revision):
+        raise ValueError("invalid runtime revision")
+    release = prefix / "releases" / revision
+    for folder in (release.parent, release):
+        if folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != os.geteuid() or folder.stat().st_mode & 0o022:
+            raise PermissionError("unsafe immutable release root")
+    files = {}
+    directories = [release]
+    for p in release.rglob("*"):
+        info = p.lstat()
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise PermissionError("unsafe immutable release member")
+        if stat.S_ISDIR(info.st_mode):
+            directories.append(p)
+        elif stat.S_ISREG(info.st_mode):
+            files[str(p.relative_to(release))] = p
+        else:
+            raise PermissionError("unsafe immutable release member")
+    manifest = files.pop("manifest.json").read_bytes()
+    data = json.loads(manifest)
+    if (type(data) is not dict or set(data) != {"revision","sha256"} or data["revision"] != revision
+            or type(data["sha256"]) is not dict or set(data["sha256"]) != set(files)):
+        raise ValueError("immutable release manifest mismatch")
+    for name,p in files.items():
+        if hashlib.sha256(p.read_bytes()).hexdigest() != data["sha256"][name]:
+            raise ValueError("immutable release digest mismatch")
+    if sync:
+        for p in [*files.values(), release/"manifest.json"]:
+            with p.open("rb") as stream:
+                os.fsync(stream.fileno())
+        for p in sorted(directories,key=lambda p:len(p.parts),reverse=True):
+            sync_directory(p)
+        sync_directory(release.parent)
+    return hashlib.sha256(manifest).hexdigest()
+
+
+def read_journal(prefix):
+    try:
+        fd = os.open(prefix / JOURNAL, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 4096:
+            raise PermissionError("unsafe runtime transition journal")
+        record = json.load(stream)
+    if (type(record) is not dict or set(record) != {"token","previous","target","digests","phase","selected"}
+            or not isinstance(record["token"],str) or not TOKEN.fullmatch(record["token"])
+            or not all(isinstance(record[k],str) and SHA.fullmatch(record[k]) for k in ("previous","target"))
+            or type(record["digests"]) is not dict
+            or set(record["digests"]) != {record["previous"],record["target"]}
+            or not all(isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",v) for v in record["digests"].values())
+            or record["phase"] not in ("prepared","frozen","verified")
+            or record["selected"] not in (record["previous"],record["target"])):
+        raise ValueError("invalid runtime transition journal")
+    return record
+
+
+def write_journal(prefix, record):
+    fd,name = tempfile.mkstemp(prefix=".runtime-journal-",dir=prefix)
+    path=Path(name)
+    try:
+        with os.fdopen(fd,"w") as stream:
+            json.dump(record,stream,sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(path,prefix/JOURNAL)
+        sync_directory(prefix)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def gate_call(prefix, record, operation):
+    helper=prefix/"releases"/record["target"]
+    result=subprocess.run(["/usr/bin/sudo","-n","-H","-u","gway-mcp-gateway",
+        "/usr/bin/python3","-B","-I","-c",
+        "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
+        str(helper),operation,record["token"]],
+        cwd="/",capture_output=True,text=True,check=True,timeout=15)
+    return json.loads(result.stdout)
+
+
+def switch_pointer(prefix, revision):
+    pending=prefix/".current-new"
+    pending.unlink(missing_ok=True)
+    pending.symlink_to(Path("releases")/revision)
+    pending.replace(prefix/"current")
+    sync_directory(prefix)
+
+
+def transition(prefix, operation, revision, token, *, previous=None, verified=False):
+    prefix=Path(prefix)
+    if not SHA.fullmatch(revision) or not TOKEN.fullmatch(token):
+        raise ValueError("exact revision and token required")
+    with transition_lock(prefix):
+        record=read_journal(prefix)
+        current=current_revision(prefix)
+        if operation=="begin":
+            if record is not None:
+                raise RuntimeError("pending runtime transition; explicit recovery required")
+            if previous is None or current!=previous or not SHA.fullmatch(previous):
+                raise RuntimeError("original runtime changed")
+            digests={r:verify_release(prefix,r,sync=True) for r in {previous,revision}}
+            if not (prefix/"releases"/revision/"gway_remote/watchtower_exec_update_gate.py").is_file():
+                raise RuntimeError("candidate gate helper unavailable")
+            record={"token":token,"previous":previous,"target":revision,"digests":digests,
+                    "phase":"prepared","selected":previous}
+            write_journal(prefix,record)
+        elif record is None or record["token"]!=token:
+            raise RuntimeError("runtime transition ownership mismatch")
+        if revision not in (record["previous"],record["target"]) or current not in (record["previous"],record["target"]):
+            raise RuntimeError("runtime transition revision mismatch")
+        for rev,digest in record["digests"].items():
+            if verify_release(prefix,rev)!=digest:
+                raise RuntimeError("runtime manifest changed")
+        if operation in ("begin","resume"):
+            if record["phase"] not in ("prepared","frozen") or revision!=record["target"] or current!=record["previous"]:
+                raise RuntimeError("runtime freeze recovery requires original pointer")
+            report=gate_call(prefix,record,"freeze")
+            if report.get("legacy_rollback_ready") is not True:
+                raise RuntimeError("gateway drain evidence incomplete")
+            record["phase"]="frozen"
+            write_journal(prefix,record)
+        elif operation in ("activate","rollback"):
+            expected=record["target"] if operation=="activate" else record["previous"]
+            if record["phase"]!="frozen" or revision!=expected:
+                raise RuntimeError("runtime transition not frozen or wrong target")
+            if gate_call(prefix,record,"status").get("legacy_rollback_ready") is not True:
+                raise RuntimeError("gateway drain evidence incomplete")
+            if operation=="activate" and current!=revision:
+                pending=prefix/".previous-new"
+                pending.unlink(missing_ok=True)
+                pending.symlink_to(Path("releases")/record["previous"])
+                pending.replace(prefix/"previous")
+                sync_directory(prefix)
+            switch_pointer(prefix,revision)
+        elif operation=="finish":
+            if not verified or revision!=current:
+                raise RuntimeError("explicit verified current revision required")
+            if record["phase"]=="frozen":
+                if gate_call(prefix,record,"status").get("legacy_rollback_ready") is not True:
+                    raise RuntimeError("gateway drain evidence incomplete")
+                record.update(phase="verified",selected=revision)
+                write_journal(prefix,record)
+            elif record["phase"]!="verified" or record["selected"]!=revision:
+                raise RuntimeError("runtime verification phase mismatch")
+            # Crash after thaw but before unlink: do not reacquire the gate
+            # or move the pointer; finish only the same verified selection.
+            owner=gate_call(prefix,record,"owner")
+            if owner.get("frozen") is True:
+                gate_call(prefix,record,"thaw")
+            elif owner.get("frozen") is not False:
+                raise RuntimeError("invalid gate ownership evidence")
+            (prefix/JOURNAL).unlink()
+            sync_directory(prefix)
+        else:
+            raise ValueError("invalid runtime transition operation")
+    return record
 
 
 def stage(source, revision, prefix, *, stage_only=False):
@@ -113,17 +320,17 @@ def stage(source, revision, prefix, *, stage_only=False):
     if stage_only:
         print("STAGED MCP revision " + revision + "; pointer unchanged")
         return release
-    # Keep the previous release for an explicit operator rollback. No service action.
-    current = prefix / "current"
-    if current.is_symlink() and os.readlink(current) != str(Path("releases") / revision):
-        previous = prefix / ".previous-new"
-        previous.unlink(missing_ok=True)
-        previous.symlink_to(os.readlink(current))
-        previous.replace(prefix / "previous")
-    pending = prefix / ".current-new"
-    pending.unlink(missing_ok=True)
-    pending.symlink_to(Path("releases") / revision)
-    pending.replace(current)
+    # The standalone stager may bootstrap an empty prefix or confirm the
+    # same release; an existing runtime can switch only via a journal.
+    with transition_lock(prefix.absolute()):
+        if read_journal(prefix) is not None:
+            raise RuntimeError("pending runtime transition; standalone activation refused")
+        current=current_revision(prefix)
+        if current is not None and current!=revision:
+            raise RuntimeError("existing runtime requires guarded transition")
+        if current is None:
+            verify_release(prefix,revision,sync=True)
+            switch_pointer(prefix,revision)
     print("STAGED MCP revision " + revision + "; no services started or enabled")
     return release
 
@@ -134,8 +341,18 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
     parser.add_argument("--stage-only", action="store_true")
+    parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish"))
+    parser.add_argument("--previous")
+    parser.add_argument("--token")
+    parser.add_argument("--verified",action="store_true")
     args = parser.parse_args()
-    stage(args.source, args.revision, args.prefix, stage_only=args.stage_only)
+    if args.operation:
+        if os.geteuid()!=0 or args.stage_only or args.token is None:
+            parser.error("root, token and explicit transition operation required")
+        transition(args.prefix,args.operation,args.revision,args.token,
+                   previous=args.previous,verified=args.verified)
+    else:
+        stage(args.source, args.revision, args.prefix, stage_only=args.stage_only)
 
 
 if __name__ == "__main__":
