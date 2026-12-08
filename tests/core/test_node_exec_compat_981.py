@@ -92,6 +92,19 @@ class CrossVersion981(unittest.TestCase):
         reopened.thaw_admission(token)
         self.assertEqual(self.old("e"*32,"create")["stdout"],"legacy")
 
+    def test_old_worker_cannot_claim_or_reconcile_long_reservation(self):
+        j=w.Jobs(self.db,max_active=3)
+        key="7"*32
+        with patch.object(w,"require_account"),patch.object(w,"selected_user",return_value="synthetic"),patch.object(w,"user_manager_env",return_value={}):
+            j.submit("gway-001","printf legacy",request_id=key,execute=Mock(),
+                     experimental_profile="extended")
+        for op in ("create","reconcile"):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                self.old(key,op)
+            self.assertIn("profile-aware executor required",failure.exception.stderr)
+        self.assertEqual(j.row(key)["status"],"queued")
+        self.assertEqual(j.row(key)["runtime_seconds"],900)
+
     def test_undrained_rollback_is_unsafe_and_detected(self):
         key="c"*32
         j=w.Jobs(self.db,max_active=3)
