@@ -550,6 +550,130 @@ with ExitStack() as patches:
                 proc.wait(timeout=2)
             proc.stdout.close()
 
+    def submit_profile(self, profile, command="true"):
+        key = self.key()
+        self.jobs.submit("gway-001", command, request_id=key, execute=self.launch,
+                         experimental_profile=profile)
+        return key
+
+    def test_experimental_profiles_persist_and_cannot_be_rebound(self):
+        for profile, budget in (("standard", 300), ("extended", 900)):
+            with self.subTest(profile=profile):
+                key = self.submit_profile(profile)
+                argv = self.launch.call_args.args[0]
+                self.assertIn("--property=RuntimeMaxSec=" + str(budget + 10), argv)
+                self.assertIn("--property=TimeoutStopSec=2s", argv)
+                self.assertEqual(self.launch.call_args.kwargs["timeout"], 10)
+                reopened = worker.Jobs(self.path, max_active=3)
+                self.assertEqual(reopened.row(key)["runtime_seconds"], budget)
+                duplicate = Mock()
+                self.assertEqual(reopened.submit("gway-001", "true", request_id=key,
+                    execute=duplicate, experimental_profile=profile), key)
+                duplicate.assert_not_called()
+                for other in (None, "extended" if profile == "standard" else "standard"):
+                    with self.assertRaisesRegex(ValueError, "runtime profile conflict"):
+                        reopened.submit("gway-001", "true", request_id=key,
+                            execute=duplicate, experimental_profile=other)
+                with reopened.connection() as db:
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, "profile immutable"):
+                        db.execute("UPDATE job_runtime_profile SET seconds=300 WHERE id=?", (key,))
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, "profile-aware executor"):
+                        db.execute("UPDATE jobs SET status='running' WHERE id=?", (key,))
+                with self.assertRaisesRegex(RuntimeError, "requires managed cgroup"):
+                    self.run_worker(key)
+                self.run_managed(key)
+                with patch.object(worker, "_cleanup_evidence", return_value=True):
+                    self.assertEqual(reopened.result(key)["status"], "succeeded")
+        with self.assertRaisesRegex(ValueError, "unsupported experimental"):
+            self.submit_profile("arbitrary")
+        with self.assertRaisesRegex(PermissionError, "health probes"):
+            self.jobs.submit("gway-001", "true", experimental_profile="extended",
+                             health_probe=True, execute=Mock())
+        self.assertEqual(worker.JOB_TIMEOUT, 60)
+
+    def test_experimental_profiles_reconcile_using_reserved_budget(self):
+        for profile, budget in (("standard", 300), ("extended", 900)):
+            key = self.submit_profile(profile)
+            inactive = Mock(return_value=types.SimpleNamespace(stdout="inactive"))
+            with self.jobs.connection() as db:
+                db.execute("UPDATE jobs SET created_at=? WHERE id=?", (
+                    (datetime.now(timezone.utc)-timedelta(seconds=budget-1)).isoformat(), key))
+            self.assertEqual(self.jobs.reconcile(key, execute=inactive), "queued")
+            inactive.assert_not_called()
+            with self.jobs.connection() as db:
+                db.execute("UPDATE jobs SET created_at=? WHERE id=?", (
+                    (datetime.now(timezone.utc)-timedelta(seconds=budget+31)).isoformat(), key))
+            self.assertEqual(self.jobs.reconcile(key, execute=inactive), "unknown")
+            inactive.assert_called_once()
+            self.assertEqual(worker.Jobs(self.path,max_active=3).row(key)["runtime_seconds"], budget)
+
+    def test_experimental_profiles_capacity_cancel_and_drain(self):
+        short = self.submit_profile("standard")
+        long = self.submit_profile("extended")
+        ordinary = self.submit()
+        self.assertEqual(self.jobs.drain_budget(), 940)
+        with self.assertRaisesRegex(RuntimeError, "executor busy"):
+            self.submit_profile("extended")
+        token = "f" * 32
+        self.jobs.freeze_admission(token)
+        for key in (short, long, ordinary):
+            self.jobs.cancel(key, execute=Mock())
+            self.assertEqual(self.run_managed(key), 0)
+            self.assertEqual(self.jobs.result(key)["status"], "cancelled")
+        self.assertEqual(self.jobs.drain_budget(), 100)
+        self.assertTrue(self.jobs.drain_step(token)["ready"])
+        self.jobs.thaw_admission(token)
+        self.assertEqual(self.jobs.row(self.submit())["status"], "queued")
+
+    def test_experimental_managed_deadline_boundaries(self):
+        for profile, budget in (("standard", 300), ("extended", 900)):
+            for delta, expected in ((-1, "succeeded"), (0, "timed_out"), (1, "timed_out")):
+                with self.subTest(profile=profile, delta=delta):
+                    key = self.submit_profile(profile)
+                    clock = types.SimpleNamespace(now=0.0)
+                    proc = Mock()
+                    proc.returncode = None
+                    selector = Mock()
+                    duration = budget + delta
+
+                    def select(timeout):
+                        clock.now = min(clock.now + timeout, duration)
+                        return [True] if clock.now >= duration else []
+
+                    selector.select.side_effect = select
+                    fake_time = types.SimpleNamespace(
+                        monotonic=lambda: clock.now,
+                        sleep=lambda seconds: setattr(clock, "now", clock.now + seconds))
+                    with ExitStack() as patches:
+                        # The runtime comes from the persisted reservation, NOT
+                        # from a globally patched timeout or profile lookup.
+                        patches.enter_context(patch.object(worker, "time", fake_time))
+                        patches.enter_context(patch.object(worker.subprocess, "Popen", return_value=proc))
+                        patches.enter_context(patch.object(selectors, "DefaultSelector", return_value=selector))
+                        patches.enter_context(patch.object(worker.os, "read", return_value=b""))
+                        patches.enter_context(patch.object(worker, "_leader_exited", return_value=True))
+                        stop = patches.enter_context(patch.object(worker, "_stop_group"))
+                        finish = patches.enter_context(patch.object(worker, "_kill_group_and_wait", return_value=0))
+                        # Avoid thousands of real SQLite reads in virtual time;
+                        # reservation and both durable phases are still real.
+                        original = self.jobs.row
+                        saved = original(key)
+                        running = {**saved, "status": "running", "cancel_requested": 0}
+                        calls = [0]
+                        def row(job_id):
+                            calls[0] += 1
+                            return original(job_id) if calls[0] == 1 else running
+                        patches.enter_context(patch.object(self.jobs, "row", side_effect=row))
+                        self.run_managed(key)
+                    record = self.jobs.cleanup_record(key)
+                    self.assertEqual(record["outcome"], expected)
+                    with patch.object(worker, "_cleanup_evidence", return_value=False):
+                        self.assertEqual(self.jobs.result(key)["status"], "running")
+                    with patch.object(worker, "_cleanup_evidence", return_value=True):
+                        self.assertEqual(self.jobs.result(key)["status"], expected)
+                    self.assertEqual(stop.call_count, int(expected == "timed_out"))
+                    self.assertEqual(finish.call_count, int(expected == "succeeded"))
+
     def test_virtual_runtime_profiles(self):
         self.assertEqual(worker.JOB_TIMEOUT, 60)
         for budget, duration, expected in ((60, 59, "succeeded"), (60, 60, "timed_out"),
