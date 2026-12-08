@@ -27,6 +27,8 @@ class ManagedConsumerLifecycle981(unittest.TestCase):
         self.states={name:"active" for name in self.names}
         self.states["gway-remote-health.service"]="inactive"
         (self.root/m.INVENTORY).write_text(json.dumps({"version":1,"units":self.names,"entrypoints":[]}))
+        (self.root/m.ENTRY_LOCK).touch()
+        (self.root/m.ENTRY_LOCK).chmod(0o644)
         self.calls=[]
         def ctl(*args):
             self.calls.append(args)
@@ -85,3 +87,32 @@ class ManagedConsumerLifecycle981(unittest.TestCase):
                 m.entry_lock(self.root)
         fd=m.entry_lock(self.root)
         os.close(fd)
+
+    def test_explicit_user_units_do_not_stop_user_manager(self):
+        from types import SimpleNamespace
+        data=json.loads((self.root/m.INVENTORY).read_text())
+        data["user_units"]={"synthetic":["gway-remote-user.timer"]}
+        (self.root/m.INVENTORY).write_text(json.dumps(data))
+        name="gway-remote-user.timer"
+        self.states[name]="active"
+        user_root=self.root/"user-units"
+        user_root.mkdir()
+        real=m.systemctl
+        calls=[]
+        def scoped(*args):
+            calls.append(args)
+            if args[:2]==("--user","--machine=synthetic@.host"):
+                if args[2]=="daemon-reload":
+                    return ""
+                if args[2]=="show" and "--property=DropInPaths" in args:
+                    return str(user_root/(name+".d")/"90-gway-slot-maintenance.conf")
+                return real(*args[2:])
+            return real(*args)
+        with patch("pwd.getpwnam",return_value=SimpleNamespace(pw_uid=1000)), \
+             patch.object(m,"systemctl",side_effect=scoped):
+            record=m.snapshot(self.root)
+            m.stop_consumers(self.root,record,unit_root=self.units,user_unit_root=user_root)
+            m.restore_consumers(self.root,record)
+        self.assertIn(("--user","--machine=synthetic@.host","stop",name),calls)
+        self.assertIn(("--user","--machine=synthetic@.host","start",name),calls)
+        self.assertFalse(any("user@1000.service" in args for args in calls))
