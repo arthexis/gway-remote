@@ -161,39 +161,40 @@
           - --stage-only
       changed_when: false
 
-    - name: Close gateway execution admission before pointer changes
+    - name: Journal exact releases and close gateway execution admission
       become: true
       ansible.builtin.command:
         argv:
-          - /usr/bin/sudo
-          - -n
-          - -H
-          - -u
-          - gway-mcp-gateway
           - /usr/bin/python3
           - -I
-          - -c
-          - "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()"
-          - "/opt/gway-mcp/releases/{{ mcp_sha.stdout }}"
-          - freeze
+          - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+          - --operation
+          - begin
+          - --revision
+          - "{{ mcp_sha.stdout }}"
+          - --token
           - "{{ mcp_correlation.stdout }}"
+          - --previous
+          - "{{ mcp_original_target.stdout.split('/')[1] }}"
       changed_when: true
 
     - name: Stage and activate only the dedicated MCP runtime
       block:
-        - name: Stage reviewed isolated MCP runtime and advance current pointer
+        - name: Activate only the journal-bound candidate
           become: true
           ansible.builtin.command:
             argv:
               - /usr/bin/python3
               - -I
               - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
-              - --source
-              - "{{ mcp_source }}"
+              - --operation
+              - activate
               - --revision
               - "{{ mcp_sha.stdout }}"
+              - --token
+              - "{{ mcp_correlation.stdout }}"
+          changed_when: true
           register: mcp_staging
-          changed_when: mcp_activation_needed | bool
 
         - name: Verify staged runtime before service restart
           become: true
@@ -382,19 +383,22 @@
               - mcp_discovery.json.authorization_response_iss_parameter_supported | bool
               - "'S256' in mcp_discovery.json.code_challenge_methods_supported"
       rescue:
-        - name: Restore previous pointer atomically if activation failed
+        - name: Restore journal-bound previous pointer atomically if activation failed
           become: true
-          ansible.builtin.shell: |
-            set -eu
-            cd /opt/gway-mcp
-            rm -f .mcp-rollback-new
-            ln -s "{{ mcp_original_target.stdout }}" .mcp-rollback-new
-            mv -Tf .mcp-rollback-new current
-          args:
-            executable: /bin/sh
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -I
+              - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+              - --operation
+              - rollback
+              - --revision
+              - "{{ mcp_original_target.stdout.split('/')[1] }}"
+              - --token
+              - "{{ mcp_correlation.stdout }}"
+          changed_when: true
           register: mcp_rollback_pointer
           ignore_errors: true
-          when: mcp_original_target.stdout is match('^releases/[0-9a-f]{40}$')
 
         - name: Restore original OAuth service unit exactly
           become: true
@@ -525,18 +529,16 @@
           become: true
           ansible.builtin.command:
             argv:
-              - /usr/bin/sudo
-              - -n
-              - -H
-              - -u
-              - gway-mcp-gateway
               - /usr/bin/python3
               - -I
-              - -c
-              - "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()"
-              - "/opt/gway-mcp/releases/{{ mcp_sha.stdout }}"
-              - thaw
+              - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+              - --operation
+              - finish
+              - --revision
+              - "{{ mcp_original_target.stdout.split('/')[1] }}"
+              - --token
               - "{{ mcp_correlation.stdout }}"
+              - --verified
           changed_when: true
           when: mcp_rollback_result == 'rollback_healthy'
 
@@ -558,16 +560,14 @@
       become: true
       ansible.builtin.command:
         argv:
-          - /usr/bin/sudo
-          - -n
-          - -H
-          - -u
-          - gway-mcp-gateway
           - /usr/bin/python3
           - -I
-          - -c
-          - "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()"
-          - "/opt/gway-mcp/releases/{{ mcp_sha.stdout }}"
-          - thaw
+          - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+          - --operation
+          - finish
+          - --revision
+          - "{{ mcp_sha.stdout }}"
+          - --token
           - "{{ mcp_correlation.stdout }}"
+          - --verified
       changed_when: true
