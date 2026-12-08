@@ -96,6 +96,9 @@ with jobs.connection() as db:
     cleanup=db.execute("SELECT count(*) FROM job_cleanup").fetchone()[0]
     profiles=db.execute("SELECT count(*) FROM job_runtime_profile").fetchone()[0]
 ready=not (active or cleanup or profiles)
+if ready and op in ("drain","status","thaw"):
+    from gway_remote.node_exec_update_gate import units_drained
+    ready=units_drained()
 if op in ("drain","status") and (owner is None or not ready):
     raise RuntimeError("offline executor drain or legacy compatibility incomplete")
 if op=="thaw" and owner is not None:
@@ -122,7 +125,7 @@ class Coordinator:
             raise PermissionError("unsafe maintenance journal")
         r=json.loads(self.path.read_bytes())
         if (type(r) is not dict or set(r)!={"kind","token","revision","legacy_revision","helper","user",
-                "phase","before","selected","auxiliary","control_inode","units","consumers"}
+                "phase","before","selected","auxiliary","control_inode","units","consumers","intent"}
                 or r["kind"]!=self.kind or not s.TOKEN.fullmatch(r["token"])
                 or not s.REVISION.fullmatch(r["revision"])
                 or r["phase"] not in ("prepared","frozen","selected","verified","physical-complete","thawed")
@@ -233,7 +236,7 @@ class Coordinator:
            "helper":helper,"user":user,"phase":"prepared","before":None,"selected":None,
            "auxiliary":owner.get("auxiliary",[]),"control_inode":[inode.st_dev,inode.st_ino],
            "units":watch.snapshot_units(watch.UNIT_ROOT) if self.kind=="watchtower" else {},
-           "consumers":consumers}
+           "consumers":consumers,"intent":"candidate"}
         self.write(r)
         return self.resume(token)
 
@@ -293,6 +296,8 @@ class Coordinator:
         record=self.store.journal()
         if record is None or record["token"]!=token or record["before"]!=r["before"]["before"]:
             raise RuntimeError("slot and maintenance journal disagree")
+        r["intent"]="original" if restore else "candidate"
+        self.write(r)
         selected=self.store.select(token,candidate=not restore,quiescent=lambda _:self.ready(r))
         r.update(phase="selected",selected=selected)
         self.write(r)
