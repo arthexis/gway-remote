@@ -627,6 +627,20 @@ class Jobs:
                 raise RuntimeError("executor already frozen; recovery required")
             db.execute("INSERT OR IGNORE INTO job_admission_gate VALUES (1,?)", (token,))
 
+    def freeze_empty_identity(self, token):
+        """Freeze an identity only if no request IDs would become inaccessible."""
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            owner = db.execute("SELECT token FROM job_admission_gate").fetchone()
+            if owner is not None and owner["token"] != token:
+                raise RuntimeError("executor already frozen; recovery required")
+            for table in ("jobs","job_tombstones","job_cleanup","job_runtime_profile",
+                          "periodic_health_jobs","health_probe_jobs"):
+                if db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone():
+                    raise RuntimeError("identity ledger has retained receipts; migration required")
+            db.execute("INSERT OR IGNORE INTO job_admission_gate VALUES (1,?)", (token,))
+
     def identity_transition_status(self, token):
         """Snapshot only under a durable freeze; retained IDs forbid blind migration."""
         validate_request_id(token)
