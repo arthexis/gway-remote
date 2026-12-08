@@ -142,9 +142,9 @@ class SessionBridgeDispatch:
                 raise
         if scope != "gway:execute" or self.execution is None:
             raise PermissionError("execution unavailable")
-        if operation == "execution.start" and set(args) in (
-                {"node", "command", "request_id"},
-                {"node", "command", "request_id", "wait_seconds"}):
+        if (operation == "execution.start"
+                and {"node", "command", "request_id"} <= set(args)
+                and set(args) <= {"node", "command", "request_id", "wait_seconds", "profile"}):
             return self.execution.exec(principal=principal, **args)
         if operation == "execution.result" and set(args) in (
                 {"request_id"}, {"request_id", "cursor"}):
