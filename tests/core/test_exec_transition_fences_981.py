@@ -73,7 +73,8 @@ class TransitionFences981(unittest.TestCase):
         node="gway-001"
         row={"repo":"a"*64,"identity":"b"*64,"token":"c"*32,"state":"pending"}
         self.assertEqual(aux.resolve(node,row)["state"],"reserved")
-        slot=123456
+        from gway_remote.periodic_health_contract import current_slot
+        slot=current_slot()
         self.assertTrue(p.claim(self.ledger,node,slot,"b"*64))
         with self.assertRaisesRegex(RuntimeError,"evidence incomplete"):
             transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
@@ -95,6 +96,23 @@ class TransitionFences981(unittest.TestCase):
         self.assertFalse(transition_all(self.ledger,{"coordination":aux},"owner",self.token)["frozen"])
         self.assertTrue(p.claim(self.ledger,node,slot+1,"b"*64))
         self.assertEqual(aux.resolve(node,{**row,"identity":"d"*64})["state"],"reserved")
+
+    def test_historical_periodic_uncertainty_is_not_erased(self):
+        from gway_remote import periodic_execution_health as p
+        from gway_remote.periodic_health_contract import current_slot, NODE_RETENTION
+        slot = current_slot() - NODE_RETENTION - 2
+        self.assertTrue(p.claim(self.ledger, "gway-001", slot, "b"*64))
+        with self.ledger.connection() as db:
+            before = tuple(db.execute("SELECT * FROM periodic_health_receipts").fetchone())
+        self.assertTrue(self.ledger.freeze_for_legacy_transition(self.token)["legacy_rollback_ready"])
+        self.ledger.thaw_admission(self.token)
+        with self.ledger.connection() as db:
+            self.assertEqual(tuple(db.execute("SELECT * FROM periodic_health_receipts").fetchone()), before)
+        self.assertFalse(p.claim(self.ledger, "gway-001", slot, "b"*64))
+        # Even the extra boundary slot is conservatively treated as live.
+        self.assertTrue(p.claim(self.ledger, "gway-001", slot + 1, "b"*64))
+        with self.assertRaisesRegex(RuntimeError, "evidence incomplete"):
+            self.ledger.freeze_for_legacy_transition(self.token)
 
     def test_freeze_and_claim_are_serialized(self):
         key="3"*32
