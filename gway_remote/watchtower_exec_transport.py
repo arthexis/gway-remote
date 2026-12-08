@@ -20,6 +20,7 @@ import sqlite3
 from .exec_sqlite_schema import ensure_schema
 import stat
 import subprocess
+import time
 
 from .node_exec_contract import (validate_command, RELAY_ONLY_NODE, validate_abb_relay_request,
     PROFILE_PROTOCOL_VERSION, PROFILE_RPC_SECONDS, experimental_runtime_seconds)
@@ -378,7 +379,7 @@ class SSHTransport:
         self.node = node
         self._run = run
 
-    def invoke(self, payload):
+    def invoke(self, payload, *, deadline=None):
         from .agentops_coordination import OPS as COORDINATION_OPS
         if type(payload) is not dict or payload.get("operation") not in {"periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
             raise ValueError("invalid node operation")
@@ -466,6 +467,13 @@ class SSHTransport:
         try:
             from .mcp_read_ssh_mux import run_ssh
             from . import mcp_warm_navigation_ssh, mcp_warm_status_ssh
+            if deadline is not None:
+                if payload["operation"] not in ("runtime_profiles","submit_profile","result_profile","cancel_profile"):
+                    raise ValueError("profile deadline on legacy operation")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("profile RPC deadline exhausted")
+                timeout = min(timeout, remaining)
             options = {"input": raw, "capture_output": True, "timeout": timeout, "check": True}
             if mcp_warm_status_ssh.applies(self.node, payload):
                 completed = mcp_warm_status_ssh.run(self.node, argv, self._run, **options)
@@ -499,10 +507,11 @@ class MultiNodeTransport:
         except (KeyError, TypeError):
             raise PermissionError("node has no pinned execution transport") from None
 
-    def invoke(self, payload):
+    def invoke(self, payload, *, deadline=None):
         if type(payload) is not dict:
             raise ValueError("invalid transport payload")
-        return self.for_node(payload.get("node")).invoke(payload)
+        return self.for_node(payload.get("node")).invoke(payload, **(
+            {"deadline":deadline} if deadline is not None else {}))
 
 
 def pinned_transport(transport, node):
@@ -531,10 +540,13 @@ class DormantRelay:
             raise PermissionError("enrolled node identity changed")
         return row
 
-    def dispatch(self, request_id):
+    def dispatch(self, request_id, *, deadline=None):
         row = self._authorized_row(request_id)
         binding = self.ledger.profile_binding(request_id)
         profile = binding["profile"] if binding else None
+        if binding and deadline is not None and time.monotonic() >= deadline:
+            # A reserved ID is never replayed, even when no dispatch was begun.
+            return {"status":"reserved","reason":"dispatch_deadline_exhausted"}
         if not self.ledger.claim_dispatch(request_id, profile=profile):
             return self.ledger.get(request_id)["state"]
         payload = {"operation":"submit","node":row["node"],
@@ -543,7 +555,10 @@ class DormantRelay:
             payload.update(operation="submit_profile", profile=profile,
                            runtime_seconds=binding["seconds"], profile_version=PROFILE_PROTOCOL_VERSION)
         try:
-            response = self.transport.invoke(payload)
+            if binding and deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("profile dispatch deadline exhausted")
+            response = self.transport.invoke(payload, **(
+                {"deadline":deadline} if binding and deadline is not None else {}))
             if binding and not self._profile_reply(response, row, binding):
                 raise ValueError("unverified runtime profile acknowledgement")
         except SSHTransportFailure:
