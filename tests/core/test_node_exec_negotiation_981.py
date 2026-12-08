@@ -200,6 +200,96 @@ class NegotiatedProfiles981(unittest.TestCase):
             validate_envelope({**envelope,"scope":"gway:read"},audience=self.node.node,now=now)
         self.assertEqual(self.launch.call_count,1)
 
+    def test_verified_https_with_real_signed_bridge_and_durable_recovery(self):
+        # Real loopback TLS and Unix bridge; all credentials/policies/node
+        # transport are synthetic, and no installed port or service is used.
+        import http.client
+        import shutil
+        import ssl
+        import subprocess
+        import threading
+        from gway_remote.mcp_bearer_gateway import make_server
+        from gway_remote.mcp_bridge_sessions import BridgeSessions
+        from gway_remote.mcp_bridge_server import serve_managed_sessions
+        if not shutil.which("openssl"):
+            self.skipTest("openssl unavailable for ephemeral TLS fixture")
+        cert=self.path/"cert.pem"
+        key=self.path/"key.pem"
+        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes",
+            "-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1",
+            "-keyout",str(key),"-out",str(cert)],capture_output=True,check=True,timeout=5)
+        registry=Mock()
+        registry.verify.side_effect=lambda token,required_scope="gway:read": (
+            token=="synthetic-execute" and required_scope in ("gway:read","gway:execute")
+            or token=="synthetic-read" and required_scope=="gway:read")
+        registry.execution_principal.return_value=self.principal
+        sessions=BridgeSessions(verifier=registry,allowed_node=lambda token,node:node==self.node.node,
+            read_principal=lambda token:"synthetic-read-principal",execution=self.auth)
+        bridge_path=self.path/"bridge.sock"
+        bridge_key=b"x"*32
+        tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert,key)
+        trust=ssl.create_default_context(cafile=str(cert))
+        trust.check_hostname=True
+        with serve_managed_sessions(bridge_path,key=bridge_key,audience=self.node.node,sessions=sessions) as bridge:
+            bt=threading.Thread(target=bridge.serve_forever,daemon=True)
+            bt.start()
+            try:
+                with make_server(("127.0.0.1",0),registry,"http://127.0.0.1:1/mcp",
+                    "synthetic-backend",execution=self.auth,bridge_sessions=sessions,
+                    bridge_transport=(bridge_path,bridge_key)) as gateway:
+                    gateway.socket=tls.wrap_socket(gateway.socket,server_side=True)
+                    gt=threading.Thread(target=gateway.serve_forever,daemon=True)
+                    gt.start()
+                    try:
+                        def call(name,args,token="synthetic-execute"):
+                            conn=http.client.HTTPSConnection("127.0.0.1",gateway.server_port,
+                                                            context=trust,timeout=5)
+                            headers={"Content-Type":"application/json",
+                                     "Accept":"application/json",
+                                     "MCP-Protocol-Version":"2025-03-26"}
+                            if token is not None:
+                                headers["Authorization"]="Bearer "+token
+                            try:
+                                conn.request("POST","/mcp",json.dumps({"jsonrpc":"2.0","id":1,
+                                    "method":"tools/call","params":{"name":name,"arguments":args}}),headers)
+                                response=conn.getresponse()
+                                raw=response.read()
+                                return response.status,json.loads(raw) if raw else None
+                            finally:
+                                conn.close()
+                        def result(name,args):
+                            status,body=call(name,args)
+                            self.assertEqual(status,200)
+                            self.assertFalse(body["result"].get("isError"),body)
+                            return json.loads(body["result"]["content"][0]["text"])
+                        args={"node":self.node.node,"command":"true","request_id":"2"*32,"profile":"extended"}
+                        self.assertEqual(call("node_exec",args,token=None)[0],401)
+                        status,body=call("node_exec",args,token="synthetic-read")
+                        self.assertEqual(status,200)
+                        self.assertTrue(body["result"]["isError"])
+                        self.launch.assert_not_called()
+                        self.mode="lost"
+                        start=result("node_exec",args)
+                        self.assertEqual((start["status"],start["runtime_seconds"]),("uncertain",900))
+                        self.assertEqual(result("node_exec",args)["status"],"uncertain")
+                        self.assertEqual(self.launch.call_count,1)
+                        self.finish(args["request_id"])
+                        self.mode=None
+                        self.node_policy={}
+                        self.gateway_policy={}
+                        receipt=result("node_result",{"request_id":args["request_id"]})
+                        self.assertEqual((receipt["status"],receipt["runtime_seconds"]),("succeeded",900))
+                        self.assertEqual(result("node_cancel",{"request_id":args["request_id"]})["status"],"succeeded")
+                        self.assertEqual(self.ledger.get(args["request_id"])["state"],"succeeded")
+                        self.assertEqual(sessions.sessions,{})
+                    finally:
+                        gateway.shutdown()
+                        gt.join(timeout=3)
+            finally:
+                bridge.shutdown()
+                bt.join(timeout=3)
+
     def test_profile_rpc_timeout_independent_of_budget(self):
         from gway_remote.watchtower_exec_transport import SSHTransport
         pinned=SimpleNamespace(node=self.node.node, known_hosts="/synthetic/hosts",
