@@ -112,6 +112,7 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbook.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/abb-notification-cli.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/stage-release.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/release-slots-maintenance.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/periodic-health-receiver.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-periodic-execution-health.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-node-routing.yml
@@ -140,6 +141,7 @@ jobs:
           ansible-playbook --version
           ansible-playbook --syntax-check -i 'gway_remote,' ansible/playbook.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/stage-release.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/release-slots-maintenance.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/periodic-health-receiver.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-periodic-execution-health.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-node-routing.yml
