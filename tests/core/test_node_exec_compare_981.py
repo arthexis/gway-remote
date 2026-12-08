@@ -8,6 +8,53 @@ import sys
 import unittest
 
 LEGACY = os.environ.get("GWAY981_LEGACY_CHECKOUT")
+# Instrumentation is installed only in the isolated fixture interpreter.
+# Both revisions use the same wrappers; no production telemetry or writes.
+WORKER_TRACE = r"""
+import time,sys
+entry=time.monotonic_ns()
+path=sys.argv.pop(1)
+from gway_remote import node_exec_worker as w
+imported=time.monotonic_ns()
+from contextlib import contextmanager
+import json
+events=[]
+def wrap(owner,name):
+    original=getattr(owner,name)
+    def measured(*args,**kwargs):
+        start=time.monotonic_ns()
+        try:
+            return original(*args,**kwargs)
+        finally:
+            events.append((name,start,time.monotonic_ns()))
+    setattr(owner,name,measured)
+for name in ("require_account","_capture_cgroup","_permit_profile_transition","command_environment"):
+    wrap(w,name)
+for name in ("__init__","row"):
+    wrap(w.Jobs,name)
+original=w.Jobs.connection
+@contextmanager
+def connection(self):
+    start=time.monotonic_ns()
+    with original(self) as db:
+        ready=time.monotonic_ns()
+        events.append(("connection_open",start,ready))
+        try:
+            yield db
+        finally:
+            events.append(("connection_body",ready,time.monotonic_ns()))
+w.Jobs.connection=connection
+wrap(w.subprocess,"Popen")
+main_start=time.monotonic_ns()
+try:
+    code=w.main()
+finally:
+    end=time.monotonic_ns()
+    with open(path,"w") as f:
+        json.dump({"entry":entry,"imported":imported,"main_start":main_start,
+                   "end":end,"events":events},f)
+sys.exit(code)
+"""
 MEASURE = r"""
 import json, os, pathlib, subprocess, sys, tempfile, time, uuid, threading
 from concurrent.futures import ThreadPoolExecutor
@@ -48,7 +95,13 @@ with tempfile.TemporaryDirectory(prefix="gway981-compare-") as d:
           else "--working-directory="+d if a.startswith("--working-directory=")
           else "--property=RuntimeMaxSec=8s" if a.startswith("--property=RuntimeMaxSec=")
           else a for a in captured[0]]
+    trace_path=pathlib.Path(d)/"startup.json"
+    if os.environ.get("GWAY981_STARTUP_TRACE")=="1":
+        index=argv.index("-m")
+        assert argv[index+1]=="gway_remote.node_exec_worker"
+        argv[index:index+2]=["-c",os.environ["GWAY981_TRACE_CODE"],str(trace_path)]
     argv[1:1]=["--wait","--quiet"]
+    before_spawn_ns=time.monotonic_ns()
     proc=subprocess.Popen(argv,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     t_spawn=time.monotonic()
     stop=threading.Event()
@@ -93,6 +146,28 @@ with tempfile.TemporaryDirectory(prefix="gway981-compare-") as d:
              "unit_wait_observed_ms":(t_unit-t0)*1000,
              "polls":[v for values,_,_ in observations for v in values],
              "load":os.getloadavg()[0]}
+        if trace_path.exists():
+            trace=json.loads(trace_path.read_text())
+            events=trace["events"]
+            popen=next(e for e in events if e[0]=="Popen")
+            def elapsed(name):
+                return sum((b-a)/1e6 for n,a,b in events if n==name and a<popen[0])
+            out["startup"]={
+                "launch_to_python_ms":(trace["entry"]-before_spawn_ns)/1e6,
+                "worker_import_ms":(trace["imported"]-trace["entry"])/1e6,
+                "instrumentation_ms":(trace["main_start"]-trace["imported"])/1e6,
+                "main_to_popen_ms":(popen[0]-trace["main_start"])/1e6,
+                "popen_ms":(popen[2]-popen[1])/1e6,
+                "identity_ms":elapsed("require_account"),
+                "jobs_init_ms":elapsed("__init__"),
+                "jobs_init_count":sum(n=="__init__" and a<popen[0] for n,a,b in events),
+                "cgroup_ms":elapsed("_capture_cgroup"),
+                "connection_open_ms":elapsed("connection_open"),
+                "connection_body_ms":elapsed("connection_body"),
+                "profile_transition_count":sum(n=="_permit_profile_transition" and a<popen[0] for n,a,b in events),
+                "command_environment_ms":elapsed("command_environment")}
+        elif os.environ.get("GWAY981_STARTUP_TRACE")=="1":
+            raise AssertionError("missing fixture startup trace")
         print(json.dumps(out))
     finally:
         stop.set()
@@ -125,7 +200,7 @@ class Compare981(unittest.TestCase):
         for name in order:
             root=roots[name]
             proc=subprocess.run([sys.executable,"-c",MEASURE],cwd=root,
-                                env=dict(os.environ,PYTHONPATH=str(root)),
+                                env=dict(os.environ,PYTHONPATH=str(root),GWAY981_TRACE_CODE=WORKER_TRACE),
                                 capture_output=True,text=True,check=True,timeout=13)
             rows[name].append(json.loads(proc.stdout))
         for name,samples in rows.items():
@@ -142,8 +217,11 @@ class Compare981(unittest.TestCase):
                     metrics[phase+"_"+metric]=distribution([c[metric] for c in connections])
                 metrics[phase+"_body_statements"]={"n":len(connections),
                     "total":sum(c["body_statements"] for c in connections)}
+            if "startup" in samples[0]:
+                for key in samples[0]["startup"]:
+                    metrics["startup_"+key]=distribution([r["startup"][key] for r in samples])
             print(json.dumps({"version":name,"metrics":metrics,"jobs":[
-                {k:round(v,3) for k,v in r.items() if k not in ("polls","connection_samples")} for r in samples]}),flush=True)
+                {k:round(v,3) for k,v in r.items() if k not in ("polls","connection_samples","startup")} for r in samples]}),flush=True)
 
 
 if __name__=="__main__":
