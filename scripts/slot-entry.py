@@ -32,7 +32,7 @@ def main():
     # No user-controlled module or command line. Preserve existing protocol
     # input/output and account validation; the lock survives exec.
     os.execv("/usr/bin/python3",["/usr/bin/python3","-B","-I","-c",
-        "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.node_exec_protocol import main;main()",
+        "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.node_exec_protocol import main;sys.exit(main())",
         str(root)])
 
 
