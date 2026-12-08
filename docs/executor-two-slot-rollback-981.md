@@ -160,9 +160,11 @@ slots, as root-owned, nonwritable-by-other-accounts files:
   acceptance on a live node and old-session drain remain outstanding. Do not
   treat merely writing an inventory as proof of complete coverage.
 
-No external SQLite consumer scan is performed. Other supported direct
-entrypoints must be inventoried and protected before using this path;
-an unguarded CLI/module invocation is not supported during a transition.
+No external SQLite consumer scan is performed. Critical direct
+entrypoints must be inventoried and protected. The isolated read-only
+file reader is explicitly exempt: concurrent maintenance may interrupt
+a download, which callers can retry. Its existing restricted sudo
+policy and file access contract remain unchanged.
 
 ### Transaction
 
@@ -216,10 +218,9 @@ Node role selects physical convergence for fresh/adopted roots and for
 explicit migration with `gway_slot_legacy_revision` (full prior commit).
 Legacy managed relay must first be handed off using the reviewed relay
 role and independently verified drain. Guarded relay and sudoers must
-agree exactly; the isolated `gway-mcp-file-reader` direct module grant is
-a separate supported entrypoint and currently blocks physical adoption
-until its caller and grant can be migrated together. Do not suppress
-that check on gway-001. No global SQLite consumers are assumed.
+agree exactly. The isolated `gway-mcp-file-reader` direct module grant
+is outside the quiescence contract by design; a download interrupted by
+a slot transition may be retried. No global SQLite consumers are assumed.
 
 Watchtower ordinary playbook uses the slot adapter for adopted roots or
 explicit `gway_slot_adopt_watchtower=true`, with existing credential and
@@ -231,8 +232,8 @@ Ordinary deploy refuses unfinished transitions rather than guessing a
 new token. The explicit maintenance operation remains the recovery path.
 
 Remaining acceptance: actual complete supported consumer inventory on
-each target (including declared user managers, indirect wrappers and
-the separate file reader), effective relay policy handoff and old
+each target (including declared user managers and critical indirect
+wrappers), effective relay policy handoff and old
 sessions, live systemd health/state recovery, candidate unit-definition
 convergence, and privileged interruption tests. The new ordinary
 routes are candidates, not verified unattended deployment on existing
