@@ -32,6 +32,10 @@ PROFILE_SUBMIT_OPERATION = "submit_profile"
 PROFILE_CAPABILITIES_OPERATION = "runtime_profiles"
 PROFILE_POLICY = "/etc/gway-remote/experimental-runtime-profiles.json"
 PROFILE_RPC_SECONDS = 15
+# /mcp's deployed upstream inactivity budget is 35s. Keep experimental
+# start replies below it; neither budget is a job runtime deadline.
+PROFILE_START_BRIDGE_SECONDS = 32
+PROFILE_START_WORK_SECONDS = 29
 EXPERIMENTAL_RUNTIME_PROFILES = {"standard": 300, "extended": 900}
 SYSTEMD_RUNTIME_MARGIN_SECONDS = 10
 STALE_RUNTIME_MARGIN_SECONDS = 30
