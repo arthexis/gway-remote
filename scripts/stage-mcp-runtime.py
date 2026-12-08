@@ -281,6 +281,10 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             record={"token":token,"previous":previous,"target":revision,"digests":digests,
                     "phase":"prepared","selected":previous,
                     "units":snapshot_units(unit_root) if unit_root is not None else {}, "auxiliary":[]}
+            owner=gate_call(prefix,record,"owner")
+            if owner.get("frozen") is not False:
+                raise RuntimeError("unowned runtime fence; explicit recovery required")
+            record["auxiliary"]=owner.get("auxiliary",[])
             write_journal(prefix,record)
         elif record is None or record["token"]!=token:
             raise RuntimeError("runtime transition ownership mismatch")
@@ -292,10 +296,13 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
         if operation in ("begin","resume"):
             if record["phase"] not in ("prepared","frozen") or revision!=record["target"] or current!=record["previous"]:
                 raise RuntimeError("runtime freeze recovery requires original pointer")
+            owner=gate_call(prefix,record,"owner")
+            if owner.get("auxiliary",[])!=record["auxiliary"]:
+                raise RuntimeError("auxiliary ledger membership changed")
             report=gate_call(prefix,record,"freeze")
-            if report.get("legacy_rollback_ready") is not True:
+            if (report.get("legacy_rollback_ready") is not True
+                    or report.get("auxiliary",[])!=record["auxiliary"]):
                 raise RuntimeError("gateway drain evidence incomplete")
-            record["auxiliary"]=report.get("auxiliary",[])
             record["phase"]="frozen"
             write_journal(prefix,record)
         elif operation in ("activate","rollback"):
