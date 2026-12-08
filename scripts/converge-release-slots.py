@@ -59,7 +59,7 @@ def bootstrap(root,source,kind,revision):
             alias=root/"gway_remote"
             if not os.path.lexists(path):
                 if any(os.path.lexists(root/name) for name in ("current","previous","releases",".package-releases",
-                    ".package-legacy",".slot-maintenance.json",".slot-adoption.json",".executor-update.json",
+                    node.LEGACY,".executor-identity-transition.json",".slot-maintenance.json",".slot-adoption.json",".executor-update.json",
                     ".runtime-transition.json",s.JOURNAL,s.STAGING,s.BUILD,".slot-control",m.BLOCK,m.VERIFY_BLOCK)):
                     raise RuntimeError("not a fresh slot installation")
                 if os.path.lexists(alias):
