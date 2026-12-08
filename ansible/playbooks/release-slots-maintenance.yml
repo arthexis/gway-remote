@@ -14,7 +14,8 @@
           - slot_kind | default('') in ['node', 'watchtower']
           - slot_operation | default('') in ['begin', 'resume', 'select', 'restore', 'verify', 'finish', 'apply']
           - slot_token | default('') is match('^[0-9a-f]{32}$')
-          - slot_operation != 'begin' or (slot_revision | default('') is match('^[0-9a-f]{40}
+          - slot_operation != 'begin' or (slot_revision | default('') is match('^[0-9a-f]{40}$'))
+          - slot_revision is not defined or (slot_revision is match('^[0-9a-f]{40}$'))
           - slot_legacy_revision is not defined or (slot_legacy_revision is match('^[0-9a-f]{40}$'))
         fail_msg: Explicit reviewed slot maintenance operation and original token required.
 
@@ -26,45 +27,6 @@
               '--slot-maintenance', '--source', slot_source,
               '--operation', slot_operation, '--token', slot_token]
              + (['--revision', slot_revision] if slot_revision is defined else [])
-             + (['--legacy-revision', slot_legacy_revision] if slot_legacy_revision is defined else []) }}
-      register: slot_result
-      changed_when: slot_operation != 'verify'
-
-    - name: Report durable maintenance evidence
-      ansible.builtin.debug:
-        msg: "{{ slot_result.stdout | from_json }}"
-))
-          - slot_revision is not defined or (slot_revision is match('^[0-9a-f]{40}
-          - slot_legacy_revision is not defined or (slot_legacy_revision is match('^[0-9a-f]{40}$'))
-        fail_msg: Explicit reviewed slot maintenance operation and original token required.
-
-    - name: Run existing installer through durable physical-slot coordinator
-      ansible.builtin.command:
-        argv: >-
-          {{ ['/usr/bin/python3',
-              slot_source ~ '/scripts/' ~ ('install-package-archive.py' if slot_kind == 'node' else 'stage-mcp-runtime.py'),
-              '--slot-maintenance', '--source', slot_source,
-              '--operation', slot_operation, '--token', slot_token]
-             + (['--revision', slot_revision] if slot_operation == 'begin' else [])
-             + (['--legacy-revision', slot_legacy_revision] if slot_legacy_revision is defined else []) }}
-      register: slot_result
-      changed_when: slot_operation != 'verify'
-
-    - name: Report durable maintenance evidence
-      ansible.builtin.debug:
-        msg: "{{ slot_result.stdout | from_json }}"
-))
-          - slot_legacy_revision is not defined or (slot_legacy_revision is match('^[0-9a-f]{40}$'))
-        fail_msg: Explicit reviewed slot maintenance operation and original token required.
-
-    - name: Run existing installer through durable physical-slot coordinator
-      ansible.builtin.command:
-        argv: >-
-          {{ ['/usr/bin/python3',
-              slot_source ~ '/scripts/' ~ ('install-package-archive.py' if slot_kind == 'node' else 'stage-mcp-runtime.py'),
-              '--slot-maintenance', '--source', slot_source,
-              '--operation', slot_operation, '--token', slot_token]
-             + (['--revision', slot_revision] if slot_operation == 'begin' else [])
              + (['--legacy-revision', slot_legacy_revision] if slot_legacy_revision is defined else []) }}
       register: slot_result
       changed_when: slot_operation != 'verify'
