@@ -21,7 +21,11 @@ import subprocess
 import sys
 import time
 
-from .node_exec_contract import DEFAULT_LIMITS, validate_command, validate_request_id, validate_transition
+from .node_exec_contract import (DEFAULT_LIMITS, validate_command, validate_request_id,
+                                 validate_transition, experimental_runtime_seconds,
+                                 runtime_drain_budget, SYSTEMD_RUNTIME_MARGIN_SECONDS,
+                                 STALE_RUNTIME_MARGIN_SECONDS, SYSTEMD_STOP_GRACE_SECONDS,
+                                 LAUNCH_ACK_SECONDS, UNIT_PROBE_SECONDS)
 from .node_exec_identity import (DEFAULT_USER, command_environment,
                                  executor_path, require_account, selected_user, state_dir)
 
@@ -35,6 +39,28 @@ EXECUTOR_CONFIG = Path("/etc/gway-remote/executor.json")
 MAX_HISTORY = 256
 MAX_TOMBSTONES = 100000
 JOB_TIMEOUT = DEFAULT_LIMITS["job_timeout_seconds"]
+
+
+def _runtime_seconds(row):
+    # Legacy/default records keep the existing 60-second policy. The local
+    # experimental path persists its explicit budget at reservation time.
+    return row["runtime_seconds"] if row["runtime_seconds"] is not None else JOB_TIMEOUT
+
+
+def _is_stale(row):
+    try:
+        created = datetime.fromisoformat(row["created_at"])
+        return created.tzinfo is not None and created <= (
+            datetime.now(timezone.utc) - timedelta(
+                seconds=_runtime_seconds(row) + STALE_RUNTIME_MARGIN_SECONDS))
+    except (TypeError, ValueError):
+        return False
+
+
+def _permit_profile_transition(db, job_id, allowed):
+    # Only within the same write transaction as the queued state change.
+    db.execute("UPDATE job_runtime_profile SET transition_allowed=? WHERE id=?",
+               (int(allowed), job_id))
 
 
 def utcnow():
@@ -234,6 +260,21 @@ class Jobs:
             )""")
             # SQLite triggers protect against already-imported older workers
             # and dispatchers too. Keep the gate even when rolling back code.
+            # Experimental rows survive terminal receipt compaction so a
+            # request ID can never be rebound to another execution budget.
+            db.execute("""CREATE TABLE IF NOT EXISTS job_runtime_profile (
+                id TEXT PRIMARY KEY, seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
+                transition_allowed INTEGER NOT NULL DEFAULT 0 CHECK(transition_allowed IN (0,1))
+            )""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS job_runtime_profile_immutable
+                BEFORE UPDATE OF seconds ON job_runtime_profile
+                BEGIN SELECT RAISE(ABORT, 'runtime profile immutable'); END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS job_runtime_profile_guard
+                BEFORE UPDATE OF status ON jobs
+                WHEN OLD.status='queued' AND NEW.status<>OLD.status
+                AND EXISTS (SELECT 1 FROM job_runtime_profile
+                            WHERE id=OLD.id AND transition_allowed=0)
+                BEGIN SELECT RAISE(ABORT, 'profile-aware executor required'); END""")
             db.execute("""CREATE TABLE IF NOT EXISTS job_admission_gate (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                 token TEXT NOT NULL
@@ -274,18 +315,15 @@ class Jobs:
             # Limit systemd probes: each may cost up to five seconds and the
             # relay has a fifteen-second SSH deadline.
             candidates = db.execute(
-                "SELECT j.id,j.created_at,c.outcome FROM jobs j LEFT JOIN job_cleanup c ON c.id=j.id "
+                "SELECT j.id,j.created_at,c.outcome,r.seconds AS runtime_seconds "
+                "FROM jobs j LEFT JOIN job_cleanup c ON c.id=j.id "
+                "LEFT JOIN job_runtime_profile r ON r.id=j.id "
                 "WHERE j.status IN ('queued','running') "
                 "ORDER BY (c.outcome IS NOT NULL) DESC,j.created_at,j.id LIMIT 2"
             ).fetchall()
-        cutoff = datetime.now(timezone.utc) - timedelta(seconds=JOB_TIMEOUT + 30)
         changed = 0
         for row in candidates:
-            try:
-                created = datetime.fromisoformat(row["created_at"])
-            except (TypeError, ValueError):
-                continue
-            if row["outcome"] is None and (created.tzinfo is None or created > cutoff):
+            if row["outcome"] is None and not _is_stale(row):
                 continue
             original = self.row(row["id"])["status"]
             if original not in ("queued", "running"):
@@ -295,8 +333,14 @@ class Jobs:
                 changed += 1
         return changed
 
-    def submit(self, node, command, *, request_id=None, execute=subprocess.run, python=sys.executable, health_probe=False, periodic_slot=None):
+    def submit(self, node, command, *, request_id=None, execute=subprocess.run, python=sys.executable, health_probe=False, periodic_slot=None, experimental_profile=None):
         validate_command(node, command)
+        # No v1 protocol, gateway, preview or MCP argument forwards this
+        # local experiment. Health and periodic probes remain at 60 seconds.
+        budget = (experimental_runtime_seconds(experimental_profile)
+                  if experimental_profile is not None else JOB_TIMEOUT)
+        if experimental_profile is not None and (health_probe or periodic_slot is not None):
+            raise PermissionError("experimental runtime denied for health probes")
         # Avoid fallback to root, system manager or a shell on the submitting host.
         require_account()
         # The upstream relay owns a stable request ID across retries. Reusing
@@ -343,14 +387,21 @@ class Jobs:
             if periodic is not None and (not is_periodic or periodic['slot'] != periodic_slot):
                 raise PermissionError('periodic probe identity conflict')
             marked=bool(db.execute('SELECT 1 FROM health_probe_jobs WHERE id=?',(job_id,)).fetchone())
+            profile = db.execute("SELECT seconds FROM job_runtime_profile WHERE id=?", (job_id,)).fetchone()
+            stored_budget = profile["seconds"] if profile is not None else None
+            wanted_budget = budget if experimental_profile is not None else None
             existing = db.execute("SELECT node, command FROM jobs WHERE id=?", (job_id,)).fetchone()
             if existing is not None:
+                if stored_budget != wanted_budget:
+                    raise ValueError("request ID runtime profile conflict")
                 if existing["node"] != node or existing["command"] != command or marked != health_probe or bool(periodic) != is_periodic:
                     raise ValueError("request ID conflict")
                 return job_id
             tombstone = db.execute("SELECT node, command_sha256 FROM job_tombstones WHERE id=?", (job_id,)).fetchone()
             digest = hashlib.sha256(command.encode("utf-8")).hexdigest()
             if tombstone is not None:
+                if stored_budget != wanted_budget:
+                    raise ValueError("request ID runtime profile conflict")
                 if tombstone["node"] != node or tombstone["command_sha256"] != digest or marked != health_probe or is_periodic:
                     raise ValueError("request ID conflict")
                 return job_id
@@ -382,6 +433,8 @@ class Jobs:
             if health_probe:db.execute('INSERT INTO health_probe_jobs VALUES (?)',(job_id,))
             db.execute("INSERT INTO jobs (id,node,command,status,created_at) VALUES (?,?,?,?,?)",
                        (job_id, node, command, "queued", utcnow()))
+            if experimental_profile is not None:
+                db.execute("INSERT INTO job_runtime_profile (id,seconds) VALUES (?,?)", (job_id, budget))
         # The systemd user manager does not inherit the caller's Python import
         # context. Use the Ansible-owned package tree, never a writable job dir.
         argv = ["systemd-run", "--user", "--collect",
@@ -390,15 +443,15 @@ class Jobs:
                 "--unit=" + unit_name(job_id),
                 "--property=MemoryMax=" + str(DEFAULT_LIMITS["memory_max_bytes"]),
                 "--property=TasksMax=" + str(DEFAULT_LIMITS["tasks_max"]),
-                "--property=RuntimeMaxSec=" + str(JOB_TIMEOUT + 10),
+                "--property=RuntimeMaxSec=" + str(budget + SYSTEMD_RUNTIME_MARGIN_SECONDS),
                 "--property=KillMode=control-group",
-                "--property=TimeoutStopSec=2s",
+                "--property=TimeoutStopSec=" + str(SYSTEMD_STOP_GRACE_SECONDS) + "s",
                 "--property=Restart=no",
                 python, "-m", "gway_remote.node_exec_worker", "--database", str(self.path),
                 "--run", job_id]
         try:
             env = user_manager_env()
-            execute(argv, capture_output=True, text=True, check=True, timeout=10, env=env)
+            execute(argv, capture_output=True, text=True, check=True, timeout=LAUNCH_ACK_SECONDS, env=env)
         except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
             diagnostic = launch_failure(exc)
             if isinstance(exc, RuntimeError):
@@ -410,8 +463,11 @@ class Jobs:
                     db.execute("UPDATE jobs SET launch_diagnostic=? WHERE id=? AND status='queued'",
                                (diagnostic, job_id))
                 else:
+                    db.execute("BEGIN IMMEDIATE")
+                    _permit_profile_transition(db, job_id, True)
                     db.execute("UPDATE jobs SET status='failed', finished_at=?, launch_diagnostic=? WHERE id=? AND status='queued'",
                                (utcnow(), diagnostic, job_id))
+                    _permit_profile_transition(db, job_id, False)
             raise RuntimeError(diagnostic) from None
         return job_id
 
@@ -444,7 +500,8 @@ class Jobs:
     def row(self, job_id):
         unit_name(job_id)
         with self.connection() as db:
-            record = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            record = db.execute("SELECT j.*,r.seconds AS runtime_seconds FROM jobs j "
+                                "LEFT JOIN job_runtime_profile r ON r.id=j.id WHERE j.id=?", (job_id,)).fetchone()
         if record is None:
             raise ValueError("job not found")
         return dict(record)
@@ -538,6 +595,15 @@ class Jobs:
             self.result(job_id)
         return self.rollback_ready()
 
+    def drain_budget(self):
+        """Snapshot after freeze; never allow a new job to enlarge the budget."""
+        with self.connection() as db:
+            maximum = db.execute(
+                "SELECT max(coalesce(r.seconds,60)) FROM jobs j "
+                "LEFT JOIN job_runtime_profile r ON r.id=j.id "
+                "WHERE j.status IN ('queued','running')").fetchone()[0]
+        return runtime_drain_budget(maximum if maximum is not None else 60)
+
     def rollback_ready(self):
         """Read-only snapshot; caller must separately quiesce all admissions."""
         with self.connection() as db:
@@ -566,12 +632,7 @@ class Jobs:
         # indefinitely simply because there is spare capacity. Never reconcile a
         # fresh reservation; only inspect units after the runtime + launch margin.
         if row["status"] in ("queued", "running"):
-            try:
-                created = datetime.fromisoformat(row["created_at"])
-                stale = created.tzinfo is not None and created <= (
-                    datetime.now(timezone.utc) - timedelta(seconds=JOB_TIMEOUT + 30))
-            except (TypeError, ValueError):
-                stale = False
+            stale = _is_stale(row)
             if stale:
                 self.reconcile(job_id)
                 row = self.row(job_id)
@@ -611,7 +672,7 @@ class Jobs:
         try:
             execute(["systemctl", "--user", "kill", "--kill-whom=main",
                      "--signal=SIGUSR1", unit_name(job_id)],
-                    check=True, capture_output=True, timeout=5, env=user_manager_env())
+                    check=True, capture_output=True, timeout=UNIT_PROBE_SECONDS, env=user_manager_env())
         except (OSError, subprocess.SubprocessError, RuntimeError):
             # Do not claim successful cancellation if service-manager kill fails.
             return "cancel_requested"
@@ -624,18 +685,17 @@ class Jobs:
             return row["status"]
         if self.cleanup_record(job_id) is not None:
             # Never let the legacy ActiveState probe finalize a managed job.
-            try:
-                created = datetime.fromisoformat(row["created_at"])
-                stale = created.tzinfo is not None and created <= (
-                    datetime.now(timezone.utc) - timedelta(seconds=JOB_TIMEOUT + 30))
-            except (TypeError, ValueError):
-                stale = False
+            stale = _is_stale(row)
             self.finalize_cleanup(job_id, allow_unknown=stale)
             return self.row(job_id)["status"]
+        # Explicit status/reconcile calls must also respect a long queued
+        # reservation; the legacy trigger protects it from older processes.
+        if row["runtime_seconds"] is not None and not _is_stale(row):
+            return row["status"]
         try:
             p = execute(["systemctl", "--user", "show", unit_name(job_id),
                          "--property=ActiveState", "--value"],
-                        capture_output=True, text=True, check=True, timeout=5,
+                        capture_output=True, text=True, check=True, timeout=UNIT_PROBE_SECONDS,
                         env=user_manager_env())
             inactive = p.stdout.strip() in ("inactive", "failed")
         except (OSError, subprocess.SubprocessError, RuntimeError):
@@ -652,10 +712,13 @@ class Jobs:
                  else "unknown")
         # A concurrent claim or terminal commit must not be overwritten.
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            _permit_profile_transition(db, job_id, True)
             db.execute("UPDATE jobs SET status=?, finished_at=? "
                        "WHERE id=? AND status=? AND started_at IS ? "
                        "AND NOT EXISTS (SELECT 1 FROM job_cleanup WHERE id=?)",
                        (final, utcnow(), job_id, row["status"], row["started_at"], job_id))
+            _permit_profile_transition(db, job_id, False)
         return self.row(job_id)["status"]
 
 
@@ -722,18 +785,25 @@ def worker(database, job_id, *, managed=False):
     row = jobs.row(job_id)
     if row["status"] != "queued":
         return 1
+    if row["runtime_seconds"] is not None and not managed:
+        raise RuntimeError("experimental runtime requires managed cgroup")
+    budget = _runtime_seconds(row)
     binding = _capture_cgroup(job_id) if managed else None
     with jobs.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _permit_profile_transition(db, job_id, True)
         updated = db.execute("UPDATE jobs SET status='running', started_at=?, launch_diagnostic='' WHERE id=? AND status='queued' AND cancel_requested=0",
                              (utcnow(), job_id)).rowcount
         if not updated:
             # A job cancelled before starting must never execute.
             db.execute("UPDATE jobs SET status='cancelled', finished_at=? WHERE id=? AND status='queued' AND cancel_requested=1",
                        (utcnow(), job_id))
+            _permit_profile_transition(db, job_id, False)
             return 0
         if binding is not None:
             db.execute("INSERT INTO job_cleanup (id,cgroup,boot,namespace) VALUES (?,?,?,?)",
                        (job_id, *binding))
+        _permit_profile_transition(db, job_id, False)
     # Capture into a bounded spool. No command output enters the service journal.
     output = bytearray()
     truncated = False
@@ -751,7 +821,7 @@ def worker(database, job_id, *, managed=False):
         import selectors
         sel = selectors.DefaultSelector()
         sel.register(process.stdout, selectors.EVENT_READ)
-        deadline = time.monotonic() + JOB_TIMEOUT
+        deadline = time.monotonic() + budget
         expired = False
         cancelled = False
         pipe_open = True
