@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from .exec_sqlite_schema import ensure_schema
 import stat
 import subprocess
 
@@ -57,6 +58,44 @@ def _digest(node, command, principal, host_key, profile=None):
     return hashlib.sha256(data).hexdigest()
 
 
+def _migrate_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS requests (
+        request_id TEXT PRIMARY KEY,
+        node TEXT NOT NULL,
+        principal TEXT NOT NULL,
+        host_key_sha256 TEXT NOT NULL,
+        command_sha256 TEXT NOT NULL,
+        command TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        state TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_profile (
+        request_id TEXT PRIMARY KEY, profile TEXT NOT NULL,
+        seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
+        dispatch_allowed INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_allowed IN (0,1))
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_rejection (
+        request_id TEXT PRIMARY KEY,
+        reason TEXT NOT NULL CHECK(reason='capacity_or_admission')
+    )""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_immutable
+        BEFORE UPDATE OF profile,seconds ON request_runtime_profile
+        BEGIN SELECT RAISE(ABORT, 'runtime profile immutable'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_dispatch_guard
+        BEFORE UPDATE OF state ON requests
+        WHEN OLD.state='reserved' AND NEW.state='dispatching'
+        AND EXISTS (SELECT 1 FROM request_runtime_profile WHERE request_id=OLD.request_id AND dispatch_allowed=0)
+        BEGIN SELECT RAISE(ABORT, 'profile-aware relay required'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_terminal_guard
+        BEFORE UPDATE OF state ON requests
+        WHEN NEW.state IN ('succeeded','failed','cancelled','timed_out','unknown')
+        AND NEW.state<>OLD.state
+        AND EXISTS (SELECT 1 FROM request_runtime_profile WHERE request_id=OLD.request_id AND dispatch_allowed=0)
+        BEGIN SELECT RAISE(ABORT, 'profile-aware receipt required'); END""")
+
+
 class RequestLedger:
     """Crash-safe one-time dispatch claims. Never re-dispatch uncertain jobs."""
 
@@ -87,41 +126,7 @@ class RequestLedger:
             os.umask(old_mask)
         db.row_factory = sqlite3.Row
         try:
-            db.execute("""CREATE TABLE IF NOT EXISTS requests (
-                request_id TEXT PRIMARY KEY,
-                node TEXT NOT NULL,
-                principal TEXT NOT NULL,
-                host_key_sha256 TEXT NOT NULL,
-                command_sha256 TEXT NOT NULL,
-                command TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                state TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )""")
-            db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_profile (
-                request_id TEXT PRIMARY KEY, profile TEXT NOT NULL,
-                seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
-                dispatch_allowed INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_allowed IN (0,1))
-            )""")
-            db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_rejection (
-                request_id TEXT PRIMARY KEY,
-                reason TEXT NOT NULL CHECK(reason='capacity_or_admission')
-            )""")
-            db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_immutable
-                BEFORE UPDATE OF profile,seconds ON request_runtime_profile
-                BEGIN SELECT RAISE(ABORT, 'runtime profile immutable'); END""")
-            db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_dispatch_guard
-                BEFORE UPDATE OF state ON requests
-                WHEN OLD.state='reserved' AND NEW.state='dispatching'
-                AND EXISTS (SELECT 1 FROM request_runtime_profile WHERE request_id=OLD.request_id AND dispatch_allowed=0)
-                BEGIN SELECT RAISE(ABORT, 'profile-aware relay required'); END""")
-            db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_terminal_guard
-                BEFORE UPDATE OF state ON requests
-                WHEN NEW.state IN ('succeeded','failed','cancelled','timed_out','unknown')
-                AND NEW.state<>OLD.state
-                AND EXISTS (SELECT 1 FROM request_runtime_profile WHERE request_id=OLD.request_id AND dispatch_allowed=0)
-                BEGIN SELECT RAISE(ABORT, 'profile-aware receipt required'); END""")
+            ensure_schema(db, "gateway_requests", 1, _migrate_schema)
             with db:
                 yield db
         finally:
