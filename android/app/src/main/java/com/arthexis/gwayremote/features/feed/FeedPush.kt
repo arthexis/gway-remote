@@ -101,7 +101,7 @@ internal object FeedPush {
                 .putString("identity", fingerprint).commit()) nonce else null
     }
 
-    @Synchronized private fun initialize(context: Context) {
+    @Synchronized internal fun initialize(context: Context) {
         if (FirebaseApp.getApps(context).any { it.name == FirebaseApp.DEFAULT_APP_NAME }) return
         FirebaseApp.initializeApp(context, FirebaseOptions.Builder()
             .setApplicationId(BuildConfig.FCM_APP_ID)
@@ -168,5 +168,11 @@ class FeedPushRegistrationWorker(context: Context, params: WorkerParameters) :
 
 class FeedPushService : FirebaseMessagingService() {
     override fun onNewToken(token: String) = FeedPush.scheduleRegistration(applicationContext, rotated = true)
-    override fun onMessageReceived(message: RemoteMessage) = FeedPush.wake(applicationContext, message.data)
+    override fun onMessageReceived(message: RemoteMessage) {
+        if (packageName == CANARY_PACKAGE) {
+            FeedPushLab.observe(applicationContext, message.data)
+        } else {
+            FeedPush.wake(applicationContext, message.data)
+        }
+    }
 }

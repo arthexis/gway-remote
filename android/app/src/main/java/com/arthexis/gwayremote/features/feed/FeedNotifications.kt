@@ -20,6 +20,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkerParameters
 import androidx.work.WorkManager
+import com.arthexis.gwayremote.BuildConfig
 import com.arthexis.gwayremote.MainActivity
 import com.arthexis.gwayremote.SecretStore
 import kotlinx.coroutines.CancellationException
@@ -50,6 +51,15 @@ internal object FeedNotifications {
 
     fun createChannel(context: Context) {
         if (context.packageName != PRODUCTION_PACKAGE) return
+        createChannelInternal(context)
+    }
+
+    internal fun createLabChannel(context: Context) {
+        check(BuildConfig.DEBUG && context.packageName == CANARY_PACKAGE)
+        createChannelInternal(context)
+    }
+
+    private fun createChannelInternal(context: Context) {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "GWay notifications", NotificationManager.IMPORTANCE_DEFAULT)
                 .apply {

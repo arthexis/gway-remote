@@ -42,9 +42,12 @@ def envelope(project_package, token, binding):
 
 
 class FcmSender:
-    def __init__(self, project):
+    def __init__(self, project, *, package="com.arthexis.gwayremote"):
         if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project):
             raise ValueError("invalid FCM project")
+        if package not in ("com.arthexis.gwayremote", "com.arthexis.gwayremote.canary"):
+            raise ValueError("invalid FCM Android package")
+        self.package = package
         # Optional dependency and ADC must be explicitly provisioned on Watchtower.
         import google.auth
         from google.auth.transport.requests import AuthorizedSession
@@ -54,7 +57,7 @@ class FcmSender:
         self.url = f"https://fcm.googleapis.com/v1/projects/{project}/messages:send"
 
     def __call__(self, token, binding):
-        response = self.session.post(self.url, json=envelope("com.arthexis.gwayremote", token, binding),
+        response = self.session.post(self.url, json=envelope(self.package, token, binding),
                                      allow_redirects=False, timeout=4, max_allowed_time=8)
         if response.status_code == 200:
             return "sent"
