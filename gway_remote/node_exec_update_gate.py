@@ -1,0 +1,78 @@
+"""Local deployment gate; invoked by the root-owned archive installer as executor.
+
+No network, services, privilege escalation, cancellation or replay.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from . import node_exec_worker as w
+
+
+def units_drained():
+    """Verify both manager state and kernel population, including legacy jobs."""
+    w._cgroup_identity()
+    env = w.user_manager_env()
+    p = subprocess.run(["systemctl", "--user", "list-units", "--all",
+                        "--no-legend", "--plain", "--no-pager",
+                        "--state=active,activating,deactivating,reloading,maintenance",
+                        "gway-exec-*.service"], env=env, capture_output=True,
+                       text=True, check=True, timeout=5)
+    if p.stdout.strip():
+        return False
+    uid = os.geteuid()
+    root = w.CGROUP_ROOT / "user.slice" / ("user-%d.slice" % uid) / ("user@%d.service" % uid)
+    if not root.is_dir():
+        raise RuntimeError("executor manager cgroup unavailable")
+    def fail(exc):
+        raise exc
+    for index, (folder, dirs, _) in enumerate(os.walk(root, onerror=fail)):
+        if index >= 2048:
+            raise RuntimeError("executor cgroup scan bound exceeded")
+        if re.fullmatch(r"gway-exec-[0-9a-f]{32}\.service", Path(folder).name):
+            try:
+                values = (Path(folder) / "cgroup.events").read_text().splitlines()
+            except FileNotFoundError:
+                # Directory disappeared; do not infer emptiness from missing
+                # events alone if the directory still exists.
+                if Path(folder).exists():
+                    raise
+                dirs[:] = []
+                continue
+            if [line for line in values if line.startswith("populated ")] != ["populated 0"]:
+                return False
+            dirs[:] = []
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=("freeze", "drain", "thaw", "status"))
+    parser.add_argument("token", nargs="?")
+    args = parser.parse_args()
+    w.require_account()
+    jobs = w.Jobs()
+    if args.operation == "status":
+        with jobs.connection() as db:
+            frozen = db.execute("SELECT 1 FROM job_admission_gate").fetchone() is not None
+        print(json.dumps({"frozen": frozen}))
+        return
+    if args.operation == "freeze":
+        jobs.freeze_admission(args.token)
+    elif args.operation == "drain":
+        report = jobs.drain_step(args.token)
+        report["ready"] = report["ready"] and units_drained()
+        print(json.dumps(report))
+        return
+    elif args.operation == "thaw":
+        if not units_drained():
+            raise RuntimeError("executor units not drained")
+        jobs.thaw_admission(args.token)
+    print(json.dumps({"ok": True}))
+
+
+if __name__ == "__main__":
+    main()
