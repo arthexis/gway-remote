@@ -28,6 +28,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
         (package / "__init__.py").write_text("")
         for module in ("mcp_http", "mcp_bearer_gateway", "mcp_link_http", "periodic_execution_health", "agentops_coordination", "agentops_status_channel"):
             (package / (module + ".py")).write_text("print('pinned-runtime')\n")
+        (package / "watchtower_exec_update_gate.py").write_text("# fixture\n")
         units = self.source / "deploy/mcp-bearer"
         units.mkdir(parents=True)
         (units / "test.service").write_text("[Service]\n")
@@ -55,6 +56,29 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual((release / "gway_remote").stat().st_mode & 0o777, 0o755)
         self.assertFalse((self.prefix / "previous").exists())
 
+    def guarded_switch(self, old, revision):
+        token="a"*32
+        # Real files and journal; simulate only the private gateway helper.
+        frozen=[False]
+        def call(prefix,record,operation):
+            self.assertEqual(record["token"],token)
+            if operation=="freeze":
+                frozen[0]=True
+            elif operation=="thaw":
+                self.assertTrue(frozen[0])
+                frozen[0]=False
+            elif operation=="owner":
+                return {"frozen":frozen[0]}
+            else:
+                self.assertTrue(frozen[0])
+            return {"legacy_rollback_ready":True}
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            STAGE.transition(self.prefix,"begin",revision,token,previous=old)
+            STAGE.transition(self.prefix,"activate",revision,token)
+            STAGE.transition(self.prefix,"finish",revision,token,verified=True)
+        self.assertFalse(frozen[0])
+        self.assertFalse((self.prefix/STAGE.JOURNAL).exists())
+
     def test_stage_only_retains_original_pointer(self):
         old=STAGE.stage(self.source,self.sha,self.prefix)
         (self.source/"gway_remote/mcp_http.py").write_text("print('new-runtime')\n")
@@ -66,8 +90,68 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertNotEqual(old,staged)
         self.assertEqual((self.prefix/"current").resolve(),old)
         self.assertFalse((self.prefix/"previous").exists())
-        self.assertEqual(STAGE.stage(self.source,sha,self.prefix),staged)
+        with self.assertRaisesRegex(RuntimeError,"guarded transition"):
+            STAGE.stage(self.source,sha,self.prefix)
+        self.guarded_switch(self.sha,sha)
         self.assertEqual((self.prefix/"current").resolve(),staged)
+
+    def test_release_journal_recovery_rejects_wrong_token_revision_and_tampering(self):
+        first=STAGE.stage(self.source,self.sha,self.prefix)
+        (self.source/"gway_remote/mcp_http.py").write_text("print('candidate')\n")
+        subprocess.run(["git","-C",str(self.source),"-c","user.name=Test","-c",
+                        "user.email=test@example.invalid","commit","-qam","candidate"],check=True)
+        revision=subprocess.check_output(["git","-C",str(self.source),"rev-parse","HEAD"],text=True).strip()
+        second=STAGE.stage(self.source,revision,self.prefix,stage_only=True)
+        token="b"*32
+        frozen=[False]
+        def call(prefix,record,op):
+            if op=="freeze":
+                frozen[0]=True
+            elif op=="thaw":
+                frozen[0]=False
+            elif op=="owner":
+                return {"frozen":frozen[0]}
+            else:
+                self.assertTrue(frozen[0])
+            return {"legacy_rollback_ready":True}
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            STAGE.transition(self.prefix,"begin",revision,token,previous=self.sha)
+            self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"frozen")
+            with self.assertRaisesRegex(RuntimeError,"ownership mismatch"):
+                STAGE.transition(self.prefix,"activate",revision,"c"*32)
+            with self.assertRaisesRegex(RuntimeError,"revision mismatch"):
+                STAGE.transition(self.prefix,"activate","d"*40,token)
+            with self.assertRaisesRegex(RuntimeError,"pending runtime transition"):
+                STAGE.stage(self.source,self.sha,self.prefix)
+            STAGE.transition(self.prefix,"activate",revision,token)
+            self.assertEqual((self.prefix/"current").resolve(),second)
+            with self.assertRaisesRegex(RuntimeError,"verified current"):
+                STAGE.transition(self.prefix,"finish",self.sha,token,verified=True)
+            data=first/"gway_remote/mcp_http.py"
+            original=data.read_bytes()
+            data.write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError,"digest mismatch"):
+                STAGE.transition(self.prefix,"rollback",self.sha,token)
+            self.assertTrue(frozen[0])
+            data.write_bytes(original)
+            STAGE.transition(self.prefix,"rollback",self.sha,token)
+            self.assertEqual((self.prefix/"current").resolve(),first)
+            # Simulate lost ACK after thaw. Verified journal persists and
+            # cannot select a different release or reopen another owner's gate.
+            def lost(prefix,record,op):
+                result=call(prefix,record,op)
+                if op=="thaw":
+                    raise OSError("lost thaw acknowledgement")
+                return result
+            with patch.object(STAGE,"gate_call",side_effect=lost):
+                with self.assertRaisesRegex(OSError,"lost thaw"):
+                    STAGE.transition(self.prefix,"finish",self.sha,token,verified=True)
+            self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"verified")
+            self.assertFalse(frozen[0])
+            with self.assertRaisesRegex(RuntimeError,"not frozen"):
+                STAGE.transition(self.prefix,"activate",revision,token)
+            STAGE.transition(self.prefix,"finish",self.sha,token,verified=True)
+            self.assertIsNone(STAGE.read_journal(self.prefix))
 
     def test_repeated_stage_preserves_release_and_rejects_tampering(self):
         release = STAGE.stage(self.source, self.sha, self.prefix)
@@ -121,7 +205,8 @@ class MCPRuntimeStageTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test", "-c",
                         "user.email=test@example.invalid", "commit", "-qam", "second"], check=True)
         second_sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
-        second = STAGE.stage(self.source, second_sha, self.prefix)
+        second = STAGE.stage(self.source, second_sha, self.prefix,stage_only=True)
+        self.guarded_switch(self.sha,second_sha)
         self.assertEqual((self.prefix / "current").resolve(), second)
         self.assertEqual((self.prefix / "previous").resolve(), first)
         STAGE.stage(self.source, second_sha, self.prefix)
