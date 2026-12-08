@@ -14,9 +14,11 @@
         - .slot-control
         - .slot-build
         - .slot-staging
-        - current/.slot-manifest.json
+        - .slot-bootstrap.json
+        - .slot-start-blocked
+        - .slot-verify-blocked
       register: gway_slot_markers
-    - name: Refuse ordinary provisioning on a physical-slot transaction or layout
+    - name: Refuse ordinary provisioning during an unfinished physical-slot transaction
       ansible.builtin.assert:
         that: not (item.stat.exists | default(false)) and not (item.stat.islnk | default(false))
         fail_msg: Use the explicit release-slots-maintenance playbook.
