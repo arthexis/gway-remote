@@ -1,0 +1,458 @@
+"""Negotiated runtime profiles: real ledgers, simulated authenticated node RPC."""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+from types import SimpleNamespace
+import unittest
+from contextlib import ExitStack
+from unittest.mock import Mock, patch
+
+from gway_remote import node_exec_protocol as protocol, node_exec_worker as w
+from gway_remote import node_exec_profile_policy as policy
+from gway_remote.watchtower_exec_auth import AuthorizedExecution
+from gway_remote.watchtower_exec_transport import RequestLedger, DormantRelay
+from gway_remote.node_exec_contract import EXPERIMENTAL_RUNTIME_PROFILES
+from gway_remote.node_exec_profile_policy import allowed_profiles as real_policy
+
+
+class NegotiatedProfiles981(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+        self.jobs = w.Jobs(self.path / "jobs.sqlite3", max_active=3)
+        self.ledger = RequestLedger(self.path / "requests.sqlite3")
+        self.principal = "a" * 24
+        self.node = SimpleNamespace(node="gway-001", host_key_sha256="b"*64)
+        self.transport = Mock()
+        self.transport.node = self.node
+        self.transport.invoke.side_effect = self.invoke
+        self.relay = DormantRelay(self.ledger,self.transport,enabled=True)
+        self.auth = AuthorizedExecution(self.ledger,None,self.relay,enabled=True)
+        self.calls = []
+        self.gateway_policy = dict(EXPERIMENTAL_RUNTIME_PROFILES)
+        self.node_policy = dict(EXPERIMENTAL_RUNTIME_PROFILES)
+        self.launch = Mock()
+        self.mode = None
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(self.auth,"_current_eligibility"))
+        stack.enter_context(patch.object(w,"require_account"))
+        stack.enter_context(patch.object(w,"selected_user",return_value="synthetic"))
+        stack.enter_context(patch.object(w,"user_manager_env",return_value={}))
+        stack.enter_context(patch.object(w,"configured_max_active",return_value=3))
+        stack.enter_context(patch.object(protocol,"require_account"))
+        stack.enter_context(patch.object(policy,"allowed_profiles",side_effect=lambda n:self.gateway_policy))
+        original = self.jobs.submit
+        stack.enter_context(patch.object(self.jobs,"submit",side_effect=lambda *a,**kw:original(*a,**kw,execute=self.launch)))
+
+    def invoke(self,payload,*,deadline=None):
+        if deadline is not None:
+            import time
+            self.assertGreater(deadline,time.monotonic())
+        self.calls.append(dict(payload))
+        if self.mode == "old" and payload["operation"] == "runtime_profiles":
+            raise ValueError("invalid operation")
+        with patch.object(policy,"allowed_profiles",side_effect=lambda n:self.node_policy):
+            reply = protocol.serve_one(json.dumps(payload).encode(),jobs=self.jobs,
+                                       hostname=self.node.node,trusted_relay=True)
+        if self.mode == "lost" and payload["operation"] == "submit_profile":
+            raise OSError("lost acknowledgement")
+        if self.mode == "wrong" and payload["operation"] == "result_profile":
+            return {**reply,"runtime_seconds":60}
+        return reply
+
+    def start(self,key,profile):
+        return self.auth.exec(principal=self.principal,request_id=key,node=self.node.node,
+                              command="true",profile=profile)
+
+    def finish(self,key):
+        with self.jobs.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            w._permit_profile_transition(db,key,True)
+            db.execute("UPDATE jobs SET status='running',started_at=? WHERE id=?",(w.utcnow(),key))
+            db.execute("INSERT INTO job_cleanup (id,cgroup,boot,namespace,outcome,exit_code,output) VALUES (?,?,?,?,?,?,?)",
+                       (key,"/synthetic/"+w.unit_name(key),"boot","namespace","succeeded",0,b"ok"))
+            w._permit_profile_transition(db,key,False)
+        with patch.object(w,"_cleanup_evidence",return_value=True):
+            self.jobs.result(key)
+
+    def test_bilateral_negotiation_and_async_receipt_binding(self):
+        key="1"*32
+        result=self.start(key,"extended")
+        self.assertEqual(result["status"],"dispatched")
+        self.assertEqual(result["runtime_seconds"],900)
+        self.assertEqual([x["operation"] for x in self.calls],["runtime_profiles","submit_profile"])
+        self.assertEqual(self.ledger.profile_binding(key),{"profile":"extended","seconds":900})
+        self.assertEqual(self.jobs.runtime_profile_binding(key),900)
+        self.assertIn("--property=RuntimeMaxSec=910",self.launch.call_args.args[0])
+        self.assertEqual(self.launch.call_count,1)
+        self.start(key,"extended")
+        self.assertEqual(len(self.calls),2)
+        with self.assertRaises(PermissionError):
+            self.start(key,"standard")
+        with self.assertRaises(PermissionError):
+            self.start(key,None)
+        self.gateway_policy={}
+        self.node_policy={}
+        self.finish(key)
+        data=self.auth.result(principal=self.principal,request_id=key)
+        self.assertEqual((data["status"],data["runtime_seconds"],data["stdout"]),("succeeded",900,"ok"))
+        self.assertEqual(self.ledger.get(key)["state"],"succeeded")
+        self.assertEqual(self.auth.cancel(principal=self.principal,request_id=key)["status"],"succeeded")
+        with self.assertRaises(PermissionError):
+            self.auth.result(principal="b"*24,request_id=key)
+
+    def test_denied_and_legacy_negotiation_never_submit(self):
+        self.gateway_policy={}
+        with self.assertRaises(PermissionError):
+            self.start("2"*32,"standard")
+        self.assertEqual(self.calls,[])
+        self.gateway_policy=dict(EXPERIMENTAL_RUNTIME_PROFILES)
+        self.node_policy={}
+        with self.assertRaises(PermissionError):
+            self.start("3"*32,"standard")
+        self.mode="old"
+        with self.assertRaises(PermissionError):
+            self.start("4"*32,"extended")
+        self.assertTrue(all(x["operation"]=="runtime_profiles" for x in self.calls))
+        self.launch.assert_not_called()
+        for key in ("2"*32,"3"*32,"4"*32):
+            with self.assertRaises(ValueError):
+                self.ledger.get(key)
+
+    def test_uncertain_dispatch_restart_and_correlated_recovery(self):
+        key="5"*32
+        self.mode="lost"
+        self.assertEqual(self.start(key,"standard")["status"],"uncertain")
+        self.assertEqual(self.launch.call_count,1)
+        ledger=RequestLedger(self.ledger.path)
+        relay=DormantRelay(ledger,self.transport,enabled=True)
+        auth=AuthorizedExecution(ledger,None,relay,enabled=True)
+        with patch.object(auth,"_current_eligibility"):
+            self.assertEqual(auth.exec(principal=self.principal,request_id=key,node=self.node.node,
+                             command="true",profile="standard")["status"],"uncertain")
+        self.assertEqual(self.launch.call_count,1)
+        self.finish(key)
+        self.mode="wrong"
+        self.assertFalse(auth.result(principal=self.principal,request_id=key)["result_available"])
+        self.assertEqual(ledger.get(key)["state"],"uncertain")
+        self.mode=None
+        self.assertEqual(auth.result(principal=self.principal,request_id=key)["status"],"succeeded")
+        self.assertEqual(ledger.get(key)["state"],"succeeded")
+
+    def test_atomic_capacity_and_legacy_sql_fences(self):
+        self.start("6"*32,"extended")
+        self.start("7"*32,"standard")
+        with self.assertRaisesRegex(RuntimeError,"capacity"):
+            self.jobs.submit(self.node.node,"true",request_id="8"*32,
+                             experimental_profile="extended")
+        self.jobs.submit(self.node.node,"true",request_id="9"*32)
+        with self.ledger.connection() as db:
+            with self.assertRaisesRegex(sqlite3.IntegrityError,"profile-aware receipt"):
+                db.execute("UPDATE requests SET state='unknown' WHERE request_id=?",("6"*32,))
+        with self.jobs.connection() as db:
+            with self.assertRaisesRegex(sqlite3.IntegrityError,"profile-aware executor"):
+                db.execute("UPDATE jobs SET status='running' WHERE id=?",("6"*32,))
+
+    def test_rejection_is_durable_and_not_retried(self):
+        self.start("c"*32,"extended")
+        key="d"*32
+        response=self.start(key,"extended")
+        self.assertEqual((response["status"],response["reason"]),("failed","capacity_or_admission"))
+        self.assertEqual(self.ledger.get(key)["state"],"failed")
+        with self.assertRaises(ValueError):
+            self.jobs.row(key)
+        before=len(self.calls)
+        self.assertEqual(self.start(key,"extended"),response)
+        receipt=self.auth.result(principal=self.principal,request_id=key)
+        self.assertEqual((receipt["status"],receipt["reason"]),("failed","capacity_or_admission"))
+        self.assertFalse(receipt["result_available"])
+        self.assertEqual(self.auth.cancel(principal=self.principal,request_id=key),receipt)
+        self.assertEqual(len(self.calls),before)
+        self.assertEqual(self.launch.call_count,1)
+
+    def test_signed_session_forwards_profile_without_scope_widening(self):
+        from gway_remote.mcp_bridge_session import SessionBridgeDispatch
+        from gway_remote.mcp_bridge_contract import validate_envelope
+        from gway_remote.mcp_bearer_gateway import EXEC_TOOLS
+        import time
+        tool=next(t for t in EXEC_TOOLS if t["name"]=="node_exec")
+        self.assertEqual(tool["inputSchema"]["properties"]["profile"]["enum"],["standard","extended"])
+        verifier=Mock()
+        verifier.verify.side_effect=lambda token,required_scope: required_scope=="gway:execute"
+        verifier.execution_principal.return_value=self.principal
+        session=SessionBridgeDispatch(verifier=verifier,session_token="synthetic",
+                    allowed_node=lambda token,node:node==self.node.node,
+                    read_principal=lambda token:"read",execution=self.auth)
+        now=int(time.time())
+        envelope={"version":1,"request_id":"e"*32,"principal":self.principal,
+                  "audience":self.node.node,"operation":"execution.start","scope":"gway:execute",
+                  "issued_at":now,"expires_at":now+30,
+                  "arguments":{"node":self.node.node,"command":"true","request_id":"f"*32,"profile":"standard"}}
+        validate_envelope(envelope,audience=self.node.node,now=now)
+        self.assertEqual(session(envelope)["runtime_seconds"],300)
+        with self.assertRaises(PermissionError):
+            session({**envelope,"principal":"b"*24})
+        with self.assertRaises(ValueError):
+            validate_envelope({**envelope,"scope":"gway:read"},audience=self.node.node,now=now)
+        self.assertEqual(self.launch.call_count,1)
+
+    def test_verified_https_with_real_signed_bridge_and_durable_recovery(self):
+        # Real loopback TLS and Unix bridge; all credentials/policies/node
+        # transport are synthetic, and no installed port or service is used.
+        import http.client
+        import shutil
+        import ssl
+        import subprocess
+        import threading
+        from gway_remote.mcp_bearer_gateway import make_server
+        from gway_remote.mcp_bridge_sessions import BridgeSessions
+        from gway_remote.mcp_bridge_server import serve_managed_sessions
+        if not shutil.which("openssl"):
+            self.skipTest("openssl unavailable for ephemeral TLS fixture")
+        cert=self.path/"cert.pem"
+        key=self.path/"key.pem"
+        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes",
+            "-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1",
+            "-keyout",str(key),"-out",str(cert)],capture_output=True,check=True,timeout=5)
+        registry=Mock()
+        registry.verify.side_effect=lambda token,required_scope="gway:read": (
+            token=="synthetic-execute" and required_scope in ("gway:read","gway:execute")
+            or token=="synthetic-read" and required_scope=="gway:read")
+        registry.execution_principal.return_value=self.principal
+        sessions=BridgeSessions(verifier=registry,allowed_node=lambda token,node:node==self.node.node,
+            read_principal=lambda token:"synthetic-read-principal",execution=self.auth)
+        bridge_path=self.path/"bridge.sock"
+        bridge_key=b"x"*32
+        tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert,key)
+        trust=ssl.create_default_context(cafile=str(cert))
+        trust.check_hostname=True
+        with serve_managed_sessions(bridge_path,key=bridge_key,audience=self.node.node,sessions=sessions) as bridge:
+            bt=threading.Thread(target=bridge.serve_forever,daemon=True)
+            bt.start()
+            try:
+                with make_server(("127.0.0.1",0),registry,"http://127.0.0.1:1/mcp",
+                    "synthetic-backend",execution=self.auth,bridge_sessions=sessions,
+                    bridge_transport=(bridge_path,bridge_key)) as gateway:
+                    gateway.socket=tls.wrap_socket(gateway.socket,server_side=True)
+                    gt=threading.Thread(target=gateway.serve_forever,daemon=True)
+                    gt.start()
+                    try:
+                        def call(name,args,token="synthetic-execute"):
+                            conn=http.client.HTTPSConnection("127.0.0.1",gateway.server_port,
+                                                            context=trust,timeout=5)
+                            headers={"Content-Type":"application/json",
+                                     "Accept":"application/json",
+                                     "MCP-Protocol-Version":"2025-03-26"}
+                            if token is not None:
+                                headers["Authorization"]="Bearer "+token
+                            try:
+                                conn.request("POST","/mcp",json.dumps({"jsonrpc":"2.0","id":1,
+                                    "method":"tools/call","params":{"name":name,"arguments":args}}),headers)
+                                response=conn.getresponse()
+                                raw=response.read()
+                                return response.status,json.loads(raw) if raw else None
+                            finally:
+                                conn.close()
+                        def result(name,args):
+                            status,body=call(name,args)
+                            self.assertEqual(status,200)
+                            self.assertFalse(body["result"].get("isError"),body)
+                            return json.loads(body["result"]["content"][0]["text"])
+                        args={"node":self.node.node,"command":"true","request_id":"2"*32,"profile":"extended"}
+                        self.assertEqual(call("node_exec",args,token=None)[0],401)
+                        status,body=call("node_exec",args,token="synthetic-read")
+                        self.assertEqual(status,200)
+                        self.assertTrue(body["result"]["isError"])
+                        self.launch.assert_not_called()
+                        self.mode="lost"
+                        start=result("node_exec",args)
+                        self.assertEqual((start["status"],start["runtime_seconds"]),("uncertain",900))
+                        self.assertEqual(result("node_exec",args)["status"],"uncertain")
+                        self.assertEqual(self.launch.call_count,1)
+                        self.finish(args["request_id"])
+                        self.mode=None
+                        self.node_policy={}
+                        self.gateway_policy={}
+                        receipt=result("node_result",{"request_id":args["request_id"]})
+                        self.assertEqual((receipt["status"],receipt["runtime_seconds"]),("succeeded",900))
+                        self.assertEqual(result("node_cancel",{"request_id":args["request_id"]})["status"],"succeeded")
+                        self.assertEqual(self.ledger.get(args["request_id"])["state"],"succeeded")
+                        # Simulate a gateway restart after persisting a
+                        # reservation but before ever claiming its dispatch.
+                        from datetime import datetime,timezone,timedelta
+                        expired={**args,"request_id":"3"*32,"profile":"standard"}
+                        self.ledger.reserve(request_id=expired["request_id"],node=self.node.node,
+                            command="true",principal=self.principal,
+                            host_key_sha256=self.node.host_key_sha256,
+                            expires_at=(datetime.now(timezone.utc)+timedelta(seconds=60)).isoformat(),
+                            profile="standard")
+                        with self.ledger.connection() as db:
+                            db.execute("UPDATE requests SET expires_at=? WHERE request_id=?",
+                                ((datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat(),expired["request_id"]))
+                        before=len(self.calls)
+                        receipt=result("node_result",{"request_id":expired["request_id"]})
+                        self.assertEqual((receipt["status"],receipt["reason"]),("failed","dispatch_deadline_exhausted"))
+                        self.assertFalse(receipt["result_available"])
+                        self.assertEqual(result("node_exec",expired)["reason"],receipt["reason"])
+                        self.assertEqual(result("node_cancel",{"request_id":expired["request_id"]}),receipt)
+                        self.assertEqual(len(self.calls),before)
+                        self.assertEqual(self.launch.call_count,1)
+                        self.assertEqual(sessions.sessions,{})
+                    finally:
+                        gateway.shutdown()
+                        gt.join(timeout=3)
+            finally:
+                bridge.shutdown()
+                bt.join(timeout=3)
+
+    def test_profile_rpc_timeout_independent_of_budget(self):
+        from gway_remote.watchtower_exec_transport import SSHTransport
+        pinned=SimpleNamespace(node=self.node.node, known_hosts="/synthetic/hosts",
+            ssh_host_alias=self.node.node, identity_file="/synthetic/key",
+            remote_user="gway-relay",wireguard_address="10.0.0.1")
+        def runner(argv,**kw):
+            self.assertEqual(kw["timeout"],15)
+            payload=json.loads(kw["input"])
+            return SimpleNamespace(stdout=json.dumps({"node":payload["node"],
+                       "request_id":payload["request_id"]}).encode())
+        transport=SSHTransport(pinned,run=runner)
+        common={"node":self.node.node,"request_id":"a"*32}
+        transport.invoke({**common,"operation":"runtime_profiles"})
+        import time
+        with self.assertRaises(OSError):
+            transport.invoke({**common,"operation":"runtime_profiles"},deadline=time.monotonic()-1)
+        calls=[]
+        def limited_runner(argv,**kw):
+            calls.append(kw["timeout"])
+            payload=json.loads(kw["input"])
+            return SimpleNamespace(stdout=json.dumps({"node":payload["node"],
+                       "request_id":payload["request_id"]}).encode())
+        limited=SSHTransport(pinned,run=limited_runner)
+        limited.invoke({**common,"operation":"runtime_profiles"},deadline=time.monotonic()+2)
+        self.assertGreater(calls[0],0)
+        self.assertLessEqual(calls[0],2)
+        for profile,budget in (("standard",300),("extended",900)):
+            fields={**common,"profile_version":2,"runtime_seconds":budget}
+            transport.invoke({**fields,"operation":"submit_profile","profile":profile,"command":"true"})
+            transport.invoke({**fields,"operation":"result_profile","cursor":0})
+            transport.invoke({**fields,"operation":"cancel_profile"})
+
+    def test_expired_profile_deadline_does_not_submit(self):
+        import time
+        key="0"*32
+        with self.assertRaises(PermissionError):
+            self.auth.exec(principal=self.principal,request_id=key,node=self.node.node,
+                command="true",profile="standard",_profile_deadline=time.monotonic()-1)
+        self.assertEqual(self.calls,[])
+        self.launch.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.ledger.get(key)
+
+    def test_expiry_after_negotiation_before_dispatch_keeps_receipt(self):
+        import time
+        key="0"*32
+        original=self.ledger.reserve
+        with patch.object(self.ledger,"reserve",side_effect=lambda **kw:original(**kw)):
+            with patch("gway_remote.watchtower_exec_transport.time.monotonic",
+                       return_value=0):
+                # Call the actual relay on a durably reserved ID with an
+                # already-expired absolute deadline.
+                from datetime import datetime,timezone,timedelta
+                self.ledger.reserve(request_id=key,node=self.node.node,command="true",
+                    principal=self.principal,host_key_sha256=self.node.host_key_sha256,
+                    expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+                    profile="extended")
+                receipt=self.relay.dispatch(key,deadline=-1)
+        self.assertEqual(receipt,{"status":"failed","reason":"dispatch_deadline_exhausted"})
+        reopened=RequestLedger(self.ledger.path)
+        self.assertEqual(reopened.get(key)["state"],"failed")
+        self.assertEqual(reopened.profile_rejection(key),"dispatch_deadline_exhausted")
+        self.assertEqual(self.start(key,"extended")["status"],"failed")
+        receipt=self.auth.result(principal=self.principal,request_id=key)
+        self.assertEqual((receipt["status"],receipt["reason"]),("failed","dispatch_deadline_exhausted"))
+        self.assertFalse(receipt["result_available"])
+        self.assertEqual(self.auth.cancel(principal=self.principal,request_id=key),receipt)
+        self.assertEqual(self.calls,[])
+        self.launch.assert_not_called()
+
+    def test_restart_wall_expiry_only_closes_unclaimed_reservation(self):
+        from datetime import datetime,timezone,timedelta
+        from concurrent.futures import ThreadPoolExecutor
+        for key,claimed in (("0"*32,False),("1"*32,True)):
+            self.ledger.reserve(request_id=key,node=self.node.node,command="true",
+                principal=self.principal,host_key_sha256=self.node.host_key_sha256,
+                expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+                profile="standard")
+            if claimed:
+                self.assertTrue(self.ledger.claim_dispatch(key,profile="standard"))
+                self.ledger.mark_dispatched(key,confirmed=False)
+            with self.ledger.connection() as db:
+                db.execute("UPDATE requests SET expires_at=? WHERE request_id=?",
+                    ((datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat(),key))
+            reopened=RequestLedger(self.ledger.path)
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                outcomes=list(pool.map(lambda _:reopened.expire_profile_reservation(key),range(3)))
+            self.assertEqual(sum(outcomes),int(not claimed))
+            self.assertEqual(reopened.get(key)["state"],"uncertain" if claimed else "failed")
+            self.assertEqual(reopened.profile_rejection(key),None if claimed else "dispatch_deadline_exhausted")
+            self.assertFalse(reopened.claim_dispatch(key,profile="standard"))
+        self.assertEqual(self.calls,[])
+
+    def test_expiry_races_dispatch_claim(self):
+        from datetime import datetime,timezone,timedelta
+        from concurrent.futures import ThreadPoolExecutor
+        key="0"*32
+        self.ledger.reserve(request_id=key,node=self.node.node,command="true",
+            principal=self.principal,host_key_sha256=self.node.host_key_sha256,
+            expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+            profile="standard")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            expire=pool.submit(self.ledger.expire_profile_reservation,key,deadline=-1)
+            claim=pool.submit(self.ledger.claim_dispatch,key,profile="standard")
+            self.assertNotEqual(expire.result(),claim.result())
+        state=self.ledger.get(key)["state"]
+        self.assertIn(state,("dispatching","failed"))
+        self.assertEqual(self.ledger.profile_rejection(key),
+            "dispatch_deadline_exhausted" if state=="failed" else None)
+
+    def test_extended_limit_with_spare_capacity_and_single_slot(self):
+        self.start("a"*32,"extended")
+        with self.assertRaisesRegex(RuntimeError,"capacity"):
+            self.jobs.submit(self.node.node,"true",request_id="b"*32,
+                             experimental_profile="extended")
+        single=w.Jobs(self.path/"single.sqlite3",max_active=1)
+        with self.assertRaisesRegex(RuntimeError,"capacity"):
+            single.submit(self.node.node,"true",experimental_profile="standard",execute=Mock())
+
+
+class ProfilePolicy981(unittest.TestCase):
+    def test_absent_policy_and_symlink_fail_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            self.assertEqual(real_policy("gway-001",path=root/"missing"),{})
+            self.assertEqual(real_policy("ocpp-abb-1",path=root/"missing"),{})
+            path=root/"policy"
+            path.write_text('{"nodes":{"gway-001":["standard"]}}')
+            path.chmod(0o666)
+            with self.assertRaises(PermissionError):
+                real_policy("gway-001",path=path)
+            link=root/"link"
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                real_policy("gway-001",path=link)
+            path.chmod(0o644)
+            if os.getuid()==0:
+                self.assertEqual(real_policy("gway-001",path=path),{"standard":300})
+            else:
+                with self.assertRaises(PermissionError):
+                    real_policy("gway-001",path=path)
+
+
+
+if __name__=="__main__":
+    unittest.main()

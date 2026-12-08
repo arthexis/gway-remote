@@ -146,6 +146,36 @@ class Ledger:
         finally:
             db.close()
 
+    def transition_gate(self, operation, token):
+        require(matches(TOKEN,token))
+        with self.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS coordination_transition_gate (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), token TEXT NOT NULL)""")
+            for table in ("reservations","quota_probes"):
+                db.execute("CREATE TRIGGER IF NOT EXISTS "+table+"_transition_closed "
+                           "BEFORE INSERT ON "+table+" WHEN EXISTS "
+                           "(SELECT 1 FROM coordination_transition_gate) "
+                           "BEGIN SELECT RAISE(ABORT,'coordination admission closed'); END")
+            owner=db.execute("SELECT token FROM coordination_transition_gate").fetchone()
+            require(owner is None or owner["token"]==token)
+            active=sum(db.execute("SELECT count(*) FROM "+table+" WHERE state='reserved'").fetchone()[0]
+                       for table in ("reservations","quota_probes"))
+            if operation=="freeze":
+                require(active==0)
+                db.execute("INSERT OR IGNORE INTO coordination_transition_gate VALUES (1,?)",(token,))
+                return {"frozen":True,"ready":True}
+            if operation=="owner":
+                return {"frozen":owner is not None,"ready":active==0}
+            if operation=="status":
+                require(owner is not None and active==0)
+                return {"frozen":True,"ready":True}
+            if operation=="thaw":
+                if owner is not None:
+                    require(active==0)
+                    db.execute("DELETE FROM coordination_transition_gate WHERE token=?",(token,))
+                return {"frozen":False,"ready":active==0}
+            raise ValueError("invalid coordination transition operation")
+
     def resolve(self,node,row):
         require(node in self.members)
         entry(row)

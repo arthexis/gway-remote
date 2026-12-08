@@ -87,6 +87,11 @@ def dispatch_node_tool(*, socket_path, key, session_id, audience, principal,
     # Never retry a start when the response is lost.
     reply_budget = {"node_exec": 45, "node_result": 20, "node_cancel": 20}
     options = {"timeout": reply_budget[name]} if name in reply_budget else {}
+    if name == "node_exec" and "profile" in arguments:
+        from .node_exec_contract import experimental_runtime_seconds, PROFILE_START_BRIDGE_SECONDS
+        experimental_runtime_seconds(arguments["profile"])
+        options = {"timeout": PROFILE_START_BRIDGE_SECONDS,
+                   "total_timeout": PROFILE_START_BRIDGE_SECONDS}
     result = call_unix(socket_path, key, envelope, session_id=session_id,
                        **options, require_signed_reply=name in {"node_exec", "node_result", "node_cancel", "workspace_inspect", "node_deploy_preview", "node_deploy_discovery", "node_file_download", "node_deploy", "node_deploy_status"})
     if name in {"node_exec", "node_deploy", "node_deploy_status"}:

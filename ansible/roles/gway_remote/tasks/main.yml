@@ -87,13 +87,10 @@
 
 - name: Install committed application package from one local archive
   ansible.builtin.command:
-    argv:
-      - /usr/bin/python3
-      - "{{ playbook_dir }}/../scripts/install-package-archive.py"
-      - --source
-      - "{{ playbook_dir }}/.."
-      - --root
-      - "{{ gway_remote_install_root }}"
+    argv: >-
+      {{ ['/usr/bin/python3', playbook_dir ~ '/../scripts/install-package-archive.py',
+          '--source', playbook_dir ~ '/..', '--root', gway_remote_install_root]
+         + (['--guard-executor'] if (ansible_hostname | default('')) is match('^gway-[0-9]+$') else []) }}
   register: gway_remote_source
   changed_when: (gway_remote_source.stdout | from_json).changed | bool
 

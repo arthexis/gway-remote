@@ -40,7 +40,7 @@ class CheckedNodeTransport:
         except (OSError, ValueError, TypeError, KeyError):
             raise NodeUnavailable("node unavailable") from None
 
-    def invoke(self, payload):
+    def invoke(self, payload, *, deadline=None):
         node = self.node
         try:
             inventory = node_registry_inventory.load()
@@ -55,7 +55,8 @@ class CheckedNodeTransport:
                 raise ValueError("ineligible node")
         except (OSError, ValueError, TypeError, KeyError):
             raise NodeUnavailable("node unavailable") from None
-        return SSHTransport(node).invoke(payload)
+        return SSHTransport(node).invoke(payload, **(
+            {"deadline":deadline} if deadline is not None else {}))
 
 
 def load_service(path=CONFIG):

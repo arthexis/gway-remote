@@ -28,6 +28,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
         (package / "__init__.py").write_text("")
         for module in ("mcp_http", "mcp_bearer_gateway", "mcp_link_http", "periodic_execution_health", "agentops_coordination", "agentops_status_channel"):
             (package / (module + ".py")).write_text("print('pinned-runtime')\n")
+        (package / "watchtower_exec_update_gate.py").write_text("# fixture\n")
         units = self.source / "deploy/mcp-bearer"
         units.mkdir(parents=True)
         (units / "test.service").write_text("[Service]\n")
@@ -54,6 +55,322 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual(release.stat().st_mode & 0o777, 0o755)
         self.assertEqual((release / "gway_remote").stat().st_mode & 0o777, 0o755)
         self.assertFalse((self.prefix / "previous").exists())
+
+    def guarded_switch(self, old, revision):
+        token="a"*32
+        # Real files and journal; simulate only the private gateway helper.
+        frozen=[False]
+        def call(prefix,record,operation):
+            self.assertEqual(record["token"],token)
+            if operation=="freeze":
+                frozen[0]=True
+            elif operation=="thaw":
+                self.assertTrue(frozen[0])
+                frozen[0]=False
+            elif operation=="owner":
+                return {"frozen":frozen[0]}
+            else:
+                self.assertTrue(frozen[0])
+            return {"legacy_rollback_ready":True}
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            STAGE.transition(self.prefix,"begin",revision,token,previous=old)
+            STAGE.transition(self.prefix,"activate",revision,token)
+            STAGE.transition(self.prefix,"finish",revision,token,verified=True)
+        self.assertFalse(frozen[0])
+        self.assertFalse((self.prefix/STAGE.JOURNAL).exists())
+
+    def test_unit_backup_survives_controller_loss_and_wrong_process_blocks_thaw(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        unit_root=self.root/"units"
+        unit_root.mkdir()
+        originals={}
+        for name in STAGE.UNIT_MODULES:
+            originals[name]=("[Service]\n# "+name+"\n").encode()
+            (unit_root/name).write_bytes(originals[name])
+            (unit_root/name).chmod(0o644)
+        token="a"*32
+        frozen=[False]
+        def call(prefix,record,operation):
+            if operation=="freeze":
+                frozen[0]=True
+            elif operation=="owner":
+                return {"frozen":frozen[0]}
+            elif operation=="thaw":
+                frozen[0]=False
+            return {"legacy_rollback_ready":True}
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root)
+            for name in originals:
+                (unit_root/name).write_bytes(b"changed")
+            STAGE.transition(self.prefix,"rollback",self.sha,token,unit_root=unit_root)
+            self.assertEqual({n:(unit_root/n).read_bytes() for n in originals},originals)
+            # Wrong runtime unit bytes cannot be certified even with the
+            # caller's attestation. The durable snapshot remains.
+            with self.assertRaises((OSError,RuntimeError)):
+                STAGE.transition(self.prefix,"finish",self.sha,token,verified=True,unit_root=unit_root)
+            self.assertTrue(frozen[0])
+            self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"frozen")
+
+    def test_service_launcher_reexec_pins_immutable_process_argv(self):
+        # Run the tiny synthetic module, not an installed service.
+        module=self.source/"gway_remote/mcp_bearer_gateway.py"
+        module.write_text("from pathlib import Path\nif __name__=='__main__':\n print(Path('/proc/self/cmdline').read_bytes().split(bytes(1))[2].decode())\n")
+        subprocess.run(["git","-C",str(self.source),"-c","user.name=Test","-c",
+                        "user.email=test@example.invalid","commit","-qam","pinned argv"],check=True)
+        rev=subprocess.check_output(["git","-C",str(self.source),"rev-parse","HEAD"],text=True).strip()
+        release=STAGE.stage(self.source,rev,self.prefix)
+        output=subprocess.check_output(["/usr/bin/python3","-I",str(self.prefix/"current/run.py"),
+                                        "mcp_bearer_gateway"],text=True,timeout=5)
+        self.assertEqual(output.strip(),str(release/"run.py"))
+
+    def test_process_revision_checks_real_proc_identity(self):
+        import select
+        from types import SimpleNamespace
+        for module in STAGE.UNIT_MODULES.values():
+            (self.source/"gway_remote"/(module+".py")).write_text(
+                "import time\nif __name__=='__main__':\n print('ready',flush=True)\n time.sleep(6)\n")
+        subprocess.run(["git","-C",str(self.source),"-c","user.name=Test","-c",
+                        "user.email=test@example.invalid","commit","-qam","live fixture"],check=True)
+        rev=subprocess.check_output(["git","-C",str(self.source),"rev-parse","HEAD"],text=True).strip()
+        STAGE.stage(self.source,rev,self.prefix)
+        unit_root=self.root/"units"
+        unit_root.mkdir()
+        children={}
+        try:
+            for name,module in STAGE.UNIT_MODULES.items():
+                (unit_root/name).write_text("[Service]\n")
+                (unit_root/name).chmod(0o644)
+                child=subprocess.Popen(["/usr/bin/python3","-I",str(self.prefix/"current/run.py"),
+                                       module,"synthetic"],stdout=subprocess.PIPE,text=True)
+                children[name]=child
+                self.assertTrue(select.select([child.stdout],[],[],3)[0])
+                self.assertEqual(child.stdout.readline().strip(),"ready")
+            def show(argv,**kwargs):
+                self.assertEqual(argv[:2],["/usr/bin/systemctl","show"])
+                name=argv[2]
+                return SimpleNamespace(stdout="MainPID="+str(children[name].pid)+
+                    "\nActiveState=active\nFragmentPath="+str(unit_root/name)+"\n")
+            # systemd and account lookups are synthetic; /proc PID, executable,
+            # argv, starttime and actual immutable reexec are not mocked.
+            with patch.object(STAGE.subprocess,"run",side_effect=show), \
+                 patch("pwd.getpwnam",return_value=SimpleNamespace(pw_uid=os.geteuid())):
+                STAGE.verify_processes(self.prefix,rev,unit_root)
+                with self.assertRaisesRegex(RuntimeError,"revision not proven"):
+                    STAGE.verify_processes(self.prefix,"f"*40,unit_root)
+        finally:
+            for child in children.values():
+                child.terminate()
+                child.wait(timeout=3)
+                child.stdout.close()
+
+    def test_local_convergence_preserves_immutable_releases_and_rollback(self):
+        original = STAGE.stage(self.source, self.sha, self.prefix)
+        (self.source / "gway_remote/mcp_http.py").write_text("print('candidate')\n")
+        subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "-qam", "candidate"], check=True)
+        target = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
+        candidate = STAGE.stage(self.source, target, self.prefix, stage_only=True)
+        actions = []
+        def service(action):
+            actions.append(action)
+            if action == "show":
+                inactive = actions[-2:-1] == ["stop"]
+                return {"ActiveState": "inactive" if inactive else "active",
+                        "MainPID": "0" if inactive else "123", "ControlPID": "0"}
+        def verify(prefix, rev, *, legacy=False):
+            self.assertEqual(STAGE.current_revision(prefix), rev)
+            if rev == target:
+                raise RuntimeError("candidate unhealthy")
+        with patch.object(STAGE, "local_service", side_effect=service), \
+             patch.object(STAGE, "verify_local", side_effect=verify), \
+             patch.object(STAGE, "gate_call", side_effect=AssertionError("not a gateway")):
+            with self.assertRaisesRegex(RuntimeError, "candidate unhealthy"):
+                STAGE.local_converge(self.prefix, target)
+        self.assertEqual((self.prefix / "current").resolve(), original)
+        self.assertTrue(candidate.exists())
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(actions.count("stop"), 2)
+        with patch.object(STAGE, "local_service", side_effect=service), \
+             patch.object(STAGE, "verify_local"):
+            STAGE.local_converge(self.prefix, target)
+        self.assertEqual((self.prefix / "current").resolve(), candidate)
+        self.assertEqual((self.prefix / "previous").resolve(), original)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_abort_prepared_requires_exact_unfrozen_original(self):
+        STAGE.stage(self.source, self.sha, self.prefix)
+        token = "a" * 32
+        unit_root = self.root / "units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root / name).write_text("[Service]\n")
+            (unit_root / name).chmod(0o644)
+        def call(prefix, record, op):
+            if op == "freeze":
+                raise RuntimeError("blocked by legacy claims")
+            return {"frozen": False, "auxiliary": []}
+        with patch.object(STAGE, "gate_call", side_effect=call):
+            with self.assertRaisesRegex(RuntimeError, "blocked"):
+                STAGE.transition(self.prefix, "begin", self.sha, token, previous=self.sha, unit_root=unit_root)
+            with self.assertRaisesRegex(RuntimeError, "untouched owned"):
+                STAGE.abort_prepared(self.prefix, self.sha, "b" * 32, unit_root)
+            with patch.object(STAGE, "gate_call", return_value={"frozen": True, "auxiliary": []}):
+                with self.assertRaisesRegex(RuntimeError, "acquired"):
+                    STAGE.abort_prepared(self.prefix, self.sha, token, unit_root)
+            self.assertIsNotNone(STAGE.read_journal(self.prefix))
+            STAGE.abort_prepared(self.prefix, self.sha, token, unit_root)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(STAGE.current_revision(self.prefix), self.sha)
+
+    def test_stage_only_retains_original_pointer(self):
+        old=STAGE.stage(self.source,self.sha,self.prefix)
+        (self.source/"gway_remote/mcp_http.py").write_text("print('new-runtime')\n")
+        subprocess.run(["git","-C",str(self.source),"add","."],check=True)
+        subprocess.run(["git","-C",str(self.source),"-c","user.name=Test","-c",
+                        "user.email=test@example.invalid","commit","-qm","candidate"],check=True)
+        sha=subprocess.check_output(["git","-C",str(self.source),"rev-parse","HEAD"],text=True).strip()
+        staged=STAGE.stage(self.source,sha,self.prefix,stage_only=True)
+        self.assertNotEqual(old,staged)
+        self.assertEqual((self.prefix/"current").resolve(),old)
+        self.assertFalse((self.prefix/"previous").exists())
+        with self.assertRaisesRegex(RuntimeError,"guarded transition"):
+            STAGE.stage(self.source,sha,self.prefix)
+        self.guarded_switch(self.sha,sha)
+        self.assertEqual((self.prefix/"current").resolve(),staged)
+
+    def test_release_journal_recovery_rejects_wrong_token_revision_and_tampering(self):
+        first=STAGE.stage(self.source,self.sha,self.prefix)
+        (self.source/"gway_remote/mcp_http.py").write_text("print('candidate')\n")
+        subprocess.run(["git","-C",str(self.source),"-c","user.name=Test","-c",
+                        "user.email=test@example.invalid","commit","-qam","candidate"],check=True)
+        revision=subprocess.check_output(["git","-C",str(self.source),"rev-parse","HEAD"],text=True).strip()
+        second=STAGE.stage(self.source,revision,self.prefix,stage_only=True)
+        token="b"*32
+        frozen=[False]
+        def call(prefix,record,op):
+            if op=="freeze":
+                frozen[0]=True
+            elif op=="thaw":
+                frozen[0]=False
+            elif op=="owner":
+                return {"frozen":frozen[0]}
+            else:
+                self.assertTrue(frozen[0])
+            return {"legacy_rollback_ready":True}
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            STAGE.transition(self.prefix,"begin",revision,token,previous=self.sha)
+            self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"frozen")
+            with self.assertRaisesRegex(RuntimeError,"ownership mismatch"):
+                STAGE.transition(self.prefix,"activate",revision,"c"*32)
+            with self.assertRaisesRegex(RuntimeError,"revision mismatch"):
+                STAGE.transition(self.prefix,"activate","d"*40,token)
+            with self.assertRaisesRegex(RuntimeError,"pending runtime transition"):
+                STAGE.stage(self.source,self.sha,self.prefix)
+            STAGE.transition(self.prefix,"activate",revision,token)
+            self.assertEqual((self.prefix/"current").resolve(),second)
+            with self.assertRaisesRegex(RuntimeError,"verified current"):
+                STAGE.transition(self.prefix,"finish",self.sha,token,verified=True)
+            data=first/"gway_remote/mcp_http.py"
+            original=data.read_bytes()
+            data.write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError,"digest mismatch"):
+                STAGE.transition(self.prefix,"rollback",self.sha,token)
+            self.assertTrue(frozen[0])
+            data.write_bytes(original)
+            STAGE.transition(self.prefix,"rollback",self.sha,token)
+            self.assertEqual((self.prefix/"current").resolve(),first)
+            # Simulate lost ACK after thaw. Verified journal persists and
+            # cannot select a different release or reopen another owner's gate.
+            def lost(prefix,record,op):
+                result=call(prefix,record,op)
+                if op=="thaw":
+                    raise OSError("lost thaw acknowledgement")
+                return result
+            with patch.object(STAGE,"gate_call",side_effect=lost):
+                with self.assertRaisesRegex(OSError,"lost thaw"):
+                    STAGE.transition(self.prefix,"finish",self.sha,token,verified=True)
+            self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"verified")
+            self.assertFalse(frozen[0])
+            with self.assertRaisesRegex(RuntimeError,"not frozen"):
+                STAGE.transition(self.prefix,"activate",revision,token)
+            STAGE.transition(self.prefix,"finish",self.sha,token,verified=True)
+            self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_lost_freeze_ack_reopens_same_owned_gateway_ledger(self):
+        from datetime import datetime,timezone,timedelta
+        import sqlite3
+        from gway_remote.watchtower_exec_transport import RequestLedger
+        STAGE.stage(self.source,self.sha,self.prefix)
+        state=self.root/"private-state"
+        state.mkdir(mode=0o700)
+        ledger=RequestLedger(state/"requests.sqlite3")
+        token="e"*32
+        key="f"*32
+        ledger.reserve(request_id=key,node="gway-001",command="true",
+            principal="synthetic",host_key_sha256="a"*64,
+            expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat())
+        before=ledger.get(key)
+        def call(prefix,record,op):
+            reopened=RequestLedger(ledger.path)
+            if op=="freeze":
+                return reopened.freeze_for_legacy_transition(record["token"])
+            if op=="status":
+                return reopened.transition_status(record["token"])
+            if op=="owner":
+                return reopened.transition_owner_status(record["token"])
+            if op=="thaw":
+                reopened.thaw_admission(record["token"])
+                return {"thawed":True}
+            self.fail(op)
+        def lost(prefix,record,op):
+            result=call(prefix,record,op)
+            if op=="freeze":
+                raise OSError("lost freeze acknowledgement")
+            return result
+        with patch.object(STAGE,"gate_call",side_effect=lost):
+            with self.assertRaisesRegex(OSError,"lost freeze"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"prepared")
+        self.assertTrue(ledger.transition_owner_status(token)["frozen"])
+        with self.assertRaisesRegex(sqlite3.IntegrityError,"dispatch closed"):
+            ledger.claim_dispatch(key)
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            STAGE.transition(self.prefix,"resume",self.sha,token)
+            STAGE.transition(self.prefix,"activate",self.sha,token)
+            STAGE.transition(self.prefix,"finish",self.sha,token,verified=True)
+        self.assertFalse(ledger.transition_owner_status(token)["frozen"])
+        self.assertEqual(ledger.get(key),before)
+        self.assertTrue(ledger.claim_dispatch(key))
+
+    def test_partial_freeze_cannot_omit_original_auxiliary_ledger(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        token="e"*32
+        names=["coordination"]
+        frozen=[False]
+        def call(prefix,record,op):
+            if op=="owner":
+                return {"frozen":frozen[0],"auxiliary":names[:]}
+            if op=="freeze":
+                frozen[0]=True
+                raise OSError("lost auxiliary freeze")
+            self.fail(op)
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            with self.assertRaisesRegex(OSError,"lost auxiliary freeze"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+            self.assertEqual(STAGE.read_journal(self.prefix)["auxiliary"],names)
+            names.clear()
+            with self.assertRaisesRegex(RuntimeError,"membership changed"):
+                STAGE.transition(self.prefix,"resume",self.sha,token)
+        self.assertTrue(frozen[0])
+
+    def test_missing_pointer_with_previous_history_refuses_bootstrap(self):
+        release=STAGE.stage(self.source,self.sha,self.prefix)
+        (self.prefix/"previous").symlink_to(Path("releases")/self.sha)
+        (self.prefix/"current").unlink()
+        with self.assertRaisesRegex(RuntimeError,"retained history"):
+            STAGE.stage(self.source,self.sha,self.prefix)
+        self.assertEqual((self.prefix/"previous").resolve(),release)
+        self.assertFalse((self.prefix/"current").exists())
 
     def test_repeated_stage_preserves_release_and_rejects_tampering(self):
         release = STAGE.stage(self.source, self.sha, self.prefix)
@@ -107,7 +424,8 @@ class MCPRuntimeStageTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test", "-c",
                         "user.email=test@example.invalid", "commit", "-qam", "second"], check=True)
         second_sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
-        second = STAGE.stage(self.source, second_sha, self.prefix)
+        second = STAGE.stage(self.source, second_sha, self.prefix,stage_only=True)
+        self.guarded_switch(self.sha,second_sha)
         self.assertEqual((self.prefix / "current").resolve(), second)
         self.assertEqual((self.prefix / "previous").resolve(), first)
         STAGE.stage(self.source, second_sha, self.prefix)
