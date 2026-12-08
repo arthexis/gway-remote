@@ -118,65 +118,29 @@
       ansible.builtin.assert:
         that:
           - previous_release.stdout is match('^releases/[0-9a-f]{40}$')
-    - name: Stage, activate and verify isolated MCP backend
-      block:
-        - name: Stage exact reviewed MCP release
-          become: true
-          ansible.builtin.command:
-            argv:
-              - /usr/bin/python3
-              - -I
-              - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
-              - --source
-              - "{{ mcp_source }}"
-              - --revision
-              - "{{ mcp_target_sha }}"
-          changed_when: previous_release.stdout != 'releases/' ~ mcp_target_sha or (source_policy_env is changed)
-        - name: Verify staged module imports
-          become: true
-          ansible.builtin.command:
-            argv: [/usr/bin/python3, -I, /opt/gway-mcp/current/run.py, --check]
-          changed_when: false
-        - name: Restart existing user MCP service only for changed release
-          ansible.builtin.command:
-            argv: [systemctl, --user, restart, gway-remote-mcp.service]
-          environment:
-            XDG_RUNTIME_DIR: "{{ mcp_runtime_dir }}"
-            DBUS_SESSION_BUS_ADDRESS: "unix:path={{ mcp_runtime_dir }}/bus"
-          when: previous_release.stdout != 'releases/' ~ mcp_target_sha
-        - name: Require active user MCP backend
-          ansible.builtin.command:
-            argv: [systemctl, --user, is-active, --quiet, gway-remote-mcp.service]
-          environment:
-            XDG_RUNTIME_DIR: "{{ mcp_runtime_dir }}"
-            DBUS_SESSION_BUS_ADDRESS: "unix:path={{ mcp_runtime_dir }}/bus"
-          changed_when: false
-        - name: Verify active runtime matches requested revision
-          become: true
-          ansible.builtin.command:
-            argv: [readlink, /opt/gway-mcp/current]
-          changed_when: false
-          register: active_release
-        - name: Refuse runtime drift
-          ansible.builtin.assert:
-            that: active_release.stdout == 'releases/' ~ mcp_target_sha
-      rescue:
-        - name: Restore previous immutable release pointer
-          become: true
-          ansible.builtin.file:
-            path: /opt/gway-mcp/current
-            src: "{{ previous_release.stdout }}"
-            state: link
-            force: true
-        - name: Restart restored user MCP backend
-          ansible.builtin.command:
-            argv: [systemctl, --user, restart, gway-remote-mcp.service]
-          environment:
-            XDG_RUNTIME_DIR: "{{ mcp_runtime_dir }}"
-            DBUS_SESSION_BUS_ADDRESS: "unix:path={{ mcp_runtime_dir }}/bus"
-        - name: Abort deployment on failed MCP runtime
-          ansible.builtin.fail:
-            msg: Isolated MCP update failed; previous release was restored.
+    # The root stager owns the durable local journal and restores the original
+    # immutable release if the candidate cannot be verified. No gateway ledger
+    # belongs to this local service. Do not restore a pointer from Ansible.
+    - name: Converge journal-bound local MCP service and exact release
+      become: true
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+          - --source
+          - "{{ mcp_source }}"
+          - --revision
+          - "{{ mcp_target_sha }}"
+          - --local-converge
+      changed_when: previous_release.stdout != 'releases/' ~ mcp_target_sha or (source_policy_env is changed)
+    - name: Require active user MCP backend
+      ansible.builtin.command:
+        argv: [systemctl, --user, is-active, --quiet, gway-remote-mcp.service]
+      environment:
+        XDG_RUNTIME_DIR: "{{ mcp_runtime_dir }}"
+        DBUS_SESSION_BUS_ADDRESS: "unix:path={{ mcp_runtime_dir }}/bus"
+      changed_when: false
 
     # This manifest is owned by GWay Remote itself; unlike Odoo/AgentOps,
     # Remote may publish only its own "android" provider after staging.

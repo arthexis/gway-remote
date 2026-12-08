@@ -17,5 +17,6 @@ def test_mcp_playbook_is_revision_pinned_and_rolls_back():
     assert "lookup('pipe', 'hostname -s') == 'gway-001'" in playbook
     assert "mcp_target_sha is match('^[0-9a-f]{40}$')" in playbook
     assert "scripts/stage-mcp-runtime.py" in playbook
-    assert "Restore previous immutable release pointer" in playbook
+    assert "--local-converge" in playbook
+    assert "Restore previous immutable release pointer" not in playbook
     assert "is-active, --quiet, gway-remote-mcp.service" in playbook
