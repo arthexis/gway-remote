@@ -276,6 +276,78 @@ def abort_prepared(prefix, revision, token, unit_root):
         sync_directory(prefix)
 
 
+def gateway_generation(prefix, revision):
+    """Verify the current managed gateway generation, not an age-only guess."""
+    import pwd
+    import time
+    from datetime import datetime, timezone, timedelta
+
+    def show():
+        result = subprocess.run(["/usr/bin/systemctl", "show", "gway-mcp-gateway.service",
+            "-p", "MainPID", "-p", "ExecMainStartTimestamp", "-p", "ExecMainStartTimestampMonotonic",
+            "-p", "ActiveState", "-p", "KillMode", "-p", "FragmentPath", "-p", "User", "-p", "ControlGroup"],
+            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"}, capture_output=True,
+            text=True, check=True, timeout=5)
+        return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    p = show()
+    if (p.get("ActiveState") != "active" or p.get("KillMode") != "control-group"
+            or p.get("FragmentPath") != str(UNIT_ROOT / "gway-mcp-gateway.service")
+            or p.get("User") != "gway-mcp-gateway"
+            or p.get("ControlGroup") != "/system.slice/gway-mcp-gateway.service"):
+        raise RuntimeError("managed gateway generation not proven")
+    pid = int(p["MainPID"])
+    if pid <= 1 or current_revision(prefix) != revision:
+        raise RuntimeError("gateway original selection changed")
+    proc = Path("/proc") / str(pid)
+    started = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19])
+    argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+    launchers = [os.fsencode(prefix / "current/run.py"),
+                 os.fsencode(prefix / "releases" / revision / "run.py")]
+    if (proc.stat().st_uid != pwd.getpwnam("gway-mcp-gateway").pw_uid
+            or len(argv) != 4 or argv[:2] != [b"/usr/bin/python3", b"-I"]
+            or argv[2] not in launchers or argv[3] != b"mcp_bearer_gateway"
+            or "0::" + p["ControlGroup"] not in (proc / "cgroup").read_text().splitlines()):
+        raise RuntimeError("gateway process identity not proven")
+    mono = int(p["ExecMainStartTimestampMonotonic"]) / 1000000
+    if mono <= 0 or abs(started / os.sysconf("SC_CLK_TCK") - mono) > 5:
+        raise RuntimeError("gateway process start evidence disagrees")
+    wall = datetime.strptime(p["ExecMainStartTimestamp"], "%a %Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
+    estimate = datetime.now(timezone.utc) - timedelta(seconds=time.monotonic() - mono)
+    if abs((wall - estimate).total_seconds()) > 10 or show() != p:
+        raise RuntimeError("gateway clock or generation evidence changed")
+    return pid, started, (min(wall, estimate) - timedelta(seconds=60)).replace(microsecond=0).isoformat()
+
+
+def reconcile_prepared(prefix, revision, token, helper_revision):
+    """Use a separately reviewed immutable helper; leave journal intact."""
+    with transition_lock(prefix):
+        record = read_journal(prefix)
+        if (record is None or record["token"] != token or record["target"] != revision
+                or record["phase"] != "prepared" or record["selected"] != record["previous"]
+                or current_revision(prefix) != record["previous"]):
+            raise RuntimeError("not an untouched owned preparation")
+        for rev, digest in record["digests"].items():
+            if verify_release(prefix, rev) != digest:
+                raise RuntimeError("runtime manifest changed")
+        if snapshot_units(UNIT_ROOT) != record["units"]:
+            raise RuntimeError("original unit snapshot changed")
+        owner = gate_call(prefix, record, "owner")
+        if owner.get("frozen") is not False or owner.get("auxiliary") != record["auxiliary"]:
+            raise RuntimeError("prepared transition has acquired or changed fences")
+        verify_release(prefix, helper_revision)
+        generation = gateway_generation(prefix, record["previous"])
+        helper = prefix / "releases" / helper_revision
+        result = subprocess.run(["/usr/bin/sudo", "-n", "-H", "-u", "gway-mcp-gateway",
+            "/usr/bin/python3", "-B", "-I", "-c",
+            "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
+            str(helper), "reconcile-abandoned", token, "--cutoff", generation[2]],
+            cwd="/", capture_output=True, text=True, check=True, timeout=45)
+        after = gateway_generation(prefix, record["previous"])
+        if after[:2] != generation[:2] or current_revision(prefix) != record["previous"]:
+            raise RuntimeError("gateway generation changed during recovery")
+        print(json.dumps(json.loads(result.stdout), sort_keys=True))
+
+
 def gate_ready(prefix,record):
     report=gate_call(prefix,record,"status")
     return (report.get("legacy_rollback_ready") is True
@@ -605,8 +677,9 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
     parser.add_argument("--stage-only", action="store_true")
-    parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared"))
+    parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared"))
     parser.add_argument("--local-converge", action="store_true")
+    parser.add_argument("--helper-revision")
     parser.add_argument("--previous")
     parser.add_argument("--token")
     parser.add_argument("--verified",action="store_true")
@@ -622,7 +695,11 @@ def main():
     elif args.operation:
         if os.geteuid()!=0 or args.stage_only or args.token is None:
             parser.error("root, token and explicit transition operation required")
-        if args.operation == "abort-prepared":
+        if args.operation == "reconcile-prepared":
+            if not args.helper_revision or not SHA.fullmatch(args.helper_revision):
+                parser.error("exact separately reviewed helper revision required")
+            reconcile_prepared(args.prefix, args.revision, args.token, args.helper_revision)
+        elif args.operation == "abort-prepared":
             abort_prepared(args.prefix, args.revision, args.token, UNIT_ROOT)
         else:
             transition(args.prefix,args.operation,args.revision,args.token,

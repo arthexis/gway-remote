@@ -59,17 +59,110 @@ def transition_all(ledger, auxiliaries, operation, token):
     return {**report,"auxiliary":names}
 
 
+def reconcile_abandoned(execution, cutoff):
+    """Operator recovery for legacy claims abandoned by a proven prior
+    gateway process generation. No submit, cancel, receipt deletion or
+    credential substitution. The root caller establishes the cutoff.
+    """
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timezone, timedelta
+    from .watchtower_exec_transport import pinned_transport, TERMINAL_STATES
+
+    def timestamp(value):
+        result = datetime.fromisoformat(value)
+        if result.tzinfo is None:
+            raise ValueError("timestamp lacks timezone")
+        return result
+
+    boundary = timestamp(cutoff)
+    if boundary > datetime.now(timezone.utc) - timedelta(seconds=60):
+        raise ValueError("gateway generation cutoff is too recent")
+    ledger = execution.ledger
+    with ledger.connection() as db:
+        if db.execute("SELECT 1 FROM request_admission_gate").fetchone():
+            raise RuntimeError("cannot reconcile while gateway admission is fenced")
+        if db.execute("SELECT 1 FROM request_runtime_profile").fetchone():
+            raise RuntimeError("legacy recovery cannot classify profiled claims")
+        rows = [dict(r) for r in db.execute(
+            "SELECT request_id,node,host_key_sha256,updated_at,expires_at,command "
+            "FROM requests WHERE state='dispatching' ORDER BY request_id LIMIT 65")]
+    if len(rows) > 64:
+        raise RuntimeError("too many abandoned claims for bounded recovery")
+    eligible = [r for r in rows if timestamp(r["updated_at"]) < boundary
+                and timestamp(r["expires_at"]) < boundary]
+
+    def observe(row):
+        # An unavailable read is not proof that the request failed or never ran.
+        # The previous process generation is gone, so its dispatch ACK is
+        # uncertain even when the node has already forgotten the receipt.
+        if row["command"].startswith("deployment:"):
+            return "uncertain"
+        try:
+            execution._current_eligibility(row["node"])
+            transport = pinned_transport(execution.relay.transport, row["node"])
+            if transport.node.host_key_sha256 != row["host_key_sha256"]:
+                return "uncertain"
+            reply = transport.invoke({"operation": "result", "node": row["node"],
+                                      "request_id": row["request_id"], "cursor": 0})
+            if (type(reply) is not dict or reply.get("node") != row["node"]
+                    or reply.get("request_id") != row["request_id"]):
+                return "uncertain"
+            state = reply.get("status")
+            if state in TERMINAL_STATES:
+                return state
+            if state in ("queued", "running"):
+                return "dispatched"
+        except Exception:
+            # Deliberately report no private transport details or output.
+            pass
+        return "uncertain"
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        observations = list(pool.map(observe, eligible))
+    counts = Counter()
+    with ledger.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if (db.execute("SELECT 1 FROM request_admission_gate").fetchone()
+                or db.execute("SELECT 1 FROM request_runtime_profile").fetchone()):
+            raise RuntimeError("ledger transition changed during recovery")
+        for row, state in zip(eligible, observations):
+            changed = db.execute(
+                "UPDATE requests SET state=?,updated_at=? WHERE request_id=? "
+                "AND state='dispatching' AND node=? AND host_key_sha256=? "
+                "AND updated_at=? AND expires_at=? AND command=?",
+                (state, datetime.now(timezone.utc).isoformat(), row["request_id"],
+                 row["node"], row["host_key_sha256"], row["updated_at"],
+                 row["expires_at"], row["command"])).rowcount
+            counts[state if changed else "concurrently_reconciled"] += 1
+        remaining = db.execute("SELECT count(*) FROM requests WHERE state='dispatching'").fetchone()[0]
+    return {"reconciled": dict(counts), "remaining_dispatching": remaining}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("freeze", "status", "owner", "thaw"))
+    parser.add_argument("operation", choices=("freeze", "status", "owner", "thaw", "reconcile-abandoned"))
     parser.add_argument("token")
+    parser.add_argument("--cutoff")
     args = parser.parse_args()
     if os.geteuid() != pwd.getpwnam("gway-mcp-gateway").pw_uid or os.geteuid() == 0:
         raise PermissionError("existing gateway service account required")
     if not DEFAULT_LEDGER.is_file() or DEFAULT_LEDGER.is_symlink():
         raise RuntimeError("existing gateway ledger required")
     ledger = RequestLedger()
-    result = transition_all(ledger,configured_auxiliary_ledgers(),args.operation,args.token)
+    if args.operation == "reconcile-abandoned":
+        from .node_exec_contract import validate_request_id
+        from .watchtower_exec_service import load_service
+        validate_request_id(args.token)
+        if args.cutoff is None:
+            parser.error("proven gateway generation cutoff required")
+        if transition_all(ledger, configured_auxiliary_ledgers(), "owner", args.token)["frozen"]:
+            raise RuntimeError("recovery requires an unfrozen preparation")
+        result = reconcile_abandoned(load_service(), args.cutoff)
+    else:
+        if args.cutoff is not None:
+            parser.error("cutoff is recovery-only")
+        result = transition_all(ledger,configured_auxiliary_ledgers(),args.operation,args.token)
     print(json.dumps(result, sort_keys=True))
 
 
