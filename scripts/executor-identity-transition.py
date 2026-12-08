@@ -132,12 +132,22 @@ class Transition:
         # Persist ownership before touching either ledger. An uncertain helper
         # exit cannot be retried with a different token or forgotten.
         self.write(record,initial=True)
+        self.resume(token)
+        return token
+
+    def resume(self,token):
+        # Only repeat idempotent fence acquisition, never an execution or a
+        # policy change. The original identity must still be selected.
+        record=self.read()
+        if (record is None or record["phase"]!="pending" or record["token"]!=token
+                or selected_user()!=record["previous"]):
+            raise RuntimeError("identity freeze recovery ownership mismatch")
+        previous,target=record["previous"],record["target"]
         self.call(previous,"freeze",token)
         self.call(target,"freeze",token)
         self.call(previous,"status",token)
         self.call(target,"status",token)
         self.call(previous,"units",token)
-        return token
 
     def finish(self,token,*,rollback=False):
         record=self.read()
@@ -158,7 +168,7 @@ class Transition:
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root",type=Path,default=Path("/opt/gway-remote"))
-    parser.add_argument("operation",choices=("begin","finish","rollback"))
+    parser.add_argument("operation",choices=("begin","resume","finish","rollback"))
     parser.add_argument("value")
     args=parser.parse_args()
     if os.geteuid()!=0:
@@ -176,6 +186,9 @@ def main():
         transition=Transition(root)
         if args.operation=="begin":
             print(transition.begin(args.value))
+        elif args.operation=="resume":
+            transition.resume(args.value)
+            print("frozen")
         else:
             transition.finish(args.value,rollback=args.operation=="rollback")
             print("verified")
