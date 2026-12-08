@@ -96,13 +96,20 @@ internal class FeedTransport(private val context: Context, private val endpoint:
         return "$origin/$digest"
     }
 
-    fun connection(before: Long?): HttpsURLConnection {
+    fun connection(before: Long?): HttpsURLConnection =
+        open(feedTarget(context.packageName, before, endpoint))
+
+    fun canaryRegistration(): HttpsURLConnection {
+        check(isCanary) { "Canary-only registration" }
+        return open(URL("$CANARY_FEED_ORIGIN/api/v1/feed/push-registration"))
+    }
+
+    private fun open(target: URL): HttpsURLConnection {
         // Resolve/validate the isolated trust before any connection is opened.
         val factory = if (isCanary) SSLContext.getInstance("TLS").apply {
             init(null, arrayOf(pinnedTrustManager(certificate())), null)
         }.socketFactory else null
-        val result = feedTarget(context.packageName, before, endpoint)
-            .openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
+        val result = target.openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
         if (factory != null) result.sslSocketFactory = factory
         // Default hostname verification stays active. Never follow redirects.
         result.instanceFollowRedirects = false

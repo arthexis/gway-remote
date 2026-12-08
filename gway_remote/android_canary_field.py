@@ -60,7 +60,7 @@ def gh(path):
     return json.loads(command(["gh", "api", path], timeout=25))
 
 
-def provenance(directory, *, pr, sha, run_id):
+def provenance(directory, *, pr, sha, run_id, firebase_lab=False):
     """Verify both APK hashes, exact trusted workflow provenance and file shape."""
     directory = Path(directory)
     names = set(FILES) | {"PROVENANCE.txt", "SHA256SUMS"}
@@ -86,6 +86,8 @@ def provenance(directory, *, pr, sha, run_id):
         "Package": APP, "Test-Package": TEST, "Test-Runner": RUNNER,
         "Signing": "ephemeral Android debug certificate",
     }
+    if firebase_lab:
+        expected["Firebase-Lab"] = "true"
     if fields != expected:
         raise CanaryError("provenance_mismatch")
     lines = (directory / "SHA256SUMS").read_text().splitlines()
