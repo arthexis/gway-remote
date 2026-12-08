@@ -29,6 +29,7 @@ def main():
     if any(os.path.lexists(root/name) for name in (".slot-maintenance.json",".slot-start-blocked")):
         raise SystemExit("runtime maintenance in progress")
     os.set_inheritable(fd,True)
+    os.environ["GWAY_MCP_SOURCE_POLICY"]="/etc/gway-mcp-gateway/sources.json"
     # No user-controlled module or command line. Preserve existing protocol
     # input/output and account validation; the lock survives exec.
     os.execv("/usr/bin/python3",["/usr/bin/python3","-B","-I","-c",
