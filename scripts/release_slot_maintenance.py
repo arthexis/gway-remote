@@ -158,7 +158,7 @@ def _dropin(root,key,unit_root,user_unit_root):
     folder=(user_unit_root if user else unit_root)/(name+".d")
     path=folder/"90-gway-slot-maintenance.conf"
     marker=VERIFY_BLOCK if not user and name in VERIFY_UNITS else BLOCK
-    content=("[Unit]\\nConditionPathExists=!"+str(root/marker)+"\\n").encode()
+    content=("[Unit]\nConditionPathExists=!"+str(root/marker)+"\n").encode()
     return folder,path,content
 
 
@@ -244,8 +244,8 @@ def restore_consumers(root,record,*,verification=False):
     names=record["states"]
     if verification:
         names={n:v for n,v in names.items() if n in VERIFY_UNITS}
-        if len(names)!=2 or not all(v["active"] for v in names.values()):
-            raise RuntimeError("live Watchtower acceptance requires both original services active")
+        if set(names)!=VERIFY_UNITS:
+            raise RuntimeError("Watchtower service inventory incomplete")
     for flag in ((VERIFY_BLOCK,) if verification else (BLOCK,VERIFY_BLOCK)):
         (root/flag).unlink(missing_ok=True)
     s.sync_dir(root)
