@@ -14,6 +14,7 @@ from gway_remote import node_exec_profile_policy as policy
 from gway_remote.watchtower_exec_auth import AuthorizedExecution
 from gway_remote.watchtower_exec_transport import RequestLedger, DormantRelay
 from gway_remote.node_exec_contract import EXPERIMENTAL_RUNTIME_PROFILES
+from gway_remote.node_exec_profile_policy import allowed_profiles as real_policy
 
 
 class NegotiatedProfiles981(unittest.TestCase):
@@ -153,6 +154,68 @@ class NegotiatedProfiles981(unittest.TestCase):
             with self.assertRaisesRegex(sqlite3.IntegrityError,"profile-aware executor"):
                 db.execute("UPDATE jobs SET status='running' WHERE id=?",("6"*32,))
 
+    def test_rejection_is_durable_and_not_retried(self):
+        self.start("c"*32,"extended")
+        key="d"*32
+        response=self.start(key,"extended")
+        self.assertEqual((response["status"],response["reason"]),("failed","capacity_or_admission"))
+        self.assertEqual(self.ledger.get(key)["state"],"failed")
+        with self.assertRaises(ValueError):
+            self.jobs.row(key)
+        before=len(self.calls)
+        self.assertEqual(self.start(key,"extended"),response)
+        receipt=self.auth.result(principal=self.principal,request_id=key)
+        self.assertEqual((receipt["status"],receipt["reason"]),("failed","capacity_or_admission"))
+        self.assertFalse(receipt["result_available"])
+        self.assertEqual(self.auth.cancel(principal=self.principal,request_id=key),receipt)
+        self.assertEqual(len(self.calls),before)
+        self.assertEqual(self.launch.call_count,1)
+
+    def test_signed_session_forwards_profile_without_scope_widening(self):
+        from gway_remote.mcp_bridge_session import SessionBridgeDispatch
+        from gway_remote.mcp_bridge_contract import validate_envelope
+        from gway_remote.mcp_bearer_gateway import EXEC_TOOLS
+        import time
+        tool=next(t for t in EXEC_TOOLS if t["name"]=="node_exec")
+        self.assertEqual(tool["inputSchema"]["properties"]["profile"]["enum"],["standard","extended"])
+        verifier=Mock()
+        verifier.verify.side_effect=lambda token,required_scope: required_scope=="gway:execute"
+        verifier.execution_principal.return_value=self.principal
+        session=SessionBridgeDispatch(verifier=verifier,session_token="synthetic",
+                    allowed_node=lambda token,node:node==self.node.node,
+                    read_principal=lambda token:"read",execution=self.auth)
+        now=int(time.time())
+        envelope={"version":1,"request_id":"e"*32,"principal":self.principal,
+                  "audience":self.node.node,"operation":"execution.start","scope":"gway:execute",
+                  "issued_at":now,"expires_at":now+30,
+                  "arguments":{"node":self.node.node,"command":"true","request_id":"f"*32,"profile":"standard"}}
+        validate_envelope(envelope,audience=self.node.node,now=now)
+        self.assertEqual(session(envelope)["runtime_seconds"],300)
+        with self.assertRaises(PermissionError):
+            session({**envelope,"principal":"b"*24})
+        with self.assertRaises(ValueError):
+            validate_envelope({**envelope,"scope":"gway:read"},audience=self.node.node,now=now)
+        self.assertEqual(self.launch.call_count,1)
+
+    def test_profile_rpc_timeout_independent_of_budget(self):
+        from gway_remote.watchtower_exec_transport import SSHTransport
+        pinned=SimpleNamespace(node=self.node.node, known_hosts="/synthetic/hosts",
+            ssh_host_alias=self.node.node, identity_file="/synthetic/key",
+            remote_user="gway-relay",wireguard_address="10.0.0.1")
+        def runner(argv,**kw):
+            self.assertEqual(kw["timeout"],15)
+            payload=json.loads(kw["input"])
+            return SimpleNamespace(stdout=json.dumps({"node":payload["node"],
+                       "request_id":payload["request_id"]}).encode())
+        transport=SSHTransport(pinned,run=runner)
+        common={"node":self.node.node,"request_id":"a"*32}
+        transport.invoke({**common,"operation":"runtime_profiles"})
+        for profile,budget in (("standard",300),("extended",900)):
+            fields={**common,"profile_version":2,"runtime_seconds":budget}
+            transport.invoke({**fields,"operation":"submit_profile","profile":profile,"command":"true"})
+            transport.invoke({**fields,"operation":"result_profile","cursor":0})
+            transport.invoke({**fields,"operation":"cancel_profile"})
+
     def test_extended_limit_with_spare_capacity_and_single_slot(self):
         self.start("a"*32,"extended")
         with self.assertRaisesRegex(RuntimeError,"capacity"):
@@ -161,6 +224,29 @@ class NegotiatedProfiles981(unittest.TestCase):
         single=w.Jobs(self.path/"single.sqlite3",max_active=1)
         with self.assertRaisesRegex(RuntimeError,"capacity"):
             single.submit(self.node.node,"true",experimental_profile="standard",execute=Mock())
+
+
+class ProfilePolicy981(unittest.TestCase):
+    def test_absent_policy_and_symlink_fail_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            self.assertEqual(real_policy("gway-001",path=root/"missing"),{})
+            self.assertEqual(real_policy("ocpp-abb-1",path=root/"missing"),{})
+            path=root/"policy"
+            path.write_text('{"nodes":{"gway-001":["standard"]}}')
+            path.chmod(0o666)
+            with self.assertRaises(PermissionError):
+                real_policy("gway-001",path=path)
+            link=root/"link"
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                real_policy("gway-001",path=link)
+            path.chmod(0o644)
+            if os.getuid()==0:
+                self.assertEqual(real_policy("gway-001",path=path),{"standard":300})
+            else:
+                with self.assertRaises(PermissionError):
+                    real_policy("gway-001",path=path)
 
 
 
