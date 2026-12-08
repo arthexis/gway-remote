@@ -1,6 +1,6 @@
 """Exercise both installer maintenance routes without touching host state.
 
-Systemd rescue and account authority are fixtures; filesystem and SQLite
+Systemd lifecycle and account authority are fixtures; filesystem and SQLite
 gates, package archives, adoption and exchanges are real.
 """
 import importlib.util
@@ -55,9 +55,12 @@ class MaintenanceIntegration981(unittest.TestCase):
         self.state.mkdir(mode=0o700)
         self.jobs=Jobs(self.state/"jobs.sqlite3",max_active=1)
         self.gateway=RequestLedger(self.state/"requests.sqlite3")
-        p=patch.object(m.maintenance,"require_quiescence",return_value=True)
-        self.addCleanup(p.stop)
-        p.start()
+        for name,value in (("require_quiescence",True),("require_independent",None),
+                           ("snapshot",{"inventory":{},"states":{}}),
+                           ("stop_consumers",True),("restore_consumers",None)):
+            p=patch.object(m.maintenance,name,return_value=value)
+            self.addCleanup(p.stop)
+            p.start()
 
     def commit(self,value):
         (self.pkg/"__main__.py").write_text("value="+value+"\n")
@@ -162,25 +165,45 @@ class MaintenanceIntegration981(unittest.TestCase):
         old=m.node.install(self.source,self.install_root,expected_uid=os.geteuid())
         second=self.commit("2")
         c=self.coordinator("node")
-        with patch.object(m.maintenance,"require_quiescence",side_effect=RuntimeError("consumer active")):
+        with patch.object(m.maintenance,"require_independent",side_effect=RuntimeError("consumer active")):
             with self.assertRaisesRegex(RuntimeError,"consumer active"):
                 c.begin(second,self.token,self.first)
         self.assertEqual(os.readlink(self.install_root/"gway_remote"),
                          ".package-releases/"+old["sha256"]+"/gway_remote")
         self.assertFalse(c.path.exists())
 
-    def test_unknown_userspace_process_refuses_offline_check(self):
-        proc=self.root/"proc"
-        proc.mkdir()
-        def stat(pid,parent,flags=0):
-            p=proc/str(pid)
-            p.mkdir()
-            (p/"stat").write_text(str(pid)+" (fixture) S "+str(parent)+" 0 0 0 0 "+str(flags)+" 0")
-            return p
-        stat(os.getpid(),1)
-        unexpected=stat(999999,1)
-        (unexpected/"exe").symlink_to("/usr/bin/python3")
-        with self.assertRaisesRegex(RuntimeError,"unclassified userspace"):
-            m.maintenance.require_exclusive_processes(proc)
-        (unexpected/"stat").write_text("999999 (kernel) S 1 0 0 0 0 2097152 0")
-        self.assertTrue(m.maintenance.require_exclusive_processes(proc))
+    def test_apply_restores_original_after_verification_failure(self):
+        old=m.node.install(self.source,self.install_root,expected_uid=os.geteuid())
+        second=self.commit("2")
+        c=self.coordinator("node")
+        original=c.verify
+        def verify(token):
+            if c.owned(token)["intent"]=="candidate":
+                raise RuntimeError("synthetic failed health")
+            return original(token)
+        with patch.object(c,"verify",side_effect=verify):
+            with self.assertRaisesRegex(RuntimeError,"original restored"):
+                c.apply(self.token,second,self.first)
+        self.assertEqual(m.s.inspect(self.install_root/"current")["revision"],self.first)
+        self.assertFalse(c.path.exists())
+        self.assertTrue((self.install_root/".package-releases"/old["sha256"]).is_dir())
+
+    def test_apply_resumes_after_lost_outer_completion(self):
+        m.node.install(self.source,self.install_root,expected_uid=os.geteuid())
+        second=self.commit("2")
+        c=self.coordinator("node")
+        c.begin(second,self.token,self.first)
+        c.select(self.token)
+        c.verify(self.token)
+        original=c.write
+        def lost(record):
+            if record["phase"]=="physical-complete":
+                raise OSError("lost completion")
+            original(record)
+        with patch.object(c,"write",side_effect=lost):
+            with self.assertRaisesRegex(OSError,"lost completion"):
+                c.apply(self.token)
+        c=self.coordinator("node")
+        c.apply(self.token)
+        self.assertEqual(m.s.inspect(self.install_root/"current")["revision"],second)
+        self.assertFalse(c.path.exists())
