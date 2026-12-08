@@ -224,8 +224,10 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 return {"thawed":True}
             self.fail(op)
         def lost(prefix,record,op):
-            call(prefix,record,op)
-            raise OSError("lost freeze acknowledgement")
+            result=call(prefix,record,op)
+            if op=="freeze":
+                raise OSError("lost freeze acknowledgement")
+            return result
         with patch.object(STAGE,"gate_call",side_effect=lost):
             with self.assertRaisesRegex(OSError,"lost freeze"):
                 STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
@@ -240,6 +242,27 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertFalse(ledger.transition_owner_status(token)["frozen"])
         self.assertEqual(ledger.get(key),before)
         self.assertTrue(ledger.claim_dispatch(key))
+
+    def test_partial_freeze_cannot_omit_original_auxiliary_ledger(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        token="e"*32
+        names=["coordination"]
+        frozen=[False]
+        def call(prefix,record,op):
+            if op=="owner":
+                return {"frozen":frozen[0],"auxiliary":names[:]}
+            if op=="freeze":
+                frozen[0]=True
+                raise OSError("lost auxiliary freeze")
+            self.fail(op)
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            with self.assertRaisesRegex(OSError,"lost auxiliary freeze"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+            self.assertEqual(STAGE.read_journal(self.prefix)["auxiliary"],names)
+            names.clear()
+            with self.assertRaisesRegex(RuntimeError,"membership changed"):
+                STAGE.transition(self.prefix,"resume",self.sha,token)
+        self.assertTrue(frozen[0])
 
     def test_missing_pointer_with_previous_history_refuses_bootstrap(self):
         release=STAGE.stage(self.source,self.sha,self.prefix)
