@@ -75,7 +75,10 @@ def _tree(root, *, sync=False):
             key=str(p.relative_to(root))
             if key!=MANIFEST:
                 with p.open("rb") as stream:
-                    entries[key]=hashlib.file_digest(stream,"sha256").hexdigest()
+                    digest=hashlib.sha256()
+                    while chunk:=stream.read(65536):
+                        digest.update(chunk)
+                    entries[key]=digest.hexdigest()
                     if sync:
                         os.fsync(stream.fileno())
     if sync:
@@ -290,7 +293,7 @@ class Slots:
                 final[STAGING]=chosen[PREVIOUS]
             completed=dict(final)
             completed[STAGING]=None
-            actual=self.state()
+            actual=self.state() if record["phase"]!="committed" else None
             if record["phase"]=="switching":
                 if actual!=chosen:
                     raise RuntimeError("slot selection differs from journal")
