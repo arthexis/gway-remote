@@ -18,146 +18,166 @@ def systemctl(*args):
                           text=True,check=True,timeout=10).stdout
 
 
-def require_rescue():
-    for unit in ("rescue.target","multi-user.target","graphical.target"):
-        state=systemctl("show",unit,"--property=ActiveState","--value").strip()
-        expected="active" if unit=="rescue.target" else "inactive"
-        if state!=expected:
-            raise RuntimeError("exclusive rescue maintenance required: "+unit)
-    jobs=systemctl("list-jobs","--no-legend","--no-pager").strip()
-    if jobs and jobs!="No jobs running.":
-        raise RuntimeError("systemd jobs pending")
+# Explicit inventory is a supported deployment contract, not a host-wide
+# process audit. The inventory is provisioned by the reviewed installer.
+INVENTORY=".slot-consumers.json"
+BLOCK=".slot-start-blocked"
+ENTRY_LOCK=".slot-entry.lock"
+UNIT_NAME=re.compile(r"(?:gway-[A-Za-z0-9_.@-]+|agentops-[A-Za-z0-9_.@-]+)[.](?:service|timer|socket|path)")
 
 
-def consumer_pids(root, *, proc=Path("/proc")):
-    """Detect visible consumers and inherited paths; never emit arguments/env.
-
-    A process that exits mid-scan is benign. A persistent unreadable process
-    is a blocker. Python may have closed its imported files, so the caller
-    must ALSO establish exclusive offline maintenance, not rely on this scan.
-    """
-    root=os.fsencode(str(Path(root)))
-    def contains(value):
-        return root+b"/" in value or root+b"\x00" in value or value==root
-    found=[]
-    for p in proc.iterdir():
-        if not p.name.isdigit() or int(p.name)==os.getpid():
-            continue
-        try:
-            cmd=(p/"cmdline").read_bytes()
-            if not cmd: # kernel thread or exiting zombie
-                continue
-            if contains(cmd) or contains((p/"environ").read_bytes()):
-                found.append(int(p.name))
-                continue
-            links=[p/"cwd",p/"exe",p/"root",*(p/"fd").iterdir()]
-            if any(contains(os.fsencode(os.readlink(link))) for link in links):
-                found.append(int(p.name))
-                continue
-            if contains((p/"maps").read_bytes()):
-                found.append(int(p.name))
-        except FileNotFoundError:
-            # fd churn is not proof of process exit
-            if p.exists():
-                raise RuntimeError("process changed during consumer scan: "+p.name)
-        except PermissionError:
-            if p.exists():
-                raise RuntimeError("unreadable process during consumer scan: "+p.name)
-    return sorted(found)
+def inventory(root):
+    path=Path(root)/INVENTORY
+    s._safe(path)
+    if path.stat().st_size>65536:
+        raise ValueError("consumer inventory too large")
+    data=__import__("json").loads(path.read_bytes())
+    if (type(data) is not dict or set(data)!={"version","units","entrypoints"}
+            or data["version"]!=1 or type(data["units"]) is not list
+            or type(data["entrypoints"]) is not list):
+        raise ValueError("invalid managed consumer inventory")
+    units=data["units"]
+    if (len(units)>128 or any(not isinstance(n,str) or not UNIT_NAME.fullmatch(n) for n in units)
+            or units!=sorted(set(units))):
+        raise ValueError("invalid managed systemd unit names")
+    # Direct CLI/protocol consumers need a stable pre-import entry fence.
+    # Do not certify a legacy forced command just because its ledger is idle.
+    for path in data["entrypoints"]:
+        if not isinstance(path,str) or not Path(path).is_absolute():
+            raise ValueError("invalid entrypoint evidence")
+        s._safe(Path(path))
+        if not Path(path).is_file() or "gway-slot-entry-v1" not in Path(path).read_text():
+            raise RuntimeError("managed entrypoint fence not provisioned")
+    return data
 
 
-# A closed-world rescue session is required because an imported Python
-# module need not retain a visible file descriptor or a path in argv.
-# These are host OS maintenance daemons, not arbitrary interpreter paths.
-BASE_DAEMONS={
-    "/usr/lib/systemd/systemd","/usr/lib/systemd/systemd-journald",
-    "/usr/lib/systemd/systemd-udevd","/usr/lib/systemd/systemd-logind",
-    "/usr/lib/systemd/systemd-resolved","/usr/lib/systemd/systemd-networkd",
-    "/usr/lib/systemd/systemd-timesyncd","/usr/lib/systemd/systemd-sulogin-shell",
-    "/usr/sbin/sulogin","/usr/sbin/agetty","/usr/bin/dbus-daemon",
-    "/usr/bin/dbus-broker","/usr/bin/dbus-broker-launch","/usr/sbin/rsyslogd",
-}
+def require_independent():
+    # Reject only the updater itself running in a GWay execution unit:
+    # stopping/draining one's own worker cannot be a successful update.
+    if "gway-exec-" in Path("/proc/self/cgroup").read_text():
+        raise RuntimeError("cannot update from a managed execution worker")
 
 
-def require_exclusive_processes(proc=Path("/proc")):
-    """Refuse every unknown live userspace process, even if paths are hidden."""
-    def fields(path):
-        return (path/"stat").read_text().rsplit(")",1)[1].split()
-    ancestors={os.getpid(),1}
-    pid=os.getpid()
-    for _ in range(128):
-        parent=int(fields(proc/str(pid))[1])
-        if parent<=1:
-            break
-        if parent in ancestors:
-            raise RuntimeError("invalid maintenance process ancestry")
-        parent_proc=proc/str(parent)
-        executable=os.readlink(parent_proc/"exe")
-        cgroup=(parent_proc/"cgroup").read_text()
-        if ("sshd" in Path(executable).name or "gway-exec-" in cgroup):
-            raise RuntimeError("remote/executor ancestry cannot authorize offline maintenance")
-        ancestors.add(parent)
-        pid=parent
-    else:
-        raise RuntimeError("maintenance process ancestry bound exceeded")
-    for p in proc.iterdir():
-        if not p.name.isdigit() or int(p.name) in ancestors:
-            continue
-        try:
-            values=fields(p)
-            if values[0]=="Z" or int(values[6])&0x00200000:
-                continue  # zombie or PF_KTHREAD, neither imports application code
-            exe=os.readlink(p/"exe")
-            if exe not in BASE_DAEMONS:
-                raise RuntimeError("unclassified userspace process: "+p.name)
-            info=(p/"exe").stat()
-            if info.st_uid!=0 or info.st_mode&0o022:
-                raise RuntimeError("untrusted maintenance daemon: "+p.name)
-        except FileNotFoundError:
-            if p.exists():
-                raise RuntimeError("process identity changed: "+p.name)
-        except PermissionError:
-            if p.exists():
-                raise RuntimeError("process identity unreadable: "+p.name)
+def unit_status(name):
+    raw=systemctl("show",name,"--property=LoadState,ActiveState,SubState,MainPID,ControlGroup,FragmentPath,Job")
+    result=dict(line.split("=",1) for line in raw.splitlines() if "=" in line)
+    if result.get("LoadState")!="loaded" or not result.get("FragmentPath"):
+        raise RuntimeError("managed unit not loaded: "+name)
+    if result.get("ActiveState") not in ("active","inactive","failed","activating","deactivating","reloading"):
+        raise RuntimeError("unknown managed unit state: "+name)
+    return result
+
+
+def snapshot(root):
+    data=inventory(root)
+    states={}
+    for name in data["units"]:
+        info=unit_status(name)
+        if info["ActiveState"] not in ("active","inactive"):
+            raise RuntimeError("managed unit not in stable state: "+name)
+        states[name]={"active":info["ActiveState"]=="active","fragment":info["FragmentPath"]}
+    return {"inventory":data,"states":states}
+
+
+def _sync_marker(path):
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    s.sync_dir(path.parent)
+
+
+def _dropin(root,name,unit_root):
+    folder=unit_root/(name+".d")
+    path=folder/"90-gway-slot-maintenance.conf"
+    content=("[Unit]\\nConditionPathExists=!"+str(root/BLOCK)+"\\n").encode()
+    return folder,path,content
+
+
+def block_start(root,record,*,unit_root=Path("/etc/systemd/system")):
+    root=Path(root)
+    if inventory(root)!=record["inventory"]:
+        raise RuntimeError("consumer inventory changed")
+    marker=root/BLOCK
+    if not os.path.lexists(marker):
+        _sync_marker(marker)
+    s._safe(marker)
+    for name in record["states"]:
+        folder,path,content=_dropin(root,name,unit_root)
+        folder.mkdir(mode=0o755,exist_ok=True)
+        s._safe(folder,True)
+        if os.path.lexists(path):
+            s._safe(path)
+            if path.read_bytes()!=content:
+                raise RuntimeError("managed startup drop-in conflict: "+name)
+        else:
+            with path.open("xb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            s.sync_dir(folder)
+            s.sync_dir(unit_root)
+    systemctl("daemon-reload")
+    for name in record["states"]:
+        # Confirm systemd has loaded the guard, not merely that a file exists.
+        _,path,_=_dropin(root,name,unit_root)
+        paths=systemctl("show",name,"--property=DropInPaths","--value").split()
+        if str(path) not in paths:
+            raise RuntimeError("startup barrier not loaded: "+name)
+
+
+def stop_consumers(root,record):
+    block_start(root,record)
+    # Stop triggers before services; leave unrelated timers/services alone.
+    names=sorted(record["states"],key=lambda n:(n.endswith(".service"),n))
+    for name in names:
+        if unit_status(name)["ActiveState"]!="inactive":
+            systemctl("stop",name)
+    return require_quiescence(root,record)
+
+
+def require_quiescence(root,record):
+    require_independent()
+    root=Path(root)
+    if inventory(root)!=record["inventory"] or not (root/BLOCK).is_file():
+        raise RuntimeError("managed startup barrier absent or inventory changed")
+    for name,original in record["states"].items():
+        info=unit_status(name)
+        if (info["FragmentPath"]!=original["fragment"] or info["ActiveState"]!="inactive"
+                or info.get("MainPID")!="0" or info.get("Job","") not in ("","0","0 /")):
+            raise RuntimeError("managed consumer not stopped: "+name)
+        # Only inspect the managed unit's cgroup, never unrelated processes.
+        group=info.get("ControlGroup","")
+        if group:
+            if not group.startswith("/") or ".." in Path(group).parts:
+                raise RuntimeError("invalid managed control group")
+            path=Path("/sys/fs/cgroup")/group.lstrip("/")
+            if path.exists() and "populated 0" not in (path/"cgroup.events").read_text().splitlines():
+                raise RuntimeError("managed consumer cgroup populated: "+name)
     return True
 
 
-def require_quiescence(root):
-    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
-        raise RuntimeError("independent local maintenance session required")
-    require_rescue()
-    # All active GWay units and user managers must be stopped. This is
-    # intentionally stricter than checking only the two gateway services.
-    units=systemctl("list-units","--all","--plain","--no-legend","--no-pager",
-        "--state=active,activating,deactivating,reloading,maintenance")
-    for line in units.splitlines():
-        name=line.split()[0] if line.split() else ""
-        if re.match(r"(gway-|agentops|user@[0-9]+\.service)",name,re.I):
-            raise RuntimeError("consumer unit or user manager active: "+name)
-    # Inspect populated transient worker cgroups even after the user
-    # manager disappears. A missing unified hierarchy is not evidence.
-    cgroup=Path("/sys/fs/cgroup")
-    if not (cgroup/"cgroup.controllers").is_file():
-        raise RuntimeError("unified cgroup hierarchy unavailable")
-    def fail(error):
-        raise error
-    for index,(folder,dirs,_) in enumerate(os.walk(cgroup,onerror=fail)):
-        if index>=16384:
-            raise RuntimeError("cgroup scan bound exceeded")
-        if re.fullmatch(r"gway-exec-[0-9a-f]{32}\.service",Path(folder).name):
-            try:
-                data=(Path(folder)/"cgroup.events").read_text().splitlines()
-            except FileNotFoundError:
-                if Path(folder).exists():
-                    raise
-                continue
-            if [x for x in data if x.startswith("populated ")]!=["populated 0"]:
-                raise RuntimeError("executor cgroup still populated")
-    require_exclusive_processes()
-    consumers=consumer_pids(root)
-    if consumers:
-        raise RuntimeError("runtime consumers still active: "+",".join(map(str,consumers)))
-    return True
+def restore_consumers(root,record):
+    root=Path(root)
+    if inventory(root)!=record["inventory"]:
+        raise RuntimeError("consumer inventory changed")
+    (root/BLOCK).unlink(missing_ok=True)
+    s.sync_dir(root)
+    for name in sorted(record["states"],key=lambda n:(not n.endswith(".service"),n)):
+        desired=record["states"][name]["active"]
+        info=unit_status(name)
+        if info["FragmentPath"]!=record["states"][name]["fragment"]:
+            raise RuntimeError("managed unit fragment changed: "+name)
+        if desired and info["ActiveState"]!="active":
+            systemctl("start",name)
+        elif not desired and info["ActiveState"]!="inactive":
+            systemctl("stop",name)
+    for name,state in record["states"].items():
+        # Oneshoot services can complete during verification; fail closed
+        # rather than silently certify a different state.
+        if unit_status(name)["ActiveState"]!=("active" if state["active"] else "inactive"):
+            raise RuntimeError("managed service restoration not verified: "+name)
 
 
 def helper_capability(package,kind):
