@@ -25,6 +25,29 @@ DEFAULT_LIMITS = {
     "tasks_max": 32,
     "concurrent_jobs_per_node": 1,
 }
+# Candidate profiles are intentionally NOT advertised by preview or accepted
+# through the v1 MCP/relay wire. Only isolated local experiments opt in.
+EXPERIMENTAL_RUNTIME_PROFILES = {"standard": 300, "extended": 900}
+SYSTEMD_RUNTIME_MARGIN_SECONDS = 10
+STALE_RUNTIME_MARGIN_SECONDS = 30
+SYSTEMD_STOP_GRACE_SECONDS = 2
+LAUNCH_ACK_SECONDS = 10
+UNIT_PROBE_SECONDS = 5
+
+
+def experimental_runtime_seconds(profile):
+    if type(profile) is not str or profile not in EXPERIMENTAL_RUNTIME_PROFILES:
+        raise ValueError("unsupported experimental runtime profile")
+    return EXPERIMENTAL_RUNTIME_PROFILES[profile]
+
+
+def runtime_drain_budget(seconds):
+    if type(seconds) is not int or seconds not in (60, 300, 900):
+        raise ValueError("unsupported runtime budget")
+    # Independent administrative upper bound, including launch/reconcile margin.
+    return seconds + 40
+
+
 STATES = frozenset({"queued", "running", "succeeded", "failed", "cancelled", "timed_out", "unknown"})
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "timed_out", "unknown"})
 TRANSITIONS = {
