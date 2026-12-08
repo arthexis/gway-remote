@@ -96,7 +96,7 @@ def provision(root,kind,users=(),extra=()):
         if lock.stat().st_mode&0o077:
             raise PermissionError("unsafe deployment lock")
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        if any(os.path.lexists(root/name) for name in (".slot-maintenance.json",".slot-adoption.json",s.JOURNAL,s.STAGING,s.BUILD,m.BLOCK,m.VERIFY_BLOCK)):
+        if any(os.path.lexists(root/name) for name in (".slot-maintenance.json",".slot-adoption.json",s.JOURNAL,s.STAGING,s.BUILD,".slot-bootstrap.json",m.BLOCK,m.VERIFY_BLOCK)):
             raise RuntimeError("pending slot transaction; recover with original inventory")
         entry=root/m.ENTRY_LOCK
         if not os.path.lexists(entry):
@@ -104,7 +104,7 @@ def provision(root,kind,users=(),extra=()):
             entry.chmod(0o644)
             s.sync_dir(root)
         s._safe(entry)
-        if entry.stat().st_mode&0o777!=0o644:
+        if (entry.stat().st_mode&0o777)!=0o644:
             raise PermissionError("unsafe stable entry lock mode")
         guard=m.entry_lock(root)
         try:
