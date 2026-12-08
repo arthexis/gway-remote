@@ -9,6 +9,26 @@
     mcp_source: "{{ playbook_dir }}/../.."
     mcp_root: /opt/gway-mcp
     mcp_unit: gway-mcp-link.service
+  pre_tasks:
+    - name: Inspect physical-slot markers before ordinary Watchtower convergence
+      become: true
+      ansible.builtin.stat:
+        path: "/opt/gway-mcp/{{ item }}"
+        follow: false
+      loop:
+        - .slot-maintenance.json
+        - .slot-adoption.json
+        - .slot-transition.json
+        - .slot-control
+        - .slot-build
+        - .slot-staging
+        - current/.slot-manifest.json
+      register: mcp_slot_markers
+    - name: Refuse legacy convergence during or after physical adoption
+      ansible.builtin.assert:
+        that: not (item.stat.exists | default(false)) and not (item.stat.islnk | default(false))
+        fail_msg: Use the explicit release-slots-maintenance playbook.
+      loop: "{{ mcp_slot_markers.results }}"
   tasks:
     - name: Resolve reviewed repository commit
       ansible.builtin.command:
