@@ -408,6 +408,16 @@ class Jobs:
             active = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
             if active >= self.max_active or (is_periodic and active):
                 raise RuntimeError("executor busy")
+            if experimental_profile is not None:
+                # Long jobs never occupy the last ordinary slot; at most one
+                # extended job per appliance, including staged receipts.
+                profiles = db.execute(
+                    "SELECT count(*),coalesce(sum(r.seconds=900),0) FROM jobs j "
+                    "JOIN job_runtime_profile r ON r.id=j.id "
+                    "WHERE j.status IN ('queued','running')").fetchone()
+                if (active >= self.max_active - 1 or profiles[0] >= self.max_active - 1
+                        or (budget == 900 and profiles[1] >= 1)):
+                    raise RuntimeError("experimental runtime capacity exhausted")
             count = db.execute("SELECT count(*) FROM jobs WHERE id NOT IN (SELECT id FROM periodic_health_jobs)").fetchone()[0]
             if not is_periodic and count >= MAX_HISTORY:
                 oldest = db.execute("SELECT id,node,command,status FROM jobs WHERE status IN "
@@ -603,6 +613,12 @@ class Jobs:
                 "LEFT JOIN job_runtime_profile r ON r.id=j.id "
                 "WHERE j.status IN ('queued','running')").fetchone()[0]
         return runtime_drain_budget(maximum if maximum is not None else 60)
+
+    def runtime_profile_binding(self, job_id):
+        validate_request_id(job_id)
+        with self.connection() as db:
+            row = db.execute("SELECT seconds FROM job_runtime_profile WHERE id=?", (job_id,)).fetchone()
+        return row["seconds"] if row is not None else None
 
     def rollback_ready(self):
         """Read-only snapshot; caller must separately quiesce all admissions."""
