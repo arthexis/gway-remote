@@ -1,9 +1,8 @@
 # Physical two-slot rollback (#981)
 
-Status: isolated implementation and compatibility fixtures. Existing
-installed roots and their deployment routes remain untouched. This is
-not yet approval to activate a physical-slot layout on a managed node
-or on Watchtower.
+Status: explicit local maintenance integration and compatibility fixtures.
+No installed root or service has been changed. This is not yet approval
+to activate a physical-slot layout on a managed node or on Watchtower.
 
 ## Layout and retention
 
@@ -62,8 +61,12 @@ They use their existing Git archive validation and the common sealing
 engine. The new staging entrypoints refuse legacy archive roots and
 unmanaged live aliases. The older installers refuse roots bearing
 physical-slot markers, so they cannot silently resume accumulating
-commit directories there. The original Ansible activation routes have
-not been switched to the new engine.
+commit directories there. The explicit maintenance Ansible playbook now uses the new engine.
+Ordinary legacy CLI upgrades of existing installations are refused before
+creating a new commit directory; same-revision convergence and legacy
+journal recovery remain available. Ordinary deployment/Ansible routes
+refuse physical-slot layouts and pending slot markers. Fresh legacy
+bootstrap is unchanged.
 
 A physical Watchtower launcher records its exact manifest revision
 in the real interpreter argv (--gway-release SHA) before imports.
@@ -106,3 +109,57 @@ real SQLite fences and real interpreter revision marker. These are
 disposable local directories. They do not constitute a privileged
 Watchtower or node rollback acceptance. The prolonged 300/900-second
 harness remains unchanged, and profiles remain disabled.
+
+
+## Explicit local maintenance integration
+
+`ansible/playbooks/release-slots-maintenance.yml` dispatches to the
+existing installer entrypoints with `--slot-maintenance`. The reviewed
+checkout must be outside the installed runtime. An independently authorized
+local operator supplies kind (node/watchtower), exact revision on begin,
+and the same 32-hex correlation token for all operations. This path is not
+an automated remote upgrade and does not enter rescue mode or stop/start
+services on its own.
+
+- begin: require exclusive rescue mode, no active GWay/user managers,
+  no pending systemd jobs, no populated executor cgroups, no unknown
+  userspace processes or visible runtime consumers. Build a temporary
+  sealed control helper from the reviewed commit (prefer the higher
+  capability existing verified slot on ties). Journal the helper digest,
+  token, selected account and auxiliary membership, then freeze ledgers.
+  Require no active/cleanup/profile-bound node receipts; Watchtower
+  keeps the conservative legacy-compatible gate. For managed legacy node
+  aliases require the exact prior commit and matching archive digest and
+  file contents. For Watchtower verify old release manifests and copy
+  current/previous, wrapping the original launcher with revision evidence.
+  Historical directories remain unchanged. Unrecognized/direct legacy
+  node directories and unknown historical revisions require review.
+- resume: reacquire only the original owned fence, reconcile interrupted
+  adoption by manifest identities. A partial build before journal
+  publication is retained for inspection, not blindly removed.
+- select/restore: require the owned gate and exclusive local maintenance
+  again; choose the target or restore original, recording both physical
+  and outer journal state. Recheck quiescence before exchanges.
+- verify: on nodes check exact installed import as the configured account
+  while offline. On Watchtower, operator starts the existing services
+  separately for acceptance while admission remains fenced; verify both
+  unit snapshots, process revision markers, loopback HTTP/OAuth metadata.
+  Existing unit files are not changed by this route.
+- finish: return to exclusive rescue maintenance; require selected
+  manifest and previously verified state, complete physical rotation
+  and cleanup while the fence is owned; persist physical completion
+  before thaw. Lost completion/thaw acknowledgement is reconciled from
+  the original token and verified slot identities. Delete only temporary
+  retired staging and the journal-correlated temporary control copy.
+  Existing legacy archive folders are never removed.
+
+The process check uses a conservative OS daemon allowlist and the local
+maintenance ancestor chain, rejects SSH/executor ancestry, and examines
+/proc plus systemd/cgroup evidence. It is not a proof against an unrelated
+privileged operator concurrently starting arbitrary code; exclusive
+maintenance is a required external contract. Strict checks can block
+hosts with additional base daemons, unknown processes or inaccessible
+/proc evidence. No production acceptance of rescue prerequisites,
+actual service restart, or automatic online maintenance is claimed.
+The existing 300/900-second foreground harness and installed limits
+remain unchanged.
