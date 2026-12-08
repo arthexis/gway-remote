@@ -64,6 +64,38 @@ class TransitionFences981(unittest.TestCase):
         with self.ledger.connection() as db:
             self.assertIsNone(db.execute("SELECT token FROM request_admission_gate").fetchone())
 
+    def test_periodic_claims_and_auxiliary_reservations_share_transition(self):
+        from gway_remote import agentops_coordination as c
+        from gway_remote import periodic_execution_health as p
+        from gway_remote.watchtower_exec_update_gate import transition_all
+        aux=c.Ledger(self.root/"coord.sqlite3",epoch="e"*32,members=["gway-001"])
+        aux.initialize([])
+        node="gway-001"
+        row={"repo":"a"*64,"identity":"b"*64,"token":"c"*32,"state":"pending"}
+        self.assertEqual(aux.resolve(node,row)["state"],"reserved")
+        slot=123456
+        self.assertTrue(p.claim(self.ledger,node,slot,"b"*64))
+        with self.assertRaisesRegex(RuntimeError,"evidence incomplete"):
+            transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
+        p.record(self.ledger,node,slot,"b"*64,"succeeded")
+        # First gate acquired, auxiliary active reservation prevents freeze.
+        with self.assertRaises(ValueError):
+            transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
+        self.assertTrue(self.ledger.transition_owner_status(self.token)["frozen"])
+        with self.assertRaisesRegex(sqlite3.IntegrityError,"periodic admission closed"):
+            p.claim(self.ledger,node,slot+1,"b"*64)
+        aux.resolve(node,{**row,"state":"terminal"})
+        report=transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
+        self.assertEqual(report["auxiliary"],["coordination"])
+        self.assertTrue(report["legacy_rollback_ready"])
+        with self.assertRaisesRegex(sqlite3.IntegrityError,"coordination admission closed"):
+            aux.resolve(node,{**row,"identity":"d"*64})
+        self.assertTrue(transition_all(self.ledger,{"coordination":aux},"owner",self.token)["frozen"])
+        transition_all(self.ledger,{"coordination":aux},"thaw",self.token)
+        self.assertFalse(transition_all(self.ledger,{"coordination":aux},"owner",self.token)["frozen"])
+        self.assertTrue(p.claim(self.ledger,node,slot+1,"b"*64))
+        self.assertEqual(aux.resolve(node,{**row,"identity":"d"*64})["state"],"reserved")
+
     def test_freeze_and_claim_are_serialized(self):
         key="3"*32
         self.reserve(key)
