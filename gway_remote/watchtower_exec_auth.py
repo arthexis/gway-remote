@@ -70,6 +70,16 @@ class AuthorizedExecution:
             raise PermissionError("node runtime profile not negotiated")
         return budget
 
+    def _execution_start_receipt(self, request_id, node, status, profile):
+        response = {"request_id":request_id, "node":node, "status":status}
+        if profile is not None:
+            response.update(profile=profile, runtime_seconds=experimental_runtime_seconds(profile),
+                            profile_version=PROFILE_PROTOCOL_VERSION)
+            reason = self.ledger.profile_rejection(request_id)
+            if reason is not None:
+                response["reason"] = reason
+        return response
+
     def exec(self, *, principal, request_id, node, command, wait_seconds=10, profile=None):
         if type(wait_seconds) is not int or not 0 <= wait_seconds <= 10:
             raise ValueError("invalid inline wait")
@@ -95,7 +105,7 @@ class AuthorizedExecution:
                     prior["command_sha256"] != _digest(node, command, principal,
                         pinned_transport(self.relay.transport, node).node.host_key_sha256, profile)):
                 raise PermissionError("request ID already bound to another job")
-            return {"request_id": request_id, "node": node, "status": prior["state"]}
+            return self._execution_start_receipt(request_id, node, prior["state"], profile)
         if profile is not None:
             # Do not negotiate/retry an existing ID. An old node must fail
             # before a new reservation, never fall back to a v1 submit.
@@ -116,7 +126,7 @@ class AuthorizedExecution:
                     or existing["command_sha256"] != _digest(node, command, principal,
                         pinned_transport(self.relay.transport, node).node.host_key_sha256, profile)):
                 raise PermissionError("request ID already bound to another job")
-            return {"request_id": request_id, "node": node, "status": existing["state"]}
+            return self._execution_start_receipt(request_id, node, existing["state"], profile)
         self._current_eligibility(node)
         if profile is not None:
             from .node_exec_profile_policy import allowed_profiles
@@ -132,9 +142,8 @@ class AuthorizedExecution:
         if profile is not None:
             # Profile calls are always asynchronous: negotiation and dispatch
             # have separate bounded RPCs; no inline result RPC is started.
-            response.update(profile=profile, runtime_seconds=experimental_runtime_seconds(profile),
-                            profile_version=PROFILE_PROTOCOL_VERSION)
-            return response
+            return self._execution_start_receipt(request_id, node, status, profile) | (
+                {"failure_stage":response["failure_stage"]} if "failure_stage" in response else {})
         if status != "dispatched" or wait_seconds == 0:
             return response
         import time
