@@ -21,6 +21,63 @@ from gway_remote import node_exec_worker as w
 @unittest.skipUnless(os.environ.get("GWAY981_REAL_CGROUP") == "1",
                      "explicit real user-systemd acceptance required")
 class RealCgroup981(unittest.TestCase):
+    def test_real_experimental_unit_runtime_properties(self):
+        # Short, self-expiring commands, NOT 5/15-minute real soak tests.
+        env = w.user_manager_env()
+        root = Path(w.__file__).resolve().parent.parent
+        for profile, budget in (("standard", 300), ("extended", 900)):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory(prefix="gway981-profile-") as d:
+                directory = Path(d)
+                jobs = w.Jobs(directory / "jobs.sqlite3", max_active=3)
+                key = uuid.uuid4().hex
+                unit = w.unit_name(key)
+                captured = []
+                jobs.submit("gway-001", "sleep 2; printf synthetic", request_id=key,
+                            experimental_profile=profile,
+                            execute=lambda argv, **kw: captured.append(list(argv)))
+                argv = [
+                    "--setenv=PYTHONPATH=" + str(root) if x.startswith("--setenv=PYTHONPATH=")
+                    else "--working-directory=" + d if x.startswith("--working-directory=")
+                    else x for x in captured[0]
+                ]
+                argv[1:1] = ["--wait", "--quiet"]
+                proc = subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    deadline = time.monotonic() + 7
+                    runtime = None
+                    while time.monotonic() < deadline and proc.poll() is None:
+                        r = subprocess.run(["systemctl", "--user", "show", unit,
+                                            "--property=RuntimeMaxUSec", "--value"],
+                                           env=env, capture_output=True, text=True, timeout=2)
+                        value = r.stdout.strip()
+                        if r.returncode == 0 and value and value != "infinity":
+                            runtime = value
+                            break
+                        time.sleep(.05)
+                    self.assertIsNotNone(runtime)
+                    # systemd renders a human-readable duration; verify
+                    # against its own parser, rather than a locale assumption.
+                    parsed = subprocess.run(["systemd-analyze", "timespan", runtime],
+                                            capture_output=True, text=True, check=True, timeout=2)
+                    expected = (budget + 10) * 1000000
+                    micros = [line.split(":", 1)[1].strip().replace("us", "").replace("µs", "").strip()
+                              for line in parsed.stdout.splitlines() if line.strip().startswith("μs:")]
+                    # RuntimeMaxUSec is usually '5min 10s' / '15min 10s'.
+                    self.assertTrue(str(expected) in parsed.stdout.replace(",", ""),
+                                    parsed.stdout)
+                    self.assertEqual(proc.wait(timeout=6), 0)
+                    result = jobs.result(key)
+                    self.assertEqual((result["status"], result["stdout"]), ("succeeded", "synthetic"))
+                    self.assertEqual(jobs.row(key)["runtime_seconds"], budget)
+                    print(json.dumps({"profile":profile,"reserved_seconds":budget,
+                                      "unit_runtime":runtime,"status":result["status"]}), flush=True)
+                finally:
+                    subprocess.run(["systemctl", "--user", "stop", unit], env=env,
+                                   capture_output=True, timeout=3)
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=2)
+
     def test_real_unit_death_at_stage_commit(self):
         """SIGKILL the actual main process in the bound transient unit."""
         env = w.user_manager_env()
