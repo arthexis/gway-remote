@@ -264,6 +264,9 @@ def _migrate_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS health_probe_jobs (id TEXT PRIMARY KEY)")
     db.execute("CREATE TABLE IF NOT EXISTS periodic_health_jobs (id TEXT PRIMARY KEY, slot INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS periodic_health_clock (singleton INTEGER PRIMARY KEY CHECK(singleton=1), slot INTEGER NOT NULL)")
+    db.execute("""CREATE TABLE IF NOT EXISTS periodic_health_priority (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), slot INTEGER NOT NULL
+    )""")
 
 
 class Jobs:
@@ -298,7 +301,7 @@ class Jobs:
             os.umask(old)
         db.row_factory = sqlite3.Row
         try:
-            ensure_schema(db, "node_jobs", 1, _migrate_schema)
+            ensure_schema(db, "node_jobs", 2, _migrate_schema)
             with db:
                 yield db
         finally:
@@ -337,6 +340,31 @@ class Jobs:
             if final not in ("queued", "running"):
                 changed += 1
         return changed
+
+    @staticmethod
+    def _periodic_priority(db, now):
+        """Reserve just one slot near the next scheduled probe after a busy tick."""
+        from .periodic_health_contract import INTERVAL
+        row = db.execute("SELECT slot FROM periodic_health_priority WHERE singleton=1").fetchone()
+        if row is None:
+            return False
+        slot = row["slot"]
+        # Drain a normal 60s job plus launch/cleanup margin before the tick.
+        # Never extend the window on retries or reserve capacity permanently.
+        if not slot*INTERVAL-95 <= now < slot*INTERVAL+60:
+            return False
+        return not db.execute("SELECT 1 FROM periodic_health_jobs WHERE slot=?", (slot,)).fetchone()
+
+    @staticmethod
+    def _defer_periodic(db, slot, now_slot):
+        # A confirmed busy tick is not a queued command. Do not retry that
+        # request ID; give the next timer tick a bounded opportunity instead.
+        if slot == now_slot:
+            db.execute("INSERT INTO periodic_health_priority VALUES (1,?) "
+                       "ON CONFLICT(singleton) DO UPDATE SET slot=max(slot,excluded.slot)",
+                       (slot+1,))
+            db.commit()
+        raise RuntimeError("executor busy")
 
     def submit(self, node, command, *, request_id=None, execute=subprocess.run, python=sys.executable, health_probe=False, periodic_slot=None, experimental_profile=None):
         validate_command(node, command)
@@ -410,19 +438,26 @@ class Jobs:
                 if tombstone["node"] != node or tombstone["command_sha256"] != digest or marked != health_probe or is_periodic:
                     raise ValueError("request ID conflict")
                 return job_id
+            if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
+                raise RuntimeError("executor admission closed")
             active = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
+            from .node_exec_contract import RELAY_ONLY_NODE
+            managed = node != RELAY_ONLY_NODE
             if active >= self.max_active:
+                if is_periodic and managed:
+                    self._defer_periodic(db, periodic_slot, now_slot)
                 raise RuntimeError("executor busy")
             if is_periodic and active:
-                # Preserve legacy exclusivity against ordinary jobs. Permit
-                # only the fixed hostname probe beside negotiated long jobs
-                # (which must leave a slot free). No new profile is admitted
-                # during a probe if it would consume the last ordinary slot.
-                long_active = db.execute(
-                    "SELECT count(*) FROM jobs j JOIN job_runtime_profile r ON r.id=j.id "
-                    "WHERE j.status IN ('queued','running')").fetchone()[0]
-                if long_active != active:
+                # Managed nodes may run the fixed hostname probe beside
+                # ordinary jobs, without exceeding the existing capacity.
+                # Preserve the relay-only ABB isolation contract.
+                if not managed:
                     raise RuntimeError("executor busy")
+                if db.execute("SELECT 1 FROM jobs j JOIN periodic_health_jobs p ON j.id=p.id "
+                              "WHERE j.status IN ('queued','running') LIMIT 1").fetchone():
+                    self._defer_periodic(db, periodic_slot, now_slot)
+            if not is_periodic and managed and active >= self.max_active-1 and self._periodic_priority(db,time.time()):
+                raise RuntimeError("executor busy")
             if experimental_profile is not None:
                 # Long jobs never occupy the last ordinary slot; at most one
                 # extended job per appliance, including staged receipts.
