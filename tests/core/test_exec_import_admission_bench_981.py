@@ -167,8 +167,9 @@ class ImportAdmission981(unittest.TestCase):
                         if trace:
                             values={name:[] for name in ("fsync","fdatasync","pwrite64","fcntl")}
                             for line in trace_path.read_text().splitlines():
-                                match=re.match(r"(fsync|fdatasync|pwrite64|fcntl)\\(.*<([0-9.]+)>$",line)
-                                if match and str(db)+"/jobs.sqlite3" in line:
+                                match=re.match(r"(fsync|fdatasync|pwrite64|fcntl)[(].*<([0-9.]+)>$",line)
+                                if match and (str(db)+"/jobs.sqlite3" in line or
+                                              (match[1] in ("fsync","fdatasync") and "<"+str(db)+">" in line)):
                                     values[match[1]].append(float(match[2])*1000)
                             syncs=values["fsync"]+values["fdatasync"]
                             if not syncs:
