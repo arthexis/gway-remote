@@ -127,6 +127,8 @@ def adopt(root,kind,token,builders,*,quiescent):
             old=root/entry["source"]
             s._safe(old,True)
             live,pending=root/name,root/PENDING[name]
+            if quiescent(token) is not True:
+                raise RuntimeError("consumer quiescence lost before adoption")
             if live.is_symlink():
                 if kind!="watchtower" or os.readlink(live)!=entry["old"] or s.inspect(pending)!=entry["identity"]:
                     raise RuntimeError("legacy alias changed")
@@ -154,6 +156,8 @@ def adopt(root,kind,token,builders,*,quiescent):
                         raise RuntimeError("unrecognized pending alias")
                 else:
                     pending.symlink_to("current/gway_remote")
+                if quiescent(token) is not True:
+                    raise RuntimeError("consumer quiescence lost before alias replacement")
                 os.replace(pending,alias)
                 s.sync_dir(root)
         s.sync_dir(root)
