@@ -81,6 +81,10 @@ def _migrate_schema(db):
         request_id TEXT PRIMARY KEY,
         reason TEXT NOT NULL CHECK(reason='capacity_or_admission')
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_expiry (
+        request_id TEXT PRIMARY KEY,
+        reason TEXT NOT NULL CHECK(reason='dispatch_deadline_exhausted')
+    )""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_immutable
         BEFORE UPDATE OF profile,seconds ON request_runtime_profile
         BEGIN SELECT RAISE(ABORT, 'runtime profile immutable'); END""")
@@ -127,7 +131,7 @@ class RequestLedger:
             os.umask(old_mask)
         db.row_factory = sqlite3.Row
         try:
-            ensure_schema(db, "gateway_requests", 1, _migrate_schema)
+            ensure_schema(db, "gateway_requests", 2, _migrate_schema)
             with db:
                 yield db
         finally:
@@ -244,11 +248,43 @@ class RequestLedger:
     def profile_rejection(self, request_id):
         validate_request_id(request_id)
         with self.connection() as db:
-            row = db.execute("SELECT reason FROM request_runtime_rejection WHERE request_id=?",
-                             (request_id,)).fetchone()
+            row = db.execute("SELECT reason FROM request_runtime_rejection WHERE request_id=? "
+                             "UNION ALL SELECT reason FROM request_runtime_expiry WHERE request_id=?",
+                             (request_id,request_id)).fetchone()
         return row["reason"] if row is not None else None
 
-    def claim_dispatch(self, request_id, *, profile=None):
+    @staticmethod
+    def _expire_reserved(db, row, deadline=None):
+        """Only a reserved, never-claimed profile is eligible for expiry."""
+        if row["state"] != "reserved":
+            return False
+        if not db.execute("SELECT 1 FROM request_runtime_profile WHERE request_id=?",
+                          (row["request_id"],)).fetchone():
+            return False
+        wall_expired = datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc)
+        if not wall_expired and (deadline is None or time.monotonic() < deadline):
+            return False
+        rid = row["request_id"]
+        db.execute("INSERT INTO request_runtime_expiry VALUES (?,?)",
+                   (rid,"dispatch_deadline_exhausted"))
+        db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?", (rid,))
+        changed = db.execute("UPDATE requests SET state='failed',updated_at=? WHERE request_id=? AND state='reserved'",
+                             (_now(),rid)).rowcount
+        if changed != 1:
+            raise RuntimeError("reservation expiry lost claim")
+        db.execute("UPDATE request_runtime_profile SET dispatch_allowed=0 WHERE request_id=?", (rid,))
+        return True
+
+    def expire_profile_reservation(self, request_id, *, deadline=None):
+        validate_request_id(request_id)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM requests WHERE request_id=?", (request_id,)).fetchone()
+            if row is None:
+                raise ValueError("request not found")
+            return self._expire_reserved(db, row, deadline)
+
+    def claim_dispatch(self, request_id, *, profile=None, deadline=None):
         """Only the first caller wins; crashes leave an uncertain non-replayable claim."""
         validate_request_id(request_id)
         with self.connection() as db:
@@ -259,11 +295,13 @@ class RequestLedger:
                 raise ValueError("request not found")
             if row["state"] != "reserved":
                 return False
-            _parse_expiry(row["expires_at"])
             bound = db.execute("SELECT profile FROM request_runtime_profile WHERE request_id=?",
                                (request_id,)).fetchone()
             if (bound["profile"] if bound is not None else None) != profile:
                 raise PermissionError("runtime dispatch binding mismatch")
+            if bound is not None and self._expire_reserved(db,row,deadline):
+                return False
+            _parse_expiry(row["expires_at"])
             if bound is not None:
                 db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?", (request_id,))
             db.execute("UPDATE requests SET state='dispatching', updated_at=? WHERE request_id=?",
@@ -544,11 +582,14 @@ class DormantRelay:
         row = self._authorized_row(request_id)
         binding = self.ledger.profile_binding(request_id)
         profile = binding["profile"] if binding else None
-        if binding and deadline is not None and time.monotonic() >= deadline:
-            # A reserved ID is never replayed, even when no dispatch was begun.
-            return {"status":"reserved","reason":"dispatch_deadline_exhausted"}
-        if not self.ledger.claim_dispatch(request_id, profile=profile):
-            return self.ledger.get(request_id)["state"]
+        if not self.ledger.claim_dispatch(request_id, profile=profile, **(
+                {"deadline":deadline} if binding and deadline is not None else {})):
+            current = self.ledger.get(request_id)["state"]
+            if binding:
+                reason = self.ledger.profile_rejection(request_id)
+                if reason is not None:
+                    return {"status":current,"reason":reason}
+            return current
         payload = {"operation":"submit","node":row["node"],
                    "request_id":request_id,"command":row["command"]}
         if binding:
@@ -606,7 +647,11 @@ class DormantRelay:
     def result(self, request_id, cursor=0):
         row = self._authorized_row(request_id)
         if row["state"] == "reserved":
-            raise ValueError("request not dispatched")
+            if self.ledger.profile_binding(request_id):
+                self.ledger.expire_profile_reservation(request_id)
+                row = self._authorized_row(request_id)
+            if row["state"] == "reserved":
+                raise ValueError("request not dispatched")
         if type(cursor) is not int or not 0 <= cursor <= 1048576:
             raise ValueError("invalid cursor")
         binding = self.ledger.profile_binding(request_id)
@@ -634,7 +679,11 @@ class DormantRelay:
     def cancel(self, request_id):
         row = self._authorized_row(request_id)
         if row["state"] == "reserved":
-            raise ValueError("request not dispatched")
+            if self.ledger.profile_binding(request_id):
+                self.ledger.expire_profile_reservation(request_id)
+                row = self._authorized_row(request_id)
+            if row["state"] == "reserved":
+                raise ValueError("request not dispatched")
         binding = self.ledger.profile_binding(request_id)
         rejection = self._rejection_receipt(row, binding)
         if rejection is not None:
