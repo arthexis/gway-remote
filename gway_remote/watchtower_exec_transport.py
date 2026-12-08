@@ -112,6 +112,12 @@ class RequestLedger:
                 WHEN OLD.state='reserved' AND NEW.state='dispatching'
                 AND EXISTS (SELECT 1 FROM request_runtime_profile WHERE request_id=OLD.request_id AND dispatch_allowed=0)
                 BEGIN SELECT RAISE(ABORT, 'profile-aware relay required'); END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_terminal_guard
+                BEFORE UPDATE OF state ON requests
+                WHEN NEW.state IN ('succeeded','failed','cancelled','timed_out','unknown')
+                AND NEW.state<>OLD.state
+                AND EXISTS (SELECT 1 FROM request_runtime_profile WHERE request_id=OLD.request_id AND dispatch_allowed=0)
+                BEGIN SELECT RAISE(ABORT, 'profile-aware receipt required'); END""")
             with db:
                 yield db
         finally:
@@ -243,7 +249,7 @@ class RequestLedger:
             db.execute("UPDATE requests SET state=?, updated_at=? WHERE request_id=?",
                        ("dispatched" if confirmed else "uncertain", _now(), request_id))
 
-    def record_result_state(self, request_id, state):
+    def record_result_state(self, request_id, state, *, profile=None):
         """Persist terminal node result; uncertain jobs may be reconciled."""
         validate_request_id(request_id)
         if state not in TERMINAL_STATES:
@@ -256,9 +262,17 @@ class RequestLedger:
                 raise ValueError("request never dispatched")
             if row["state"] in TERMINAL_STATES and row["state"] != state:
                 raise ValueError("conflicting terminal state")
+            bound = db.execute("SELECT profile FROM request_runtime_profile WHERE request_id=?",
+                               (request_id,)).fetchone()
+            if (bound["profile"] if bound is not None else None) != profile:
+                raise PermissionError("runtime receipt binding mismatch")
             if row["state"] != state:
+                if bound is not None:
+                    db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?", (request_id,))
                 db.execute("UPDATE requests SET state=?, updated_at=? WHERE request_id=?",
                            (state, _now(), request_id))
+                if bound is not None:
+                    db.execute("UPDATE request_runtime_profile SET dispatch_allowed=0 WHERE request_id=?", (request_id,))
 
     def get(self, request_id):
         validate_request_id(request_id)
@@ -548,7 +562,7 @@ class DormantRelay:
                     "status": row["state"], "result_available": False,
                     "reason": "node_result_unavailable"}
         if data.get("status") in TERMINAL_STATES:
-            self.ledger.record_result_state(request_id, data["status"])
+            self.ledger.record_result_state(request_id, data["status"], **({"profile":binding["profile"]} if binding else {}))
         return data
 
     def cancel(self, request_id):
