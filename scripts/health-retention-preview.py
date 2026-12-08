@@ -26,7 +26,9 @@ def inventory(path, uid, *, limit=100000, seconds=10):
             raise ValueError('unexpected owner')
         total, count, newest = 0, 0, root.st_mtime
         # fwalk uses directory descriptors and does not follow symlinks.
-        for _, dirs, files, fd in os.fwalk(path, follow_symlinks=False):
+        def scan_error(exc):
+            raise exc
+        for _, dirs, files, fd in os.fwalk(path, follow_symlinks=False, onerror=scan_error):
             for name in dirs + files:
                 count += 1
                 if count > limit or time.monotonic() >= deadline:
