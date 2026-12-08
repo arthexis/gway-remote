@@ -115,9 +115,17 @@ class Inventory981(unittest.TestCase):
                              ["gway-mcp-gateway.service","gway-mcp-health.timer"])
 
     def test_maintenance_playbook_is_one_complete_document(self):
-        import yaml
-        from jinja2 import Environment,StrictUndefined
         path=SCRIPTS.parent/"ansible/playbooks/release-slots-maintenance.yml"
+        raw=path.read_text()
+        self.assertEqual(raw.count("    - name:"),3)
+        self.assertEqual(raw.count("  tasks:"),1)
+        self.assertEqual(raw.count("{{"),raw.count("}}"))
+        self.assertIn("match('^[0-9a-f]{40}$'))",raw)
+        try:
+            import yaml
+            from jinja2 import Environment,StrictUndefined
+        except ImportError:
+            return  # actual syntax also runs in dedicated Ansible CI
         data=yaml.safe_load(path.read_text())
         self.assertEqual(len(data),1)
         tasks=data[0]["tasks"]
