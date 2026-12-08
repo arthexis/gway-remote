@@ -1,0 +1,129 @@
+"""Offline maintenance checks and manifest-bound gate helper selection.
+
+These checks are deliberately restrictive. They do not enter rescue mode,
+stop processes, or confer authority. An independent local operator must
+establish exclusive maintenance; ordinary remote execution is not enough.
+"""
+import ast
+import os
+from pathlib import Path
+import re
+import subprocess
+
+import release_slots as s
+
+
+def systemctl(*args):
+    return subprocess.run(["/usr/bin/systemctl",*args],capture_output=True,
+                          text=True,check=True,timeout=10).stdout
+
+
+def require_rescue():
+    for unit in ("rescue.target","multi-user.target","graphical.target"):
+        state=systemctl("show",unit,"--property=ActiveState","--value").strip()
+        expected="active" if unit=="rescue.target" else "inactive"
+        if state!=expected:
+            raise RuntimeError("exclusive rescue maintenance required: "+unit)
+    jobs=systemctl("list-jobs","--no-legend","--no-pager").strip()
+    if jobs and jobs!="No jobs running.":
+        raise RuntimeError("systemd jobs pending")
+
+
+def consumer_pids(root, *, proc=Path("/proc")):
+    """Detect visible consumers and inherited paths; never emit arguments/env.
+
+    A process that exits mid-scan is benign. A persistent unreadable process
+    is a blocker. Python may have closed its imported files, so the caller
+    must ALSO establish exclusive offline maintenance, not rely on this scan.
+    """
+    root=os.fsencode(str(Path(root)))
+    def contains(value):
+        return root+b"/" in value or root+b"\x00" in value or value==root
+    found=[]
+    for p in proc.iterdir():
+        if not p.name.isdigit() or int(p.name)==os.getpid():
+            continue
+        try:
+            cmd=(p/"cmdline").read_bytes()
+            if not cmd: # kernel thread or exiting zombie
+                continue
+            if contains(cmd) or contains((p/"environ").read_bytes()):
+                found.append(int(p.name))
+                continue
+            links=[p/"cwd",p/"exe",p/"root",*(p/"fd").iterdir()]
+            if any(contains(os.fsencode(os.readlink(link))) for link in links):
+                found.append(int(p.name))
+                continue
+            if contains((p/"maps").read_bytes()):
+                found.append(int(p.name))
+        except FileNotFoundError:
+            # fd churn is not proof of process exit
+            if p.exists():
+                raise RuntimeError("process changed during consumer scan: "+p.name)
+        except PermissionError:
+            if p.exists():
+                raise RuntimeError("unreadable process during consumer scan: "+p.name)
+    return sorted(found)
+
+
+def require_quiescence(root):
+    require_rescue()
+    # All active GWay units and user managers must be stopped. This is
+    # intentionally stricter than checking only the two gateway services.
+    units=systemctl("list-units","--all","--plain","--no-legend","--no-pager",
+        "--state=active,activating,deactivating,reloading,maintenance")
+    for line in units.splitlines():
+        name=line.split()[0] if line.split() else ""
+        if re.match(r"(gway-|agentops|user@[0-9]+\.service)",name,re.I):
+            raise RuntimeError("consumer unit or user manager active: "+name)
+    consumers=consumer_pids(root)
+    if consumers:
+        raise RuntimeError("runtime consumers still active: "+",".join(map(str,consumers)))
+    return True
+
+
+def helper_capability(package,kind):
+    name="node_exec_update_gate.py" if kind=="node" else "watchtower_exec_update_gate.py"
+    path=package/"gway_remote"/name
+    if not path.is_file():
+        return None
+    s._safe(path)
+    if kind=="watchtower":
+        # Require the current auxiliary-aware transition contract; legacy
+        # helpers without this function are not valid for a slot transition.
+        tree=ast.parse(path.read_text())
+        names={n.name for n in tree.body if isinstance(n,ast.FunctionDef)}
+        return 2 if "transition_all" in names else None
+    tree=ast.parse(path.read_text())
+    values={}
+    for stmt in tree.body:
+        if isinstance(stmt,ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target,ast.Name) and target.id in ("GATE_CAPABILITY_VERSION","GATE_RUNTIME_BUDGETS"):
+                    if target.id in values:
+                        raise ValueError("duplicate gate capability")
+                    values[target.id]=ast.literal_eval(stmt.value)
+    if (type(values.get("GATE_CAPABILITY_VERSION")) is not int
+            or values["GATE_CAPABILITY_VERSION"]<2
+            or values.get("GATE_RUNTIME_BUDGETS")!=(60,300,900)):
+        return None
+    return values["GATE_CAPABILITY_VERSION"]
+
+
+def choose_helper(root,kind,identity=None):
+    """Resolve by verified manifest identity, never a persisted mutable path."""
+    choices=[]
+    for name in ("current","previous",s.STAGING):
+        package=Path(root)/name
+        if not os.path.lexists(package):
+            continue
+        evidence=s.inspect(package)
+        if identity is not None and evidence!=identity:
+            continue
+        version=helper_capability(package,kind)
+        if version is not None:
+            choices.append((version,package,evidence))
+    if not choices:
+        raise RuntimeError("compatible sealed gate helper unavailable")
+    _,package,evidence=max(choices,key=lambda item:item[0])
+    return package,evidence
