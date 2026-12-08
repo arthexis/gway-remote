@@ -145,6 +145,40 @@
     - name: Converge independent MCP health monitoring
       ansible.builtin.include_tasks: ../roles/gway_remote/tasks/watchtower-mcp-monitor.yml
 
+    # Stage without advancing current. The candidate helper is immutable and
+    # can fence the old gateway even if that gateway predates the protocol.
+    - name: Stage immutable runtime for execution ledger transition
+      become: true
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+          - --source
+          - "{{ mcp_source }}"
+          - --revision
+          - "{{ mcp_sha.stdout }}"
+          - --stage-only
+      changed_when: false
+
+    - name: Close gateway execution admission before pointer changes
+      become: true
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/sudo
+          - -n
+          - -H
+          - -u
+          - gway-mcp-gateway
+          - /usr/bin/python3
+          - -I
+          - -c
+          - "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()"
+          - "/opt/gway-mcp/releases/{{ mcp_sha.stdout }}"
+          - freeze
+          - "{{ mcp_correlation.stdout }}"
+      changed_when: true
+
     - name: Stage and activate only the dedicated MCP runtime
       block:
         - name: Stage reviewed isolated MCP runtime and advance current pointer
@@ -487,6 +521,25 @@
           changed_when: false
           no_log: true
 
+        - name: Reopen gateway admission only after verified rollback
+          become: true
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/sudo
+              - -n
+              - -H
+              - -u
+              - gway-mcp-gateway
+              - /usr/bin/python3
+              - -I
+              - -c
+              - "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()"
+              - "/opt/gway-mcp/releases/{{ mcp_sha.stdout }}"
+              - thaw
+              - "{{ mcp_correlation.stdout }}"
+          changed_when: true
+          when: mcp_rollback_result == 'rollback_healthy'
+
         - name: Stop on failed MCP release activation
           ansible.builtin.fail:
             msg: >-
@@ -500,3 +553,21 @@
                 'S256' in (mcp_rollback_oauth_check.json.code_challenge_methods_supported | default([])) else 'unhealthy' }};
               receipt: {{ 'written' if mcp_rollback_receipt.rc | default(1) == 0 else 'unavailable' }};
               correlation: {{ mcp_correlation.stdout }}.
+
+    - name: Reopen gateway admission after successful activation
+      become: true
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/sudo
+          - -n
+          - -H
+          - -u
+          - gway-mcp-gateway
+          - /usr/bin/python3
+          - -I
+          - -c
+          - "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()"
+          - "/opt/gway-mcp/releases/{{ mcp_sha.stdout }}"
+          - thaw
+          - "{{ mcp_correlation.stdout }}"
+      changed_when: true
