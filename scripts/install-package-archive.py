@@ -409,6 +409,16 @@ def main():
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
             raise PermissionError("unsafe package transaction lock")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        identity_journal = args.root / ".executor-identity-transition.json"
+        if os.path.lexists(identity_journal):
+            fd_identity = os.open(identity_journal,os.O_RDONLY|os.O_NOFOLLOW)
+            with os.fdopen(fd_identity) as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077 or info.st_size > 4096:
+                    raise PermissionError("unsafe identity transition journal")
+                identity = json.load(stream)
+            if type(identity) is not dict or identity.get("phase") not in ("complete","rolled_back"):
+                raise RuntimeError("unfinished identity transition; explicit recovery required")
         policy = Path("/etc/gway-remote/executor-identity.json")
         guarded = args.guard_executor or policy.exists() or policy.is_symlink() or (
             args.root / GATE_JOURNAL).exists()
