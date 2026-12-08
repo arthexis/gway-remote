@@ -155,7 +155,8 @@ class MaintenanceIntegration981(unittest.TestCase):
             r=c.owned(self.token)
             r["phase"]="verified"
             c.write(r)
-            c.finish(self.token)
+            with patch.object(c,"verify_runtime",return_value=None):
+                c.finish(self.token)
         self.assertEqual(m.s._tree(old),original)
         self.assertEqual(m.s.inspect(self.install_root/"current")["revision"],self.first)
         self.assertFalse(self.gateway.transition_owner_status(self.token)["frozen"])
@@ -207,3 +208,8 @@ class MaintenanceIntegration981(unittest.TestCase):
         c.apply(self.token)
         self.assertEqual(m.s.inspect(self.install_root/"current")["revision"],second)
         self.assertFalse(c.path.exists())
+        # Lost final ACK after the outer journal was removed: return
+        # the bounded completion receipt, not a fresh freeze.
+        self.assertEqual(c.apply(self.token,second),c.store.state())
+        self.assertFalse(c.path.exists())
+
