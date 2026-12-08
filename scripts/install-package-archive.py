@@ -115,6 +115,7 @@ class ExecutorGate:
                 or user == "gway-relay" or pwd.getpwnam(user).pw_uid == 0):
             raise PermissionError("invalid executor account")
         self.user = user
+        self.expected_uid = 0
         self.root = root
         self.token = secrets.token_hex(16)
         self.helper = None
@@ -206,7 +207,7 @@ class ExecutorGate:
         fd = os.open(self.journal, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd) as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != self.expected_uid or info.st_mode & 0o077:
                 raise PermissionError("unsafe executor transaction journal")
             record = json.load(stream)
         if (type(record) is not dict or set(record) != {"token", "user", "helper", "previous", "target"}
