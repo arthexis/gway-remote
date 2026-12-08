@@ -420,7 +420,7 @@ def build_runtime(archive,candidate,revision,*,physical_slots=False):
     }}
     (candidate / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
     (candidate / "manifest.json").chmod(0o644)
-    subprocess.run(["/usr/bin/python3", "-I", str(candidate / "run.py"), "--check"], check=True)
+    subprocess.run(["/usr/bin/python3", "-I", str(candidate / "run.py"), "--check"], check=True, capture_output=True, timeout=15)
 
 def stage_slot_candidate(source,revision,prefix):
     """Stage a reviewed runtime in the new physical-slot layout.
@@ -456,7 +456,7 @@ def stage(source, revision, prefix, *, stage_only=False):
         ["git", "-C", str(source), "archive", revision, "gway_remote", "deploy/mcp-bearer"]
     )
     prefix = Path(prefix)
-    if any(os.path.lexists(prefix/name) for name in (".slot-staging",".slot-build",".slot-transition.json",".slot-transition.lock",".slot-maintenance.json",".slot-adoption.json",".slot-control")) or any(
+    if any(os.path.lexists(prefix/name) for name in (".slot-staging",".slot-build",".slot-transition.json",".slot-transition.lock",".slot-maintenance.json",".slot-adoption.json",".slot-control",".slot-bootstrap.json",".slot-start-blocked",".slot-verify-blocked")) or any(
             os.path.lexists(prefix/name/".slot-manifest.json") for name in ("current","previous")):
         raise RuntimeError("physical slot layout requires slot-aware activation")
     releases = prefix / "releases"
