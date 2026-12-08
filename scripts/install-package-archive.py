@@ -178,14 +178,25 @@ class ExecutorGate:
         self.drain()
 
     def drain(self):
-        deadline = time.monotonic() + 100
-        while time.monotonic() < deadline:
+        started = time.monotonic()
+        report = self.call("drain", timeout=15)
+        # The ledger is frozen, so the initial maximum cannot increase.
+        # Older helpers lack the field; their 60s profile keeps the 100s cap.
+        budget = report.get("budget_seconds", 100)
+        if type(budget) is not int or budget not in (100, 340, 940):
+            raise RuntimeError("invalid executor drain budget; admission remains frozen")
+        deadline = started + budget
+        while True:
+            if report["ready"]:
+                return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            if self.call("drain", timeout=min(15, remaining))["ready"]:
-                return
-            time.sleep(min(.25, max(0, deadline - time.monotonic())))
+            time.sleep(min(.25, remaining))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            report = self.call("drain", timeout=min(15, remaining))
         raise RuntimeError("executor drain incomplete; admission remains frozen")
 
     def verify(self, package):
