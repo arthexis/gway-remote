@@ -14,6 +14,17 @@ esac
 [ "$(id -un)" = ubuntu ] || { echo "Unexpected Watchtower operator" >&2; exit 2; }
 [ "$(id -u)" -ne 0 ] || { echo "Root deployment caller denied" >&2; exit 2; }
 
+# A physical-slot installation or interrupted adoption must use the
+# independent maintenance playbook, not a legacy pointer update.
+for slot_root in /opt/gway-mcp; do
+  for slot_marker in .slot-maintenance.json .slot-adoption.json .slot-transition.json .slot-control .slot-build .slot-staging current/.slot-manifest.json; do
+    if [ -e "$slot_root/$slot_marker" ] || [ -L "$slot_root/$slot_marker" ]; then
+      echo "Physical-slot maintenance required: $slot_root" >&2
+      exit 3
+    fi
+  done
+done
+
 # Fail closed on hosts that were never explicitly provisioned. Do not install
 # credentials, create OAuth services or enable any existing disabled service.
 [ -f /etc/gway-mcp-gateway/link.env ] || { echo "Watchtower OAuth not provisioned" >&2; exit 2; }
