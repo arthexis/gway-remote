@@ -151,20 +151,20 @@ with tempfile.TemporaryDirectory(prefix="gway981-compare-") as d:
             events=trace["events"]
             popen=next(e for e in events if e[0]=="Popen")
             def elapsed(name):
-                return sum((b-a)/1e6 for n,a,b in events if n==name and a<popen[0])
+                return sum((b-a)/1e6 for n,a,b in events if n==name and a<popen[1])
             out["startup"]={
                 "launch_to_python_ms":(trace["entry"]-before_spawn_ns)/1e6,
                 "worker_import_ms":(trace["imported"]-trace["entry"])/1e6,
                 "instrumentation_ms":(trace["main_start"]-trace["imported"])/1e6,
-                "main_to_popen_ms":(popen[0]-trace["main_start"])/1e6,
+                "main_to_popen_ms":(popen[1]-trace["main_start"])/1e6,
                 "popen_ms":(popen[2]-popen[1])/1e6,
                 "identity_ms":elapsed("require_account"),
                 "jobs_init_ms":elapsed("__init__"),
-                "jobs_init_count":sum(n=="__init__" and a<popen[0] for n,a,b in events),
+                "jobs_init_count":sum(n=="__init__" and a<popen[1] for n,a,b in events),
                 "cgroup_ms":elapsed("_capture_cgroup"),
                 "connection_open_ms":elapsed("connection_open"),
                 "connection_body_ms":elapsed("connection_body"),
-                "profile_transition_count":sum(n=="_permit_profile_transition" and a<popen[0] for n,a,b in events),
+                "profile_transition_count":sum(n=="_permit_profile_transition" and a<popen[1] for n,a,b in events),
                 "command_environment_ms":elapsed("command_environment")}
         elif os.environ.get("GWAY981_STARTUP_TRACE")=="1":
             raise AssertionError("missing fixture startup trace")
