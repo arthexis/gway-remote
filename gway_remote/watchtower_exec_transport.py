@@ -158,6 +158,21 @@ class RequestLedger:
                 raise RuntimeError("gateway already frozen; recovery required")
             db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
 
+    def freeze_for_legacy_transition(self, token):
+        """Atomically deny unsafe rollback before changing any pointer."""
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            owner = db.execute("SELECT token FROM request_admission_gate").fetchone()
+            if owner is not None:
+                raise RuntimeError("gateway already frozen; explicit recovery required")
+            db.execute("INSERT INTO request_admission_gate VALUES (1,?)", (token,))
+            report = self._transition_status(db, token)
+            if not report["legacy_rollback_ready"]:
+                # No transition was started. Roll back the newly inserted gate.
+                raise RuntimeError("gateway transition evidence incomplete")
+            return report
+
     def transition_status(self, token):
         validate_request_id(token)
         with self.connection() as db:
