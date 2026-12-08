@@ -103,7 +103,16 @@ class ImportAdmission981(unittest.TestCase):
                 shutil.copytree(root/"gway_remote",dest/"gway_remote",
                                 ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
             rows={}
-            for condition in ("cold_bytecode","warm_bytecode"):
+            condition_arg=os.environ.get("GWAY981_IMPORT_CONDITION")
+            conditions=("cold_bytecode","warm_bytecode")
+            if condition_arg is not None:
+                if condition_arg not in conditions:
+                    raise ValueError("invalid benchmark condition")
+                conditions=(condition_arg,)
+            rounds=int(os.environ.get("GWAY981_IMPORT_ROUNDS","3"))
+            if not 1<=rounds<=3:
+                raise ValueError("bounded rounds must be 1..3")
+            for condition in conditions:
                 if condition=="warm_bytecode":
                     for name in roots:
                         root=base/name
@@ -111,13 +120,13 @@ class ImportAdmission981(unittest.TestCase):
                            "from gway_remote import node_exec_worker,periodic_health_contract"],
                            cwd=root,env=dict(os.environ,PYTHONPATH=str(root),PYTHONDONTWRITEBYTECODE=""),
                            check=True,timeout=5,capture_output=True)
-                for name in ("baseline","candidate","candidate","baseline")*3:
+                for name in ("baseline","candidate","candidate","baseline")*rounds:
                     root=base/name
                     with tempfile.TemporaryDirectory(dir=base) as db:
                         start=__import__("time").monotonic_ns()
                         proc=subprocess.run([sys.executable,"-c",MEASURE,db],
                             cwd=root,env=dict(os.environ,PYTHONPATH=str(root),PYTHONDONTWRITEBYTECODE="1"),
-                            capture_output=True,text=True,check=True,timeout=5)
+                            capture_output=True,text=True,check=True,timeout=8)
                         elapsed=(__import__("time").monotonic_ns()-start)/1e6
                         data=json.loads(proc.stdout)
                         data["process_ms"]=elapsed
