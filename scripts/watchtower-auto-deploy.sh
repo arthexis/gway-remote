@@ -19,6 +19,10 @@ esac
 [ -f /etc/gway-mcp-gateway/link.env ] || { echo "Watchtower OAuth not provisioned" >&2; exit 2; }
 [ -f /etc/systemd/system/gway-mcp-link.service ] || exit 2
 [ -L /opt/gway-mcp/current ] || exit 2
+[ ! -e /opt/gway-mcp/.runtime-transition.json ] &&
+[ ! -L /opt/gway-mcp/.runtime-transition.json ] || {
+  echo "Unfinished Watchtower runtime transition; explicit recovery required" >&2; exit 3;
+}
 systemctl is-enabled --quiet gway-mcp-link.service || exit 2
 systemctl is-enabled --quiet gway-mcp-gateway.service || exit 2
 sudo -n true || { echo "Unattended existing Ansible sudo unavailable" >&2; exit 2; }
