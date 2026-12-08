@@ -369,6 +369,56 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
     return record
 
 
+def build_runtime(archive,candidate,revision):
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        for member in tar:
+            path = Path(member.name)
+            if path.is_absolute() or ".." in path.parts:
+                raise ValueError("Unsafe archive path")
+            if member.isdir():
+                continue
+            if not member.isfile():
+                raise ValueError("Runtime archive must contain regular files only")
+            target = candidate / path
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+            for directory in target.parents:
+                directory.chmod(0o755)
+                if directory == candidate:
+                    break
+            target.write_bytes(tar.extractfile(member).read())
+            target.chmod(0o644)
+    (candidate / "run.py").write_text(LAUNCHER)
+    (candidate / "run.py").chmod(0o644)
+    manifest = {"revision": revision, "sha256": {
+        str(path.relative_to(candidate)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(candidate.rglob("*")) if path.is_file()
+    }}
+    (candidate / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
+    (candidate / "manifest.json").chmod(0o644)
+    subprocess.run(["/usr/bin/python3", "-I", str(candidate / "run.py"), "--check"], check=True)
+
+def stage_slot_candidate(source,revision,prefix):
+    """Stage a reviewed runtime in the new physical-slot layout.
+
+    Deliberately not the production activation route yet: a slot swap
+    requires service quiescence, not merely a gateway ledger freeze.
+    """
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("release_slots",Path(__file__).with_name("release_slots.py"))
+    slots=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(slots)
+    if not SHA.fullmatch(revision):
+        raise ValueError("exact reviewed commit required")
+    actual=subprocess.check_output(["git","-C",str(source),"rev-parse","--verify",revision+"^{commit}"],text=True).strip()
+    if actual!=revision:
+        raise ValueError("revision is not exact commit")
+    archive=subprocess.check_output(["git","-C",str(source),"archive",revision,"gway_remote","deploy/mcp-bearer"])
+    prefix=Path(prefix)
+    if os.path.lexists(prefix/JOURNAL) or os.path.lexists(prefix/"releases"):
+        raise RuntimeError("legacy runtime requires separately authorized migration")
+    return slots.Slots(prefix).stage(revision,lambda target:build_runtime(archive,target,revision))
+
+
 def stage(source, revision, prefix, *, stage_only=False):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("An exact 40-character reviewed commit SHA is required")
@@ -397,32 +447,7 @@ def stage(source, revision, prefix, *, stage_only=False):
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=releases) as temp:
         candidate = Path(temp) / "runtime"
         candidate.mkdir(mode=0o755)
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            for member in tar:
-                path = Path(member.name)
-                if path.is_absolute() or ".." in path.parts:
-                    raise ValueError("Unsafe archive path")
-                if member.isdir():
-                    continue
-                if not member.isfile():
-                    raise ValueError("Runtime archive must contain regular files only")
-                target = candidate / path
-                target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-                for directory in target.parents:
-                    directory.chmod(0o755)
-                    if directory == candidate:
-                        break
-                target.write_bytes(tar.extractfile(member).read())
-                target.chmod(0o644)
-        (candidate / "run.py").write_text(LAUNCHER)
-        (candidate / "run.py").chmod(0o644)
-        manifest = {"revision": revision, "sha256": {
-            str(path.relative_to(candidate)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(candidate.rglob("*")) if path.is_file()
-        }}
-        (candidate / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
-        (candidate / "manifest.json").chmod(0o644)
-        subprocess.run(["/usr/bin/python3", "-I", str(candidate / "run.py"), "--check"], check=True)
+        build_runtime(archive, candidate, revision)
         if release.is_symlink():
             raise ValueError("Existing release must not be a symlink")
         if release.exists():
@@ -464,12 +489,17 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
     parser.add_argument("--stage-only", action="store_true")
+    parser.add_argument("--stage-two-slots", action="store_true", help="Stage only in a separate physical-slot root")
     parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish"))
     parser.add_argument("--previous")
     parser.add_argument("--token")
     parser.add_argument("--verified",action="store_true")
     args = parser.parse_args()
-    if args.operation:
+    if args.stage_two_slots:
+        if args.operation or args.stage_only or args.prefix==Path("/opt/gway-mcp"):
+            parser.error("two-slot staging requires an explicit separate root; no activation")
+        print(json.dumps(stage_slot_candidate(args.source,args.revision,args.prefix),sort_keys=True))
+    elif args.operation:
         if os.geteuid()!=0 or args.stage_only or args.token is None:
             parser.error("root, token and explicit transition operation required")
         transition(args.prefix,args.operation,args.revision,args.token,
