@@ -64,9 +64,9 @@ physical-slot markers, so they cannot silently resume accumulating
 commit directories there. The explicit maintenance Ansible playbook now uses the new engine.
 Ordinary legacy CLI upgrades of existing installations are refused before
 creating a new commit directory; same-revision convergence and legacy
-journal recovery remain available. Ordinary deployment/Ansible routes
-refuse physical-slot layouts and pending slot markers. Fresh legacy
-bootstrap is unchanged.
+journal recovery remain available. Ordinary deployment/Ansible routes now converge adopted layouts through
+the slot adapter and refuse pending transactions. Fresh node package
+bootstrap uses physical slots.
 
 A physical Watchtower launcher records its exact manifest revision
 in the real interpreter argv (--gway-release SHA) before imports.
@@ -154,8 +154,10 @@ slots, as root-owned, nonwritable-by-other-accounts files:
   lock. The current implementation checks the known SSH fragment and
   fingerprints the launcher, fragment and lock inode. A pre-existing
   legacy direct-module relay needs a one-time handoff and proof that
-  earlier invocations have drained. This provisioning and effective SSH
-  policy acceptance are not automated by this PR increment. Do not
+  earlier invocations have drained. The Ansible role now installs the stable launcher and lock and writes the
+  exact narrow forced command and sudo grant. A legacy relay requires an
+  explicit verified handoff before changing policy. Effective SSH policy
+  acceptance on a live node and old-session drain remain outstanding. Do not
   treat merely writing an inventory as proof of complete coverage.
 
 No external SQLite consumer scan is performed. Other supported direct
@@ -179,9 +181,9 @@ an unguarded CLI/module invocation is not supported during a transition.
 4. Verify node import or start the two originally active Watchtower
    services for revision and loopback acceptance. Timers and other
    consumers remain guarded during the Watchtower verification phase.
-   The current acceptance path requires both Watchtower services were
-   originally active; it refuses rather than silently changing inactive
-   gateway/OAuth states. Unit files themselves remain unchanged.
+   Originally inactive gateway/OAuth services remain inactive. Validate the
+   sealed launcher/imports statically, and verify live process revision and
+   loopback health only for the services that were originally active. Unit files themselves remain unchanged.
 5. Stop the managed consumers again before physical backup rotation,
    finish the slot journal, restore the original unit states, verify the
    selected runtime, then thaw. The final bounded completion receipt
@@ -189,10 +191,49 @@ an unguarded CLI/module invocation is not supported during a transition.
    another update. Enabled/disabled unit configuration is not changed.
    Systemd dependencies remain governed by the existing unit definitions.
 
-The ordinary deployment entrypoints still refuse adopted roots, rather
-than silently performing an unsafe legacy upgrade. The explicit apply
-path is not yet an accepted unattended deployment for all existing hosts.
-Actual inventory provisioning, effective relay handoff, unit and
-manager compatibility, fresh physical bootstrap, full real service
-acceptance and interruption testing remain pending. No installed
-service, profile or execution limit has been changed in this work.
+## Ordinary convergence and initial installation
+
+`scripts/provision-slot-consumers.py` builds a bounded inventory from loaded
+GWay/AgentOps product unit definitions that reference the rotating root,
+plus activation edges and explicit required units. It examines systemd
+configuration, not a global process list. It inspects configured user
+accounts supplied by the role (`gway_slot_user_consumers`); these must be
+complete for the host. It does not guess arbitrary user accounts or
+recognize all possible indirect wrapper scripts. Independent zipapp
+copies are not treated as readers of the rotating package.
+
+`scripts/converge-release-slots.py` coordinates fresh physical bootstrap
+and ordinary convergence of already adopted roots. Bootstrap requires
+no existing package, release archive or pending legacy journal and
+inactive inventoried consumers. The durable bootstrap record precedes
+staging, exchange, static validation and the node compatibility alias.
+Same-revision recovery can finish an interrupted bootstrap. No previous
+slot exists until the first successful subsequent update. The installer
+does not create a credential, start an originally inactive service, or
+initialize an existing installation as fresh.
+
+Node role selects physical convergence for fresh/adopted roots and for
+explicit migration with `gway_slot_legacy_revision` (full prior commit).
+Legacy managed relay must first be handed off using the reviewed relay
+role and independently verified drain. Guarded relay and sudoers must
+agree exactly; the isolated `gway-mcp-file-reader` direct module grant is
+a separate supported entrypoint and currently blocks physical adoption
+until its caller and grant can be migrated together. Do not suppress
+that check on gway-001. No global SQLite consumers are assumed.
+
+Watchtower ordinary playbook uses the slot adapter for adopted roots or
+explicit `gway_slot_adopt_watchtower=true`, with existing credential and
+unit prerequisites. It does not automatically provision a new OAuth
+gateway or replace existing systemd unit definitions in this route.
+Auto-deploy accepts the sealed physical current manifest. Legacy routes
+remain for same-revision convergence; new legacy upgrades are refused.
+Ordinary deploy refuses unfinished transitions rather than guessing a
+new token. The explicit maintenance operation remains the recovery path.
+
+Remaining acceptance: actual complete supported consumer inventory on
+each target (including declared user managers, indirect wrappers and
+the separate file reader), effective relay policy handoff and old
+sessions, live systemd health/state recovery, candidate unit-definition
+convergence, and privileged interruption tests. The new ordinary
+routes are candidates, not verified unattended deployment on existing
+hosts. No installed service, profile or execution limit has changed.
