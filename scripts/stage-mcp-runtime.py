@@ -437,7 +437,7 @@ def stage_slot_candidate(source,revision,prefix):
         raise ValueError("revision is not exact commit")
     archive=subprocess.check_output(["git","-C",str(source),"archive",revision,"gway_remote","deploy/mcp-bearer"])
     prefix=Path(prefix)
-    if os.path.lexists(prefix/JOURNAL) or os.path.lexists(prefix/"releases"):
+    if os.path.lexists(prefix/JOURNAL) or os.path.lexists(prefix/".slot-adoption.json") or (os.path.lexists(prefix/"releases") and not (prefix/"current/.slot-manifest.json").is_file()):
         raise RuntimeError("legacy runtime requires separately authorized migration")
     return slots.Slots(prefix).stage(revision,lambda target:build_runtime(archive,target,revision,physical_slots=True))
 
