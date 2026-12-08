@@ -189,7 +189,7 @@ def verify_processes(prefix,revision,unit_root):
         def start():
             return (proc/"stat").read_text().rsplit(")",1)[1].split()[19]
         before=start()
-        argv=(proc/"cmdline").read_bytes().split(b"\\0")
+        argv=(proc/"cmdline").read_bytes().split(bytes(1))
         if (proc.stat().st_uid!=pwd.getpwnam(user).pw_uid
                 or len(argv)<5 or argv[1:4]!=[b"-I",os.fsencode(expected),module.encode()]
                 or main_pid()!=pid or start()!=before):
