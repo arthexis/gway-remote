@@ -41,7 +41,7 @@ else:
 '''
 
 
-def stage(source, revision, prefix):
+def stage(source, revision, prefix, *, stage_only=False):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("An exact 40-character reviewed commit SHA is required")
     actual = subprocess.check_output(
@@ -110,6 +110,9 @@ def stage(source, revision, prefix):
                 raise ValueError("Existing immutable release differs; refusing replacement")
         else:
             candidate.rename(release)
+    if stage_only:
+        print("STAGED MCP revision " + revision + "; pointer unchanged")
+        return release
     # Keep the previous release for an explicit operator rollback. No service action.
     current = prefix / "current"
     if current.is_symlink() and os.readlink(current) != str(Path("releases") / revision):
@@ -130,8 +133,9 @@ def main():
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--revision", required=True)
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
+    parser.add_argument("--stage-only", action="store_true")
     args = parser.parse_args()
-    stage(args.source, args.revision, args.prefix)
+    stage(args.source, args.revision, args.prefix, stage_only=args.stage_only)
 
 
 if __name__ == "__main__":
