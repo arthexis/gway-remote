@@ -5,15 +5,12 @@ manager. Future Watchtower B2b transport must authenticate separately.
 """
 from __future__ import annotations
 
-import argparse
-import hashlib
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 import json
 import os
 from pathlib import Path
 import pwd
-import secrets
 import signal
 import sqlite3
 from .exec_sqlite_schema import ensure_schema
@@ -367,6 +364,8 @@ class Jobs:
         raise RuntimeError("executor busy")
 
     def submit(self, node, command, *, request_id=None, execute=subprocess.run, python=sys.executable, health_probe=False, periodic_slot=None, experimental_profile=None):
+        import hashlib
+        import secrets
         validate_command(node, command)
         # No v1 protocol, gateway, preview or MCP argument forwards this
         # local experiment. Health and periodic probes remain at 60 seconds.
@@ -528,6 +527,7 @@ class Jobs:
         return job_id
 
     def probe_result(self, job_id):
+        import hashlib
         from .mcp_health_probe_contract import NODE, nonce_command, project_result
         command=nonce_command(job_id)
         with self.connection() as db:
@@ -942,7 +942,21 @@ def worker(database, job_id, *, managed=False):
     return 0
 
 
+def _run_managed(database, job_id):
+    # SIGUSR1 is a wake-up hint; cancellation remains durable and polled.
+    signal.signal(signal.SIGUSR1, lambda _signum, _frame: None)
+    return worker(database, job_id, managed=True)
+
+
 def main():
+    # systemd emits exactly this canonical form. Keep general CLI parsing
+    # (including help, alternate ordering and errors) unchanged.
+    argv = sys.argv[1:]
+    if (len(argv) == 4 and argv[0] == "--database" and
+            os.path.isabs(argv[1]) and argv[2] == "--run"):
+        validate_request_id(argv[3])
+        return _run_managed(argv[1], argv[3])
+    import argparse
     p = argparse.ArgumentParser(description="Local-only configured-user worker; no MCP endpoint")
     p.add_argument("--database", default=None)
     group = p.add_mutually_exclusive_group(required=True)
@@ -953,11 +967,7 @@ def main():
     group.add_argument("--rollback-ready", action="store_true")
     args = p.parse_args()
     if args.run:
-        # SIGUSR1 is a wake-up hint (not a termination signal); the durable
-        # SQLite cancellation flag is authoritative and polled by the worker.
-        # This keeps the worker alive to kill its child group and save result.
-        signal.signal(signal.SIGUSR1, lambda _signum, _frame: None)
-        return worker(args.database, args.run, managed=True)
+        return _run_managed(args.database, args.run)
     jobs = Jobs(args.database)
     if args.rollback_ready:
         require_account()
