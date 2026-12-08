@@ -6,10 +6,8 @@ imports no SSH, subprocess, os.system or execution service and makes no writes.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-import hashlib
 import json
 import re
-import secrets
 
 SCHEMA_VERSION = 1
 MAX_COMMAND_BYTES = 4096
@@ -122,6 +120,7 @@ _REQUEST = re.compile(r"[a-f0-9]{32}$")
 
 def command_digest(node: str, command: str, identity: str) -> str:
     """Unambiguous digest of request data, not a grant of permission."""
+    import hashlib
     encoded = json.dumps([SCHEMA_VERSION, node, command, identity],
                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -155,6 +154,7 @@ def preview(node, command, inventory, *, effective_concurrency=1):
         raise ValueError("invalid reported executor concurrency")
     # A preview is information, not a dispatch permit.
     # Its nonce must never be used as an execution request ID.
+    import secrets
     now = datetime.now(timezone.utc)
     return {
         "schema": SCHEMA_VERSION,
