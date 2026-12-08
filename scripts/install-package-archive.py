@@ -473,6 +473,14 @@ def main():
         else:
             if args.source is None:
                 parser.error("--source required for installation")
+            # Existing managed installs must not accumulate another
+            # content-addressed release. Keep same-digest convergence and
+            # explicit legacy journal recovery; upgrades require adoption.
+            current=args.root/PACKAGE
+            if os.path.lexists(current):
+                expected=f"{RELEASES}/{hashlib.sha256(_archive(args.source)).hexdigest()}/{PACKAGE}"
+                if not current.is_symlink() or os.readlink(current)!=expected:
+                    raise RuntimeError("existing package upgrade requires physical-slot maintenance")
             gate = ExecutorGate(args.root) if guarded else None
             print(json.dumps(install(args.source, args.root, gate=gate), sort_keys=True))
     finally:
