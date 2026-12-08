@@ -1,6 +1,6 @@
 # Physical two-slot rollback (#981)
 
-Status: explicit local maintenance integration and compatibility fixtures.
+Status: scoped managed-consumer maintenance integration and compatibility fixtures.
 No installed root or service has been changed. This is not yet approval
 to activate a physical-slot layout on a managed node or on Watchtower.
 
@@ -111,55 +111,88 @@ Watchtower or node rollback acceptance. The prolonged 300/900-second
 harness remains unchanged, and profiles remain disabled.
 
 
-## Explicit local maintenance integration
+## Scoped managed-consumer maintenance
 
-`ansible/playbooks/release-slots-maintenance.yml` dispatches to the
-existing installer entrypoints with `--slot-maintenance`. The reviewed
-checkout must be outside the installed runtime. An independently authorized
-local operator supplies kind (node/watchtower), exact revision on begin,
-and the same 32-hex correlation token for all operations. This path is not
-an automated remote upgrade and does not enter rescue mode or stop/start
-services on its own.
+SQLite is private implementation state, not a supported external interface.
+No rescue target, whole-host process inspection, SSH shutdown, or user
+manager shutdown is required. The deployment coordinator controls only
+the reviewed GWay Remote consumer inventory.
 
-- begin: require exclusive rescue mode, no active GWay/user managers,
-  no pending systemd jobs, no populated executor cgroups, no unknown
-  userspace processes or visible runtime consumers. Build a temporary
-  sealed control helper from the reviewed commit (prefer the higher
-  capability existing verified slot on ties). Journal the helper digest,
-  token, selected account and auxiliary membership, then freeze ledgers.
-  Require no active/cleanup/profile-bound node receipts; Watchtower
-  keeps the conservative legacy-compatible gate. For managed legacy node
-  aliases require the exact prior commit and matching archive digest and
-  file contents. For Watchtower verify old release manifests and copy
-  current/previous, wrapping the original launcher with revision evidence.
-  Historical directories remain unchanged. Unrecognized/direct legacy
-  node directories and unknown historical revisions require review.
-- resume: reacquire only the original owned fence, reconcile interrupted
-  adoption by manifest identities. A partial build before journal
-  publication is retained for inspection, not blindly removed.
-- select/restore: require the owned gate and exclusive local maintenance
-  again; choose the target or restore original, recording both physical
-  and outer journal state. Recheck quiescence before exchanges.
-- verify: on nodes check exact installed import as the configured account
-  while offline. On Watchtower, operator starts the existing services
-  separately for acceptance while admission remains fenced; verify both
-  unit snapshots, process revision markers, loopback HTTP/OAuth metadata.
-  Existing unit files are not changed by this route.
-- finish: return to exclusive rescue maintenance; require selected
-  manifest and previously verified state, complete physical rotation
-  and cleanup while the fence is owned; persist physical completion
-  before thaw. Lost completion/thaw acknowledgement is reconciled from
-  the original token and verified slot identities. Delete only temporary
-  retired staging and the journal-correlated temporary control copy.
-  Existing legacy archive folders are never removed.
+`ansible/playbooks/release-slots-maintenance.yml` invokes either existing
+installer with `--slot-maintenance`. The operation `apply` advances one
+owned transaction through begin, selection, verification and finish. A
+candidate health failure attempts verified restoration of the original
+slot; ambiguous exchange errors are not treated as health failure. Use
+the original token on interruption. Individual operations remain available.
+An updater running inside its own execution worker is refused.
 
-The process check uses a conservative OS daemon allowlist and the local
-maintenance ancestor chain, rejects SSH/executor ancestry, and examines
-/proc plus systemd/cgroup evidence. It is not a proof against an unrelated
-privileged operator concurrently starting arbitrary code; exclusive
-maintenance is a required external contract. Strict checks can block
-hosts with additional base daemons, unknown processes or inaccessible
-/proc evidence. No production acceptance of rescue prerequisites,
-actual service restart, or automatic online maintenance is claimed.
-The existing 300/900-second foreground harness and installed limits
-remain unchanged.
+### Inventory and preparatory handoff
+
+Before activation, provision the following **outside** the rotating
+slots, as root-owned, nonwritable-by-other-accounts files:
+
+- `.slot-entry.lock` (regular file, mode 0644, stable inode, never replace
+  while the entrypoint exists).
+- `.slot-consumers.json`, version 1, with sorted exact product unit names
+  in `units`, optional `user_units` mapping account names to sorted exact
+  product user units, and `entrypoints` listing the absolute stable
+  launchers used by supported non-systemd callers. The inventory must
+  contain **all** managed consumers of the package being rotated, not
+  unrelated units. User-unit names are product-owned across their
+  registered accounts. System-wide user drop-ins apply to that unit name
+  across user managers. The coordinator addresses only listed accounts
+  using systemctl --user --machine=ACCOUNT@.host. Unavailable managers,
+  conflicting drop-ins, unstable units and missing evidence block progress.
+- For a node with the dedicated SSH relay, install reviewed
+  `scripts/slot-entry.py` at the stable root scripts path. Its fixed
+  invocation is `/usr/bin/python3 -I ROOT/scripts/slot-entry.py ROOT`.
+  Both the actual restricted ForceCommand and exact sudo permission
+  must be reviewed and updated together, preserving the dedicated account,
+  source policy and fixed protocol. No broader shell permission is needed.
+  The launcher acquires a shared lock before importing the package and
+  rejects pending maintenance; the coordinator acquires the exclusive
+  lock. The current implementation checks the known SSH fragment and
+  fingerprints the launcher, fragment and lock inode. A pre-existing
+  legacy direct-module relay needs a one-time handoff and proof that
+  earlier invocations have drained. This provisioning and effective SSH
+  policy acceptance are not automated by this PR increment. Do not
+  treat merely writing an inventory as proof of complete coverage.
+
+No external SQLite consumer scan is performed. Other supported direct
+entrypoints must be inventoried and protected before using this path;
+an unguarded CLI/module invocation is not supported during a transition.
+
+### Transaction
+
+1. Capture original active/inactive unit states and fragment/cgroup
+   evidence in the outer root journal. Preserve the sealed helper and
+   exact manifest identity. Freeze admission; normal node workers drain
+   naturally (bounded 100s coordinator wait, no cancellation). Retained
+   experimental bindings remain a conservative compatibility blocker.
+2. Install durable, unit-specific ConditionPathExists drop-ins, reload
+   only the relevant managers, stop managed triggers before services,
+   verify inactive state, zero main PID, no pending unit job and empty
+   managed cgroups. Check the owned gate and inventory before every
+   exchange. The original user manager and unrelated services stay up.
+3. Adopt legacy release copies without deleting their original trees;
+   select by manifest. Record selection intent before the physical swap.
+4. Verify node import or start the two originally active Watchtower
+   services for revision and loopback acceptance. Timers and other
+   consumers remain guarded during the Watchtower verification phase.
+   The current acceptance path requires both Watchtower services were
+   originally active; it refuses rather than silently changing inactive
+   gateway/OAuth states. Unit files themselves remain unchanged.
+5. Stop the managed consumers again before physical backup rotation,
+   finish the slot journal, restore the original unit states, verify the
+   selected runtime, then thaw. The final bounded completion receipt
+   records the token and layout so a lost final reply does not initiate
+   another update. Enabled/disabled unit configuration is not changed.
+   Systemd dependencies remain governed by the existing unit definitions.
+
+The ordinary deployment entrypoints still refuse adopted roots, rather
+than silently performing an unsafe legacy upgrade. The explicit apply
+path is not yet an accepted unattended deployment for all existing hosts.
+Actual inventory provisioning, effective relay handoff, unit and
+manager compatibility, fresh physical bootstrap, full real service
+acceptance and interruption testing remain pending. No installed
+service, profile or execution limit has been changed in this work.
