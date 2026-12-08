@@ -190,11 +190,13 @@ def restore_units(root,units):
             path.unlink(missing_ok=True)
 
 
-def verify_processes(prefix,revision,unit_root,*,physical_slots=False):
+def verify_processes(prefix,revision,unit_root,*,physical_slots=False,active_units=None):
     """Evidence for the two long-lived services, not a general code attestation."""
     import pwd
     expected=str(prefix/"current/run.py" if physical_slots else prefix/"releases"/revision/"run.py")
     for name,module in UNIT_MODULES.items():
+        if active_units is not None and name not in active_units:
+            continue
         user="gway-mcp-gateway" if module=="mcp_bearer_gateway" else "gway-mcp-auth"
         def main_pid():
             result=subprocess.run(["/usr/bin/systemctl","show",name,
