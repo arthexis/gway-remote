@@ -63,7 +63,11 @@ def main():
     if args.operation == "freeze":
         jobs.freeze_admission(args.token)
     elif args.operation == "drain":
+        # Admission is already frozen. Snapshot the maximum reserved budget
+        # before reconciliation can remove completed work from that snapshot.
+        budget = jobs.drain_budget()
         report = jobs.drain_step(args.token)
+        report["budget_seconds"] = budget
         report["ready"] = report["ready"] and units_drained()
         print(json.dumps(report))
         return
