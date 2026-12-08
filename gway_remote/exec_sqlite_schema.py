@@ -12,16 +12,17 @@ def ensure_schema(db, namespace, revision, migrate):
     # The marker is private to each ledger; do not claim SQLite user_version
     # (other existing subsystems may use the same database).
     def current():
-        cookie = db.execute("PRAGMA schema_version").fetchone()[0]
         try:
+            # One SQLite statement, one snapshot of the marker and cookie.
             row = db.execute(
-                "SELECT revision,cookie FROM gway_exec_schema_stamp WHERE namespace=?",
-                (namespace,)).fetchone()
+                "SELECT 1 FROM gway_exec_schema_stamp,pragma_schema_version "
+                "WHERE namespace=? AND revision=? AND cookie=schema_version",
+                (namespace, revision)).fetchone()
         except sqlite3.OperationalError as exc:
             if str(exc) != "no such table: gway_exec_schema_stamp":
                 raise
             return False
-        return row is not None and tuple(row) == (revision, cookie)
+        return row is not None
 
     if current():
         return
