@@ -191,6 +191,195 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertEqual(os.readlink(self.root / "gway_remote"),
                          ".package-releases/" + old["sha256"] + "/gway_remote")
 
+    def guarded_gate(self, ledger):
+        # Exercise the actual installer/journal and SQLite transitions, with
+        # only sudo/systemd/real installed-import verification mocked.
+        from gway_remote import node_exec_worker as w
+        gate = object.__new__(module.ExecutorGate)
+        gate.user = "synthetic"
+        gate.expected_uid = os.getuid()
+        gate.root = self.root
+        gate.token = "a" * 32
+        gate.helper = None
+        def call(operation, **kwargs):
+            if operation == "status":
+                with ledger.connection() as db:
+                    return {"frozen": db.execute("SELECT 1 FROM job_admission_gate").fetchone() is not None}
+            if operation == "freeze":
+                ledger.freeze_admission(gate.token)
+                return {"ok": True}
+            if operation == "drain":
+                return ledger.drain_step(gate.token)
+            if operation == "thaw":
+                ledger.thaw_admission(gate.token)
+                return {"ok": True}
+            raise AssertionError(operation)
+        gate.call = call
+        gate.verify = lambda package: self.assertEqual(
+            (self.root / "gway_remote").resolve(), package.resolve())
+        return gate
+
+    def guarded_fixture(self):
+        from gway_remote import node_exec_worker as w
+        state = self.base / "ledger"
+        state.mkdir(mode=0o700)
+        ledger = w.Jobs(state / "jobs.sqlite3", max_active=3)
+        old = self.install()
+        (self.repo / "gway_remote/node_exec_update_gate.py").write_text("fixture = True\n")
+        (self.repo / "gway_remote/__main__.py").write_text("answer = 2\n")
+        self.commit()
+        return ledger, old, self.guarded_gate(ledger)
+
+    def test_guarded_activation_freezes_until_verified(self):
+        ledger, old, gate = self.guarded_fixture()
+        original = gate.verify
+        def verify(package):
+            self.assertTrue(gate.call("status")["frozen"])
+            self.assertTrue(ledger.rollback_ready()["ready"])
+            original(package)
+        gate.verify = verify
+        self.assertTrue(self.install(gate=gate)["changed"])
+        self.assertFalse(gate.call("status")["frozen"])
+        self.assertFalse(gate.journal.exists())
+        self.assertEqual((self.root / "gway_remote/__main__.py").read_text(), "answer = 2\n")
+
+    def test_gate_helper_prefers_installed_capability_over_older_target(self):
+        ledger, old, gate = self.guarded_fixture()
+        helper = self.repo/"gway_remote/node_exec_update_gate.py"
+        helper.write_text("GATE_CAPABILITY_VERSION = 2\nGATE_RUNTIME_BUDGETS = (60,300,900)\n")
+        self.commit()
+        installed=self.install(gate=gate)
+        live=self.root/".package-releases"/installed["sha256"]
+        helper.write_text("fixture = True\n")
+        self.commit()
+        downgrade=self.guarded_gate(ledger)
+        original=downgrade.verify
+        def verify(package):
+            self.assertEqual(downgrade.helper,live)
+            original(package)
+        downgrade.verify=verify
+        self.assertTrue(self.install(gate=downgrade)["changed"])
+        self.assertFalse(downgrade.call("status")["frozen"])
+
+    def test_explicit_downgrade_uses_retained_gate_aware_release(self):
+        ledger, old, gate = self.guarded_fixture()
+        installed = self.install(gate=gate)
+        from gway_remote import node_exec_worker as w
+        key = "9"*32
+        with ledger.connection() as db:
+            db.execute("INSERT INTO jobs(id,node,command,status,created_at,finished_at,output) "
+                       "VALUES (?,?,?,?,?,?,?)",
+                       (key,"gway-001","true","succeeded",w.utcnow(),w.utcnow(),b"preserved"))
+        before = ledger.result(key)
+        # The old source contains no gate module. The new installer must
+        # retain the currently installed immutable helper throughout rollback.
+        subprocess.run(["git","-C",str(self.repo),"checkout","--detach","HEAD^"],
+                       capture_output=True,check=True)
+        downgrade = self.guarded_gate(ledger)
+        old_helper = self.root / ".package-releases" / installed["sha256"]
+        original = downgrade.verify
+        def verify(package):
+            self.assertEqual(downgrade.helper,old_helper)
+            self.assertTrue(downgrade.call("status")["frozen"])
+            self.assertEqual(ledger.result(key),before)
+            original(package)
+        downgrade.verify = verify
+        self.assertEqual(self.install(gate=downgrade)["sha256"],old["sha256"])
+        self.assertFalse(downgrade.call("status")["frozen"])
+        self.assertFalse(downgrade.journal.exists())
+        self.assertEqual(ledger.result(key),before)
+        self.assertTrue((old_helper/"gway_remote/node_exec_update_gate.py").is_file())
+
+    def test_failed_activation_restores_old_pointer_before_thaw(self):
+        ledger, old, gate = self.guarded_fixture()
+        previous = ".package-releases/" + old["sha256"] + "/gway_remote"
+        def verify(package):
+            self.assertTrue(gate.call("status")["frozen"])
+            if os.readlink(self.root / "gway_remote") != previous:
+                raise RuntimeError("candidate verification failed")
+        gate.verify = verify
+        with self.assertRaisesRegex(RuntimeError, "candidate verification failed"):
+            self.install(gate=gate)
+        self.assertEqual(os.readlink(self.root / "gway_remote"), previous)
+        self.assertFalse(gate.call("status")["frozen"])
+        self.assertFalse(gate.journal.exists())
+
+    def test_failed_rollback_keeps_journal_and_freeze_until_explicit_recovery(self):
+        from gway_remote import node_exec_worker as w
+        ledger, old, gate = self.guarded_fixture()
+        previous = ".package-releases/" + old["sha256"] + "/gway_remote"
+        def failed(package):
+            raise RuntimeError("verification failed")
+        gate.verify = failed
+        with self.assertRaisesRegex(RuntimeError, "verification failed"):
+            self.install(gate=gate)
+        self.assertTrue(gate.journal.exists())
+        self.assertTrue(gate.call("status")["frozen"])
+        self.assertEqual(os.readlink(self.root / "gway_remote"), previous)
+        reopened = self.guarded_gate(w.Jobs(ledger.path, max_active=3))
+        reopened.token = "b" * 32
+        with self.assertRaisesRegex(RuntimeError, "explicit recovery required"):
+            self.install(gate=reopened)
+        with self.assertRaisesRegex(RuntimeError, "explicitly selected"):
+            reopened.recover("wrong")
+        self.assertTrue(reopened.call("status")["frozen"])
+        reopened.recover(previous)
+        self.assertFalse(reopened.call("status")["frozen"])
+        self.assertFalse(reopened.journal.exists())
+
+    def test_failed_pointer_rollback_never_thaws(self):
+        ledger, old, gate = self.guarded_fixture()
+        original_replace = os.replace
+        previous = ".package-releases/" + old["sha256"] + "/gway_remote"
+        replacements = 0
+        def replace(src, dst):
+            nonlocal replacements
+            replacements += 1
+            if replacements == 2:
+                raise OSError("rollback pointer switch failed")
+            return original_replace(src, dst)
+        def verify(package):
+            raise RuntimeError("candidate verification failed")
+        gate.verify = verify
+        with patch.object(module.os, "replace", side_effect=replace):
+            with self.assertRaisesRegex(OSError, "rollback pointer switch failed"):
+                self.install(gate=gate)
+        self.assertTrue(gate.journal.exists())
+        self.assertTrue(gate.call("status")["frozen"])
+        self.assertTrue((self.root / ".gway_remote.next").is_symlink())
+        active = os.readlink(self.root / "gway_remote")
+        self.assertNotEqual(active, previous)
+        recovery = self.guarded_gate(ledger)
+        with self.assertRaisesRegex(RuntimeError, "explicitly selected"):
+            recovery.recover(previous)
+        recovery.recover(active)
+        self.assertFalse(gate.call("status")["frozen"])
+        self.assertFalse(gate.journal.exists())
+        self.assertFalse((self.root / ".gway_remote.next").is_symlink())
+
+    def test_drain_uses_frozen_runtime_budget_without_extending_it(self):
+        from unittest.mock import Mock
+        for budget in (100, 340, 940):
+            with self.subTest(budget=budget):
+                gate = object.__new__(module.ExecutorGate)
+                clock = [0.0]
+                def sleep(seconds):
+                    clock[0] += seconds
+                def call(operation, *, timeout):
+                    self.assertEqual(operation, "drain")
+                    self.assertGreater(timeout, 0)
+                    self.assertLessEqual(timeout, 15)
+                    clock[0] += min(timeout, 10)
+                    return {"ready": False, "budget_seconds":
+                            budget if clock[0] == 10 else 940}
+                gate.call = Mock(side_effect=call)
+                with patch.object(module.time, "monotonic", side_effect=lambda: clock[0]), \
+                     patch.object(module.time, "sleep", side_effect=sleep):
+                    with self.assertRaisesRegex(RuntimeError, "admission remains frozen"):
+                        gate.drain()
+                self.assertAlmostEqual(clock[0], budget)
+                self.assertGreater(gate.call.call_count, 1)
+
     def test_invalid_python_cannot_be_activated(self):
         self.install()
         (self.repo / "gway_remote/__main__.py").write_text("def broken(:\n")

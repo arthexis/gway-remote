@@ -8,8 +8,10 @@ import re
 import secrets
 import sqlite3
 import subprocess
+import time
 
-from .node_exec_contract import validate_command
+from .node_exec_contract import (validate_command, PROFILE_PROTOCOL_VERSION,
+    experimental_runtime_seconds, RELAY_ONLY_NODE, PROFILE_START_WORK_SECONDS)
 from .node_exec_worker import validate_request_id
 from .watchtower_exec_transport import RequestLedger, DormantRelay, HEX_SHA256, pinned_transport
 from . import node_registry_inventory
@@ -48,12 +50,53 @@ class AuthorizedExecution:
                 rows[0]["address"] != pinned.wireguard_address):
             raise PermissionError("current enrolled execution eligibility denied")
 
-    def exec(self, *, principal, request_id, node, command, wait_seconds=10):
+    def _negotiate_profile(self, node, profile, deadline):
+        from .node_exec_profile_policy import allowed_profiles
+        budget = experimental_runtime_seconds(profile)
+        if node == RELAY_ONLY_NODE or allowed_profiles(node).get(profile) != budget:
+            raise PermissionError("gateway runtime profile not enabled")
+        rid = secrets.token_hex(16)
+        try:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("profile negotiation deadline exhausted")
+            reply = self.relay.transport.invoke({"operation":"runtime_profiles", "node":node, "request_id":rid},
+                                                deadline=deadline)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise PermissionError("node runtime profile negotiation unavailable") from None
+        if (type(reply) is not dict or reply.get("node") != node or reply.get("request_id") != rid
+                or type(reply.get("profile_version")) is not int
+                or reply["profile_version"] != PROFILE_PROTOCOL_VERSION
+                or type(reply.get("profiles")) is not dict
+                or type(reply["profiles"].get(profile)) is not int
+                or reply["profiles"][profile] != budget
+                or type(reply.get("concurrent_jobs_per_node")) is not int
+                or not 2 <= reply["concurrent_jobs_per_node"] <= 8):
+            raise PermissionError("node runtime profile not negotiated")
+        return budget
+
+    def _execution_start_receipt(self, request_id, node, status, profile):
+        response = {"request_id":request_id, "node":node, "status":status}
+        if profile is not None:
+            response.update(profile=profile, runtime_seconds=experimental_runtime_seconds(profile),
+                            profile_version=PROFILE_PROTOCOL_VERSION)
+            reason = self.ledger.profile_rejection(request_id)
+            if reason is not None:
+                response["reason"] = reason
+        return response
+
+    def exec(self, *, principal, request_id, node, command, wait_seconds=10, profile=None,
+             _profile_deadline=None):
         if type(wait_seconds) is not int or not 0 <= wait_seconds <= 10:
             raise ValueError("invalid inline wait")
         self._allow(principal)
         validate_request_id(request_id)
         validate_command(node, command)
+        deadline = None
+        if profile is not None:
+            experimental_runtime_seconds(profile)
+            deadline = time.monotonic() + PROFILE_START_WORK_SECONDS
+            if _profile_deadline is not None:
+                deadline = min(deadline, _profile_deadline)
         self._current_eligibility(node)
         # First insertion wins. Retrying an already known request ID never
         # redispatches, even when its status is uncertain or the process restarted.
@@ -69,15 +112,28 @@ class AuthorizedExecution:
             if (prior["node"] != node or prior["principal"] != principal or
                     prior["host_key_sha256"] != pinned_transport(self.relay.transport, node).node.host_key_sha256 or
                     prior["command_sha256"] != _digest(node, command, principal,
-                        pinned_transport(self.relay.transport, node).node.host_key_sha256)):
+                        pinned_transport(self.relay.transport, node).node.host_key_sha256, profile)):
                 raise PermissionError("request ID already bound to another job")
-            return {"request_id": request_id, "node": node, "status": prior["state"]}
-        expiry = (_now() + timedelta(seconds=120)).isoformat()
+            if profile is not None and prior["state"] == "reserved":
+                self.ledger.expire_profile_reservation(request_id)
+                prior = self.ledger.get(request_id)
+            return self._execution_start_receipt(request_id, node, prior["state"], profile)
+        if profile is not None:
+            # Do not negotiate/retry an existing ID. An old node must fail
+            # before a new reservation, never fall back to a v1 submit.
+            self._negotiate_profile(node, profile, deadline)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("profile negotiation deadline exhausted")
+        # Persist the original dispatch window for restart recovery.
+        remaining = 120 if deadline is None else min(120, deadline-time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError("profile negotiation deadline exhausted")
+        expiry = (_now() + timedelta(seconds=remaining)).isoformat()
         try:
             self.ledger.reserve(request_id=request_id, node=node, command=command,
                                 principal=principal,
                                 host_key_sha256=pinned_transport(self.relay.transport, node).node.host_key_sha256,
-                                expires_at=expiry)
+                                expires_at=expiry, **({"profile":profile} if profile is not None else {}))
         except ValueError:
             # Another request with this ID may have won the atomic reservation.
             # Re-read and prove exact identity before returning; never redispatch.
@@ -86,20 +142,33 @@ class AuthorizedExecution:
             if (existing["node"] != node or existing["principal"] != principal
                     or existing["host_key_sha256"] != pinned_transport(self.relay.transport, node).node.host_key_sha256
                     or existing["command_sha256"] != _digest(node, command, principal,
-                        pinned_transport(self.relay.transport, node).node.host_key_sha256)):
+                        pinned_transport(self.relay.transport, node).node.host_key_sha256, profile)):
                 raise PermissionError("request ID already bound to another job")
-            return {"request_id": request_id, "node": node, "status": existing["state"]}
+            if profile is not None and existing["state"] == "reserved":
+                self.ledger.expire_profile_reservation(request_id)
+                existing = self.ledger.get(request_id)
+            return self._execution_start_receipt(request_id, node, existing["state"], profile)
         self._current_eligibility(node)
-        dispatched = self.relay.dispatch(request_id)
+        if profile is not None:
+            from .node_exec_profile_policy import allowed_profiles
+            if allowed_profiles(node).get(profile) != experimental_runtime_seconds(profile):
+                raise PermissionError("gateway runtime profile revoked")
+        dispatched = self.relay.dispatch(request_id, **(
+            {"deadline":deadline} if deadline is not None else {}))
         evidence = dispatched if type(dispatched) is dict else {}
         status = evidence.get("status") if evidence else dispatched
         response = {"request_id": request_id, "node": node, "status": status}
         if status == "uncertain" and evidence.get("failure_stage") in (
                 "ssh_transport", "worker_readiness"):
             response["failure_stage"] = evidence["failure_stage"]
+        if profile is not None:
+            # Profile calls are always asynchronous: negotiation and dispatch
+            # have separate bounded RPCs; no inline result RPC is started.
+            return self._execution_start_receipt(request_id, node, status, profile) | (
+                {"failure_stage":response["failure_stage"]} if "failure_stage" in response else {}) | (
+                {"reason":evidence["reason"]} if evidence.get("reason") == "dispatch_deadline_exhausted" else {})
         if status != "dispatched" or wait_seconds == 0:
             return response
-        import time
         deadline = time.monotonic() + wait_seconds
         while True:
             result = self.relay.result(request_id)

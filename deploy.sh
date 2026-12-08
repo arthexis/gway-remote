@@ -52,6 +52,14 @@ if [ "${1:-}" = "--stage-release" ]; then
   exec ansible-playbook "$ROOT/ansible/playbooks/stage-release.yml" -i localhost, -c local
 fi
 
+# A pending Watchtower transition cannot be certified or bypassed by
+# GWAY_REMOTE_SKIP_MCP or the ordinary same-revision fast path.
+if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
+   [ -L /opt/gway-mcp/.runtime-transition.json ]; then
+  echo "Unfinished Watchtower runtime transition; explicit recovery required." >&2
+  exit 3
+fi
+
 # On a Watchtower with an already provisioned and enabled private OAuth link,
 # converge its isolated MCP release through Ansible before the ordinary
 # same-revision fast path. Do not infer Watchtower from a hostname.
@@ -121,10 +129,20 @@ except (OSError, ValueError, TypeError, KeyError):
   fi
 }
 
+# A failed/interrupted package transaction cannot be reported healthy by the
+# same-revision fast path. Recovery is explicit under the installer lock.
+if [ -e /opt/gway-remote/.executor-update.json ] ||
+   [ -L /opt/gway-remote/.executor-update.json ]; then
+  echo "Unfinished executor package transaction; explicit installer recovery required." >&2
+  exit 3
+fi
+
 # This marker is only a hint: every fast-path check validates live artifacts.
 revision=$(git -C "$ROOT" rev-parse --verify HEAD)
 marker="$HOME/.local/state/gway-remote/deployed-commit"
 if [ "$#" -eq 0 ] &&
+   [ ! -e /opt/gway-remote/.executor-identity-transition.json ] &&
+   [ ! -L /opt/gway-remote/.executor-identity-transition.json ] &&
    [ "${GWAY_REMOTE_FORCE_CLI_REPAIR:-0}" != "1" ] &&
    [ "$(cat "$marker" 2>/dev/null || true)" = "$revision" ] &&
    [ -x /usr/local/bin/gway-remote ] &&

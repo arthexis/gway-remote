@@ -10,6 +10,7 @@ from gway_remote.watchtower_exec_transport import DormantRelay
 class TestUncertainResult(unittest.TestCase):
     def test_rejection_returns_safe_status_without_retry(self):
         ledger = Mock()
+        ledger.profile_binding.return_value = None
         ledger.get.return_value = {
             "node": "gway-001", "host_key_sha256": "a" * 64,
             "state": "uncertain",

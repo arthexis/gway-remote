@@ -183,6 +183,20 @@
     - gway_remote_exec_run_user != (gway_remote_exec_user | default('gway-exec'))
     - exec_file_reader_old.stat.exists | default(false)
 
+- name: Freeze both empty identity ledgers before changing live policy
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - "PYTHONPATH={{ gway_remote_install_root }}"
+      - /usr/bin/python3
+      - "{{ playbook_dir }}/../scripts/executor-identity-transition.py"
+      - --root
+      - "{{ gway_remote_install_root }}"
+      - begin
+      - "{{ gway_remote_exec_run_user }}"
+  register: exec_identity_transition
+  changed_when: exec_identity_transition.stdout != 'unchanged'
+
 - name: Activate selected execution identity and update only existing relay
   block:
     - name: Install root-controlled selected executor identity
@@ -353,6 +367,32 @@
         state: reloaded
       when: exec_relay_files.results[0].stat.exists | default(false)
 
+    - name: Reopen restored identity only after verified relay rollback
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/env
+          - "PYTHONPATH={{ gway_remote_install_root }}"
+          - /usr/bin/python3
+          - "{{ playbook_dir }}/../scripts/executor-identity-transition.py"
+          - --root
+          - "{{ gway_remote_install_root }}"
+          - rollback
+          - "{{ exec_identity_transition.stdout }}"
+      when: exec_identity_transition.stdout != 'unchanged'
+
     - name: Refuse partially switched executor identity
       ansible.builtin.fail:
         msg: Executor identity change failed; previous identity and forced command restored.
+
+- name: Reopen selected identity only after verified activation
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/env
+      - "PYTHONPATH={{ gway_remote_install_root }}"
+      - /usr/bin/python3
+      - "{{ playbook_dir }}/../scripts/executor-identity-transition.py"
+      - --root
+      - "{{ gway_remote_install_root }}"
+      - finish
+      - "{{ exec_identity_transition.stdout }}"
+  when: exec_identity_transition.stdout != 'unchanged'

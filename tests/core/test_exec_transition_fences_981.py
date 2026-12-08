@@ -1,0 +1,216 @@
+"""Durable transition tests: private ledgers and synthetic operator only."""
+import importlib.util
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime,timezone,timedelta
+from unittest.mock import patch
+
+from gway_remote.node_exec_worker import Jobs
+from gway_remote.watchtower_exec_transport import RequestLedger
+
+ROOT=Path(__file__).resolve().parents[2]
+SPEC=importlib.util.spec_from_file_location("identity_transition",ROOT/"scripts/executor-identity-transition.py")
+identity=importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(identity)
+
+
+class TransitionFences981(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.token="a"*32
+        self.ledger=RequestLedger(self.root/"requests.sqlite3")
+
+    def reserve(self,key,profile=None):
+        return self.ledger.reserve(request_id=key,node="gway-001",command="true",
+            principal="synthetic",host_key_sha256="b"*64,
+            expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+            profile=profile)
+
+    def test_gateway_freeze_blocks_legacy_insert_and_claim_preserves_receipts(self):
+        key="1"*32
+        self.reserve(key)
+        before=self.ledger.get(key)
+        self.ledger.freeze_for_legacy_transition(self.token)
+        reopened=RequestLedger(self.ledger.path)
+        with self.assertRaisesRegex(sqlite3.IntegrityError,"gateway admission closed"):
+            self.reserve("2"*32)
+        with self.assertRaisesRegex(sqlite3.IntegrityError,"gateway dispatch closed"):
+            reopened.claim_dispatch(key)
+        with self.assertRaisesRegex(RuntimeError,"ownership mismatch"):
+            reopened.thaw_admission("c"*32)
+        self.assertEqual(reopened.get(key),before)
+        reopened.thaw_admission(self.token)
+        self.assertTrue(reopened.claim_dispatch(key))
+        reopened.mark_dispatched(key,confirmed=False)
+        reopened.record_result_state(key,"succeeded")
+
+    def test_preflight_refuses_profile_history_or_claim_without_leaving_new_fence(self):
+        key="1"*32
+        self.reserve(key)
+        self.assertTrue(self.ledger.claim_dispatch(key))
+        with self.assertRaisesRegex(RuntimeError,"evidence incomplete"):
+            self.ledger.freeze_for_legacy_transition(self.token)
+        self.ledger.mark_dispatched(key,confirmed=False)
+        self.ledger.record_result_state(key,"succeeded")
+        self.reserve("2"*32,"extended")
+        with self.assertRaisesRegex(RuntimeError,"evidence incomplete"):
+            self.ledger.freeze_for_legacy_transition(self.token)
+        with self.ledger.connection() as db:
+            self.assertIsNone(db.execute("SELECT token FROM request_admission_gate").fetchone())
+
+    def test_periodic_claims_and_auxiliary_reservations_share_transition(self):
+        from gway_remote import agentops_coordination as c
+        from gway_remote import periodic_execution_health as p
+        from gway_remote.watchtower_exec_update_gate import transition_all
+        aux=c.Ledger(self.root/"coord.sqlite3",epoch="e"*32,members=["gway-001"])
+        aux.initialize([])
+        node="gway-001"
+        row={"repo":"a"*64,"identity":"b"*64,"token":"c"*32,"state":"pending"}
+        self.assertEqual(aux.resolve(node,row)["state"],"reserved")
+        slot=123456
+        self.assertTrue(p.claim(self.ledger,node,slot,"b"*64))
+        with self.assertRaisesRegex(RuntimeError,"evidence incomplete"):
+            transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
+        p.record(self.ledger,node,slot,"b"*64,"succeeded")
+        # First gate acquired, auxiliary active reservation prevents freeze.
+        with self.assertRaises(ValueError):
+            transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
+        self.assertTrue(self.ledger.transition_owner_status(self.token)["frozen"])
+        with self.assertRaisesRegex(sqlite3.IntegrityError,"periodic admission closed"):
+            p.claim(self.ledger,node,slot+1,"b"*64)
+        aux.resolve(node,{**row,"state":"terminal"})
+        report=transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
+        self.assertEqual(report["auxiliary"],["coordination"])
+        self.assertTrue(report["legacy_rollback_ready"])
+        with self.assertRaisesRegex(sqlite3.IntegrityError,"coordination admission closed"):
+            aux.resolve(node,{**row,"identity":"d"*64})
+        self.assertTrue(transition_all(self.ledger,{"coordination":aux},"owner",self.token)["frozen"])
+        transition_all(self.ledger,{"coordination":aux},"thaw",self.token)
+        self.assertFalse(transition_all(self.ledger,{"coordination":aux},"owner",self.token)["frozen"])
+        self.assertTrue(p.claim(self.ledger,node,slot+1,"b"*64))
+        self.assertEqual(aux.resolve(node,{**row,"identity":"d"*64})["state"],"reserved")
+
+    def test_freeze_and_claim_are_serialized(self):
+        key="3"*32
+        self.reserve(key)
+        def freeze():
+            try:
+                self.ledger.freeze_for_legacy_transition(self.token)
+                return True
+            except RuntimeError:
+                return False
+        def claim():
+            try:
+                return self.ledger.claim_dispatch(key)
+            except sqlite3.IntegrityError:
+                return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a=pool.submit(freeze)
+            b=pool.submit(claim)
+            self.assertNotEqual(a.result(),b.result())
+
+    def test_identity_cutover_and_rollback_retain_inactive_fence(self):
+        for rollback in (False,True):
+            with self.subTest(rollback=rollback), tempfile.TemporaryDirectory(dir=self.root) as d:
+                root=Path(d)
+                accounts={}
+                for name in ("previous","target"):
+                    home=root/name
+                    home.mkdir(mode=0o700)
+                    accounts[name]=Jobs(home/"jobs.sqlite3",max_active=1)
+                selected=["previous"]
+                tx=identity.Transition(root)
+                tx.expected_uid=os.geteuid()
+                def call(user,op,token):
+                    jobs=accounts[user]
+                    if op=="inspect":
+                        if not jobs.identity_history_empty():
+                            raise RuntimeError("retained receipts")
+                    elif op=="freeze":
+                        jobs.freeze_empty_identity(token)
+                    elif op=="status":
+                        self.assertTrue(jobs.identity_transition_status(token)["empty_identity_ledger"])
+                    elif op=="units":
+                        self.assertEqual(user,selected[0])
+                    elif op=="thaw":
+                        self.assertEqual(user,selected[0])
+                        jobs.thaw_admission(token)
+                    else:
+                        self.fail(op)
+                tx.call=call
+                with patch.object(identity,"selected_user",side_effect=lambda:selected[0]),patch.object(identity,"validated_account"):
+                    token=tx.begin("target")
+                    self.assertEqual(tx.read()["phase"],"pending")
+                    for j in accounts.values():
+                        with j.connection() as db:
+                            with self.assertRaisesRegex(sqlite3.IntegrityError,"admission closed"):
+                                db.execute("INSERT INTO jobs(id,node,command,status,created_at) VALUES ('x','gway-001','true','queued','now')")
+                    selected[0]="previous" if rollback else "target"
+                    tx.finish(token,rollback=rollback)
+                    self.assertEqual(tx.read()["phase"],"rolled_back" if rollback else "complete")
+                    self.assertEqual(tx.begin(selected[0]),"unchanged")
+                    inactive="target" if rollback else "previous"
+                    self.assertTrue(accounts[inactive].identity_transition_status(token)["empty_identity_ledger"])
+                    with accounts[selected[0]].connection() as db:
+                        self.assertIsNone(db.execute("SELECT token FROM job_admission_gate").fetchone())
+                    with self.assertRaisesRegex(RuntimeError,"explicit operator review"):
+                        tx.begin(inactive)
+
+    def test_identity_history_cannot_be_hidden_by_terminal_status(self):
+        jobs=Jobs(self.root/"jobs.sqlite3",max_active=1)
+        with jobs.connection() as db:
+            db.execute("INSERT INTO job_tombstones VALUES (?,?,?,?)",("1"*32,"gway-001","a"*64,"succeeded"))
+        self.assertFalse(jobs.identity_history_empty())
+        with self.assertRaisesRegex(RuntimeError,"retained receipts"):
+            jobs.freeze_empty_identity(self.token)
+        with jobs.connection() as db:
+            self.assertIsNone(db.execute("SELECT token FROM job_admission_gate").fetchone())
+
+    def test_interrupted_second_identity_freeze_keeps_journal_and_first_gate(self):
+        jobs=Jobs(self.root/"jobs.sqlite3",max_active=1)
+        tx=identity.Transition(self.root)
+        tx.expected_uid=os.geteuid()
+        def call(user,op,token):
+            if op=="inspect":
+                return
+            if user=="target":
+                raise RuntimeError("synthetic lost acknowledgement")
+            jobs.freeze_empty_identity(token)
+        tx.call=call
+        with patch.object(identity,"selected_user",return_value="previous"),patch.object(identity,"validated_account"):
+            with self.assertRaisesRegex(RuntimeError,"lost acknowledgement"):
+                tx.begin("target")
+            journal=tx.read()
+            self.assertEqual(journal["phase"],"pending")
+            self.assertTrue(jobs.identity_transition_status(journal["token"])["empty_identity_ledger"])
+            with self.assertRaisesRegex(RuntimeError,"explicit operator review"):
+                tx.begin("target")
+            other=self.root/"target"
+            other.mkdir(mode=0o700)
+            target=Jobs(other/"jobs.sqlite3",max_active=1)
+            def recovered(user,op,token):
+                ledger=jobs if user=="previous" else target
+                if op=="freeze":
+                    ledger.freeze_empty_identity(token)
+                elif op=="status":
+                    self.assertTrue(ledger.identity_transition_status(token)["empty_identity_ledger"])
+                elif op=="units":
+                    self.assertEqual(user,"previous")
+                else:
+                    self.fail(op)
+            tx.call=recovered
+            with self.assertRaisesRegex(RuntimeError,"ownership mismatch"):
+                tx.resume("b"*32)
+            tx.resume(journal["token"])
+            self.assertTrue(target.identity_transition_status(journal["token"])["empty_identity_ledger"])
+
+
+
+if __name__=="__main__":
+    unittest.main()
