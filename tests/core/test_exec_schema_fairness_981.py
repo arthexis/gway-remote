@@ -64,14 +64,71 @@ class SchemaAndFairness981(unittest.TestCase):
                 jobs.submit(node,"true",request_id="c"*32,execute=launch)
         self.assertEqual(jobs.rollback_ready()["active"],3)
 
-    def test_ordinary_work_preserves_periodic_exclusivity(self):
+    def test_managed_probe_uses_spare_capacity_with_ordinary_work(self):
         jobs=w.Jobs(self.root/"jobs.sqlite3",max_active=3)
         node="gway-001"
         slot=p.current_slot()
+        launch=Mock()
         with patch.object(w,"require_account"),patch.object(w,"selected_user",return_value="synthetic"),patch.object(w,"user_manager_env",return_value={}):
+            jobs.submit(node,"true",request_id="a"*32,execute=launch)
+            jobs.submit(node,p.COMMAND,request_id=p.request_id(node,slot),periodic_slot=slot,execute=launch)
+            self.assertEqual(launch.call_count,2)
+            self.assertEqual(jobs.rollback_ready()["active"],2)
+
+    def test_busy_probe_reserves_next_tick_without_replay_or_preemption(self):
+        jobs=w.Jobs(self.root/"jobs.sqlite3",max_active=3)
+        node="gway-001"
+        slot=123456
+        now=[slot*p.INTERVAL+10]
+        launch=Mock()
+        with patch.object(w,"require_account"),patch.object(w,"selected_user",return_value="synthetic"),patch.object(w,"user_manager_env",return_value={}),patch.object(p.time,"time",side_effect=lambda:now[0]):
+            keys=[x*32 for x in "abc"]
+            for key in keys:
+                jobs.submit(node,"true",request_id=key,execute=launch)
+            with self.assertRaisesRegex(RuntimeError,"executor busy"):
+                jobs.submit(node,p.COMMAND,request_id=p.request_id(node,slot),periodic_slot=slot,execute=launch)
+            self.assertEqual(launch.call_count,3)
+            reopened=w.Jobs(jobs.path,max_active=3)
+            with reopened.connection() as db:
+                self.assertEqual(db.execute("SELECT slot FROM periodic_health_priority").fetchone()[0],slot+1)
+                self.assertEqual(db.execute("SELECT count(*) FROM periodic_health_jobs").fetchone()[0],0)
+                db.execute("UPDATE jobs SET status='succeeded' WHERE id=?",(keys[0],))
+            now[0]=(slot+1)*p.INTERVAL-94
+            with self.assertRaisesRegex(RuntimeError,"executor busy"):
+                reopened.submit(node,"true",request_id="d"*32,execute=launch)
+            self.assertEqual(reopened.rollback_ready()["active"],2)
+            now[0]=(slot+1)*p.INTERVAL+3
+            rid=p.request_id(node,slot+1)
+            reopened.submit(node,p.COMMAND,request_id=rid,periodic_slot=slot+1,execute=launch)
+            self.assertEqual(launch.call_count,4)
+            self.assertEqual(reopened.rollback_ready()["active"],3)
+            with reopened.connection() as db:
+                db.execute("UPDATE jobs SET status='succeeded' WHERE id=?",(rid,))
+            reopened.submit(node,"true",request_id="d"*32,execute=launch)
+            self.assertEqual(launch.call_count,5)
+
+    def test_priority_window_is_bounded_and_abb_unchanged(self):
+        jobs=w.Jobs(self.root/"jobs.sqlite3",max_active=1)
+        node="gway-001"
+        slot=123456
+        now=[slot*p.INTERVAL]
+        with patch.object(w,"require_account"),patch.object(w,"selected_user",return_value="synthetic"),patch.object(w,"user_manager_env",return_value={}),patch.object(p.time,"time",side_effect=lambda:now[0]):
             jobs.submit(node,"true",request_id="a"*32,execute=Mock())
             with self.assertRaisesRegex(RuntimeError,"executor busy"):
                 jobs.submit(node,p.COMMAND,request_id=p.request_id(node,slot),periodic_slot=slot,execute=Mock())
+            with jobs.connection() as db:
+                db.execute("UPDATE jobs SET status='succeeded'")
+            now[0]=(slot+1)*p.INTERVAL-95
+            with self.assertRaisesRegex(RuntimeError,"executor busy"):
+                jobs.submit(node,"true",request_id="b"*32,execute=Mock())
+            now[0]=(slot+1)*p.INTERVAL+60
+            jobs.submit(node,"true",request_id="b"*32,execute=Mock())
+        abb=w.Jobs(self.root/"abb.sqlite3",max_active=3)
+        with patch.object(w,"require_account"),patch.object(w,"selected_user",return_value="synthetic"),patch.object(w,"user_manager_env",return_value={}):
+            abb.submit("ocpp-abb-1","true",request_id="c"*32,execute=Mock())
+            slot=p.current_slot()
+            with self.assertRaisesRegex(RuntimeError,"executor busy"):
+                abb.submit("ocpp-abb-1",p.COMMAND,request_id=p.request_id("ocpp-abb-1",slot),periodic_slot=slot,execute=Mock())
 
 
 if __name__=="__main__":
