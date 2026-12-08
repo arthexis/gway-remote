@@ -92,7 +92,8 @@ def bootstrap(root,source,kind,revision):
             if store.journal() is not None:
                 if store.journal()["token"]!=token:
                     raise RuntimeError("bootstrap journal ownership mismatch")
-                store.select(token,candidate=True,quiescent=lambda _:m.require_quiescence(root,consumers))
+                if store.journal()["phase"] in ("prepared","switching"):
+                    store.select(token,candidate=True,quiescent=lambda _:m.require_quiescence(root,consumers))
             selected=s.inspect(root/"current")
             if selected is None or selected["revision"]!=revision or store.state()["previous"] is not None:
                 raise RuntimeError("bootstrap selection mismatch")
@@ -137,6 +138,9 @@ def converge(root,source,kind,revision,legacy_revision=None):
         if current["revision"]==revision:
             # A no-op still verifies the stable entrypoint inventory.
             m.inventory(root)
+            if kind=="watchtower":
+                subprocess.run(["/usr/bin/python3","-I",str(root/"current/run.py"),"--check"],
+                               check=True,capture_output=True,timeout=15)
             if kind=="node":
                 alias=root/"gway_remote"
                 if not alias.is_symlink() or os.readlink(alias)!="current/gway_remote":
@@ -152,7 +156,10 @@ def converge(root,source,kind,revision,legacy_revision=None):
     if legacy_revision:
         args+=["--legacy-revision",legacy_revision]
     # Preserve the token in operator-visible error diagnostics, no secrets.
-    result=subprocess.run(args,capture_output=True,text=True,timeout=300)
+    try:
+        result=subprocess.run(args,capture_output=True,text=True,timeout=300)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("slot convergence timed out; recovery token "+token) from exc
     if result.returncode:
         raise RuntimeError("slot convergence failed; recovery token "+token+"\n"+result.stderr[-2000:])
     layout=json.loads(result.stdout)
