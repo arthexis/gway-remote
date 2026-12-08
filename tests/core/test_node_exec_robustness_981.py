@@ -625,6 +625,50 @@ with ExitStack() as patches:
         self.jobs.thaw_admission(token)
         self.assertEqual(self.jobs.row(self.submit())["status"], "queued")
 
+    def test_experimental_active_cancel_retains_capacity_until_cleanup(self):
+        from concurrent.futures import ThreadPoolExecutor
+        key = self.submit_profile("extended", "sleep 8")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(self.run_managed, key)
+            deadline = time.monotonic() + 3
+            while self.jobs.row(key)["status"] == "queued" and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertEqual(self.jobs.row(key)["status"], "running")
+            self.assertEqual(self.jobs.cancel(key, execute=Mock()), "cancel_requested")
+            future.result(timeout=5)
+        self.assertEqual(self.jobs.cleanup_record(key)["outcome"], "cancelled")
+        with patch.object(worker, "_cleanup_evidence", return_value=False):
+            self.assertEqual(self.jobs.result(key)["status"], "running")
+            self.assertEqual(self.jobs.drain_budget(), 940)
+            self.assertFalse(self.jobs.rollback_ready()["ready"])
+        with patch.object(worker, "_cleanup_evidence", return_value=True):
+            result = self.jobs.result(key)
+            self.assertEqual((result["status"], result["exit_code"]), ("cancelled", None))
+            self.assertEqual(result, self.jobs.result(key))
+        self.assertTrue(self.jobs.rollback_ready()["ready"])
+
+    def test_experimental_uncertain_launch_and_tombstone_bind_budget(self):
+        key = self.key()
+        with self.assertRaisesRegex(RuntimeError, "launch timeout"):
+            self.jobs.submit("gway-001", "true", request_id=key, experimental_profile="extended",
+                             execute=Mock(side_effect=subprocess.TimeoutExpired("systemd-run", 10)))
+        reopened = worker.Jobs(self.path, max_active=3)
+        self.assertEqual(reopened.row(key)["status"], "queued")
+        self.assertEqual(reopened.row(key)["runtime_seconds"], 900)
+        self.jobs.submit("gway-001", "true", request_id=key, experimental_profile="extended",
+                         execute=Mock(side_effect=AssertionError("replayed")))
+        self.run_managed(key)
+        with patch.object(worker, "_cleanup_evidence", return_value=True):
+            self.assertEqual(reopened.result(key)["status"], "succeeded")
+        with patch.object(worker, "MAX_HISTORY", 1):
+            self.submit()
+        self.assertFalse(reopened.result(key)["result_available"])
+        reopened.submit("gway-001", "true", request_id=key, experimental_profile="extended",
+                        execute=Mock(side_effect=AssertionError("replayed tombstone")))
+        with self.assertRaisesRegex(ValueError, "runtime profile conflict"):
+            reopened.submit("gway-001", "true", request_id=key, experimental_profile="standard",
+                            execute=Mock())
+
     def test_experimental_managed_deadline_boundaries(self):
         for profile, budget in (("standard", 300), ("extended", 900)):
             for delta, expected in ((-1, "succeeded"), (0, "timed_out"), (1, "timed_out")):
