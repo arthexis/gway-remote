@@ -72,6 +72,18 @@ def _migrate_schema(db):
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS request_admission_gate (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), token TEXT NOT NULL
+    )""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_admission_closed
+        BEFORE INSERT ON requests
+        WHEN EXISTS (SELECT 1 FROM request_admission_gate)
+        BEGIN SELECT RAISE(ABORT, 'gateway admission closed'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_dispatch_closed
+        BEFORE UPDATE OF state ON requests
+        WHEN OLD.state='reserved' AND NEW.state='dispatching'
+        AND EXISTS (SELECT 1 FROM request_admission_gate)
+        BEGIN SELECT RAISE(ABORT, 'gateway dispatch closed'); END""")
     db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_profile (
         request_id TEXT PRIMARY KEY, profile TEXT NOT NULL,
         seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
@@ -131,11 +143,45 @@ class RequestLedger:
             os.umask(old_mask)
         db.row_factory = sqlite3.Row
         try:
-            ensure_schema(db, "gateway_requests", 2, _migrate_schema)
+            ensure_schema(db, "gateway_requests", 3, _migrate_schema)
             with db:
                 yield db
         finally:
             db.close()
+
+    def freeze_admission(self, token):
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT token FROM request_admission_gate").fetchone()
+            if row is not None and row["token"] != token:
+                raise RuntimeError("gateway already frozen; recovery required")
+            db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
+
+    def transition_status(self, token):
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._transition_status(db, token)
+
+    @staticmethod
+    def _transition_status(db, token):
+        row = db.execute("SELECT token FROM request_admission_gate").fetchone()
+        if row is None or row["token"] != token:
+            raise RuntimeError("gateway freeze ownership mismatch")
+        inflight = db.execute("SELECT count(*) FROM requests WHERE state='dispatching'").fetchone()[0]
+        profiles = db.execute("SELECT count(*) FROM request_runtime_profile").fetchone()[0]
+        return {"dispatching":inflight,"profile_bindings":profiles,
+                "legacy_rollback_ready":inflight==0 and profiles==0}
+
+    def thaw_admission(self, token, *, profile_aware=False):
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            report = self._transition_status(db, token)
+            if report["dispatching"] or (report["profile_bindings"] and not profile_aware):
+                raise RuntimeError("gateway transition evidence incomplete")
+            db.execute("DELETE FROM request_admission_gate WHERE token=?", (token,))
 
     def reserve(self, *, request_id, node, command, principal,
                 host_key_sha256, expires_at, profile=None):
