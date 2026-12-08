@@ -312,6 +312,9 @@ def stage_slot_candidate(source: Path,root: Path):
 
 def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None):
     _validate_root(root, expected_uid=expected_uid)
+    if any(os.path.lexists(root/name) for name in (".slot-staging",".slot-build",".slot-transition.json",".slot-transition.lock")) or any(
+            os.path.lexists(root/name/".slot-manifest.json") for name in ("current","previous")):
+        raise RuntimeError("physical slot layout requires slot-aware activation")
     archive = _archive(source)
     digest = hashlib.sha256(archive).hexdigest()
     releases = root / RELEASES
