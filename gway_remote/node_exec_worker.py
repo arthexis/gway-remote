@@ -16,6 +16,7 @@ import pwd
 import secrets
 import signal
 import sqlite3
+from .exec_sqlite_schema import ensure_schema
 import stat
 import subprocess
 import sys
@@ -204,6 +205,67 @@ def _cleanup_evidence(job_id, record):
         return False
 
 
+def _migrate_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY, node TEXT NOT NULL, command TEXT NOT NULL,
+        status TEXT NOT NULL, created_at TEXT NOT NULL,
+        started_at TEXT, finished_at TEXT, exit_code INTEGER,
+        output BLOB NOT NULL DEFAULT X'', truncated INTEGER NOT NULL DEFAULT 0,
+        cancel_requested INTEGER NOT NULL DEFAULT 0,
+        launch_diagnostic TEXT NOT NULL DEFAULT \'\'
+    )""")
+    if "launch_diagnostic" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}: 
+        db.execute("ALTER TABLE jobs ADD COLUMN launch_diagnostic TEXT NOT NULL DEFAULT \'\'")
+    db.execute("""CREATE TABLE IF NOT EXISTS job_tombstones (
+        id TEXT PRIMARY KEY, node TEXT NOT NULL, command_sha256 TEXT NOT NULL,
+        status TEXT NOT NULL
+    )""")
+    # Separate table makes the migration idempotent and preserves the
+    # schema-1 public result. A staged outcome still consumes capacity.
+    db.execute("""CREATE TABLE IF NOT EXISTS job_cleanup (
+        id TEXT PRIMARY KEY, cgroup TEXT NOT NULL, boot TEXT NOT NULL,
+        namespace TEXT NOT NULL, outcome TEXT,
+        exit_code INTEGER, output BLOB NOT NULL DEFAULT X'',
+        truncated INTEGER NOT NULL DEFAULT 0
+    )""")
+    # SQLite triggers protect against already-imported older workers
+    # and dispatchers too. Keep the gate even when rolling back code.
+    # Experimental rows survive terminal receipt compaction so a
+    # request ID can never be rebound to another execution budget.
+    db.execute("""CREATE TABLE IF NOT EXISTS job_runtime_profile (
+        id TEXT PRIMARY KEY, seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
+        transition_allowed INTEGER NOT NULL DEFAULT 0 CHECK(transition_allowed IN (0,1))
+    )""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS job_runtime_profile_immutable
+        BEFORE UPDATE OF seconds ON job_runtime_profile
+        BEGIN SELECT RAISE(ABORT, 'runtime profile immutable'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS job_runtime_profile_guard
+        BEFORE UPDATE OF status ON jobs
+        WHEN OLD.status='queued' AND NEW.status<>OLD.status
+        AND EXISTS (SELECT 1 FROM job_runtime_profile
+                    WHERE id=OLD.id AND transition_allowed=0)
+        BEGIN SELECT RAISE(ABORT, 'profile-aware executor required'); END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS job_admission_gate (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        token TEXT NOT NULL
+    )""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS job_admission_closed
+        BEFORE INSERT ON jobs WHEN EXISTS (SELECT 1 FROM job_admission_gate)
+        BEGIN SELECT RAISE(ABORT, 'executor admission closed'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS job_cleanup_protect_update
+        BEFORE UPDATE OF status ON jobs
+        WHEN NEW.status NOT IN ('queued','running')
+        AND EXISTS (SELECT 1 FROM job_cleanup WHERE id=OLD.id)
+        BEGIN SELECT RAISE(ABORT, 'cleanup evidence required'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS job_cleanup_protect_delete
+        BEFORE DELETE ON jobs
+        WHEN EXISTS (SELECT 1 FROM job_cleanup WHERE id=OLD.id)
+        BEGIN SELECT RAISE(ABORT, 'cleanup evidence required'); END""")
+    db.execute("CREATE TABLE IF NOT EXISTS health_probe_jobs (id TEXT PRIMARY KEY)")
+    db.execute("CREATE TABLE IF NOT EXISTS periodic_health_jobs (id TEXT PRIMARY KEY, slot INTEGER NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS periodic_health_clock (singleton INTEGER PRIMARY KEY CHECK(singleton=1), slot INTEGER NOT NULL)")
+
+
 class Jobs:
     def __init__(self, path=None, *, max_active=None):
         self.path = Path(path if path is not None else state_dir(selected_user()) / "jobs.sqlite3")
@@ -236,64 +298,7 @@ class Jobs:
             os.umask(old)
         db.row_factory = sqlite3.Row
         try:
-            db.execute("""CREATE TABLE IF NOT EXISTS jobs (
-                id TEXT PRIMARY KEY, node TEXT NOT NULL, command TEXT NOT NULL,
-                status TEXT NOT NULL, created_at TEXT NOT NULL,
-                started_at TEXT, finished_at TEXT, exit_code INTEGER,
-                output BLOB NOT NULL DEFAULT X'', truncated INTEGER NOT NULL DEFAULT 0,
-                cancel_requested INTEGER NOT NULL DEFAULT 0,
-                launch_diagnostic TEXT NOT NULL DEFAULT \'\'
-            )""")
-            if "launch_diagnostic" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}: 
-                db.execute("ALTER TABLE jobs ADD COLUMN launch_diagnostic TEXT NOT NULL DEFAULT \'\'")
-            db.execute("""CREATE TABLE IF NOT EXISTS job_tombstones (
-                id TEXT PRIMARY KEY, node TEXT NOT NULL, command_sha256 TEXT NOT NULL,
-                status TEXT NOT NULL
-            )""")
-            # Separate table makes the migration idempotent and preserves the
-            # schema-1 public result. A staged outcome still consumes capacity.
-            db.execute("""CREATE TABLE IF NOT EXISTS job_cleanup (
-                id TEXT PRIMARY KEY, cgroup TEXT NOT NULL, boot TEXT NOT NULL,
-                namespace TEXT NOT NULL, outcome TEXT,
-                exit_code INTEGER, output BLOB NOT NULL DEFAULT X'',
-                truncated INTEGER NOT NULL DEFAULT 0
-            )""")
-            # SQLite triggers protect against already-imported older workers
-            # and dispatchers too. Keep the gate even when rolling back code.
-            # Experimental rows survive terminal receipt compaction so a
-            # request ID can never be rebound to another execution budget.
-            db.execute("""CREATE TABLE IF NOT EXISTS job_runtime_profile (
-                id TEXT PRIMARY KEY, seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
-                transition_allowed INTEGER NOT NULL DEFAULT 0 CHECK(transition_allowed IN (0,1))
-            )""")
-            db.execute("""CREATE TRIGGER IF NOT EXISTS job_runtime_profile_immutable
-                BEFORE UPDATE OF seconds ON job_runtime_profile
-                BEGIN SELECT RAISE(ABORT, 'runtime profile immutable'); END""")
-            db.execute("""CREATE TRIGGER IF NOT EXISTS job_runtime_profile_guard
-                BEFORE UPDATE OF status ON jobs
-                WHEN OLD.status='queued' AND NEW.status<>OLD.status
-                AND EXISTS (SELECT 1 FROM job_runtime_profile
-                            WHERE id=OLD.id AND transition_allowed=0)
-                BEGIN SELECT RAISE(ABORT, 'profile-aware executor required'); END""")
-            db.execute("""CREATE TABLE IF NOT EXISTS job_admission_gate (
-                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                token TEXT NOT NULL
-            )""")
-            db.execute("""CREATE TRIGGER IF NOT EXISTS job_admission_closed
-                BEFORE INSERT ON jobs WHEN EXISTS (SELECT 1 FROM job_admission_gate)
-                BEGIN SELECT RAISE(ABORT, 'executor admission closed'); END""")
-            db.execute("""CREATE TRIGGER IF NOT EXISTS job_cleanup_protect_update
-                BEFORE UPDATE OF status ON jobs
-                WHEN NEW.status NOT IN ('queued','running')
-                AND EXISTS (SELECT 1 FROM job_cleanup WHERE id=OLD.id)
-                BEGIN SELECT RAISE(ABORT, 'cleanup evidence required'); END""")
-            db.execute("""CREATE TRIGGER IF NOT EXISTS job_cleanup_protect_delete
-                BEFORE DELETE ON jobs
-                WHEN EXISTS (SELECT 1 FROM job_cleanup WHERE id=OLD.id)
-                BEGIN SELECT RAISE(ABORT, 'cleanup evidence required'); END""")
-            db.execute("CREATE TABLE IF NOT EXISTS health_probe_jobs (id TEXT PRIMARY KEY)")
-            db.execute("CREATE TABLE IF NOT EXISTS periodic_health_jobs (id TEXT PRIMARY KEY, slot INTEGER NOT NULL)")
-            db.execute("CREATE TABLE IF NOT EXISTS periodic_health_clock (singleton INTEGER PRIMARY KEY CHECK(singleton=1), slot INTEGER NOT NULL)")
+            ensure_schema(db, "node_jobs", 1, _migrate_schema)
             with db:
                 yield db
         finally:
