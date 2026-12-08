@@ -26,7 +26,7 @@ def main():
         fcntl.flock(fd,fcntl.LOCK_SH|fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit("runtime maintenance in progress")
-    if any(os.path.lexists(root/name) for name in (".slot-maintenance.json",".slot-start-blocked")):
+    if any(os.path.lexists(root/name) for name in (".slot-maintenance.json",".slot-bootstrap.json",".slot-start-blocked")):
         raise SystemExit("runtime maintenance in progress")
     os.set_inheritable(fd,True)
     os.environ["GWAY_MCP_SOURCE_POLICY"]="/etc/gway-mcp-gateway/sources.json"
