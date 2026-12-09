@@ -297,6 +297,39 @@ class MissingProbeTests(ProbeLedgerTests):
         self.assertEqual(self.probe.result(self.principal,{'request_id':RID})['status'],'dispatched')
         self.assertEqual(self.probe.diagnostic(self.principal,{'request_id':RID})['stage'],'remote_rejected')
 
+    def test_ssh_exit_one_during_lookup_preserves_claim(self):
+        import subprocess
+        from gway_remote.watchtower_exec_transport import SSHTransport
+
+        operations = []
+
+        def run(argv, **kwargs):
+            request = json.loads(kwargs['input'])
+            operations.append(request['operation'])
+            if request['operation'] == 'health_probe_result':
+                raise subprocess.CalledProcessError(1, argv, stderr=b'private details')
+            response = {'node': 'gway-001', 'request_id': RID, 'status': 'accepted'}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(response).encode(), b'')
+
+        node = self.transport.node
+        node.known_hosts = '/unused/known_hosts'
+        node.identity_file = '/unused/key'
+        node.ssh_host_alias = 'synthetic'
+        node.remote_user = 'synthetic'
+        node.wireguard_address = '192.0.2.1'
+        self.probe.execution.relay.transport = SSHTransport(node, run=run)
+        self.start(RID)
+
+        projected = self.probe.result(self.principal, {'request_id': RID})
+        self.assertEqual(projected['status'], 'dispatched')
+        self.assertIs(projected['nonce_match'], False)
+        self.assertEqual(
+            self.probe.diagnostic(self.principal, {'request_id': RID}),
+            {'request_id': RID, 'status': 'failure', 'stage': 'remote_rejected'},
+        )
+        self.assertEqual(self.start(RID)['status'], 'dispatched')
+        self.assertEqual(operations, ['health_probe_submit', 'health_probe_result'])
+
     def test_node_missing_without_tag_or_tombstone(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path

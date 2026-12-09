@@ -71,12 +71,78 @@ class RejectionObservabilityTests(unittest.TestCase):
                         assert by_id[rid]["http_status"] == code
                         assert by_id[rid]["route"] == "mcp"
                         assert by_id[rid]["origin"] == "watchtower_gateway"
-                        assert set(by_id[rid]) == {"request_id", "http_status",
+                        expected_keys = {"request_id", "http_status",
                             "route", "origin", "reason_code"}
+                        if rid in {item[1] for item in rest}:
+                            expected_keys.add("federation")
+                            assert by_id[rid]["federation"] == {
+                                "stage": "discovery", "detail": "unknown_node", "operation": "other"}
+                        assert set(by_id[rid]) == expected_keys
                     for secret in (token, "backend-secret-sentinel", "unknown-sentinel",
                                    "origin-sentinel", "untrusted-id-sentinel"):
                         assert secret not in log.getvalue()
                     assert not transport.sent
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
+    def test_federation_rejection_stages_and_redaction(self):
+        from unittest.mock import patch
+        from gway_remote.mcp_federated_catalog import FederationError
+        transport = Transport()
+        federation = FederatedProviders(transport=transport,
+            nodes=lambda: ("gway-001", "gway-004"), canonical=True)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            token = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "backend-secret-sentinel",
+                    federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                endpoint = f"http://127.0.0.1:{gateway.server_port}/mcp"
+                log = io.StringIO()
+                def denied(name, args):
+                    req = bearer_post(endpoint, mcp_call(name, args), token)
+                    with self.assertRaises(HTTPError) as caught:
+                        urlopen(req, timeout=5)
+                    with caught.exception as error:
+                        self.assertEqual(error.code, 403)
+                        self.assertEqual(error.read(), b"")
+                        return error.headers["X-Gway-Request-ID"]
+                try:
+                    with contextlib.redirect_stderr(log):
+                        with patch.object(federation, "discover_for_call",
+                                side_effect=FederationError("incompatible_tool_contract")):
+                            one = denied("gway_002_ocpp__charger_list", {"node": "gway-004"})
+                        with patch.object(federation, "call",
+                                side_effect=ValueError("private-exception-sentinel")) as forward:
+                            two = denied("agentops__status", {"node": "gway-004",
+                                                              "private_arg": "private-argument-sentinel"})
+                            self.assertEqual(forward.call_count, 1)
+                        with patch.object(federation, "discover_for_call",
+                                side_effect=FederationError("private-exception-sentinel")):
+                            three = denied("gway_005_ocpp__charger_list", {"node": "private-node-sentinel"})
+                            four = denied("private_provider__private_tool_sentinel", {"node": {"private-node": True}})
+                    entries = {row["request_id"]: row["federation"]
+                               for row in (json.loads(line.split(" ", 1)[1])
+                                   for line in log.getvalue().splitlines()
+                                   if line.startswith("gway_mcp_rejection "))}
+                    self.assertEqual(entries[one], {"stage": "discovery",
+                        "detail": "incompatible_tool_contract",
+                        "operation": "gway_002_ocpp__charger_list", "target_node": "gway-004"})
+                    self.assertEqual(entries[two], {"stage": "forwarding",
+                        "detail": "value_error", "operation": "other",
+                        "tool": "agentops__status", "target_node": "gway-004"})
+                    self.assertEqual(entries[three], {"stage": "discovery",
+                        "detail": "federation_error", "operation": "gway_005_ocpp__charger_list"})
+                    self.assertEqual(entries[four], {"stage": "discovery",
+                        "detail": "invalid_node_argument", "operation": "other"})
+                    for value in ("private-exception-sentinel", "private-node-sentinel",
+                                  "private_argument", "private-argument-sentinel", "private_tool_sentinel"):
+                        self.assertNotIn(value, log.getvalue())
+                    self.assertNotIn(token, log.getvalue())
+                    self.assertEqual(transport.sent, [])
                 finally:
                     gateway.shutdown()
                     thread.join()
