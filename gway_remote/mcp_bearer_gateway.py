@@ -32,14 +32,13 @@ ALLOWED_TOOLS = frozenset({"mcp_source_status",
     "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic"})
 
 EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic"})
-from .watchtower_exec_failure_receipts import FailureReceipts, ExecutionStageError
-_EXEC_FAILURES = FailureReceipts()
+from .watchtower_exec_failure_receipts import FailureReceipts, ExecutionStageError, REQUEST_ID
 EXEC_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:execute"]}]}
 READ_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:read"]}]}
 
 EXEC_TOOLS = (
     {"name": "node_exec_diagnostic", "_meta": EXEC_SECURITY,
-     "description": "Read a short-lived sanitized receipt for your own execution request; never executes.",
+     "description": "Read owned ledger state and bounded failure evidence; never executes.",
      "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {
          "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
@@ -423,6 +422,25 @@ class Handler(BaseHTTPRequestHandler):
         print("gway_mcp_rejection " + json.dumps(record, separators=(",", ":")),
               file=sys.stderr, flush=True)
         return request_id
+
+    def _audit_execution(self, name, arguments, phase, selected=None):
+        # Only authenticated requests; fixed vocabulary, never raw payload or identity.
+        if name not in {"node_exec", "node_result"} or type(arguments) is not dict:
+            return
+        rid = arguments.get("request_id")
+        if type(rid) is not str or not REQUEST_ID.fullmatch(rid):
+            return
+        record = {"execution_request_id": rid, "operation": name, "phase": phase}
+        if type(selected) is dict and selected.get("request_id") == rid:
+            state = selected.get("status")
+            from .watchtower_exec_transport import ALL_STATES
+            if type(state) is str and state in ALL_STATES:
+                record["reported_state"] = state
+        try:
+            print("gway_exec_observation " + json.dumps(record, separators=(",", ":")),
+                  file=sys.stderr, flush=True)
+        except OSError:
+            pass
 
     def reject_catalog(self, stage, exc=None, *, upstream_status=None):
         """Correlate catalog failures without logging raw data or changing the response."""
@@ -870,12 +888,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.execution is None or type(args) is not dict:
                 return self.reject(403, reason="execution_unavailable_or_invalid")
             name = params["name"]
+            principal = None
+            failures = FailureReceipts(getattr(self.server.execution, "ledger", None))
             try:
                 principal = self.server.registry.execution_principal(token)
+                self._audit_execution(name, args, "received")
                 if name == "node_exec_diagnostic":
                     if set(args) != {"request_id"}:
                         raise ValueError("invalid diagnostic arguments")
-                    selected = _EXEC_FAILURES.inspect(args["request_id"], principal)
+                    selected = failures.inspect(args["request_id"], principal)
                 elif self.server.bridge_transport is not None:
                     selected = self._bridge_node_tool(name, args, token)
                 elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds","profile"}):
@@ -899,17 +920,20 @@ class Handler(BaseHTTPRequestHandler):
                         and selected.get("status") == "uncertain"
                         and selected.get("failure_stage") in (
                             "ssh_transport", "worker_readiness")):
-                    _EXEC_FAILURES.record(args["request_id"], principal,
+                    failures.record(args["request_id"], principal,
                                           selected["failure_stage"], "failure")
                     selected = {key: value for key, value in selected.items()
                                 if key != "failure_stage"}
+                self._audit_execution(name, args, "returned", selected)
                 result = {"content":[{"type":"text","text":json.dumps(selected,separators=(",",":"))}]}
             except (PermissionError, ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
+                if principal is not None:
+                    self._audit_execution(name, args, "rejected")
                 if name == "node_exec" and type(args) is dict:
                     # Only typed errors from the origin prove a failure stage.
                     # A bridge exception is opaque: never claim SSH/worker failure.
                     if isinstance(exc, ExecutionStageError):
-                        _EXEC_FAILURES.record(args.get("request_id"), principal,
+                        failures.record(args.get("request_id"), principal,
                                               exc.stage, "failure")
                 from .mcp_bridge_transport import BridgeReadUnavailable
                 code = str(exc)
