@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("mcp_stage", ROOT / "scripts/stage-mcp-runtime.py")
@@ -430,3 +430,87 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual((self.prefix / "previous").resolve(), first)
         STAGE.stage(self.source, second_sha, self.prefix)
         self.assertEqual((self.prefix / "previous").resolve(), first)
+
+
+class LocalMCPStartupTests(unittest.TestCase):
+    revision = "a" * 40
+    prefix = Path("/opt/gway-mcp")
+    alias = b"/opt/gway-mcp/current/run.py"
+    expected = b"/opt/gway-mcp/releases/" + b"a" * 40 + b"/run.py"
+    wrong = b"/opt/gway-mcp/releases/" + b"b" * 40 + b"/run.py"
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from urllib.error import HTTPError
+
+        self.now = 0.0
+        self.proc = Mock()
+        self.proc.stat.return_value.st_uid = 1234
+        self.cmdline = Mock()
+        self.procstat = Mock()
+        self.procstat.read_text.return_value = "(python) " + " ".join(["0"] * 20)
+        self.proc.__truediv__ = Mock(side_effect={"stat": self.procstat,
+                                                 "cmdline": self.cmdline}.__getitem__)
+        root = Mock()
+        root.__truediv__ = Mock(return_value=self.proc)
+        self.opener = Mock()
+        self.opener.open.side_effect = HTTPError(
+            "http://127.0.0.1:8770/mcp", 401, "Unauthorized", {}, None)
+        for p in (
+            patch.object(STAGE, "Path", return_value=root),
+            patch.object(STAGE, "local_service", return_value={"ActiveState": "active", "MainPID": "42"}),
+            patch.object(STAGE, "current_revision", return_value=self.revision),
+            patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=1234)),
+            patch("urllib.request.build_opener", return_value=self.opener),
+            patch("time.monotonic", side_effect=lambda: self.now),
+            patch("time.sleep", side_effect=self.advance),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    @staticmethod
+    def argv(launcher):
+        return b"\0".join((b"/usr/bin/python3", b"-I", launcher, b"mcp_http")) + b"\0"
+
+    def test_waits_only_until_the_same_process_pins_the_release(self):
+        self.cmdline.read_bytes.side_effect = [self.argv(self.alias), self.argv(self.expected)]
+        STAGE.verify_local(self.prefix, self.revision)
+        self.assertAlmostEqual(self.now, 0.05)
+        self.opener.open.assert_called_once_with("http://127.0.0.1:8770/mcp", timeout=2)
+
+    def test_pinned_launcher_needs_no_wait(self):
+        self.cmdline.read_bytes.return_value = self.argv(self.expected)
+        STAGE.verify_local(self.prefix, self.revision)
+        self.assertEqual(self.now, 0)
+        self.opener.open.assert_called_once()
+
+    def test_unpinned_alias_times_out_without_http_acceptance(self):
+        self.cmdline.read_bytes.return_value = self.argv(self.alias)
+        with self.assertRaisesRegex(RuntimeError, "did not pin"):
+            STAGE.verify_local(self.prefix, self.revision)
+        self.assertAlmostEqual(self.now, 3.0)
+        self.opener.open.assert_not_called()
+
+    def test_wrong_revision_fails_immediately(self):
+        self.cmdline.read_bytes.return_value = self.argv(self.wrong)
+        with self.assertRaisesRegex(RuntimeError, "revision not proven"):
+            STAGE.verify_local(self.prefix, self.revision)
+        self.assertEqual(self.now, 0)
+        self.opener.open.assert_not_called()
+
+    def test_reused_pid_cannot_satisfy_startup_proof(self):
+        self.cmdline.read_bytes.side_effect = [self.argv(self.alias), self.argv(self.expected)]
+        self.procstat.read_text.side_effect = ["(python) " + "0 " * 20] * 2 + [
+            "(python) " + "0 " * 19 + "1"]
+        with self.assertRaisesRegex(RuntimeError, "process changed"):
+            STAGE.verify_local(self.prefix, self.revision)
+        self.opener.open.assert_not_called()
+
+    def test_legacy_rollback_keeps_existing_alias_behavior(self):
+        self.cmdline.read_bytes.return_value = self.argv(self.alias)
+        STAGE.verify_local(self.prefix, self.revision, legacy=True)
+        self.assertEqual(self.now, 0)
+        self.opener.open.assert_called_once()
