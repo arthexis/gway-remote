@@ -49,11 +49,23 @@ class ExecutionHealthTests(unittest.TestCase):
         evidence = recent_probes(self.execution, now=self.now + timedelta(seconds=4))
         self.assertEqual(evidence[NODE]["execution_health"], "verified")
         self.assertEqual(evidence[NODE]["last_health_probe"]["age_seconds"], 4)
+        self.assertEqual(evidence[NODE]["last_health_probe"]["source"], "request_probe")
+        self.assertEqual(evidence[NODE]["last_health_probe"]["scope"], "node")
         data = project_health(self.listing, self.execution)
         self.assertEqual(data["nodes"][0]["execution_health"], "verified")
         self.assertEqual(data["nodes"][1]["execution_health"], "unverified")
         self.assertNotIn("last_health_probe", data["nodes"][1])
         self.assertEqual(project_health(self.cap, self.execution)["execution_health"], "verified")
+
+    def test_periodic_probe_provenance(self):
+        self.add(at=self.now - timedelta(seconds=5))
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE periodic_health_receipts (node TEXT, host_key_sha256 TEXT, state TEXT, updated_at TEXT)")
+            db.execute("INSERT INTO periodic_health_receipts VALUES (?,?,?,?)",
+                       (NODE, KEY, "succeeded", self.now.isoformat()))
+        probe = recent_probes(self.execution, now=self.now)[NODE]["last_health_probe"]
+        self.assertEqual(probe["source"], "periodic_probe")
+        self.assertEqual(probe["scope"], "node")
 
     def test_stale_or_missing_pin_never_claims_execution_available(self):
         self.add()

@@ -50,6 +50,16 @@ class AuthorizedExecution:
                 rows[0]["address"] != pinned.wireguard_address):
             raise PermissionError("current enrolled execution eligibility denied")
 
+    def _check_start_eligibility(self, node, request_id, principal):
+        try:
+            self._current_eligibility(node)
+        except PermissionError:
+            # Record the failed check at its origin, before the signed bridge
+            # can collapse the error. This is not a claim about SSH or dispatch.
+            from .watchtower_exec_failure_receipts import FailureReceipts
+            FailureReceipts(self.ledger).record(request_id, principal, "current_eligibility")
+            raise
+
     def _negotiate_profile(self, node, profile, deadline):
         from .node_exec_profile_policy import allowed_profiles
         budget = experimental_runtime_seconds(profile)
@@ -97,7 +107,7 @@ class AuthorizedExecution:
             deadline = time.monotonic() + PROFILE_START_WORK_SECONDS
             if _profile_deadline is not None:
                 deadline = min(deadline, _profile_deadline)
-        self._current_eligibility(node)
+        self._check_start_eligibility(node, request_id, principal)
         # First insertion wins. Retrying an already known request ID never
         # redispatches, even when its status is uncertain or the process restarted.
         from datetime import timedelta
@@ -148,7 +158,7 @@ class AuthorizedExecution:
                 self.ledger.expire_profile_reservation(request_id)
                 existing = self.ledger.get(request_id)
             return self._execution_start_receipt(request_id, node, existing["state"], profile)
-        self._current_eligibility(node)
+        self._check_start_eligibility(node, request_id, principal)
         if profile is not None:
             from .node_exec_profile_policy import allowed_profiles
             if allowed_profiles(node).get(profile) != experimental_runtime_seconds(profile):
@@ -161,6 +171,8 @@ class AuthorizedExecution:
         if status == "uncertain" and evidence.get("failure_stage") in (
                 "ssh_transport", "worker_readiness"):
             response["failure_stage"] = evidence["failure_stage"]
+            from .watchtower_exec_failure_receipts import FailureReceipts
+            FailureReceipts(self.ledger).record(request_id, principal, evidence["failure_stage"])
         if profile is not None:
             # Profile calls are always asynchronous: negotiation and dispatch
             # have separate bounded RPCs; no inline result RPC is started.
