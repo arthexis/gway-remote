@@ -209,15 +209,31 @@ class RejectionObservabilityTests(unittest.TestCase):
                                           return_value=Upstream(b"private-reply-sentinel")):
                             call(listing, "backend_decode", "json_decode_error")
                         with patch.object(gateway.opener, "open",
-                                          return_value=Upstream(b'{"result":{"tools":[]}}')):
-                            call(listing, "catalog_compose", "incompatible_tool_contract",
-                                 tool="agentops__status", nodes=["gway-001", "gway-004"],
-                                 fields=["inputSchema", "annotations"])
-                        call(mcp_call("mcp_source_status", {}),
-                             "source_discovery", "incompatible_tool_contract",
-                             tool="agentops__status", nodes=["gway-001", "gway-004"],
-                             fields=["inputSchema", "annotations"])
-                        with patch.object(federation, "discover",
+                                          side_effect=lambda *a, **kw: Upstream(b'{"result":{"tools":[]}}')):
+                            with self.assertLogs("gway_remote.mcp_gateway_federation", level="WARNING") as logs:
+                                with urlopen(bearer_post(endpoint, listing, token), timeout=5) as resp:
+                                    self.assertEqual(resp.status, 200)
+                                    names = {tool["name"] for tool in json.load(resp)["result"]["tools"]}
+                                with urlopen(bearer_post(endpoint, mcp_call("mcp_source_status", {}), token),
+                                             timeout=5) as resp:
+                                    self.assertEqual(resp.status, 200)
+                            self.assertIn("agentops__submit", names)
+                            self.assertNotIn("agentops__status", names)
+                            self.assertNotIn("gway_004_agentops__status", names)
+                            self.assertIn("withheld_count=1", " ".join(logs.output))
+                            self.assertNotIn("private-", " ".join(logs.output))
+                            with self.assertRaisesRegex(FederationError, "incompatible_tool_contract"):
+                                federation.discover_for_call("agentops__status")
+                            with patch.object(federation, "discover_catalog",
+                                              side_effect=federation.discover):
+                                call(listing, "catalog_compose", "incompatible_tool_contract",
+                                     tool="agentops__status", nodes=["gway-001", "gway-004"],
+                                     fields=["inputSchema", "annotations"])
+                                call(mcp_call("mcp_source_status", {}),
+                                     "source_discovery", "incompatible_tool_contract",
+                                     tool="agentops__status", nodes=["gway-001", "gway-004"],
+                                     fields=["inputSchema", "annotations"])
+                        with patch.object(federation, "discover_catalog",
                                           side_effect=FederationError("private-exception-sentinel")), \
                              patch.object(gateway.opener, "open") as opened:
                             call(mcp_call("mcp_source_status", {}),

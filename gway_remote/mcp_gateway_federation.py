@@ -172,6 +172,10 @@ class FederatedProviders:
     def discover(self, builtins=()):
         return self._discover(builtins=builtins)
 
+    def discover_catalog(self, builtins=()):
+        """List healthy contracts without using the result to dispatch calls."""
+        return self._discover(builtins=builtins, catalog_only=True)
+
     def discover_for_call(self, name, *, node=None):
         """Read fresh declarations from the explicit target, or discover across the fleet."""
         from .mcp_provider_selection import source_candidates
@@ -185,7 +189,7 @@ class FederatedProviders:
                               requested_tool=hint)
 
     def _discover(self, builtins=(), *, nodes=None, enrolled=None,
-                  selection=None, requested_tool=None):
+                  selection=None, requested_tool=None, catalog_only=False):
         replies, health = {}, {}
         nodes = tuple(self.nodes()) if nodes is None else nodes
         enrolled = nodes if enrolled is None else enrolled
@@ -224,9 +228,18 @@ class FederatedProviders:
             if response is not None:
                 replies[node] = response
         tools, routes = catalog_from_nodes(builtins, replies)
+        conflicts = {} if catalog_only else None
         if self.canonical:
             from .mcp_node_routing import canonical_catalog
-            tools, routes = canonical_catalog(builtins, tools, routes, legacy_aliases=self.legacy_aliases)
+            tools, routes = canonical_catalog(builtins, tools, routes,
+                                              legacy_aliases=self.legacy_aliases,
+                                              catalog_conflicts=conflicts)
+            if conflicts:
+                # Identifiers are validated by catalog_from_nodes. Bound the
+                # log to one summary and never emit contract contents.
+                from itertools import islice
+                _LOG.warning("mcp_federation withheld_count=%d conflicts=%s", len(conflicts),
+                             [(c.tool, c.nodes, c.fields) for c in islice(conflicts.values(), 4)])
         # Only validated current declarations can update historical names.
         # Bounded by enrolled nodes and catalog limits; never used to dispatch.
         now = time.monotonic()
@@ -250,7 +263,7 @@ class FederatedProviders:
                     self._select_support.pop(node, None)
             self._prior = {n: entry for n, entry in self._prior.items()
                            if n in enrolled and now-entry[0] <= 300}
-            for node in replies if selection is None else ():
+            for node in replies if selection is None and not conflicts else ():
                 names = {name: route[3] for name, route in routes.items()
                          if node in (route[5] if len(route) > 5 else (route[0],))}
                 self._prior[node] = (now, names)
