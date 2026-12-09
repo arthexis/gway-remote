@@ -336,11 +336,76 @@ def _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome, *, androi
           file=sys.stderr, flush=True)
 
 
+# Diagnostic vocabulary is fixed; never emit exception text, caller values,
+# headers or unverified provider names. Keep existing HTTP denial semantics.
+_FEDERATION_REJECTION_DETAILS = frozenset({
+    "invalid_node_catalogs", "invalid_node_catalog", "too_many_providers",
+    "invalid_provider", "invalid_provider_capability", "invalid_tools",
+    "ambiguous_provider", "invalid_public_provider", "invalid_tool",
+    "invalid_tool_schema", "invalid_provider_call", "unknown_node",
+    "node_required", "node_route_unavailable", "alias_node_mismatch",
+    "reserved_routing_argument", "incompatible_tool_scope",
+    "incompatible_tool_contract", "ambiguous_public_alias",
+    "provider_read_receiver_unsupported", "unexpected_selected_provider",
+    "principal_bound_transport_unavailable", "unexpected_provider_principal",
+    "invalid_direct_read",
+})
+_FEDERATION_REJECTION_STAGES = frozenset({
+    "discovery", "admission", "forwarding", "response",
+})
+_FEDERATION_REJECTION_OPERATIONS = frozenset({
+    "ocpp__charger_list", "gway_002_ocpp__charger_list", "gway_005_ocpp__charger_list",
+})
+
+
+def _federated_rejection_context(stage, name, exc=None, *, detail=None,
+                                 route=None, arguments=None, enrolled_nodes=None):
+    from .mcp_federated_catalog import FederationError
+    # Only exact, reviewed exception codes survive. Other exceptions get a
+    # fixed classification, including subclasses with arbitrary messages.
+    if detail not in ("invalid_node_argument", "resolver_unavailable"):
+        if isinstance(exc, FederationError):
+            candidate = exc.args[0] if len(exc.args) == 1 else None
+            detail = (candidate if type(candidate) is str
+                      and candidate in _FEDERATION_REJECTION_DETAILS else "federation_error")
+        else:
+            detail = ("type_error" if isinstance(exc, TypeError) else
+                      "key_error" if isinstance(exc, KeyError) else "value_error")
+    context = {
+        "stage": stage if stage in _FEDERATION_REJECTION_STAGES else "unknown",
+        "detail": detail,
+        "operation": name if name in _FEDERATION_REJECTION_OPERATIONS else "other",
+    }
+    # A catalog entry authenticates the tool name; syntax alone does not.
+    if route is not None:
+        context["tool"] = name
+    if type(arguments) is not dict:
+        return context
+    if "node" not in arguments:
+        # Report a pinned route but never guess a target for a canonical call.
+        if route is not None and (len(route) < 6 or (len(route) > 6 and route[6] == "alias")):
+            context["target_node"] = route[0]
+        return context
+    node = arguments["node"]
+    if type(node) is not str or not re.fullmatch(r"[a-z][a-z0-9-]{1,63}", node):
+        return context
+    registered = route is not None and (node in route[5] if len(route) > 5 else node == route[0])
+    if not registered and callable(enrolled_nodes):
+        try:
+            registered = node in enrolled_nodes()
+        except Exception:
+            # Best-effort diagnostics must not change the denial.
+            pass
+    if registered:
+        context["target_node"] = node
+    return context
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _audit_rejection(self, status, reason):
+    def _audit_rejection(self, status, reason, *, federation_context=None):
         # Never trust inbound correlation IDs or record raw request values.
         allowed = frozenset(("origin_header","lcd_event_rejected","rpc_policy","feed_unavailable","execution_unavailable_or_invalid","legacy_tool_unregistered","federation_disabled","federated_route_missing","federated_call_rejected","insufficient_scope","authentication_required","federated_permission_denied","federated_transport_failure","federated_invalid_request","unspecified"))
         if reason not in allowed:
@@ -348,14 +413,18 @@ class Handler(BaseHTTPRequestHandler):
         route = "mcp" if self.path == "/mcp" else (
             "lcd_event" if self.path == "/v1/lcd-sound/event" else "other")
         request_id = secrets.token_hex(16)
-        print("gway_mcp_rejection " + json.dumps({
+        record = {
             "request_id": request_id, "http_status": status,
             "route": route, "origin": "watchtower_gateway",
             "reason_code": reason,
-        }, separators=(",", ":")), file=sys.stderr, flush=True)
+        }
+        if reason == "federated_invalid_request" and federation_context is not None:
+            record["federation"] = federation_context
+        print("gway_mcp_rejection " + json.dumps(record, separators=(",", ":")),
+              file=sys.stderr, flush=True)
         return request_id
 
-    def reject(self, status, *, scope=None, failure_code=None, reason=None):
+    def reject(self, status, *, scope=None, failure_code=None, reason=None, federation_context=None):
         # Do not reflect exception text, RPC arguments, bearer tokens or host
         # paths. A server-generated incident ID correlates the HTTP failure
         # with a private systemd journal entry.
@@ -374,7 +443,7 @@ class Handler(BaseHTTPRequestHandler):
             rejection_id = self._audit_rejection(
                 status, reason or ("insufficient_scope" if scope == "gway:execute"
                                    else "authentication_required" if status == 401
-                                   else "unspecified"))
+                                   else "unspecified"), federation_context=federation_context)
         self.send_response(status)
         if rejection_id:
             self.send_header("X-Gway-Request-ID", rejection_id)
@@ -942,11 +1011,21 @@ class Handler(BaseHTTPRequestHandler):
             discovery_ms = forwarding_ms = None
             phase_start = None
             phase = "discovery"
+            rejection_stage = "discovery"
             outcome = "not_forwarded"
             android_path, timing_token = None, None
+            rejection_route = None
+            name = payload["params"]["name"]
+            arguments = payload["params"].get("arguments", {})
+
+            def invalid_rejection(exc=None, *, detail=None):
+                return self.reject(403, reason="federated_invalid_request",
+                    federation_context=_federated_rejection_context(
+                        rejection_stage, name, exc, detail=detail,
+                        route=rejection_route, arguments=arguments,
+                        enrolled_nodes=getattr(self.server.federation, "nodes", None)))
+
             try:
-                name = payload["params"]["name"]
-                arguments = payload["params"].get("arguments", {})
                 if type(arguments) is not dict:
                     return self.reject(400)
                 if name.startswith("odoo__"):
@@ -997,7 +1076,9 @@ class Handler(BaseHTTPRequestHandler):
                         if "node" in arguments:
                             node = arguments["node"]
                             if type(node) is not str or not callable(resolver):
-                                return self.reject(403, reason="federated_invalid_request")
+                                return invalid_rejection(detail=(
+                                    "invalid_node_argument" if type(node) is not str
+                                    else "resolver_unavailable"))
                             if measure:
                                 phase_start = time.monotonic_ns()
                             _, routes = self.server.federation.discover_for_call(name, node=node)
@@ -1017,6 +1098,8 @@ class Handler(BaseHTTPRequestHandler):
                             if measure:
                                 discovery_ms = (time.monotonic_ns() - phase_start) // 1_000_000
                                 phase_start = None
+                        rejection_stage = "admission"
+                        rejection_route = routes.get(name)
                         unavailable_scope = getattr(routes, "unavailable_scope", None)
                         if not has_exec and (
                             (name in routes and routes[name][3] == "execute")
@@ -1046,6 +1129,7 @@ class Handler(BaseHTTPRequestHandler):
                             options["verified_principal"] = verify_admission(
                                 self.server.registry, token, scope)
                         provider = routes[name][1]
+                    rejection_stage = "forwarding"
                     from .agentops_invocation_trace import ingress
                     with ingress(provider, registry=self.server.registry,
                                  credential=token, scope=scope, rpc_id=payload.get("id")):
@@ -1072,6 +1156,7 @@ class Handler(BaseHTTPRequestHandler):
                             forwarding_ms = (time.monotonic_ns() - phase_start) // 1_000_000
                             phase_start = None
                             outcome = "forwarded"
+                rejection_stage = "response"
                 from .mcp_gateway_federation import federated_tool_result
                 result = federated_tool_result(selected)
                 profile_outcome = (
@@ -1096,8 +1181,8 @@ class Handler(BaseHTTPRequestHandler):
             except (RuntimeError, subprocess.CalledProcessError):
                 # Remote rejection is not necessarily a transport outage.
                 return self.reject(403, reason="federated_transport_failure")
-            except (ValueError, TypeError, KeyError):
-                return self.reject(403, reason="federated_invalid_request")
+            except (ValueError, TypeError, KeyError) as exc:
+                return invalid_rejection(exc)
             finally:
                 if timing_token is not None:
                     path_timing.stop(timing_token)
