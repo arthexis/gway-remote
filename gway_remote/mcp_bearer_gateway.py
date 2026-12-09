@@ -337,7 +337,7 @@ def _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome, *, androi
 
 
 # Diagnostic vocabulary is fixed; never emit exception text, caller values,
-# headers, or dynamic provider names. Keep existing HTTP denial semantics.
+# headers or unverified provider names. Keep existing HTTP denial semantics.
 _FEDERATION_REJECTION_DETAILS = frozenset({
     "invalid_node_catalogs", "invalid_node_catalog", "too_many_providers",
     "invalid_provider", "invalid_provider_capability", "invalid_tools",
@@ -358,7 +358,8 @@ _FEDERATION_REJECTION_OPERATIONS = frozenset({
 })
 
 
-def _federated_rejection_context(stage, name, exc=None, *, detail=None):
+def _federated_rejection_context(stage, name, exc=None, *, detail=None,
+                                 route=None, arguments=None, enrolled_nodes=None):
     from .mcp_federated_catalog import FederationError
     # Only exact, reviewed exception codes survive. Other exceptions get a
     # fixed classification, including subclasses with arbitrary messages.
@@ -370,11 +371,34 @@ def _federated_rejection_context(stage, name, exc=None, *, detail=None):
         else:
             detail = ("type_error" if isinstance(exc, TypeError) else
                       "key_error" if isinstance(exc, KeyError) else "value_error")
-    return {
+    context = {
         "stage": stage if stage in _FEDERATION_REJECTION_STAGES else "unknown",
         "detail": detail,
         "operation": name if name in _FEDERATION_REJECTION_OPERATIONS else "other",
     }
+    # A catalog entry authenticates the tool name; syntax alone does not.
+    if route is not None:
+        context["tool"] = name
+    if type(arguments) is not dict:
+        return context
+    if "node" not in arguments:
+        # Report a pinned route but never guess a target for a canonical call.
+        if route is not None and (len(route) < 6 or (len(route) > 6 and route[6] == "alias")):
+            context["target_node"] = route[0]
+        return context
+    node = arguments["node"]
+    if type(node) is not str or not re.fullmatch(r"[a-z][a-z0-9-]{1,63}", node):
+        return context
+    registered = route is not None and (node in route[5] if len(route) > 5 else node == route[0])
+    if not registered and callable(enrolled_nodes):
+        try:
+            registered = node in enrolled_nodes()
+        except Exception:
+            # Best-effort diagnostics must not change the denial.
+            pass
+    if registered:
+        context["target_node"] = node
+    return context
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -990,9 +1014,18 @@ class Handler(BaseHTTPRequestHandler):
             rejection_stage = "discovery"
             outcome = "not_forwarded"
             android_path, timing_token = None, None
+            rejection_route = None
+            name = payload["params"]["name"]
+            arguments = payload["params"].get("arguments", {})
+
+            def invalid_rejection(exc=None, *, detail=None):
+                return self.reject(403, reason="federated_invalid_request",
+                    federation_context=_federated_rejection_context(
+                        rejection_stage, name, exc, detail=detail,
+                        route=rejection_route, arguments=arguments,
+                        enrolled_nodes=getattr(self.server.federation, "nodes", None)))
+
             try:
-                name = payload["params"]["name"]
-                arguments = payload["params"].get("arguments", {})
                 if type(arguments) is not dict:
                     return self.reject(400)
                 if name.startswith("odoo__"):
@@ -1043,11 +1076,9 @@ class Handler(BaseHTTPRequestHandler):
                         if "node" in arguments:
                             node = arguments["node"]
                             if type(node) is not str or not callable(resolver):
-                                return self.reject(403, reason="federated_invalid_request",
-                                    federation_context=_federated_rejection_context(
-                                        rejection_stage, name, detail=(
-                                            "invalid_node_argument" if type(node) is not str
-                                            else "resolver_unavailable")))
+                                return invalid_rejection(detail=(
+                                    "invalid_node_argument" if type(node) is not str
+                                    else "resolver_unavailable"))
                             if measure:
                                 phase_start = time.monotonic_ns()
                             _, routes = self.server.federation.discover_for_call(name, node=node)
@@ -1068,6 +1099,7 @@ class Handler(BaseHTTPRequestHandler):
                                 discovery_ms = (time.monotonic_ns() - phase_start) // 1_000_000
                                 phase_start = None
                         rejection_stage = "admission"
+                        rejection_route = routes.get(name)
                         unavailable_scope = getattr(routes, "unavailable_scope", None)
                         if not has_exec and (
                             (name in routes and routes[name][3] == "execute")
@@ -1150,8 +1182,7 @@ class Handler(BaseHTTPRequestHandler):
                 # Remote rejection is not necessarily a transport outage.
                 return self.reject(403, reason="federated_transport_failure")
             except (ValueError, TypeError, KeyError) as exc:
-                return self.reject(403, reason="federated_invalid_request",
-                    federation_context=_federated_rejection_context(rejection_stage, name, exc))
+                return invalid_rejection(exc)
             finally:
                 if timing_token is not None:
                     path_timing.stop(timing_token)

@@ -114,26 +114,33 @@ class RejectionObservabilityTests(unittest.TestCase):
                     with contextlib.redirect_stderr(log):
                         with patch.object(federation, "discover_for_call",
                                 side_effect=FederationError("incompatible_tool_contract")):
-                            one = denied("gway_002_ocpp__charger_list", {})
+                            one = denied("gway_002_ocpp__charger_list", {"node": "gway-004"})
                         with patch.object(federation, "call",
                                 side_effect=ValueError("private-exception-sentinel")) as forward:
-                            two = denied("agentops__status", {"node": "gway-004"})
+                            two = denied("agentops__status", {"node": "gway-004",
+                                                              "private_arg": "private-argument-sentinel"})
                             self.assertEqual(forward.call_count, 1)
                         with patch.object(federation, "discover_for_call",
                                 side_effect=FederationError("private-exception-sentinel")):
-                            three = denied("gway_005_ocpp__charger_list", {})
+                            three = denied("gway_005_ocpp__charger_list", {"node": "private-node-sentinel"})
+                            four = denied("private_provider__private_tool_sentinel", {"node": {"private-node": True}})
                     entries = {row["request_id"]: row["federation"]
                                for row in (json.loads(line.split(" ", 1)[1])
                                    for line in log.getvalue().splitlines()
                                    if line.startswith("gway_mcp_rejection "))}
                     self.assertEqual(entries[one], {"stage": "discovery",
                         "detail": "incompatible_tool_contract",
-                        "operation": "gway_002_ocpp__charger_list"})
+                        "operation": "gway_002_ocpp__charger_list", "target_node": "gway-004"})
                     self.assertEqual(entries[two], {"stage": "forwarding",
-                        "detail": "value_error", "operation": "other"})
+                        "detail": "value_error", "operation": "other",
+                        "tool": "agentops__status", "target_node": "gway-004"})
                     self.assertEqual(entries[three], {"stage": "discovery",
                         "detail": "federation_error", "operation": "gway_005_ocpp__charger_list"})
-                    self.assertNotIn("private-exception-sentinel", log.getvalue())
+                    self.assertEqual(entries[four], {"stage": "discovery",
+                        "detail": "invalid_node_argument", "operation": "other"})
+                    for value in ("private-exception-sentinel", "private-node-sentinel",
+                                  "private_argument", "private-argument-sentinel", "private_tool_sentinel"):
+                        self.assertNotIn(value, log.getvalue())
                     self.assertNotIn(token, log.getvalue())
                     self.assertEqual(transport.sent, [])
                 finally:
