@@ -43,3 +43,44 @@ No systemd unit, restart, or additional dependency is introduced.
 This is a **local CLI** command. It is not an MCP tool yet; exposing it through
 an approved read-only node inspection interface is separate from granting
 general remote execution.
+
+
+## Extended host telemetry (gway-device migration)
+
+```sh
+gway-remote hardware --extended --json
+gway-remote hardware --filesystem /var --filesystem /mnt/data --json
+```
+
+The default command and hardware/v1 JSON are unchanged. Either extended flag
+adds an opt-in `extended` object to the existing snapshot. Up to eight
+additional absolute filesystem paths may be supplied (duplicates collapse);
+root is always included. Paths should name locally accessible filesystems;
+filesystem statistics may depend on mount availability. No mounting or writes
+are performed.
+
+The extension reports short hostname, CPU utilization sampled over 100 ms
+(excluding guest double counting; iowait is idle), 1/5/15 minute load averages,
+RAM used bytes (total minus available, not total minus MemFree), and actual
+filesystem total/used/available bytes and percentages. Reserved filesystem
+blocks may explain why used and free percentages do not sum to 100.
+
+GPIO observations report the presence of the legacy conventional runtime
+interfaces: /dev/i2c-1, /dev/spidev0.0, /dev/serial0, and
+/sys/bus/w1/devices. They are not electrical tests, configuration assertions,
+or guarantees of access. No raw bus operations or boot configuration changes.
+
+The journal report samples at most the latest 300 visible warning-or-higher
+entries over 15 minutes (one additional entry detects truncation), counts
+warnings separately from errors and more severe messages, and identifies the
+most frequent safe unit/identifier among errors. No raw message is emitted.
+The failed-unit count observes the system systemd manager. Both commands have
+three-second timeouts, and unavailable or malformed results are null rather
+than zero; permissions constrain which journal records are visible. These
+observations do not change deployment health or trigger actions.
+
+The existing power/status contract remains unchanged. Firmware flags report
+current and since-boot undervoltage but do not count occurrences. The legacy
+one-second undervoltage monitor is intentionally not migrated. Legacy GWAY
+scalar commands and Sigil aliases are not re-registered; consumers should
+read the documented JSON fields instead.

@@ -6,6 +6,16 @@ from .mcp_tool_scope import required_scope
 from .node_exec_contract import RELAY_ONLY_NODE
 
 
+class ToolContractConflict(FederationError):
+    """Carry only a validated operation, its two node IDs and field names."""
+
+    def __init__(self, tool, nodes, fields):
+        super().__init__("incompatible_tool_contract")
+        self.tool = tool
+        self.nodes = nodes
+        self.fields = fields
+
+
 def canonical_node_index(declarations, routes):
     """Group already authenticated, validated routes by operation and node."""
     contracts = {}
@@ -28,7 +38,10 @@ def canonical_node_index(declarations, routes):
             raise FederationError("incompatible_tool_scope")
         signature = (source, operation, schema, declaration.get("annotations"), scope)
         if name in contracts and contracts[name][0] != signature:
-            raise FederationError("incompatible_tool_contract")
+            fields = ("provider", "operation", "inputSchema", "annotations", "scope")
+            differing = tuple(field for field, first, current in
+                              zip(fields, contracts[name][0], signature) if first != current)
+            raise ToolContractConflict(name, (next(iter(index[name])), node), differing)
         if name not in contracts:
             public = deepcopy(declaration)
             public["name"] = name
