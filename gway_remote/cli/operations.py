@@ -13,6 +13,10 @@ def register(subparsers, targets, names):
     if "hardware" in names:
         hardware_parser = subparsers.add_parser("hardware", help="Read-only optional local RTC and ambient thermometer")
         hardware_parser.add_argument("--json", action="store_true")
+        hardware_parser.add_argument("--extended", action="store_true",
+                                     help="Include additional host telemetry")
+        hardware_parser.add_argument("--filesystem", action="append", default=[],
+                                     metavar="PATH", help="Inspect an additional absolute path (repeatable)")
     if "network" in names:
         network_parser = subparsers.add_parser("network", help="Read-only eth0/wlan0/wlan1 network snapshot")
         network_parser.add_argument("--json", action="store_true")
@@ -131,9 +135,18 @@ def dispatch(args, parser):
         print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_network(result))
         return True
     if args.command == "hardware":
-        from ..hardware_diagnostics import inspect, format_hardware
-        result = inspect()
-        print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_hardware(result))
+        paths = getattr(args, "filesystem", [])
+        if paths or getattr(args, "extended", False):
+            from ..hardware_extended import inspect_extended, format_extended
+            try:
+                result = inspect_extended(paths)
+            except ValueError as exc:
+                parser.error(str(exc))
+            print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_extended(result))
+        else:
+            from ..hardware_diagnostics import inspect, format_hardware
+            result = inspect()
+            print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_hardware(result))
         return True
     if args.command == "logs":
         from ..logs import list_logs, read_log
