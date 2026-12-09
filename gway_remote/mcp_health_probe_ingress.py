@@ -9,7 +9,7 @@ import time
 from .mcp_health_probe_contract import NODE,SCOPE,validate_call
 from .mcp_bridge_gateway_session import gateway_bridge_session
 from .mcp_bridge_transport import call_unix
-from .mcp_health_probe_execution import ProbeExecution
+from .mcp_health_probe_execution import ProbeExecution, FAILURE_STAGES
 
 NAMES={'node_exec':'health_probe.start','node_result':'health_probe.result','node_exec_diagnostic':'health_probe.diagnostic'}
 
@@ -34,7 +34,7 @@ def dispatch(server, token, name, arguments):
     if name=='node_exec_diagnostic':
         if (type(value) is not dict or value.get('request_id')!=rid or not (
                 set(value)=={'request_id','status'} and value['status']=='unknown' or
-                set(value)=={'request_id','status','stage'} and value['status']=='failure' and value['stage'] in ('ssh_transport','worker_readiness'))):
+                set(value)=={'request_id','status','stage'} and value['status']=='failure' and value['stage'] in FAILURE_STAGES)):
             raise PermissionError('invalid_probe_diagnostic')
         return value
     if (type(value) is not dict or set(value)!={'schema','node','request_id','status','nonce_match'} or value['schema']!=1 or value['node']!=NODE or value['request_id']!=rid or type(value['nonce_match']) is not bool or value['status'] not in ('dispatched','uncertain','queued','running','succeeded','failed','cancelled','timed_out','unknown') or (value['nonce_match'] and value['status']!='succeeded')):

@@ -349,6 +349,8 @@ def execution_probe(token, *, rid, submit, opener=None, sleep=time.sleep):
         d=call('node_exec_diagnostic',{'request_id':rid})
         if d.get('request_id')==rid and d.get('status')=='failure' and d.get('stage') in ('ssh_transport','worker_readiness'):
             return 'exec_infra_failure',d['stage'],terminal
+        if d.get('request_id')==rid and d.get('status')=='failure' and d.get('stage') in ('ssh_timeout','remote_rejected','receipt_missing'):
+            return 'execution_unverified',d['stage'],terminal
         return 'execution_unverified',None,terminal
     try:
         if submit:
@@ -366,7 +368,7 @@ def execution_probe(token, *, rid, submit, opener=None, sleep=time.sleep):
             if d['status'] in ('succeeded','failed','cancelled','timed_out','unknown'):return diagnostic(True)
             if d['status'] not in ('queued','running','dispatched'):return diagnostic()
             sleep(1)
-        return 'execution_unverified',None,False
+        return diagnostic()
     except HTTPError as e:
         code=e.code;e.close()
         return ('authorization' if code in (401,403) else 'http_failure' if 500<=code<600 else 'execution_unverified'),None,False

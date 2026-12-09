@@ -607,6 +607,14 @@ class SSHTransport:
                 completed = mcp_warm_navigation_ssh.run(self.node, argv, self._run, **options)
             else:
                 completed = run_ssh(self.node, payload["operation"], argv, self._run, **options)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if payload["operation"] not in ("health_probe_submit", "health_probe_result"):
+                raise
+            stage = ("ssh_timeout" if isinstance(exc, subprocess.TimeoutExpired)
+                     else "ssh_transport" if exc.returncode == 255 else "remote_rejected")
+            failure = SSHTransportFailure("probe transport failed")
+            failure.stage = stage
+            raise failure from None
         except OSError:
             # Local SSH invocation failed; never classify a remote exit code.
             raise SSHTransportFailure("ssh transport unavailable") from None
