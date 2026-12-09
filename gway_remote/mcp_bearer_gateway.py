@@ -428,6 +428,7 @@ class Handler(BaseHTTPRequestHandler):
         """Correlate catalog failures without logging raw data or changing the response."""
         from .mcp_catalog import ToolCatalogError
         from .mcp_federated_catalog import FederationError
+        from .mcp_node_routing import ToolContractConflict
 
         stages = {"source_discovery", "backend_request", "backend_status",
                   "backend_size", "backend_decode", "catalog_compose", "catalog_size"}
@@ -446,6 +447,14 @@ class Handler(BaseHTTPRequestHandler):
                 (RuntimeError, "runtime_error"), (ValueError, "value_error"))
                 if isinstance(exc, kind))
         record = {"stage": stage if stage in stages else "unknown", "detail": detail}
+        if isinstance(exc, ToolContractConflict):
+            # The composer supplies validated route identifiers, never schema
+            # values. Bound the identifiers again at the logging boundary.
+            if (re.fullmatch(r"[a-z][a-z0-9_]{1,39}__[a-z][a-z0-9_]{0,63}", exc.tool)
+                    and all(re.fullmatch(r"[a-z][a-z0-9-]{1,63}", node) for node in exc.nodes)):
+                record["tool"] = exc.tool
+                record["nodes"] = sorted(exc.nodes)
+                record["fields"] = list(exc.fields)
         if type(upstream_status) is int and 100 <= upstream_status <= 599:
             record["upstream_status"] = upstream_status
         return self.reject(502, catalog_diagnostic=record)

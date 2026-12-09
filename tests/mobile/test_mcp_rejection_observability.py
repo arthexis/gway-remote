@@ -150,14 +150,27 @@ class RejectionObservabilityTests(unittest.TestCase):
     def test_catalog_502_preserves_error_response_and_identifies_the_stage(self):
         from unittest.mock import patch
         from gway_remote.mcp_federated_catalog import FederationError
+        from tests.test_mcp_multinode_federation import reply
 
         class Upstream(io.BytesIO):
             status = 200
             headers = {}
 
-        transport = Transport()
+        class ConflictingTransport(Transport):
+            def invoke(self, node, request, *, trusted_scope):
+                result = super().invoke(node, request, trusted_scope=trusted_scope)
+                if node == "gway-004" and request["operation"] == "provider_list":
+                    result = reply(node)
+                    tool = result["providers"][0]["tools"][0]
+                    tool["inputSchema"]["properties"] = {
+                        "private-schema-sentinel": {"type": "string"},
+                    }
+                    tool["annotations"]["title"] = "private-annotation-sentinel"
+                return result
+
+        transport = ConflictingTransport()
         federation = FederatedProviders(transport=transport,
-            nodes=lambda: ("gway-001",), canonical=True)
+            nodes=lambda: ("gway-001", "gway-004"), canonical=True)
         with tempfile.TemporaryDirectory() as directory:
             registry = BearerRegistry(Path(directory) / "gateway.db")
             token = registry.issue()
@@ -196,10 +209,14 @@ class RejectionObservabilityTests(unittest.TestCase):
                                           return_value=Upstream(b"private-reply-sentinel")):
                             call(listing, "backend_decode", "json_decode_error")
                         with patch.object(gateway.opener, "open",
-                                          return_value=Upstream(b'{"result":{"tools":[]}}')), \
-                             patch.object(federation, "discover",
-                                          side_effect=FederationError("incompatible_tool_contract")):
-                            call(listing, "catalog_compose", "incompatible_tool_contract")
+                                          return_value=Upstream(b'{"result":{"tools":[]}}')):
+                            call(listing, "catalog_compose", "incompatible_tool_contract",
+                                 tool="agentops__status", nodes=["gway-001", "gway-004"],
+                                 fields=["inputSchema", "annotations"])
+                        call(mcp_call("mcp_source_status", {}),
+                             "source_discovery", "incompatible_tool_contract",
+                             tool="agentops__status", nodes=["gway-001", "gway-004"],
+                             fields=["inputSchema", "annotations"])
                         with patch.object(federation, "discover",
                                           side_effect=FederationError("private-exception-sentinel")), \
                              patch.object(gateway.opener, "open") as opened:
@@ -209,7 +226,8 @@ class RejectionObservabilityTests(unittest.TestCase):
                     entries = [json.loads(line.split(" ", 1)[1])
                                for line in log.getvalue().splitlines()
                                if line.startswith("gway_mcp_catalog_failure ")]
-                    self.assertEqual(len(entries), 4)
+                    self.assertEqual(len(entries), 5)
+                    self.assertEqual(transport.sent, [])
                     self.assertEqual({row["incident_id"]: row for row in entries}, expected)
                     for value in (token, "backend-secret-sentinel", "private-"):
                         self.assertNotIn(value, log.getvalue())
