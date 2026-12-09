@@ -21,7 +21,7 @@
   },
   "hardware --help": {
     "code": 0,
-    "stdout_sha256": "e5f2317eb48cf7b57013e7d7a275338aff0de5e3d50618d75d3c007eed1817ce",
+    "stdout_sha256": "b9974115e9c56611159e9a5f90039d8b52ebba94f803d1e012c39684a1b516ef",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "network --help": {
