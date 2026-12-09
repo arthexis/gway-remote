@@ -146,3 +146,73 @@ class RejectionObservabilityTests(unittest.TestCase):
                 finally:
                     gateway.shutdown()
                     thread.join()
+
+    def test_catalog_502_preserves_error_response_and_identifies_the_stage(self):
+        from unittest.mock import patch
+        from gway_remote.mcp_federated_catalog import FederationError
+
+        class Upstream(io.BytesIO):
+            status = 200
+            headers = {}
+
+        transport = Transport()
+        federation = FederatedProviders(transport=transport,
+            nodes=lambda: ("gway-001",), canonical=True)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            token = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "backend-secret-sentinel",
+                    federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                endpoint = f"http://127.0.0.1:{gateway.server_port}/mcp"
+                log = io.StringIO()
+                expected = {}
+
+                def call(payload, stage, detail, **extra):
+                    req = bearer_post(endpoint, payload, token)
+                    req.add_header("X-Gway-Incident-ID", "private-header-sentinel")
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(req, timeout=5)
+                    with ctx.exception as exc:
+                        self.assertEqual(exc.code, 502)
+                        incident = exc.headers["X-Gway-Incident-ID"]
+                        self.assertRegex(incident, r"^[a-f0-9]{24}$")
+                        self.assertEqual(json.load(exc), {
+                            "error": {"code": "gateway_internal_error", "incident_id": incident},
+                        })
+                        expected[incident] = {"incident_id": incident, "stage": stage,
+                                              "detail": detail, **extra}
+
+                listing = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode()
+                try:
+                    with contextlib.redirect_stderr(log):
+                        backend_error = HTTPError("private-url-sentinel", 503,
+                                                  "private-error-sentinel", {}, None)
+                        with patch.object(gateway.opener, "open", side_effect=backend_error):
+                            call(listing, "backend_status", "unspecified", upstream_status=503)
+                        with patch.object(gateway.opener, "open",
+                                          return_value=Upstream(b"private-reply-sentinel")):
+                            call(listing, "backend_decode", "json_decode_error")
+                        with patch.object(gateway.opener, "open",
+                                          return_value=Upstream(b'{"result":{"tools":[]}}')), \
+                             patch.object(federation, "discover",
+                                          side_effect=FederationError("incompatible_tool_contract")):
+                            call(listing, "catalog_compose", "incompatible_tool_contract")
+                        with patch.object(federation, "discover",
+                                          side_effect=FederationError("private-exception-sentinel")), \
+                             patch.object(gateway.opener, "open") as opened:
+                            call(mcp_call("mcp_source_status", {}),
+                                 "source_discovery", "federation_error")
+                            opened.assert_not_called()
+                    entries = [json.loads(line.split(" ", 1)[1])
+                               for line in log.getvalue().splitlines()
+                               if line.startswith("gway_mcp_catalog_failure ")]
+                    self.assertEqual(len(entries), 4)
+                    self.assertEqual({row["incident_id"]: row for row in entries}, expected)
+                    for value in (token, "backend-secret-sentinel", "private-"):
+                        self.assertNotIn(value, log.getvalue())
+                finally:
+                    gateway.shutdown()
+                    thread.join()

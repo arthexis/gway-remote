@@ -424,7 +424,34 @@ class Handler(BaseHTTPRequestHandler):
               file=sys.stderr, flush=True)
         return request_id
 
-    def reject(self, status, *, scope=None, failure_code=None, reason=None, federation_context=None):
+    def reject_catalog(self, stage, exc=None, *, upstream_status=None):
+        """Correlate catalog failures without logging raw data or changing the response."""
+        from .mcp_catalog import ToolCatalogError
+        from .mcp_federated_catalog import FederationError
+
+        stages = {"source_discovery", "backend_request", "backend_status",
+                  "backend_size", "backend_decode", "catalog_compose", "catalog_size"}
+        detail = "unspecified"
+        if isinstance(exc, FederationError):
+            reason = exc.args[0] if len(exc.args) == 1 else None
+            detail = reason if type(reason) is str and reason in _FEDERATION_REJECTION_DETAILS else "federation_error"
+        elif isinstance(exc, ToolCatalogError):
+            reason = exc.args[0] if len(exc.args) == 1 else None
+            detail = ("duplicate_tool_name" if type(reason) is str and reason == "duplicate tool name"
+                      else "tool_catalog_error")
+        elif isinstance(exc, (ValueError, KeyError, TypeError, OSError, RuntimeError)):
+            detail = next(name for kind, name in (
+                (json.JSONDecodeError, "json_decode_error"), (KeyError, "key_error"),
+                (TypeError, "type_error"), (OSError, "transport_error"),
+                (RuntimeError, "runtime_error"), (ValueError, "value_error"))
+                if isinstance(exc, kind))
+        record = {"stage": stage if stage in stages else "unknown", "detail": detail}
+        if type(upstream_status) is int and 100 <= upstream_status <= 599:
+            record["upstream_status"] = upstream_status
+        return self.reject(502, catalog_diagnostic=record)
+
+    def reject(self, status, *, scope=None, failure_code=None, reason=None,
+               federation_context=None, catalog_diagnostic=None):
         # Do not reflect exception text, RPC arguments, bearer tokens or host
         # paths. A server-generated incident ID correlates the HTTP failure
         # with a private systemd journal entry.
@@ -436,6 +463,13 @@ class Handler(BaseHTTPRequestHandler):
                               separators=(",", ":")).encode("ascii")
             print(f"gway_mcp_failure code={code} incident_id={incident_id}",
                   file=sys.stderr, flush=True)
+            if catalog_diagnostic is not None:
+                record = {"incident_id": incident_id, **catalog_diagnostic}
+                try:
+                    print("gway_mcp_catalog_failure " + json.dumps(record, separators=(",", ":")),
+                          file=sys.stderr, flush=True)
+                except OSError:
+                    pass  # Supplemental diagnosis must not change the response.
         else:
             body = b""
         rejection_id = None
@@ -754,10 +788,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            except (ValueError, PermissionError, RuntimeError, OSError, TypeError, KeyError):
-                return self.reject(502)
+            except (ValueError, PermissionError, RuntimeError, OSError, TypeError, KeyError) as exc:
+                return self.reject_catalog("source_discovery", exc)
         if (payload["method"] == "tools/call" and
                 payload.get("params", {}).get("name") == "mcp_catalog_inspect"):
+            stage = "backend_request"
             try:
                 if payload["params"].get("arguments", {}) != {} or self.server.federation is None:
                     raise ValueError("invalid catalog request")
@@ -773,16 +808,21 @@ class Handler(BaseHTTPRequestHandler):
                     with self.server.opener.open(Request(self.server.upstream, probe,
                                                          headers), timeout=DISCOVERY_TIMEOUT) as upstream:
                         backend_reply = upstream.read(MAX_RESPONSE + 1)
-                except HTTPError:
-                    raise ValueError("backend rejected catalog") from None
+                except HTTPError as exc:
+                    exc.close()
+                    return self.reject_catalog("backend_status", upstream_status=exc.code)
                 except (OSError, URLError):
                     # Backend unavailable: only node-owned and gateway-owned
                     # tools are eligible, never stale backend declarations.
                     backend_tools = []
                 else:
                     if len(backend_reply) > MAX_RESPONSE:
-                        raise ValueError("oversized backend catalog")
-                    backend_tools = json.loads(backend_reply)["result"]["tools"]
+                        return self.reject_catalog("backend_size")
+                    try:
+                        backend_tools = json.loads(backend_reply)["result"]["tools"]
+                    except (ValueError, TypeError, KeyError) as exc:
+                        return self.reject_catalog("backend_decode", exc)
+                stage = "catalog_compose"
                 _, selected = effective_catalog(
                     backend_tools, federation=self.server.federation,
                     execution=self.server.execution, activity_feed=getattr(self.server, 'activity_feed', None),
@@ -801,8 +841,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            except (ValueError, RuntimeError, OSError, TypeError, KeyError, URLError, HTTPError):
-                return self.reject(502)
+            except (ValueError, RuntimeError, OSError, TypeError, KeyError, URLError, HTTPError) as exc:
+                return self.reject_catalog(stage, exc)
         if payload["method"] == "tools/call" and payload.get("params", {}).get("name") in EXEC_TOOL_NAMES:
             params = payload.get("params", {})
             args = params.get("arguments", {})
@@ -1222,11 +1262,17 @@ class Handler(BaseHTTPRequestHandler):
             if payload["method"] in {"initialize", "tools/list", "notifications/initialized"}:
                 return self._offline_backend(payload, version)
             return self.reject(502, failure_code="upstream_unavailable")
-        except ValueError:
+        except ValueError as exc:
+            if payload["method"] == "tools/list":
+                return self.reject_catalog("backend_request", exc)
             return self.reject(502)
         if len(body) > MAX_RESPONSE:
+            if payload["method"] == "tools/list":
+                return self.reject_catalog("backend_size")
             return self.reject(502)
         if status not in (200, 202):
+            if payload["method"] == "tools/list":
+                return self.reject_catalog("backend_status", upstream_status=status)
             return self.reject(502)
         if status == 200 and payload["method"] == "tools/list":
             # Merge the seven existing private tools with two Watchtower-local
@@ -1234,15 +1280,19 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 upstream_payload = json.loads(body)
                 result = upstream_payload["result"]
+                backend_tools = result["tools"]
+            except (ValueError, TypeError, KeyError) as exc:
+                return self.reject_catalog("backend_decode", exc)
+            try:
                 result["tools"], _ = effective_catalog(
-                    result["tools"], federation=self.server.federation,
+                    backend_tools, federation=self.server.federation,
                     execution=self.server.execution, activity_feed=getattr(self.server, "activity_feed", None),
                     artifact_api=getattr(self.server, "artifact_api", None))
                 body = json.dumps(upstream_payload, separators=(",", ":")).encode()
-            except (ValueError, TypeError, KeyError, UnicodeError, OSError, RuntimeError, TimeoutError):
-                return self.reject(502)
+            except (ValueError, TypeError, KeyError, UnicodeError, OSError, RuntimeError, TimeoutError) as exc:
+                return self.reject_catalog("catalog_compose", exc)
             if len(body) > MAX_RESPONSE:
-                return self.reject(502)
+                return self.reject_catalog("catalog_size")
         if adapt_modern and status == 200:
             try:
                 upstream_payload = json.loads(body)
