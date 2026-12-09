@@ -508,17 +508,33 @@ def verify_local(prefix, revision, *, legacy=False):
     if state.get("ActiveState") != "active" or pid <= 1 or current_revision(prefix) != revision:
         raise RuntimeError("local MCP service not active on selected release")
     proc = Path("/proc") / str(pid)
-    start = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
-    argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
-    expected = str(prefix / "releases" / revision / "run.py")
-    launchers = [os.fsencode(expected)]
-    if legacy:
-        # Legacy rollback starts the old immutable launcher through current.
-        launchers.append(os.fsencode(prefix / "current/run.py"))
-    if (proc.stat().st_uid != pwd.getpwnam("arthe").pw_uid
-            or len(argv) != 4 or argv[:2] != [b"/usr/bin/python3", b"-I"]
-            or argv[2] not in launchers or argv[3] != b"mcp_http"):
-        raise RuntimeError("local MCP process revision not proven")
+    def start_time():
+        return (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
+
+    start = start_time()
+    owner = pwd.getpwnam("arthe").pw_uid
+    expected = os.fsencode(prefix / "releases" / revision / "run.py")
+    alias = os.fsencode(prefix / "current/run.py")
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+        if (start_time() != start or current_revision(prefix) != revision):
+            raise RuntimeError("local MCP process changed during verification")
+        if (proc.stat().st_uid != owner or len(argv) != 4
+                or argv[:2] != [b"/usr/bin/python3", b"-I"] or argv[3] != b"mcp_http"):
+            raise RuntimeError("local MCP process revision not proven")
+        # Legacy rollback can use the old immutable launcher through current.
+        if argv[2] == expected or (legacy and argv[2] == alias):
+            break
+        if argv[2] != alias:
+            raise RuntimeError("local MCP process revision not proven")
+        # Type=simple reports started before the launcher can exec its pinned path.
+        # Wait only for this exact alias; never accept it on forward activation.
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.05, remaining))
+    else:
+        raise RuntimeError("local MCP launcher did not pin the selected revision in time")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for attempt in range(5):
         try:
@@ -533,7 +549,7 @@ def verify_local(prefix, revision, *, legacy=False):
                 raise
             time.sleep(0.5)
     if (local_service("show").get("MainPID") != str(pid)
-            or (proc / "stat").read_text().rsplit(")", 1)[1].split()[19] != start
+            or start_time() != start
             or current_revision(prefix) != revision):
         raise RuntimeError("local MCP process changed during verification")
 
