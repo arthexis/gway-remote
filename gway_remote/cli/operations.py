@@ -16,6 +16,10 @@ def register(subparsers, targets, names):
     if "network" in names:
         network_parser = subparsers.add_parser("network", help="Read-only eth0/wlan0/wlan1 network snapshot")
         network_parser.add_argument("--json", action="store_true")
+        network_parser.add_argument("--topology", action="store_true",
+                                    help="Include physical carrier and IPv4 default route")
+        network_parser.add_argument("--interface", action="append", default=[],
+                                    metavar="NAME", help="Include an additional interface (repeatable)")
     if "mcp" in names:
         mcp = subparsers.add_parser("mcp", help="Read-only node-owned MCP diagnostics")
         sections = mcp.add_subparsers(dest="mcp_section", required=True)
@@ -118,7 +122,12 @@ def dispatch(args, parser):
         return True
     if args.command == "network":
         from ..network_diagnostics import inspect, format_network
-        result = inspect()
+        try:
+            extra = getattr(args, "interface", [])
+            topology = getattr(args, "topology", False)
+            result = inspect(extra_interfaces=extra, topology=topology) if extra or topology else inspect()
+        except ValueError as exc:
+            parser.error(str(exc))
         print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_network(result))
         return True
     if args.command == "hardware":
