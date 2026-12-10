@@ -1,0 +1,17 @@
+---
+# Run on the local console under a NetworkManager checkpoint.
+- name: Configure the appliance NetworkManager uplinks
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Plan or apply the selected profiles
+      ansible.builtin.script:
+        cmd: >-
+          ../roles/nm_uplink/files/nm-uplink.py
+          {{ nm_uplink | mandatory | to_json | quote }}
+          {{ 'apply' if (nm_uplink_apply | default(false) | bool and not ansible_check_mode) else 'plan' }}
+        executable: python3
+      check_mode: false
+      register: nm_uplink_result
+      changed_when: "'profiles changed' in nm_uplink_result.stdout"
