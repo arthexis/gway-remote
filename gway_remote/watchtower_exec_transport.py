@@ -192,6 +192,9 @@ class RequestLedger:
             db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
 
     def freeze_for_legacy_transition(self, token):
+        return self.freeze_for_transition(token)
+
+    def freeze_for_transition(self, token, *, profile_aware=False):
         """Atomically deny unsafe rollback before changing any pointer."""
         validate_request_id(token)
         with self.connection() as db:
@@ -201,7 +204,7 @@ class RequestLedger:
                 raise RuntimeError("gateway already frozen; explicit recovery required")
             db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
             report = self._transition_status(db, token)
-            if not report["legacy_rollback_ready"]:
+            if not report["profile_transition_ready" if profile_aware else "legacy_rollback_ready"]:
                 # No transition was started. Roll back the newly inserted gate.
                 raise RuntimeError("gateway transition evidence incomplete")
             return report
@@ -236,7 +239,17 @@ class RequestLedger:
         periodic = db.execute("SELECT count(*) FROM periodic_health_receipts "
                               "WHERE state IN ('uncertain','dispatched') AND slot >= ?",
                               (cutoff,)).fetchone()[0]
+        # Only confirmed terminal profile history is safe to carry across a
+        # transition. Unknown, orphaned, inconsistent or live bindings block.
+        unresolved = db.execute("""SELECT count(*) FROM request_runtime_profile p
+            LEFT JOIN requests r ON r.request_id=p.request_id
+            WHERE r.request_id IS NULL OR r.state NOT IN ('succeeded','failed','cancelled','timed_out')
+            OR p.dispatch_allowed<>0 OR NOT (
+                (p.profile='standard' AND p.seconds=300) OR
+                (p.profile='extended' AND p.seconds=900))""").fetchone()[0]
         return {"dispatching":inflight,"profile_bindings":profiles,"periodic_inflight":periodic,
+                "unresolved_profile_bindings":unresolved,
+                "profile_transition_ready":inflight==0 and unresolved==0 and periodic==0,
                 "legacy_rollback_ready":inflight==0 and profiles==0 and periodic==0}
 
     def thaw_admission(self, token, *, profile_aware=False):
@@ -244,7 +257,7 @@ class RequestLedger:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             report = self._transition_status(db, token)
-            if report["dispatching"] or report["periodic_inflight"] or (report["profile_bindings"] and not profile_aware):
+            if not report["profile_transition_ready" if profile_aware else "legacy_rollback_ready"]:
                 raise RuntimeError("gateway transition evidence incomplete")
             db.execute("DELETE FROM request_admission_gate WHERE token=?", (token,))
 

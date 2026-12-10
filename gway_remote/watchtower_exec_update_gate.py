@@ -12,6 +12,11 @@ import pwd
 from .watchtower_exec_transport import RequestLedger, DEFAULT_LEDGER
 
 
+# Literal capability marker: inspected in both sealed releases, never imported
+# from an unselected runtime. Version 1 retains the legacy-only gate.
+PROFILE_TRANSITION_CAPABILITY = 2
+
+
 def configured_auxiliary_ledgers():
     from . import agentops_coordination as c
     result={}
@@ -28,12 +33,12 @@ def configured_auxiliary_ledgers():
     return result
 
 
-def transition_all(ledger, auxiliaries, operation, token):
+def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False):
     names=sorted(auxiliaries)
     # Separate SQLite transactions: a partial acquisition deliberately
     # retains acquired gates, and same-token resume is idempotent.
     if operation=="freeze":
-        report=ledger.freeze_for_legacy_transition(token)
+        report=ledger.freeze_for_transition(token, profile_aware=profile_aware)
         for aux in auxiliaries.values():
             aux.transition_gate("freeze",token)
     elif operation=="status":
@@ -49,10 +54,15 @@ def transition_all(ledger, auxiliaries, operation, token):
         gateway=ledger.transition_owner_status(token)
         for aux in auxiliaries.values():
             aux.transition_gate("owner",token)
+        if gateway["frozen"]:
+            status = ledger.transition_status(token)
+            key = "profile_transition_ready" if profile_aware else "legacy_rollback_ready"
+            if not status[key]:
+                raise RuntimeError("gateway transition evidence incomplete")
         for aux in auxiliaries.values():
             aux.transition_gate("thaw",token)
         if gateway["frozen"]:
-            ledger.thaw_admission(token)
+            ledger.thaw_admission(token, profile_aware=profile_aware)
         report={"thawed":True}
     else:
         raise ValueError("invalid transition operation")
@@ -144,6 +154,7 @@ def main():
     parser.add_argument("operation", choices=("freeze", "status", "owner", "thaw", "reconcile-abandoned"))
     parser.add_argument("token")
     parser.add_argument("--cutoff")
+    parser.add_argument("--profile-aware", action="store_true")
     args = parser.parse_args()
     if os.geteuid() != pwd.getpwnam("gway-mcp-gateway").pw_uid or os.geteuid() == 0:
         raise PermissionError("existing gateway service account required")
@@ -154,6 +165,8 @@ def main():
         from .node_exec_contract import validate_request_id
         from .watchtower_exec_service import load_service
         validate_request_id(args.token)
+        if args.profile_aware:
+            parser.error("legacy recovery cannot accept profile-aware mode")
         if args.cutoff is None:
             parser.error("proven gateway generation cutoff required")
         if transition_all(ledger, configured_auxiliary_ledgers(), "owner", args.token)["frozen"]:
@@ -162,7 +175,7 @@ def main():
     else:
         if args.cutoff is not None:
             parser.error("cutoff is recovery-only")
-        result = transition_all(ledger,configured_auxiliary_ledgers(),args.operation,args.token)
+        result = transition_all(ledger,configured_auxiliary_ledgers(),args.operation,args.token,profile_aware=args.profile_aware)
     print(json.dumps(result, sort_keys=True))
 
 

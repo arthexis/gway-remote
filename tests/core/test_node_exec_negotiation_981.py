@@ -215,7 +215,7 @@ class NegotiatedProfiles981(unittest.TestCase):
             self.skipTest("openssl unavailable for ephemeral TLS fixture")
         cert=self.path/"cert.pem"
         key=self.path/"key.pem"
-        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes",
+        subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:P-256","-nodes",
             "-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1",
             "-keyout",str(key),"-out",str(cert)],capture_output=True,check=True,timeout=5)
         registry=Mock()
@@ -242,7 +242,7 @@ class NegotiatedProfiles981(unittest.TestCase):
                     gt=threading.Thread(target=gateway.serve_forever,daemon=True)
                     gt.start()
                     try:
-                        def call(name,args,token="synthetic-execute"):
+                        def call(name,args,token="synthetic-execute",method="tools/call"):
                             conn=http.client.HTTPSConnection("127.0.0.1",gateway.server_port,
                                                             context=trust,timeout=5)
                             headers={"Content-Type":"application/json",
@@ -252,7 +252,7 @@ class NegotiatedProfiles981(unittest.TestCase):
                                 headers["Authorization"]="Bearer "+token
                             try:
                                 conn.request("POST","/mcp",json.dumps({"jsonrpc":"2.0","id":1,
-                                    "method":"tools/call","params":{"name":name,"arguments":args}}),headers)
+                                    "method":method,"params":{"name":name,"arguments":args} if method=="tools/call" else {}}),headers)
                                 response=conn.getresponse()
                                 raw=response.read()
                                 return response.status,json.loads(raw) if raw else None
@@ -263,6 +263,16 @@ class NegotiatedProfiles981(unittest.TestCase):
                             self.assertEqual(status,200)
                             self.assertFalse(body["result"].get("isError"),body)
                             return json.loads(body["result"]["content"][0]["text"])
+                        # Test actual authenticated discovery, not only the schema constant.
+                        status,body=call(None,None,method="tools/list")
+                        self.assertEqual(status,200)
+                        tool=next(t for t in body["result"]["tools"] if t["name"]=="node_exec")
+                        schema=tool["inputSchema"]
+                        self.assertEqual(schema["properties"]["profile"]["enum"],["standard","extended"])
+                        self.assertEqual(set(schema["required"]),{"node","command","request_id"})
+                        self.assertFalse(schema["additionalProperties"])
+                        self.assertEqual(tool["securitySchemes"][0]["scopes"],["gway:execute"])
+                        self.launch.assert_not_called()
                         args={"node":self.node.node,"command":"true","request_id":"2"*32,"profile":"extended"}
                         self.assertEqual(call("node_exec",args,token=None)[0],401)
                         status,body=call("node_exec",args,token="synthetic-read")

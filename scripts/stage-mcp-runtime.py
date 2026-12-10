@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage an exact Git revision as an isolated MCP runtime; never activate it."""
 import argparse
+import ast
 import base64
 from contextlib import contextmanager
 import fcntl
@@ -247,12 +248,40 @@ def write_journal(prefix, record):
         path.unlink(missing_ok=True)
 
 
+def profile_transition_compatible(prefix, record):
+    """Both manifest-verified selections must explicitly support this gate."""
+    for revision in {record["previous"], record["target"]}:
+        path = prefix / "releases" / revision / "gway_remote/watchtower_exec_update_gate.py"
+        if not path.is_file() or path.is_symlink():
+            return False
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        declarations = [node for node in tree.body if isinstance(node, ast.Assign)
+                        and any(isinstance(t, ast.Name) and t.id == "PROFILE_TRANSITION_CAPABILITY"
+                                for t in node.targets)]
+        if len(declarations) != 1:
+            return False
+        try:
+            version = ast.literal_eval(declarations[0].value)
+        except (ValueError, TypeError, SyntaxError):
+            return False
+        if type(version) is not int or version != 2:
+            return False
+    return True
+
+
+def transition_report_ready(prefix, record, report):
+    key = ("profile_transition_ready" if profile_transition_compatible(prefix, record)
+           else "legacy_rollback_ready")
+    return report.get(key) is True
+
+
 def gate_call(prefix, record, operation):
     helper=prefix/"releases"/record["target"]
     result=subprocess.run(["/usr/bin/sudo","-n","-H","-u","gway-mcp-gateway",
         "/usr/bin/python3","-B","-I","-c",
         "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
-        str(helper),operation,record["token"]],
+        str(helper),operation,record["token"],
+        *(["--profile-aware"] if profile_transition_compatible(prefix, record) else [])],
         cwd="/",capture_output=True,text=True,check=True,timeout=15)
     return json.loads(result.stdout)
 
@@ -356,7 +385,7 @@ def reconcile_prepared(prefix, revision, token, helper_revision):
 
 def gate_ready(prefix,record):
     report=gate_call(prefix,record,"status")
-    return (report.get("legacy_rollback_ready") is True
+    return (transition_report_ready(prefix,record,report)
             and report.get("auxiliary",[])==record["auxiliary"])
 
 
@@ -405,7 +434,7 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             if owner.get("auxiliary",[])!=record["auxiliary"]:
                 raise RuntimeError("auxiliary ledger membership changed")
             report=gate_call(prefix,record,"freeze")
-            if (report.get("legacy_rollback_ready") is not True
+            if (not transition_report_ready(prefix,record,report)
                     or report.get("auxiliary",[])!=record["auxiliary"]):
                 raise RuntimeError("gateway drain evidence incomplete")
             record["phase"]="frozen"

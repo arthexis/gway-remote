@@ -64,6 +64,52 @@ class TransitionFences981(unittest.TestCase):
         with self.ledger.connection() as db:
             self.assertIsNone(db.execute("SELECT token FROM request_admission_gate").fetchone())
 
+    def test_profile_transition_preserves_terminal_bindings(self):
+        from gway_remote.watchtower_exec_update_gate import transition_all
+        key = "1"*32
+        self.reserve(key, "extended")
+        self.assertTrue(self.ledger.claim_dispatch(key, profile="extended"))
+        self.ledger.mark_dispatched(key, confirmed=True)
+        self.ledger.record_result_state(key, "succeeded", profile="extended")
+        before = self.ledger.get(key)
+        binding = self.ledger.profile_binding(key)
+        with self.assertRaisesRegex(RuntimeError, "evidence incomplete"):
+            transition_all(self.ledger, {}, "freeze", self.token)
+        report = transition_all(self.ledger, {}, "freeze", self.token, profile_aware=True)
+        self.assertFalse(report["legacy_rollback_ready"])
+        self.assertTrue(report["profile_transition_ready"])
+        self.assertEqual(report["profile_bindings"], 1)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.reserve("2"*32)
+        with self.assertRaisesRegex(RuntimeError, "evidence incomplete"):
+            transition_all(self.ledger, {}, "thaw", self.token)
+        reopened = RequestLedger(self.ledger.path)
+        transition_all(reopened, {}, "thaw", self.token, profile_aware=True)
+        self.assertEqual(reopened.get(key), before)
+        self.assertEqual(reopened.profile_binding(key), binding)
+        self.assertFalse(reopened.claim_dispatch(key, profile="extended"))
+
+    def test_profile_transition_rejects_unresolved_and_unknown(self):
+        for i, state in enumerate(("reserved", "dispatching", "dispatched", "uncertain", "unknown")):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as d:
+                ledger = RequestLedger(Path(d)/"requests.sqlite3")
+                key = str(i+1)*32
+                ledger.reserve(request_id=key,node="gway-001",command="true",
+                    principal="synthetic",host_key_sha256="b"*64,
+                    expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+                    profile="standard")
+                if state != "reserved":
+                    ledger.claim_dispatch(key, profile="standard")
+                if state in ("dispatched", "uncertain", "unknown"):
+                    ledger.mark_dispatched(key, confirmed=state=="dispatched")
+                if state == "unknown":
+                    ledger.record_result_state(key, state, profile="standard")
+                before = ledger.get(key)
+                with self.assertRaisesRegex(RuntimeError, "evidence incomplete"):
+                    ledger.freeze_for_transition(self.token, profile_aware=True)
+                self.assertFalse(ledger.transition_owner_status(self.token)["frozen"])
+                self.assertEqual(ledger.get(key), before)
+
     def test_periodic_claims_and_auxiliary_reservations_share_transition(self):
         from gway_remote import agentops_coordination as c
         from gway_remote import periodic_execution_health as p
