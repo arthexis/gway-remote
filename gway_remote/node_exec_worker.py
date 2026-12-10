@@ -266,6 +266,10 @@ def _migrate_schema(db):
     )""")
 
 
+class ExecutorBusy(RuntimeError):
+    """Admission reached a capacity guard before claiming a new job."""
+
+
 class Jobs:
     def __init__(self, path=None, *, max_active=None):
         self.path = Path(path if path is not None else state_dir(selected_user()) / "jobs.sqlite3")
@@ -361,7 +365,7 @@ class Jobs:
                        "ON CONFLICT(singleton) DO UPDATE SET slot=max(slot,excluded.slot)",
                        (slot+1,))
             db.commit()
-        raise RuntimeError("executor busy")
+        raise ExecutorBusy("executor busy")
 
     def submit(self, node, command, *, request_id=None, execute=subprocess.run, python=sys.executable, health_probe=False, periodic_slot=None, experimental_profile=None):
         validate_command(node, command)
@@ -448,18 +452,18 @@ class Jobs:
             if active >= self.max_active:
                 if is_periodic and managed:
                     self._defer_periodic(db, periodic_slot, now_slot)
-                raise RuntimeError("executor busy")
+                raise ExecutorBusy("executor busy")
             if is_periodic and active:
                 # Managed nodes may run the fixed hostname probe beside
                 # ordinary jobs, without exceeding the existing capacity.
                 # Preserve the relay-only ABB isolation contract.
                 if not managed:
-                    raise RuntimeError("executor busy")
+                    raise ExecutorBusy("executor busy")
                 if db.execute("SELECT 1 FROM jobs j JOIN periodic_health_jobs p ON j.id=p.id "
                               "WHERE j.status IN ('queued','running') LIMIT 1").fetchone():
                     self._defer_periodic(db, periodic_slot, now_slot)
             if not is_periodic and managed and active >= self.max_active-1 and self._periodic_priority(db,time.time()):
-                raise RuntimeError("executor busy")
+                raise ExecutorBusy("executor busy")
             if experimental_profile is not None:
                 # Long jobs never occupy the last ordinary slot; at most one
                 # extended job per appliance, including staged receipts.
