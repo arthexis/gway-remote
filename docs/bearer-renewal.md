@@ -75,3 +75,25 @@ marker. It does not reissue, revoke, delete a pending execution claim, or prove
 what happened during the original operation. Investigate unknown or orphaned
 Watchtower issuances separately; retained parents expire according to policy.
 Older markers have no dispatch timestamp or stage.
+
+### Retiring an unresolved execution receipt
+
+The execution monitor's pending claim is separate from the renewal marker.
+For an explicitly approved recovery, pass the exact private pending-claim JSON
+from the node to the Watchtower runtime's operator command on standard input:
+
+```sh
+sudo -n -H -u gway-mcp-gateway /usr/bin/python3 -B -I \
+  /opt/gway-mcp/current/run.py probe_recovery --confirm-unknown
+```
+
+The command requires the original principal and pinned host binding, an
+unresolved claim older than the probe rate-limit window, prior missing-receipt
+evidence, and a fresh matching missing response. It records `unknown` and an
+audit row in the same transaction, retaining the original request ID and
+failure stage. Run it only after reviewing the original evidence. Do not
+print or pass the private claim fields as command-line arguments.
+
+The monitor observes the terminal outcome through its ordinary authenticated
+result check and can submit a fresh request on a later scheduled check.
+Verify that fresh request independently before reconciling renewal.

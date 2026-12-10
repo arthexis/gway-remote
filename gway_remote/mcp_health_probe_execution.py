@@ -12,6 +12,15 @@ from .watchtower_exec_transport import pinned_transport, SSHTransportFailure
 FAILURE_STAGES = frozenset(('ssh_transport','worker_readiness','ssh_timeout','remote_rejected','receipt_missing'))
 
 TERMINAL = frozenset(('succeeded','failed','cancelled','timed_out','unknown'))
+PROBE_WINDOW_SECONDS = 1800
+
+
+def missing_receipt(value, rid):
+    return (type(value) is dict and type(value.get('schema')) is int
+            and value.get('nonce_match') is False and value == {
+                'schema': 1, 'node': NODE, 'request_id': rid,
+                'status': 'missing', 'nonce_match': False,
+            })
 
 class ProbeExecution:
     def __init__(self, execution, *, clock=time.time):
@@ -49,7 +58,7 @@ class ProbeExecution:
                 raise RuntimeError('probe_ledger_full')
             if db.execute('SELECT 1 FROM health_probe_requests WHERE principal=? AND status NOT IN (?,?,?,?,?)',(principal,*sorted(TERMINAL))).fetchone():
                 raise PermissionError('probe_in_flight')
-            if db.execute('SELECT COUNT(*) FROM health_probe_requests WHERE principal=? AND created>=?',(principal,now-1800)).fetchone()[0]>=3:
+            if db.execute('SELECT COUNT(*) FROM health_probe_requests WHERE principal=? AND created>=?',(principal,now-PROBE_WINDOW_SECONDS)).fetchone()[0]>=3:
                 raise PermissionError('probe_rate_limit')
             db.execute('INSERT INTO health_probe_requests(request_id,principal,host_key,created,status) VALUES (?,?,?,?,?)',(rid,principal,host,now,'uncertain'))
         # Claim is committed. Exceptions leave uncertain; never resubmit.
@@ -86,8 +95,7 @@ class ProbeExecution:
         except SSHTransportFailure as exc:
             self._failure(rid,exc.stage)
             return self._projection(row)
-        if (type(value) is dict and type(value.get('schema')) is int and value.get('nonce_match') is False
-                and value == {'schema':1,'node':NODE,'request_id':rid,'status':'missing','nonce_match':False}):
+        if missing_receipt(value, rid):
             self._failure(rid,'receipt_missing')
             # Keep the durable claim nonterminal. No submit or synthetic success.
             return self._projection(row)
@@ -104,6 +112,43 @@ class ProbeExecution:
                 else:
                     db.execute('UPDATE health_probe_requests SET status=?,nonce_match=? WHERE request_id=?',(value['status'],int(value['nonce_match']),rid))
         return value
+
+    def retire_missing(self, principal, rid):
+        """Operator recovery only. A missing receipt never proves non-execution."""
+        rid = validate_call('node_result', {'request_id': rid})
+        host = self._check(principal)
+        cutoff = int(self.clock()) - PROBE_WINDOW_SECONDS
+        query = ('SELECT created, status, failure_stage, nonce_match FROM health_probe_requests '
+                 'WHERE request_id=? AND principal=? AND host_key=?')
+        binding = (rid, principal, host)
+        with self.ledger.read_connection() as db:
+            row = db.execute(query, binding).fetchone()
+            if (row is None or row['created'] >= cutoff
+                    or row['status'] not in ('uncertain', 'dispatched')
+                    or row['failure_stage'] != 'receipt_missing' or row['nonce_match'] != 0):
+                raise PermissionError('probe claim is not eligible for retirement')
+            original = tuple(row)
+
+        receipt = self.execution.relay.transport.invoke(
+            {'operation': 'health_probe_result', 'node': NODE, 'request_id': rid},
+        )
+        if not missing_receipt(receipt, rid) or self._check(principal) != host:
+            raise PermissionError('exact missing receipt could not be verified')
+
+        with self.ledger.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if db.execute('SELECT 1 FROM request_admission_gate').fetchone() is not None:
+                raise PermissionError('gateway admission is fenced')
+            row = db.execute(query, binding).fetchone()
+            if row is None or tuple(row) != original:
+                raise PermissionError('probe claim changed during retirement')
+            db.execute('''CREATE TABLE IF NOT EXISTS health_probe_retirements (
+                request_id TEXT PRIMARY KEY, retired_at INTEGER NOT NULL,
+                previous_status TEXT NOT NULL, failure_stage TEXT NOT NULL)''')
+            db.execute('INSERT INTO health_probe_retirements VALUES (?,?,?,?)',
+                       (rid, int(self.clock()), row['status'], row['failure_stage']))
+            db.execute("UPDATE health_probe_requests SET status='unknown' WHERE request_id=?", (rid,))
+        return {'status': 'unknown', 'evidence': 'receipt_missing'}
 
 
     def _failure(self, rid, stage):

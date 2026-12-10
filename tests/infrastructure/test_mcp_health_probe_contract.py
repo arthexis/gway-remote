@@ -279,6 +279,41 @@ class ProbeFullChainCanary(unittest.TestCase):
                 finally:bridge.shutdown();bt.join(5)
 
 class MissingProbeTests(ProbeLedgerTests):
+    def test_operator_retires_missing_claim_without_replay(self):
+        self.start(RID)
+        missing = {'schema': 1, 'node': 'gway-001', 'request_id': RID,
+                   'status': 'missing', 'nonce_match': False}
+        self.transport.invoke.return_value = missing
+        self.probe.result(self.principal, {'request_id': RID})
+        with self.assertRaises(PermissionError):
+            self.probe.retire_missing(self.principal, RID)
+        self.probe.clock = lambda: 12000
+        with self.assertRaises(PermissionError):
+            self.probe.retire_missing('d'*24, RID)
+        self.transport.invoke.return_value = {**missing, 'request_id': 'b'*32}
+        with self.assertRaises(PermissionError):
+            self.probe.retire_missing(self.principal, RID)
+        self.transport.invoke.return_value = missing
+        with self.ledger.connection() as db:
+            db.execute('INSERT INTO request_admission_gate VALUES (1,?)', ('f'*32,))
+        with self.assertRaises(PermissionError):
+            self.probe.retire_missing(self.principal, RID)
+        with self.ledger.connection() as db:
+            db.execute('DELETE FROM request_admission_gate')
+
+        self.assertEqual(self.probe.retire_missing(self.principal, RID),
+                         {'status': 'unknown', 'evidence': 'receipt_missing'})
+        with self.ledger.read_connection() as db:
+            row = db.execute('SELECT previous_status, failure_stage FROM health_probe_retirements '
+                             'WHERE request_id=?', (RID,)).fetchone()
+            self.assertEqual(tuple(row), ('dispatched', 'receipt_missing'))
+        self.assertEqual(self.start(RID)['status'], 'unknown')
+        self.assertEqual(self.probe.result(self.principal, {'request_id': RID})['status'], 'unknown')
+        self.assertTrue(self.finish(self.start('e'*32)['request_id'])['nonce_match'])
+        submitted = [call.args[0]['request_id'] for call in self.transport.invoke.call_args_list
+                     if call.args[0]['operation'] == 'health_probe_submit']
+        self.assertEqual(submitted, [RID, 'e'*32])
+
     def test_missing_receipt_keeps_claim_and_blocks_replay(self):
         self.start(RID)
         self.transport.invoke.return_value={'schema':1,'node':'gway-001','request_id':RID,'status':'missing','nonce_match':False}

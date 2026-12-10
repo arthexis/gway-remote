@@ -341,6 +341,35 @@ class FederatedEnvelopeTests(unittest.TestCase):
 
 
 class ExecutionProjectionTests(unittest.TestCase):
+    def test_retired_claim_is_observed_before_monitor_submits_fresh_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            status, token = root/'status.json', root/'probe-oauth.json'
+            state = {'client_id': 'gway-health-probe-001',
+                     'access_token': 'gwr_'+'a'*24+'_'+'b'*43,
+                     'refresh_token': 'gwf_'+'a'*24+'_'+'c'*43, 'parent_id': 'd'*24,
+                     'parent_expires_at': 99999, 'expires_at': 9999, 'refresh_state': 'ready'}
+            old = 'a'*32
+            health._write_state(token, state)
+            health._write_state(root/'probe-pending.json',
+                                {'parent_id': state['parent_id'], 'request_id': old})
+            calls = []
+
+            def probe(secret, *, rid, submit):
+                calls.append((rid, submit))
+                if rid == old:
+                    return 'execution_unverified', 'receipt_missing', True
+                return 'ok', None, True
+
+            for stamp in (1000, 2000):
+                health.publish_execution(path=status, token_path=token, now=lambda: stamp,
+                                         get_token=lambda *a, **kw: state['access_token'],
+                                         probe=probe, catalog=lambda _: None)
+            self.assertEqual(calls[0], (old, False))
+            self.assertTrue(calls[1][1])
+            self.assertNotEqual(calls[1][0], old)
+            self.assertEqual(json.loads(status.read_text())['execute'], 'ok')
+
     def test_pending_nonce_is_reconciled_not_replayed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);path=root/'status.json';token=root/'probe-oauth.json'
