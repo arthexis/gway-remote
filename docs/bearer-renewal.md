@@ -89,7 +89,7 @@ sudo -n -H -u gway-mcp-gateway /usr/bin/python3 -B -I \
 
 The command requires the original principal and pinned host binding, an
 unresolved claim older than the probe rate-limit window, prior missing-receipt
-evidence, and a fresh matching missing response. It records `unknown` and an
+or remote-rejection evidence, and a fresh matching missing response. It records `unknown` and an
 audit row in the same transaction, retaining the original request ID and
 failure stage. Run it only after reviewing the original evidence. Do not
 print or pass the private claim fields as command-line arguments.
