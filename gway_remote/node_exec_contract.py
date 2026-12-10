@@ -6,10 +6,8 @@ imports no SSH, subprocess, os.system or execution service and makes no writes.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-import hashlib
 import json
 import re
-import secrets
 
 SCHEMA_VERSION = 1
 MAX_COMMAND_BYTES = 4096
@@ -25,6 +23,38 @@ DEFAULT_LIMITS = {
     "tasks_max": 32,
     "concurrent_jobs_per_node": 1,
 }
+# Candidate profiles require independent, explicit gateway and node opt-in.
+# The ordinary v1 operation and its 60-second default remain unchanged.
+PROFILE_PROTOCOL_VERSION = 2
+PROFILE_SUBMIT_OPERATION = "submit_profile"
+PROFILE_CAPABILITIES_OPERATION = "runtime_profiles"
+PROFILE_POLICY = "/etc/gway-remote/experimental-runtime-profiles.json"
+PROFILE_RPC_SECONDS = 15
+# /mcp's deployed upstream inactivity budget is 35s. Keep experimental
+# start replies below it; neither budget is a job runtime deadline.
+PROFILE_START_BRIDGE_SECONDS = 32
+PROFILE_START_WORK_SECONDS = 29
+EXPERIMENTAL_RUNTIME_PROFILES = {"standard": 300, "extended": 900}
+SYSTEMD_RUNTIME_MARGIN_SECONDS = 10
+STALE_RUNTIME_MARGIN_SECONDS = 30
+SYSTEMD_STOP_GRACE_SECONDS = 2
+LAUNCH_ACK_SECONDS = 10
+UNIT_PROBE_SECONDS = 5
+
+
+def experimental_runtime_seconds(profile):
+    if type(profile) is not str or profile not in EXPERIMENTAL_RUNTIME_PROFILES:
+        raise ValueError("unsupported experimental runtime profile")
+    return EXPERIMENTAL_RUNTIME_PROFILES[profile]
+
+
+def runtime_drain_budget(seconds):
+    if type(seconds) is not int or seconds not in (60, 300, 900):
+        raise ValueError("unsupported runtime budget")
+    # Independent administrative upper bound, including launch/reconcile margin.
+    return seconds + 40
+
+
 STATES = frozenset({"queued", "running", "succeeded", "failed", "cancelled", "timed_out", "unknown"})
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "timed_out", "unknown"})
 TRANSITIONS = {
@@ -90,6 +120,7 @@ _REQUEST = re.compile(r"[a-f0-9]{32}$")
 
 def command_digest(node: str, command: str, identity: str) -> str:
     """Unambiguous digest of request data, not a grant of permission."""
+    import hashlib
     encoded = json.dumps([SCHEMA_VERSION, node, command, identity],
                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -123,6 +154,7 @@ def preview(node, command, inventory, *, effective_concurrency=1):
         raise ValueError("invalid reported executor concurrency")
     # A preview is information, not a dispatch permit.
     # Its nonce must never be used as an execution request ID.
+    import secrets
     now = datetime.now(timezone.utc)
     return {
         "schema": SCHEMA_VERSION,

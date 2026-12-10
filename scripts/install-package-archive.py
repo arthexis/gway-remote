@@ -9,6 +9,11 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import fcntl
+import pwd
+import re
+import secrets
+import time
 import io
 import json
 import os
@@ -22,6 +27,7 @@ import tempfile
 PACKAGE = "gway_remote"
 RELEASES = ".package-releases"
 LEGACY = ".gway_remote.legacy-before-archive"
+GATE_JOURNAL = ".executor-update.json"
 
 
 def _archive(source: Path) -> bytes:
@@ -89,7 +95,194 @@ def _unpack(archive: bytes, package_dir: Path):
             ast.parse((package_dir / name).read_text(encoding="utf-8"), filename=name)
 
 
-def install(source: Path, root: Path, *, before_activate=None, expected_uid=0):
+class ExecutorGate:
+    """Root-controlled package transaction, using the selected non-root ledger."""
+
+    def __init__(self, root):
+        policy = Path("/etc/gway-remote/executor-identity.json")
+        try:
+            info = policy.lstat()
+        except FileNotFoundError:
+            user = "gway-exec"
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise PermissionError("unsafe executor identity policy")
+            data = json.loads(policy.read_text())
+            if type(data) is not dict or set(data) != {"user"}:
+                raise ValueError("invalid executor identity policy")
+            user = data["user"]
+        if (not isinstance(user, str) or not re.fullmatch("[a-z_][a-z0-9_-]*", user)
+                or user == "gway-relay" or pwd.getpwnam(user).pw_uid == 0):
+            raise PermissionError("invalid executor account")
+        self.user = user
+        self.expected_uid = 0
+        self.root = root
+        self.token = secrets.token_hex(16)
+        self.helper = None
+
+    def _run(self, package_parent, code, *args, timeout=15):
+        return subprocess.run(
+            ["/usr/bin/sudo", "-n", "-H", "-u", self.user,
+             "/usr/bin/python3", "-I", "-c",
+             "import sys;sys.path.insert(0,sys.argv.pop(1));" + code,
+             str(package_parent), *args],
+            cwd="/", capture_output=True, text=True, check=True, timeout=timeout,
+        ).stdout
+
+    @staticmethod
+    def capabilities(helper):
+        tree = ast.parse(helper.read_text(encoding="utf-8"))
+        values = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in (
+                            "GATE_CAPABILITY_VERSION", "GATE_RUNTIME_BUDGETS"):
+                        if target.id in values:
+                            raise ValueError("ambiguous gate capability manifest")
+                        values[target.id] = ast.literal_eval(node.value)
+        if not values:
+            return (1, (60,))
+        version = values.get("GATE_CAPABILITY_VERSION")
+        budgets = values.get("GATE_RUNTIME_BUDGETS")
+        if type(version) is not int or version < 2 or budgets != (60,300,900):
+            raise ValueError("unsupported gate capability manifest")
+        return version, budgets
+
+    def bind(self, candidate, current):
+        # Prefer the highest compatible immutable helper; ties retain the
+        # installed helper. Never run an older helper merely because it is
+        # part of the rollback target.
+        choices = []
+        for package in (current.resolve(), candidate):
+            helper = package / "node_exec_update_gate.py"
+            relative = str(package.relative_to(self.root)) if package.is_relative_to(self.root) else ""
+            if (re.fullmatch(re.escape(RELEASES) + r"/[0-9a-f]{64}/" + PACKAGE, relative)
+                    and helper.is_file() and not helper.is_symlink()):
+                version,budgets = self.capabilities(helper)
+                choices.append((version,package.parent))
+        if not choices:
+            raise RuntimeError("no gate-aware immutable helper for activation")
+        self.helper = max(choices,key=lambda item:item[0])[1]
+
+    def call(self, operation, *, timeout=15):
+        return json.loads(self._run(
+            self.helper, "from gway_remote.node_exec_update_gate import main;main()",
+            operation, self.token, timeout=timeout))
+
+    @property
+    def journal(self):
+        return self.root / GATE_JOURNAL
+
+    def _sync_root(self):
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def begin(self, candidate, current):
+        if self.journal.exists() or self.journal.is_symlink():
+            raise RuntimeError("unfinished executor package transaction; explicit recovery required")
+        self.bind(candidate, current)
+        if self.call("status")["frozen"]:
+            raise RuntimeError("executor admission already frozen; recovery required")
+        previous = os.readlink(current) if current.is_symlink() else (
+            "legacy" if current.is_dir() else None)
+        record = {"token": self.token, "user": self.user,
+                  "helper": str(self.helper.relative_to(self.root)),
+                  "previous": previous, "target": str(candidate.relative_to(self.root))}
+        fd = os.open(self.journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(record, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        self._sync_root()
+        self.call("freeze")
+        self.drain()
+
+    def drain(self):
+        started = time.monotonic()
+        report = self.call("drain", timeout=15)
+        # The ledger is frozen, so the initial maximum cannot increase.
+        # Older helpers lack the field; their 60s profile keeps the 100s cap.
+        budget = report.get("budget_seconds", 100)
+        if type(budget) is not int or budget not in (100, 340, 940):
+            raise RuntimeError("invalid executor drain budget; admission remains frozen")
+        deadline = started + budget
+        while True:
+            if report["ready"]:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(.25, remaining))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            report = self.call("drain", timeout=min(15, remaining))
+        raise RuntimeError("executor drain incomplete; admission remains frozen")
+
+    def verify(self, package):
+        actual = self._run(
+            self.root, "from gway_remote import node_exec_worker as w;"
+                       "w.require_account();print(w.__file__)").strip()
+        if Path(actual).resolve() != (package.resolve() / "node_exec_worker.py"):
+            raise RuntimeError("installed executor import does not match selected package")
+
+    def thaw(self):
+        # Make the selected/restored pointer durable before reopening SQLite.
+        self._sync_root()
+        self.call("thaw")
+        self.journal.unlink()
+        self._sync_root()
+
+    def recover(self, expected):
+        """Explicit root recovery; never switch a pointer or force a receipt."""
+        fd = os.open(self.journal, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != self.expected_uid or info.st_mode & 0o077:
+                raise PermissionError("unsafe executor transaction journal")
+            record = json.load(stream)
+        if (type(record) is not dict or set(record) != {"token", "user", "helper", "previous", "target"}
+                or record["user"] != self.user
+                or not re.fullmatch("[0-9a-f]{32}", record["token"])):
+            raise RuntimeError("invalid executor transaction journal")
+        release_pattern = re.escape(RELEASES) + r"/[0-9a-f]{64}/" + PACKAGE
+        if (not re.fullmatch(release_pattern, record["target"])
+                or (record["previous"] not in ("legacy", None)
+                    and not re.fullmatch(release_pattern, record["previous"]))):
+            raise RuntimeError("invalid transaction release")
+        helper = record["helper"]
+        if not re.fullmatch(re.escape(RELEASES) + r"/[0-9a-f]{64}", helper):
+            raise RuntimeError("invalid immutable transaction helper")
+        self.helper = self.root / helper
+        self.token = record["token"]
+        current = self.root / PACKAGE
+        actual = os.readlink(current) if current.is_symlink() else (
+            "legacy" if current.is_dir() else None)
+        if (actual not in (record["previous"], record["target"])
+                or actual is None or actual != expected):
+            raise RuntimeError("current release is not the explicitly selected journal release")
+        self.verify(current)
+        pending = self.root / ".gway_remote.next"
+        if pending.exists() or pending.is_symlink():
+            if not pending.is_symlink() or os.readlink(pending) not in (record["previous"], record["target"]):
+                raise RuntimeError("unrecognized pending package pointer")
+            pending.unlink()
+        # A crash after thaw but before journal removal is safe; no further
+        # change to admission is needed. Otherwise verify token and drain.
+        if self.call("status")["frozen"]:
+            self.drain()
+            self.verify(current)
+            self.thaw()
+        else:
+            self.journal.unlink()
+            self._sync_root()
+
+
+def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None):
     _validate_root(root, expected_uid=expected_uid)
     archive = _archive(source)
     digest = hashlib.sha256(archive).hexdigest()
@@ -122,9 +315,17 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0):
         repaired = ensure_traversable_release(target)
         if not (root / relative / "__main__.py").is_file():
             raise ValueError("live release is missing its package")
+        if gate is not None:
+            if gate.journal.exists() or gate.journal.is_symlink():
+                raise RuntimeError("unfinished executor package transaction; explicit recovery required")
+            gate.bind(target / PACKAGE, current)
+            if gate.call("status")["frozen"]:
+                raise RuntimeError("executor admission frozen; recovery required")
+            gate.verify(current)
         return {"changed": repaired, "sha256": digest}
 
-    if current.is_symlink() and not os.readlink(current).startswith(RELEASES + "/"):
+    if current.is_symlink() and not re.fullmatch(
+            re.escape(RELEASES) + r"/[0-9a-f]{64}/" + PACKAGE, os.readlink(current)):
         raise ValueError("unmanaged package symlink")
     if current.exists() and not (current.is_dir() or current.is_symlink()):
         raise ValueError("unsafe existing package")
@@ -151,33 +352,88 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0):
     pending = root / ".gway_remote.next"
     if pending.exists() or pending.is_symlink():
         raise ValueError("stale pending symlink; refusing to overwrite")
-    pending.symlink_to(relative)
+    previous = os.readlink(current) if current.is_symlink() else None
+    if gate is not None:
+        gate.begin(target / PACKAGE, current)
     legacy = root / LEGACY
     moved_legacy = False
+    switched = False
     try:
+        pending.symlink_to(relative)
         if current.exists() and not current.is_symlink():
             if legacy.exists() or legacy.is_symlink():
                 raise ValueError("legacy package backup already exists")
             current.rename(legacy)
             moved_legacy = True
         os.replace(pending, current)  # atomic on all symlink-based deployments
+        switched = True
+        if gate is not None:
+            gate.verify(target / PACKAGE)
     except Exception:
         pending.unlink(missing_ok=True)
-        if moved_legacy:
+        # Restore and verify the previous package while admissions remain
+        # closed. Any failure leaves the durable SQLite barrier intact.
+        if switched and previous is not None:
+            pending.symlink_to(previous)
+            os.replace(pending, current)
+        elif moved_legacy:
+            if switched:
+                current.unlink()
             legacy.rename(current)
+        elif switched:
+            current.unlink()
+        if gate is not None and current.exists():
+            gate.verify(current)
+            gate.thaw()
         raise
-
+    if gate is not None:
+        gate.thaw()
     return {"changed": True, "sha256": digest}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--source", type=Path)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--guard-executor", action="store_true")
+    parser.add_argument("--recover-executor", metavar="EXPECTED_RELATIVE_RELEASE")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("root is required for package installation")
-    print(json.dumps(install(args.source, args.root), sort_keys=True))
+    _validate_root(args.root)
+    # Serialize root package transitions, including direct installer calls.
+    fd = os.open(args.root / ".package-install.lock",
+                 os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            raise PermissionError("unsafe package transaction lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        identity_journal = args.root / ".executor-identity-transition.json"
+        if os.path.lexists(identity_journal):
+            fd_identity = os.open(identity_journal,os.O_RDONLY|os.O_NOFOLLOW)
+            with os.fdopen(fd_identity) as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077 or info.st_size > 4096:
+                    raise PermissionError("unsafe identity transition journal")
+                identity = json.load(stream)
+            if type(identity) is not dict or identity.get("phase") not in ("complete","rolled_back"):
+                raise RuntimeError("unfinished identity transition; explicit recovery required")
+        policy = Path("/etc/gway-remote/executor-identity.json")
+        guarded = args.guard_executor or policy.exists() or policy.is_symlink() or (
+            args.root / GATE_JOURNAL).exists()
+        if args.recover_executor is not None:
+            if args.source is not None:
+                parser.error("recovery does not install a source")
+            ExecutorGate(args.root).recover(args.recover_executor)
+            print(json.dumps({"recovered": True}))
+        else:
+            if args.source is None:
+                parser.error("--source required for installation")
+            gate = ExecutorGate(args.root) if guarded else None
+            print(json.dumps(install(args.source, args.root, gate=gate), sort_keys=True))
+    finally:
+        os.close(fd)
 
 
 if __name__ == "__main__":

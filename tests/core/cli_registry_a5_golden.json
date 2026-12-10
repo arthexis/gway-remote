@@ -46,12 +46,12 @@
   },
   "hardware --help": {
     "code": 0,
-    "stdout_sha256": "e5f2317eb48cf7b57013e7d7a275338aff0de5e3d50618d75d3c007eed1817ce",
+    "stdout_sha256": "b9974115e9c56611159e9a5f90039d8b52ebba94f803d1e012c39684a1b516ef",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "network --help": {
     "code": 0,
-    "stdout_sha256": "7a1d344a8fd0aac59450dddc5ffb3769da8bb31eab721d5c73518f4c90506edc",
+    "stdout_sha256": "9cce55f9790dca1c9ebcf1b2e580bcc51c5e5316856b49e3065cbf8cc3edd3f2",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "watchdog --help": {

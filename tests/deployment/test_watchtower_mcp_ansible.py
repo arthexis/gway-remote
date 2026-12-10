@@ -32,7 +32,8 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
             "gway-mcp-link.service", "mcp_sha.stdout",
             "authorization_response_iss_parameter_supported",
             "mcp_original_target", "mcp_original_unit",
-            "ansible.builtin.uri", "rescue:", "mv -Tf",
+            "ansible.builtin.uri", "rescue:", "Journal exact releases",
+            "Restore journal-bound previous pointer", "--operation", "--token", "--verified",
             "gway-mcp-gateway.service",
         ):
             self.assertIn(required, text)
@@ -41,7 +42,7 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
             "ocpp-reports", "ssh-config", "authorized_keys",
             "gway-mcp-private-bridge.service",
             "link.env\n            content:", "state: enabled",
-            "apt:", "pip:",
+            "apt:", "pip:", "mv -Tf",
         ):
             self.assertNotIn(forbidden, text)
 

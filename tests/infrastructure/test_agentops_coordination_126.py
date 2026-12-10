@@ -95,6 +95,42 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(c.tick(self.ledger,wire)[NODES[0]]["state"],"ok")
         self.assertEqual(self.ledger.counts()["reserved"],1)
 
+    def test_node_exchange_managed_current_requires_exact_registered_revision(self):
+        from types import SimpleNamespace
+        home=Path(self.tmp.name)/"home"
+        base=home/".local/share/gway-agent-ops"
+        revision="1"*40
+        old=base/"releases"/revision/"bin"
+        new=base/"releases"/("2"*40)/"bin"
+        for directory in (old,new):
+            directory.mkdir(parents=True)
+            for name in ("agent","agent-mcp"):
+                exe=directory/name
+                exe.write_text("#!/bin/sh\\n")
+                exe.chmod(0o755)
+        current=base/"current"
+        current.symlink_to(old.parent,target_is_directory=True)
+        req={"operation":"agentops_coordination_snapshot","node":NODES[0],
+             "request_id":"e"*32,"epoch":EPOCH}
+        reply={"node":NODES[0],"epoch":EPOCH,"intents":[]}
+        runner=Mock(return_value=SimpleNamespace(returncode=0,stdout=json.dumps(reply)))
+        reg=SimpleNamespace(revision=revision,executable=str(current/"bin/agent-mcp"))
+        with patch.object(c.Path,"home",return_value=home), patch("gway_remote.mcp_node_providers._registration",return_value=reg):
+            self.assertEqual(c.node_exchange(NODES[0],req,registrations=[],runner=runner),reply)
+            self.assertEqual(runner.call_args.args[0],[str(old/"agent"),"coordination-exchange"])
+            reg.executable=str(old/"agent-mcp")
+            self.assertEqual(c.node_exchange(NODES[0],req,registrations=[],runner=runner),reply)
+            reg.executable=str(current/"bin/agent-mcp")
+            current.unlink()
+            current.symlink_to(new.parent,target_is_directory=True)
+            runner.reset_mock()
+            with self.assertRaises(ValueError):
+                c.node_exchange(NODES[0],req,registrations=[],runner=runner)
+            reg.executable=str(new/"agent-mcp")
+            with self.assertRaises(ValueError):
+                c.node_exchange(NODES[0],req,registrations=[],runner=runner)
+            runner.assert_not_called()
+
     def test_node_verb_not_public_and_requires_relay(self):
         req={"operation":"agentops_coordination_snapshot","node":NODES[0],
              "request_id":"e"*32,"epoch":EPOCH}

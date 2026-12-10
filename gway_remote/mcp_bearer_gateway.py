@@ -32,14 +32,13 @@ ALLOWED_TOOLS = frozenset({"mcp_source_status",
     "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic"})
 
 EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic"})
-from .watchtower_exec_failure_receipts import FailureReceipts, ExecutionStageError
-_EXEC_FAILURES = FailureReceipts()
+from .watchtower_exec_failure_receipts import FailureReceipts, ExecutionStageError, REQUEST_ID
 EXEC_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:execute"]}]}
 READ_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:read"]}]}
 
 EXEC_TOOLS = (
     {"name": "node_exec_diagnostic", "_meta": EXEC_SECURITY,
-     "description": "Read a short-lived sanitized receipt for your own execution request; never executes.",
+     "description": "Read owned ledger state and bounded failure evidence; never executes.",
      "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {
          "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
@@ -64,7 +63,9 @@ EXEC_TOOLS = (
      "inputSchema":{"type":"object","properties":{
          "node":{"type":"string"},"command":{"type":"string","maxLength":4096},
          "request_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
-         "wait_seconds":{"type":"integer","minimum":0,"maximum":10}},
+         "wait_seconds":{"type":"integer","minimum":0,"maximum":10},
+          "profile":{"type":"string","enum":["standard","extended"],
+                     "description":"Experimental opt-in only; asynchronous. Requires gateway and node authorization."}},
          "required":["node","command","request_id"],"additionalProperties":False}},
     {"name":"node_result", "_meta": EXEC_SECURITY, "description":"Read the requester's bounded remote job result.",
      "inputSchema":{"type":"object","properties":{
@@ -126,6 +127,16 @@ AUTH_CHALLENGE = (
     'scope="gway:execute", error="insufficient_scope", '
     'error_description="Execution requires gway:execute authorization"'
 )
+
+
+def admitted_federated_scope(federation, name, arguments, routes, *, has_read, has_exec):
+    # Combined credentials have already been verified for read. Select that
+    # authority only for the opt-in exact lookup on the authenticated snapshot.
+    if has_read and has_exec and name == "agentops__task_status":
+        eligible = getattr(type(federation), "exact_task_status_read", None)
+        if callable(eligible) and eligible(federation, name, arguments, routes):
+            return "read"
+    return "execute" if has_exec else "read"
 
 
 def scoped_tool(tool, scheme):
@@ -193,9 +204,14 @@ def payload_is_exec(raw):
 SOURCE_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}__[a-z][a-z0-9_]{0,63}$")
 
 
+def _discover_catalog(federation, **kwargs):
+    # Separately scoped to read-only catalog views; dispatch uses strict discovery.
+    return getattr(federation, "discover_catalog", federation.discover)(**kwargs)
+
+
 def federated_source_status(federation, *, artifact_api=None):
     """Summarize the exact node-federated routes, without exposing transport details."""
-    _, routes = federation.discover()
+    _, routes = _discover_catalog(federation)
     sources = {}
     for name in sorted(routes):
         route = routes[name]
@@ -249,7 +265,7 @@ def _project_catalog(catalog, routes):
 
 def inspect_federated_catalog(federation, *, builtins=()):
     """Backward-compatible pure projection of an independently discovered catalog."""
-    return _project_catalog(*federation.discover(builtins=builtins))
+    return _project_catalog(*_discover_catalog(federation, builtins=builtins))
 
 
 def effective_catalog(upstream_tools, *, federation=None, execution=None, activity_feed=None, artifact_api=None):
@@ -271,8 +287,8 @@ def effective_catalog(upstream_tools, *, federation=None, execution=None, activi
         raise ValueError("duplicate backend tools")
     private_tools = [tool for tool in upstream_tools if tool["name"] in ALLOWED_TOOLS]
     if federation is not None:
-        selected, routes = federation.discover(
-            builtins=private_tools + list(NODE_TOOLS) + list(EXEC_TOOLS) + list(FEED_TOOLS))
+        selected, routes = _discover_catalog(
+            federation, builtins=private_tools + list(NODE_TOOLS) + list(EXEC_TOOLS) + list(FEED_TOOLS))
         # These local declarations are appended in their original order below.
         routes = {name: route for name, route in routes.items()
                   if route[1] != INTERNAL_SOURCE and not (artifact_api is not None and route[1] == 'desktop' and route[2] == 'capture')}
@@ -324,11 +340,76 @@ def _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome, *, androi
           file=sys.stderr, flush=True)
 
 
+# Diagnostic vocabulary is fixed; never emit exception text, caller values,
+# headers or unverified provider names. Keep existing HTTP denial semantics.
+_FEDERATION_REJECTION_DETAILS = frozenset({
+    "invalid_node_catalogs", "invalid_node_catalog", "too_many_providers",
+    "invalid_provider", "invalid_provider_capability", "invalid_tools",
+    "ambiguous_provider", "invalid_public_provider", "invalid_tool",
+    "invalid_tool_schema", "invalid_provider_call", "unknown_node",
+    "node_required", "node_route_unavailable", "alias_node_mismatch",
+    "reserved_routing_argument", "incompatible_tool_scope",
+    "incompatible_tool_contract", "ambiguous_public_alias",
+    "provider_read_receiver_unsupported", "unexpected_selected_provider",
+    "principal_bound_transport_unavailable", "unexpected_provider_principal",
+    "invalid_direct_read",
+})
+_FEDERATION_REJECTION_STAGES = frozenset({
+    "discovery", "admission", "forwarding", "response",
+})
+_FEDERATION_REJECTION_OPERATIONS = frozenset({
+    "ocpp__charger_list", "gway_002_ocpp__charger_list", "gway_005_ocpp__charger_list",
+})
+
+
+def _federated_rejection_context(stage, name, exc=None, *, detail=None,
+                                 route=None, arguments=None, enrolled_nodes=None):
+    from .mcp_federated_catalog import FederationError
+    # Only exact, reviewed exception codes survive. Other exceptions get a
+    # fixed classification, including subclasses with arbitrary messages.
+    if detail not in ("invalid_node_argument", "resolver_unavailable"):
+        if isinstance(exc, FederationError):
+            candidate = exc.args[0] if len(exc.args) == 1 else None
+            detail = (candidate if type(candidate) is str
+                      and candidate in _FEDERATION_REJECTION_DETAILS else "federation_error")
+        else:
+            detail = ("type_error" if isinstance(exc, TypeError) else
+                      "key_error" if isinstance(exc, KeyError) else "value_error")
+    context = {
+        "stage": stage if stage in _FEDERATION_REJECTION_STAGES else "unknown",
+        "detail": detail,
+        "operation": name if name in _FEDERATION_REJECTION_OPERATIONS else "other",
+    }
+    # A catalog entry authenticates the tool name; syntax alone does not.
+    if route is not None:
+        context["tool"] = name
+    if type(arguments) is not dict:
+        return context
+    if "node" not in arguments:
+        # Report a pinned route but never guess a target for a canonical call.
+        if route is not None and (len(route) < 6 or (len(route) > 6 and route[6] == "alias")):
+            context["target_node"] = route[0]
+        return context
+    node = arguments["node"]
+    if type(node) is not str or not re.fullmatch(r"[a-z][a-z0-9-]{1,63}", node):
+        return context
+    registered = route is not None and (node in route[5] if len(route) > 5 else node == route[0])
+    if not registered and callable(enrolled_nodes):
+        try:
+            registered = node in enrolled_nodes()
+        except Exception:
+            # Best-effort diagnostics must not change the denial.
+            pass
+    if registered:
+        context["target_node"] = node
+    return context
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _audit_rejection(self, status, reason):
+    def _audit_rejection(self, status, reason, *, federation_context=None):
         # Never trust inbound correlation IDs or record raw request values.
         allowed = frozenset(("origin_header","lcd_event_rejected","rpc_policy","feed_unavailable","execution_unavailable_or_invalid","legacy_tool_unregistered","federation_disabled","federated_route_missing","federated_call_rejected","insufficient_scope","authentication_required","federated_permission_denied","federated_transport_failure","federated_invalid_request","unspecified"))
         if reason not in allowed:
@@ -336,14 +417,73 @@ class Handler(BaseHTTPRequestHandler):
         route = "mcp" if self.path == "/mcp" else (
             "lcd_event" if self.path == "/v1/lcd-sound/event" else "other")
         request_id = secrets.token_hex(16)
-        print("gway_mcp_rejection " + json.dumps({
+        record = {
             "request_id": request_id, "http_status": status,
             "route": route, "origin": "watchtower_gateway",
             "reason_code": reason,
-        }, separators=(",", ":")), file=sys.stderr, flush=True)
+        }
+        if reason == "federated_invalid_request" and federation_context is not None:
+            record["federation"] = federation_context
+        print("gway_mcp_rejection " + json.dumps(record, separators=(",", ":")),
+              file=sys.stderr, flush=True)
         return request_id
 
-    def reject(self, status, *, scope=None, failure_code=None, reason=None):
+    def _audit_execution(self, name, arguments, phase, selected=None):
+        # Only authenticated requests; fixed vocabulary, never raw payload or identity.
+        if name not in {"node_exec", "node_result"} or type(arguments) is not dict:
+            return
+        rid = arguments.get("request_id")
+        if type(rid) is not str or not REQUEST_ID.fullmatch(rid):
+            return
+        record = {"execution_request_id": rid, "operation": name, "phase": phase}
+        if type(selected) is dict and selected.get("request_id") == rid:
+            state = selected.get("status")
+            from .watchtower_exec_transport import ALL_STATES
+            if type(state) is str and state in ALL_STATES:
+                record["reported_state"] = state
+        try:
+            print("gway_exec_observation " + json.dumps(record, separators=(",", ":")),
+                  file=sys.stderr, flush=True)
+        except OSError:
+            pass
+
+    def reject_catalog(self, stage, exc=None, *, upstream_status=None):
+        """Correlate catalog failures without logging raw data or changing the response."""
+        from .mcp_catalog import ToolCatalogError
+        from .mcp_federated_catalog import FederationError
+        from .mcp_node_routing import ToolContractConflict
+
+        stages = {"source_discovery", "backend_request", "backend_status",
+                  "backend_size", "backend_decode", "catalog_compose", "catalog_size"}
+        detail = "unspecified"
+        if isinstance(exc, FederationError):
+            reason = exc.args[0] if len(exc.args) == 1 else None
+            detail = reason if type(reason) is str and reason in _FEDERATION_REJECTION_DETAILS else "federation_error"
+        elif isinstance(exc, ToolCatalogError):
+            reason = exc.args[0] if len(exc.args) == 1 else None
+            detail = ("duplicate_tool_name" if type(reason) is str and reason == "duplicate tool name"
+                      else "tool_catalog_error")
+        elif isinstance(exc, (ValueError, KeyError, TypeError, OSError, RuntimeError)):
+            detail = next(name for kind, name in (
+                (json.JSONDecodeError, "json_decode_error"), (KeyError, "key_error"),
+                (TypeError, "type_error"), (OSError, "transport_error"),
+                (RuntimeError, "runtime_error"), (ValueError, "value_error"))
+                if isinstance(exc, kind))
+        record = {"stage": stage if stage in stages else "unknown", "detail": detail}
+        if isinstance(exc, ToolContractConflict):
+            # The composer supplies validated route identifiers, never schema
+            # values. Bound the identifiers again at the logging boundary.
+            if (re.fullmatch(r"[a-z][a-z0-9_]{1,39}__[a-z][a-z0-9_]{0,63}", exc.tool)
+                    and all(re.fullmatch(r"[a-z][a-z0-9-]{1,63}", node) for node in exc.nodes)):
+                record["tool"] = exc.tool
+                record["nodes"] = sorted(exc.nodes)
+                record["fields"] = list(exc.fields)
+        if type(upstream_status) is int and 100 <= upstream_status <= 599:
+            record["upstream_status"] = upstream_status
+        return self.reject(502, catalog_diagnostic=record)
+
+    def reject(self, status, *, scope=None, failure_code=None, reason=None,
+               federation_context=None, catalog_diagnostic=None):
         # Do not reflect exception text, RPC arguments, bearer tokens or host
         # paths. A server-generated incident ID correlates the HTTP failure
         # with a private systemd journal entry.
@@ -355,6 +495,13 @@ class Handler(BaseHTTPRequestHandler):
                               separators=(",", ":")).encode("ascii")
             print(f"gway_mcp_failure code={code} incident_id={incident_id}",
                   file=sys.stderr, flush=True)
+            if catalog_diagnostic is not None:
+                record = {"incident_id": incident_id, **catalog_diagnostic}
+                try:
+                    print("gway_mcp_catalog_failure " + json.dumps(record, separators=(",", ":")),
+                          file=sys.stderr, flush=True)
+                except OSError:
+                    pass  # Supplemental diagnosis must not change the response.
         else:
             body = b""
         rejection_id = None
@@ -362,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
             rejection_id = self._audit_rejection(
                 status, reason or ("insufficient_scope" if scope == "gway:execute"
                                    else "authentication_required" if status == 401
-                                   else "unspecified"))
+                                   else "unspecified"), federation_context=federation_context)
         self.send_response(status)
         if rejection_id:
             self.send_header("X-Gway-Request-ID", rejection_id)
@@ -446,6 +593,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        from .mobile_feed_push import PATH as PUSH_PATH, handle_registration
+        if self.path.split("?", 1)[0] == PUSH_PATH:
+            return handle_registration(self)
         from .operator_requests_http import is_request_path, handle as handle_request
         if is_request_path(self.path):
             return handle_request(self, "POST")
@@ -670,10 +820,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            except (ValueError, PermissionError, RuntimeError, OSError, TypeError, KeyError):
-                return self.reject(502)
+            except (ValueError, PermissionError, RuntimeError, OSError, TypeError, KeyError) as exc:
+                return self.reject_catalog("source_discovery", exc)
         if (payload["method"] == "tools/call" and
                 payload.get("params", {}).get("name") == "mcp_catalog_inspect"):
+            stage = "backend_request"
             try:
                 if payload["params"].get("arguments", {}) != {} or self.server.federation is None:
                     raise ValueError("invalid catalog request")
@@ -689,16 +840,21 @@ class Handler(BaseHTTPRequestHandler):
                     with self.server.opener.open(Request(self.server.upstream, probe,
                                                          headers), timeout=DISCOVERY_TIMEOUT) as upstream:
                         backend_reply = upstream.read(MAX_RESPONSE + 1)
-                except HTTPError:
-                    raise ValueError("backend rejected catalog") from None
+                except HTTPError as exc:
+                    exc.close()
+                    return self.reject_catalog("backend_status", upstream_status=exc.code)
                 except (OSError, URLError):
                     # Backend unavailable: only node-owned and gateway-owned
                     # tools are eligible, never stale backend declarations.
                     backend_tools = []
                 else:
                     if len(backend_reply) > MAX_RESPONSE:
-                        raise ValueError("oversized backend catalog")
-                    backend_tools = json.loads(backend_reply)["result"]["tools"]
+                        return self.reject_catalog("backend_size")
+                    try:
+                        backend_tools = json.loads(backend_reply)["result"]["tools"]
+                    except (ValueError, TypeError, KeyError) as exc:
+                        return self.reject_catalog("backend_decode", exc)
+                stage = "catalog_compose"
                 _, selected = effective_catalog(
                     backend_tools, federation=self.server.federation,
                     execution=self.server.execution, activity_feed=getattr(self.server, 'activity_feed', None),
@@ -717,8 +873,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            except (ValueError, RuntimeError, OSError, TypeError, KeyError, URLError, HTTPError):
-                return self.reject(502)
+            except (ValueError, RuntimeError, OSError, TypeError, KeyError, URLError, HTTPError) as exc:
+                return self.reject_catalog(stage, exc)
         if payload["method"] == "tools/call" and payload.get("params", {}).get("name") in EXEC_TOOL_NAMES:
             params = payload.get("params", {})
             args = params.get("arguments", {})
@@ -746,15 +902,21 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.execution is None or type(args) is not dict:
                 return self.reject(403, reason="execution_unavailable_or_invalid")
             name = params["name"]
+            principal = None
+            failures = FailureReceipts(getattr(self.server.execution, "ledger", None))
             try:
                 principal = self.server.registry.execution_principal(token)
+                self._audit_execution(name, args, "received")
                 if name == "node_exec_diagnostic":
                     if set(args) != {"request_id"}:
                         raise ValueError("invalid diagnostic arguments")
-                    selected = _EXEC_FAILURES.inspect(args["request_id"], principal)
+                    selected = failures.inspect(args["request_id"], principal)
                 elif self.server.bridge_transport is not None:
                     selected = self._bridge_node_tool(name, args, token)
-                elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds"}):
+                elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds","profile"}):
+                    if "profile" in args:
+                        from .node_exec_contract import experimental_runtime_seconds
+                        experimental_runtime_seconds(args["profile"])
                     selected = self.server.execution.exec(principal=principal, **args)
                 elif name in ("node_deploy", "node_deploy_status") and {"node", "application", "request_id"} <= set(args) and set(args) <= {"node", "application", "request_id", "revision"}:
                     selected = self.server.execution.deployment(
@@ -772,17 +934,20 @@ class Handler(BaseHTTPRequestHandler):
                         and selected.get("status") == "uncertain"
                         and selected.get("failure_stage") in (
                             "ssh_transport", "worker_readiness")):
-                    _EXEC_FAILURES.record(args["request_id"], principal,
+                    failures.record(args["request_id"], principal,
                                           selected["failure_stage"], "failure")
                     selected = {key: value for key, value in selected.items()
                                 if key != "failure_stage"}
+                self._audit_execution(name, args, "returned", selected)
                 result = {"content":[{"type":"text","text":json.dumps(selected,separators=(",",":"))}]}
             except (PermissionError, ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
+                if principal is not None:
+                    self._audit_execution(name, args, "rejected")
                 if name == "node_exec" and type(args) is dict:
                     # Only typed errors from the origin prove a failure stage.
                     # A bridge exception is opaque: never claim SSH/worker failure.
                     if isinstance(exc, ExecutionStageError):
-                        _EXEC_FAILURES.record(args.get("request_id"), principal,
+                        failures.record(args.get("request_id"), principal,
                                               exc.stage, "failure")
                 from .mcp_bridge_transport import BridgeReadUnavailable
                 code = str(exc)
@@ -915,22 +1080,39 @@ class Handler(BaseHTTPRequestHandler):
                 payload.get("params", {}).get("name", "")):
             if self.server.federation is None:
                 return self.reject(403, reason="federation_disabled")
-            measure = os.environ.get("GWAY_MCP_ROUTE_TIMING") == "1" and isinstance(
+            route_diagnostic = os.environ.get("GWAY_MCP_ROUTE_TIMING") == "1" and isinstance(
                 payload["params"].get("arguments"), dict) and "node" in payload["params"]["arguments"]
+            from . import mcp_perf_profile as perf
+            profile = perf.start(payload["params"]["name"], os.environ.get("GWAY_MCP_PERF_PROFILE") == "1")
+            profile_outcome = "not_forwarded"
+            measure = route_diagnostic or profile is not None
             discovery_ms = forwarding_ms = None
             phase_start = None
             phase = "discovery"
+            rejection_stage = "discovery"
             outcome = "not_forwarded"
             android_path, timing_token = None, None
+            rejection_route = None
+            name = payload["params"]["name"]
+            arguments = payload["params"].get("arguments", {})
+
+            def invalid_rejection(exc=None, *, detail=None):
+                return self.reject(403, reason="federated_invalid_request",
+                    federation_context=_federated_rejection_context(
+                        rejection_stage, name, exc, detail=detail,
+                        route=rejection_route, arguments=arguments,
+                        enrolled_nodes=getattr(self.server.federation, "nodes", None)))
+
             try:
-                name = payload["params"]["name"]
-                arguments = payload["params"].get("arguments", {})
                 if type(arguments) is not dict:
                     return self.reject(400)
                 if name.startswith("odoo__"):
                     from .watchtower_odoo_local import local_result
                     selected = local_result(name, arguments, os.environ)
                     if selected is not None:
+                        perf.transport("local")
+                        profile_outcome = (
+                            "provider_error" if type(selected) is dict and selected.get("isError") is True else "ok")
                         from .mcp_gateway_federation import federated_tool_result
                         result = federated_tool_result(selected)
                         if version == "2026-07-28":
@@ -972,7 +1154,9 @@ class Handler(BaseHTTPRequestHandler):
                         if "node" in arguments:
                             node = arguments["node"]
                             if type(node) is not str or not callable(resolver):
-                                return self.reject(403, reason="federated_invalid_request")
+                                return invalid_rejection(detail=(
+                                    "invalid_node_argument" if type(node) is not str
+                                    else "resolver_unavailable"))
                             if measure:
                                 phase_start = time.monotonic_ns()
                             _, routes = self.server.federation.discover_for_call(name, node=node)
@@ -989,6 +1173,11 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             _, routes = (self.server.federation.discover_for_call(name) if callable(resolver)
                                          else self.server.federation.discover())
+                            if measure:
+                                discovery_ms = (time.monotonic_ns() - phase_start) // 1_000_000
+                                phase_start = None
+                        rejection_stage = "admission"
+                        rejection_route = routes.get(name)
                         unavailable_scope = getattr(routes, "unavailable_scope", None)
                         if not has_exec and (
                             (name in routes and routes[name][3] == "execute")
@@ -1010,12 +1199,15 @@ class Handler(BaseHTTPRequestHandler):
                         # OAuth admission. A second discovery would introduce a
                         # transient availability/classification race inside one call.
                         from .mcp_principal_admission import owner_bound, verify_admission
-                        scope = "execute" if has_exec else "read"
+                        scope = admitted_federated_scope(
+                            self.server.federation, name, arguments, routes,
+                            has_read=has_read, has_exec=has_exec)
                         options = {}
                         if owner_bound(routes[name][1]):
                             options["verified_principal"] = verify_admission(
                                 self.server.registry, token, scope)
                         provider = routes[name][1]
+                    rejection_stage = "forwarding"
                     from .agentops_invocation_trace import ingress
                     with ingress(provider, registry=self.server.registry,
                                  credential=token, scope=scope, rpc_id=payload.get("id")):
@@ -1023,6 +1215,7 @@ class Handler(BaseHTTPRequestHandler):
                             phase = "forwarding"
                             phase_start = time.monotonic_ns()
                             outcome = "forwarding_failed"
+                        profile_outcome = "transport_error"
                         if direct_provider == "agentops" and name == "agentops__status":
                             from .mcp_warm_status_ssh import status_scope
                             with status_scope():
@@ -1041,8 +1234,11 @@ class Handler(BaseHTTPRequestHandler):
                             forwarding_ms = (time.monotonic_ns() - phase_start) // 1_000_000
                             phase_start = None
                             outcome = "forwarded"
+                rejection_stage = "response"
                 from .mcp_gateway_federation import federated_tool_result
                 result = federated_tool_result(selected)
+                profile_outcome = (
+                    "provider_error" if type(selected) is dict and selected.get("isError") is True else "ok")
                 body = json.dumps({"jsonrpc": "2.0", "id": payload.get("id"),
                                    "result": {"resultType": "complete", **result}
                                    if version == "2026-07-28" else result},
@@ -1063,8 +1259,8 @@ class Handler(BaseHTTPRequestHandler):
             except (RuntimeError, subprocess.CalledProcessError):
                 # Remote rejection is not necessarily a transport outage.
                 return self.reject(403, reason="federated_transport_failure")
-            except (ValueError, TypeError, KeyError):
-                return self.reject(403, reason="federated_invalid_request")
+            except (ValueError, TypeError, KeyError) as exc:
+                return invalid_rejection(exc)
             finally:
                 if timing_token is not None:
                     path_timing.stop(timing_token)
@@ -1076,6 +1272,8 @@ class Handler(BaseHTTPRequestHandler):
                             outcome = "discovery_failed"
                         else:
                             forwarding_ms = elapsed
+                perf.finish(profile, profile_outcome, discovery_ms, forwarding_ms)
+                if route_diagnostic:
                     try:
                         _log_directed_routing_timing(discovery_ms, forwarding_ms, outcome,
                                                      android_path=android_path)
@@ -1102,11 +1300,17 @@ class Handler(BaseHTTPRequestHandler):
             if payload["method"] in {"initialize", "tools/list", "notifications/initialized"}:
                 return self._offline_backend(payload, version)
             return self.reject(502, failure_code="upstream_unavailable")
-        except ValueError:
+        except ValueError as exc:
+            if payload["method"] == "tools/list":
+                return self.reject_catalog("backend_request", exc)
             return self.reject(502)
         if len(body) > MAX_RESPONSE:
+            if payload["method"] == "tools/list":
+                return self.reject_catalog("backend_size")
             return self.reject(502)
         if status not in (200, 202):
+            if payload["method"] == "tools/list":
+                return self.reject_catalog("backend_status", upstream_status=status)
             return self.reject(502)
         if status == 200 and payload["method"] == "tools/list":
             # Merge the seven existing private tools with two Watchtower-local
@@ -1114,15 +1318,19 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 upstream_payload = json.loads(body)
                 result = upstream_payload["result"]
+                backend_tools = result["tools"]
+            except (ValueError, TypeError, KeyError) as exc:
+                return self.reject_catalog("backend_decode", exc)
+            try:
                 result["tools"], _ = effective_catalog(
-                    result["tools"], federation=self.server.federation,
+                    backend_tools, federation=self.server.federation,
                     execution=self.server.execution, activity_feed=getattr(self.server, "activity_feed", None),
                     artifact_api=getattr(self.server, "artifact_api", None))
                 body = json.dumps(upstream_payload, separators=(",", ":")).encode()
-            except (ValueError, TypeError, KeyError, UnicodeError, OSError, RuntimeError, TimeoutError):
-                return self.reject(502)
+            except (ValueError, TypeError, KeyError, UnicodeError, OSError, RuntimeError, TimeoutError) as exc:
+                return self.reject_catalog("catalog_compose", exc)
             if len(body) > MAX_RESPONSE:
-                return self.reject(502)
+                return self.reject_catalog("catalog_size")
         if adapt_modern and status == 200:
             try:
                 upstream_payload = json.loads(body)
@@ -1287,6 +1495,17 @@ def main():
         else:
             load_feed_grants()  # fail closed before creating storage
             activity_feed = ActivityFeedAPI(ActivityFeedStore(feed_path), verifier, load_feed_grants)
+    mobile_push = None
+    if os.environ.get("GWAY_MOBILE_FCM_ENABLED") == "1" and activity_feed is not None:
+        from .mobile_feed_push import FcmSender, PushRelay
+        try:
+            mobile_push = PushRelay(
+                "/var/lib/gwayfeed/mobile-push/installations.sqlite3", activity_feed.store,
+                FcmSender(os.environ.get("GWAY_MOBILE_FCM_PROJECT", "")),
+                canary_binding=os.environ.get("GWAY_MOBILE_FCM_CANARY_BINDING"))
+        except Exception:
+            # Fail closed without logging credentials or blocking the existing Feed.
+            print("mobile_feed_push_unavailable", file=sys.stderr, flush=True)
     operator_requests = None
     request_switch = os.environ.get("GWAY_OPERATOR_REQUESTS_ENABLED", "0")
     if request_switch not in ("0", "1"):
@@ -1371,7 +1590,10 @@ def main():
                          federation=federation,
                          lcd_sound_ingress_enabled=ingress_enabled, activity_feed=activity_feed,
                          health_probe_enabled=os.environ.get("GWAY_MCP_HEALTH_PROBE_ENABLED")=="1", artifact_api=artifact_api, operator_requests=operator_requests, **options) as service:
-            service.serve_forever()
+            service.mobile_feed_push = mobile_push
+            from contextlib import nullcontext
+            with mobile_push or nullcontext():
+                service.serve_forever()
     finally:
         if outbound is not None:
             listener, thread = outbound

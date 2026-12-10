@@ -17,7 +17,8 @@ from .node_exec_internal_wire import COORDINATION_OPS, OWNER_FIELDS, OWNER_OPS
 from .node_exec_contract import (ABB_PROVIDER_READ_OPERATIONS, RELAY_ONLY_NODE,
                                  abb_ocpp_catalog_allowed, abb_ocpp_registration,
                                  validate_abb_relay_request, validate_command,
-                                 validate_request_id)
+                                 validate_request_id, PROFILE_PROTOCOL_VERSION,
+                                 experimental_runtime_seconds)
 
 MAX_REQUEST_BYTES = 65536
 OPERATIONS = {
@@ -33,6 +34,10 @@ OPERATIONS = {
     "feed_provision_install": frozenset({"operation","node","request_id","principal","credential"}),
     "lcd_sound_event": frozenset({"operation", "node", "request_id", "event"}),
     "submit": frozenset({"operation", "node", "request_id", "command"}),
+    "runtime_profiles": frozenset({"operation", "node", "request_id"}),
+    "submit_profile": frozenset({"operation", "node", "request_id", "command", "profile", "runtime_seconds", "profile_version"}),
+    "result_profile": frozenset({"operation", "node", "request_id", "cursor", "runtime_seconds", "profile_version"}),
+    "cancel_profile": frozenset({"operation", "node", "request_id", "runtime_seconds", "profile_version"}),
     "health_probe_submit": frozenset({"operation", "node", "request_id"}),
     "health_probe_result": frozenset({"operation", "node", "request_id"}),
     "result": frozenset({"operation", "node", "request_id", "cursor"}),
@@ -81,7 +86,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         if op in ABB_PROVIDER_READ_OPERATIONS and trusted_relay is not True:
             raise PermissionError("ABB provider read requires trusted relay")
     rid = validate_request_id(req["request_id"])
-    if op in ("submit", "result", "cancel"):
+    if op in ("submit", "result", "cancel", "submit_profile", "result_profile", "cancel_profile"):
         from .periodic_health_contract import slot_for
         if slot_for(host, rid) is not None:
             raise PermissionError("periodic probe identity reserved")
@@ -243,10 +248,53 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
 
         return {"node": host, "request_id": rid,
                 "concurrent_jobs_per_node": configured_max_active()}
+    if op == "runtime_profiles":
+        from .node_exec_profile_policy import allowed_profiles
+        from .node_exec_worker import configured_max_active
+        capacity = configured_max_active()
+        return {"node": host, "request_id": rid, "profile_version": PROFILE_PROTOCOL_VERSION,
+                "profiles": allowed_profiles(host) if capacity > 1 else {},
+                "concurrent_jobs_per_node": capacity}
     if jobs is None:
         from .node_exec_worker import Jobs
 
         jobs = Jobs()
+    if op in ("submit_profile", "result_profile", "cancel_profile"):
+        if (type(req["profile_version"]) is not int or req["profile_version"] != PROFILE_PROTOCOL_VERSION
+                or type(req["runtime_seconds"]) is not int or req["runtime_seconds"] not in (300, 900)):
+            raise ValueError("invalid negotiated profile")
+        budget = req["runtime_seconds"]
+        envelope = {"node": host, "request_id": rid,
+                    "profile_version": PROFILE_PROTOCOL_VERSION, "runtime_seconds": budget}
+        if op == "submit_profile":
+            from .node_exec_profile_policy import allowed_profiles
+            profile = req["profile"]
+            if experimental_runtime_seconds(profile) != budget:
+                raise ValueError("profile budget mismatch")
+            if allowed_profiles(host).get(profile) != budget:
+                raise PermissionError("node runtime profile not enabled")
+            validate_command(host, req["command"])
+            try:
+                jobs.submit(host, req["command"], request_id=rid, experimental_profile=profile)
+            except RuntimeError as exc:
+                # Only these pre-admission failures are conclusive; other
+                # failures can follow reservation or an uncertain launch.
+                if str(exc) in ("experimental runtime capacity exhausted", "executor busy",
+                                "executor admission closed"):
+                    return {**envelope, "status": "rejected", "reason": "capacity_or_admission"}
+                raise
+            return {**envelope, "status": "accepted"}
+        # Revocation prevents NEW work, not safe receipt recovery/cancellation.
+        if jobs.runtime_profile_binding(rid) != budget:
+            raise PermissionError("runtime profile receipt binding mismatch")
+        if op == "result_profile":
+            result = jobs.result(rid, req["cursor"])
+            if result["node"] != host:
+                raise PermissionError("job belongs to another node")
+            return {**result, **envelope}
+        if jobs.row(rid)["node"] != host:
+            raise PermissionError("job belongs to another node")
+        return {**envelope, "status": jobs.cancel(rid)}
     if op in ('periodic_health_submit', 'periodic_health_result'):
         from .periodic_health_contract import COMMAND, validate_probe
         slot = validate_probe(host, rid, submit=op == 'periodic_health_submit')

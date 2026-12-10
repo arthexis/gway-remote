@@ -36,8 +36,8 @@ class MCPRefactorDeploymentContracts(unittest.TestCase):
         content = PLAYBOOK.read_text()
         for invariant in (
             "mcp_target_sha", "previous_release.stdout", "active_release.stdout",
-            "Restore previous immutable release pointer", "Restart restored user MCP backend",
-            "when: previous_release.stdout != 'releases/' ~ mcp_target_sha",
+            "--local-converge", "stage-mcp-runtime.py",
+            "changed_when: previous_release.stdout != 'releases/' ~ mcp_target_sha",
             "changed_when: false", "is-active", "gway-remote-mcp.service",
         ):
             with self.subTest(invariant=invariant):

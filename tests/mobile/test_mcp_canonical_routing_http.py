@@ -50,6 +50,42 @@ class Transport:
 
 
 class CanonicalHTTPTests(unittest.TestCase):
+    def test_enabled_profile_logs_only_the_static_tool_and_phases(self):
+        from gway_remote import mcp_perf_profile as perf
+        transport = Transport()
+        federation = FederatedProviders(transport=transport,
+            nodes=lambda: ("gway-001",), canonical=True)
+        lines = Queue()
+        finish = perf.finish
+
+        def emit(*args):
+            finish(*args, emit=lines.put)
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+                "os.environ", {"GWAY_MCP_PERF_PROFILE": "1", "GWAY_MCP_ROUTE_TIMING": "0"}), patch.object(
+                perf, "finish", side_effect=emit):
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            bearer = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                    with urlopen(bearer_post(endpoint, mcp_call("agentops__status", {"node": "gway-001"}),
+                                             bearer), timeout=3) as response:
+                        self.assertEqual(response.status, 200)
+                    line = lines.get(timeout=3)
+                    self.assertNotIn("gway-001", line)
+                    self.assertNotIn(bearer, line)
+                    row = json.loads(line[len(perf.PREFIX):])
+                    self.assertEqual((row["tool"], row["outcome"], row["discovery_ms"]),
+                                     ("agentops__status", "ok", 0))
+                    self.assertIs(type(row["forwarding_ms"]), int)
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
     def test_catalog_and_dispatch(self):
         transport = Transport()
         federation = FederatedProviders(transport=transport,

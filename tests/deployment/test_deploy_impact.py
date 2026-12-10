@@ -23,10 +23,39 @@ class PushImpactTests(unittest.TestCase):
                      "gway_remote/development_evidence.py/extra"):
             self.assertEqual(classify_paths([*SAFE_PATHS, path]), "deploy")
 
+    def test_agentops_status_readiness_workflow_does_not_redeploy(self):
+        reviewed = deploy_impact._AGENTOPS_HTTPS_CUTOVER_PATHS | POLICY_PATHS
+        self.assertIn("tests/core/test_task_status_cutover.py", reviewed)
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/agentops_status_channel.py"})), "deploy")
+
     def test_watchtower_timing_manual_workflow_does_not_redeploy_services(self):
         reviewed = deploy_impact.WATCHTOWER_TIMING_OPERATOR_PATHS | POLICY_PATHS
         self.assertEqual(classify_paths(sorted(reviewed)), "skip")
         self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_bearer_gateway.py"})), "deploy")
+
+    def test_runner_watchdog_exact_blobs_are_node_only(self):
+        class Result:
+            stdout = b''
+
+        def check(tamper=False, mixed=False):
+            paths = sorted(deploy_impact._RUNNER_WATCHDOG_PATHS)
+            if mixed:
+                paths.append('gway_remote/mcp_http.py')
+            def git(argv, **_):
+                result = Result()
+                if argv[1] == 'diff':
+                    result.stdout = b"\0".join(path.encode() for path in paths) + b"\0"
+                elif argv[1] == 'ls-tree':
+                    path = argv[-1]
+                    sha = deploy_impact._RUNNER_WATCHDOG_BLOBS[path]
+                    result.stdout = b"100644 blob " + (b"0" * 40 if tamper else sha) + b"\t" + path.encode() + b"\n"
+                return result
+            return classify_push("1" * 40, "2" * 40, runner=git)
+
+        self.assertEqual(check(), 'node-only')
+        self.assertEqual(check(tamper=True), 'deploy')
+        self.assertEqual(check(mixed=True), 'deploy')
 
     def test_android_delivery_only_and_mixed_paths(self):
         self.assertEqual(classify_paths(sorted(ANDROID_DELIVERY_PATHS)), "skip")

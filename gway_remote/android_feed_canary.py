@@ -31,13 +31,17 @@ TEST = "com.arthexis.gwayremote.FeedCanaryProvisionTest"
 MAPPING = f"tcp:{PORT}"
 
 
-def pipe_bundle(serial, *, reader, der):
+def pipe_bundle(serial, *, reader, der, binding=None):
     if not re.fullmatch(r"gwr_[a-f0-9]{24}_[A-Za-z0-9_-]{1,128}", reader):
         raise ValueError("invalid reader")
     if not 0 < len(der) <= 8192:
         raise ValueError("invalid certificate size")
-    payload = json.dumps({"reader":reader,"certificate":base64.b64encode(der).decode("ascii")},
-                         separators=(",",":")).encode("ascii")
+    bundle = {"reader": reader, "certificate": base64.b64encode(der).decode("ascii")}
+    if binding is not None:
+        if type(binding) is not str or not re.fullmatch(r"[0-9a-f]{32}", binding):
+            raise ValueError("invalid lab binding")
+        bundle["binding"] = binding
+    payload = json.dumps(bundle, separators=(",", ":")).encode("ascii")
     for args in (("mkdir","-p","files"),("chmod","700","files")):
         if _private_command(serial,*args).returncode:
             raise RuntimeError("private directory unavailable")

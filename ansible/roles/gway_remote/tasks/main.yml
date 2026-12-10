@@ -87,13 +87,10 @@
 
 - name: Install committed application package from one local archive
   ansible.builtin.command:
-    argv:
-      - /usr/bin/python3
-      - "{{ playbook_dir }}/../scripts/install-package-archive.py"
-      - --source
-      - "{{ playbook_dir }}/.."
-      - --root
-      - "{{ gway_remote_install_root }}"
+    argv: >-
+      {{ ['/usr/bin/python3', playbook_dir ~ '/../scripts/install-package-archive.py',
+          '--source', playbook_dir ~ '/..', '--root', gway_remote_install_root]
+         + (['--guard-executor'] if (ansible_hostname | default('')) is match('^gway-[0-9]+$') else []) }}
   register: gway_remote_source
   changed_when: (gway_remote_source.stdout | from_json).changed | bool
 
@@ -358,6 +355,52 @@
     state: stopped
   when: not github_health_token_config.stat.exists
 
+
+- name: Install and check the 001 alert-only runner watchdog
+  when: (ansible_hostname | default('')) == 'gway-001'
+  block:
+    - name: Install watchdog units
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../deploy/systemd/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - gway-runner-watchdog.service
+        - gway-runner-watchdog.timer
+      register: runner_watchdog_units
+
+    - name: Reload systemd after watchdog unit changes
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: runner_watchdog_units.changed
+
+    - name: Check runner and Actions API access without reading credentials in Ansible
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/systemd-run
+          - --quiet
+          - --wait
+          - --collect
+          - --uid={{ gway_remote_runner_user }}
+          - --property=RuntimeMaxSec=45
+          - --property=EnvironmentFile={{ gway_remote_runner_passwd.ansible_facts.getent_passwd[gway_remote_runner_user][4] }}/.config/gway-remote/github-health.env
+          - --setenv=PYTHONPATH=/opt/gway-remote
+          - /usr/bin/python3
+          - -m
+          - gway_remote.runner_recovery
+          - --preflight
+      register: runner_watchdog_preflight
+      changed_when: false
+      failed_when: false
+      when: github_health_token_config.stat.exists
+
+    - name: Enable the watchdog only after a successful scoped preflight
+      ansible.builtin.systemd:
+        name: gway-runner-watchdog.timer
+        enabled: "{{ (runner_watchdog_preflight.rc | default(1)) == 0 }}"
+        state: "{{ 'started' if (runner_watchdog_preflight.rc | default(1)) == 0 else 'stopped' }}"
 
 # Keep the CI-gated deployment available on demand and retire automatic retries.
 - name: Install gway-001 CI-gated webOS retry executable

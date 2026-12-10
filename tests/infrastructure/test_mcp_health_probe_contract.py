@@ -277,3 +277,74 @@ class ProbeFullChainCanary(unittest.TestCase):
                             with self.assertRaises(HTTPError):call(next_pair['access_token'],'node_result',{'request_id':RID})
                         finally:server.shutdown();ht.join(5)
                 finally:bridge.shutdown();bt.join(5)
+
+class MissingProbeTests(ProbeLedgerTests):
+    def test_missing_receipt_keeps_claim_and_blocks_replay(self):
+        self.start(RID)
+        self.transport.invoke.return_value={'schema':1,'node':'gway-001','request_id':RID,'status':'missing','nonce_match':False}
+        self.assertEqual(self.probe.result(self.principal,{'request_id':RID})['status'],'dispatched')
+        self.assertEqual(self.probe.diagnostic(self.principal,{'request_id':RID})['stage'],'receipt_missing')
+        self.assertEqual(self.start(RID)['status'],'dispatched')
+        self.assertEqual(self.transport.invoke.call_count,2)
+        with self.assertRaises(PermissionError):
+            self.start('e'*32)
+
+    def test_result_transport_failure_preserves_claim(self):
+        from gway_remote.watchtower_exec_transport import SSHTransportFailure
+        self.start(RID)
+        failure=SSHTransportFailure('private');failure.stage='remote_rejected'
+        self.transport.invoke.side_effect=failure
+        self.assertEqual(self.probe.result(self.principal,{'request_id':RID})['status'],'dispatched')
+        self.assertEqual(self.probe.diagnostic(self.principal,{'request_id':RID})['stage'],'remote_rejected')
+
+    def test_ssh_exit_one_during_lookup_preserves_claim(self):
+        import subprocess
+        from gway_remote.watchtower_exec_transport import SSHTransport
+
+        operations = []
+
+        def run(argv, **kwargs):
+            request = json.loads(kwargs['input'])
+            operations.append(request['operation'])
+            if request['operation'] == 'health_probe_result':
+                raise subprocess.CalledProcessError(1, argv, stderr=b'private details')
+            response = {'node': 'gway-001', 'request_id': RID, 'status': 'accepted'}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(response).encode(), b'')
+
+        node = self.transport.node
+        node.known_hosts = '/unused/known_hosts'
+        node.identity_file = '/unused/key'
+        node.ssh_host_alias = 'synthetic'
+        node.remote_user = 'synthetic'
+        node.wireguard_address = '192.0.2.1'
+        self.probe.execution.relay.transport = SSHTransport(node, run=run)
+        self.start(RID)
+
+        projected = self.probe.result(self.principal, {'request_id': RID})
+        self.assertEqual(projected['status'], 'dispatched')
+        self.assertIs(projected['nonce_match'], False)
+        self.assertEqual(
+            self.probe.diagnostic(self.principal, {'request_id': RID}),
+            {'request_id': RID, 'status': 'failure', 'stage': 'remote_rejected'},
+        )
+        self.assertEqual(self.start(RID)['status'], 'dispatched')
+        self.assertEqual(operations, ['health_probe_submit', 'health_probe_result'])
+
+    def test_node_missing_without_tag_or_tombstone(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from gway_remote import node_exec_worker as w
+        with TemporaryDirectory() as d, patch.object(w,'require_account'):
+            jobs=w.Jobs(Path(d)/'jobs.sqlite3',max_active=2)
+            self.assertEqual(jobs.probe_result(RID)['status'],'missing')
+
+class MissingProbeIngressTests(unittest.TestCase):
+    def test_new_diagnostic_stages_are_projected_without_raw_errors(self):
+        from gway_remote.mcp_health_probe_ingress import dispatch
+        server=Mock();server.bridge_transport=None
+        server.registry.health_probe_principal.return_value='c'*24
+        for stage in ('ssh_timeout','remote_rejected','receipt_missing'):
+            with patch('gway_remote.mcp_health_probe_ingress.ProbeExecution') as adapter:
+                expected={'request_id':RID,'status':'failure','stage':stage}
+                adapter.return_value.diagnostic.return_value=expected
+                self.assertEqual(dispatch(server,'token','node_exec_diagnostic',{'request_id':RID}),expected)

@@ -4,7 +4,7 @@ on:
     inputs:
       phase:
         type: choice
-        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2, stage-v3, restart-v3, verify-v3, rollback-v3]
+        options: [activate, verify-enable, stop-worker, start-worker, stage-v2, restart-v2, verify-v2, stage-v3, restart-v3, verify-v3, rollback-v3, enable-task-status, verify-task-status, verify-task-status-current, rollback-task-status, inspect-task-status, inspect-task-startup, trace-task-status, preflight-scheduled-get, enable-scheduled-get, verify-scheduled-get, rollback-scheduled-get, preflight-recurring-get, enable-recurring-get, verify-recurring-get, rollback-recurring-get, preflight-task-cancel, enable-task-cancel, verify-task-cancel, rollback-task-cancel, preflight-github-commit-checks, enable-github-commit-checks, verify-github-commit-checks, rollback-github-commit-checks, preflight-github-workflow-runs, enable-github-workflow-runs, verify-github-workflow-runs, rollback-github-workflow-runs, preflight-github-branch-rules, enable-github-branch-rules, verify-github-branch-rules, rollback-github-branch-rules, preflight-workspace-session-status, enable-workspace-session-status, verify-workspace-session-status, rollback-workspace-session-status, preflight-task-list, enable-task-list, verify-task-list, rollback-task-list, preflight-github-context-checks, enable-github-context-checks, verify-github-context-checks, rollback-github-context-checks, preflight-scheduled-list, enable-scheduled-list, verify-scheduled-list, rollback-scheduled-list, preflight-recurring-list, enable-recurring-list, verify-recurring-list, rollback-recurring-list, preflight-daily-health-status, enable-daily-health-status, verify-daily-health-status, rollback-daily-health-status, preflight-github-workflow-list, enable-github-workflow-list, verify-github-workflow-list, rollback-github-workflow-list, preflight-github-pr, enable-github-pr, verify-github-pr, rollback-github-pr, preflight-github-issue, enable-github-issue, verify-github-issue, rollback-github-issue, preflight-github-workflow-health, enable-github-workflow-health, verify-github-workflow-health, rollback-github-workflow-health, preflight-github-review-summary, enable-github-review-summary, verify-github-review-summary, rollback-github-review-summary, preflight-observe-summary, enable-observe-summary, verify-observe-summary, rollback-observe-summary]
         required: true
       runtime:
         type: string
@@ -23,7 +23,7 @@ jobs:
   cutover:
     if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,6 +49,25 @@ jobs:
               sha="$(gh api repos/arthexis/gway-remote/pulls/954 --jq 'select(.merged == true) | .merge_commit_sha')"
               test "$sha" = "$RUNTIME"
               ;;
+            preflight-scheduled-get|enable-scheduled-get|verify-scheduled-get|rollback-scheduled-get)
+              sha="$(gh api repos/arthexis/gway-remote/pulls/970 --jq 'select(.merged == true) | .merge_commit_sha')"
+              test "$sha" = "$RUNTIME"
+              ;;
+            trace-task-status)
+              test "$RUNTIME" = "f8160586b3330a5c21c22574f73892b4d06c9541"
+              ;;
+            *-recurring-get|*-task-cancel|*-github-commit-checks|*-github-workflow-runs|*-github-branch-rules|*-workspace-session-status|*-task-list|*-github-context-checks|*-scheduled-list|*-recurring-list|*-daily-health-status|*-github-workflow-list|*-github-pr|*-github-issue|*-github-workflow-health|*-github-review-summary|*-observe-summary)
+              test "$RUNTIME" = "$GITHUB_SHA"
+              ;;
+            verify-task-status-current)
+              test "$RUNTIME" = "$GITHUB_SHA"
+              ;;
+            enable-task-status|verify-task-status|rollback-task-status|inspect-task-status|inspect-task-startup)
+              sha="$(gh api repos/arthexis/gway-remote/pulls/960 --jq 'select(.merged == true) | .merge_commit_sha')"
+              test "$sha" = "$RUNTIME"
+              ;;
           esac
+          deadline=150
+          case "$PHASE" in enable-task-status|rollback-task-status|enable-scheduled-get|rollback-scheduled-get|enable-recurring-get|rollback-recurring-get|enable-task-cancel|rollback-task-cancel|enable-github-*|rollback-github-*|enable-workspace-session-status|rollback-workspace-session-status|enable-task-list|rollback-task-list|enable-scheduled-list|rollback-scheduled-list|enable-recurring-list|rollback-recurring-list|enable-daily-health-status|rollback-daily-health-status|enable-observe-summary|rollback-observe-summary) deadline=245 ;; esac
           unset GH_TOKEN
-          /usr/bin/timeout -k 5 150 /usr/bin/python3 -I scripts/agentops-status-https-cutover.py "$PHASE" "$RUNTIME"
+          /usr/bin/timeout -k 5 "$deadline" /usr/bin/python3 -I scripts/agentops-status-https-cutover.py "$PHASE" "$RUNTIME"

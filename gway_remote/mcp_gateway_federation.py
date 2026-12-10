@@ -172,6 +172,10 @@ class FederatedProviders:
     def discover(self, builtins=()):
         return self._discover(builtins=builtins)
 
+    def discover_catalog(self, builtins=()):
+        """List healthy contracts without using the result to dispatch calls."""
+        return self._discover(builtins=builtins, catalog_only=True)
+
     def discover_for_call(self, name, *, node=None):
         """Read fresh declarations from the explicit target, or discover across the fleet."""
         from .mcp_provider_selection import source_candidates
@@ -185,7 +189,7 @@ class FederatedProviders:
                               requested_tool=hint)
 
     def _discover(self, builtins=(), *, nodes=None, enrolled=None,
-                  selection=None, requested_tool=None):
+                  selection=None, requested_tool=None, catalog_only=False):
         replies, health = {}, {}
         nodes = tuple(self.nodes()) if nodes is None else nodes
         enrolled = nodes if enrolled is None else enrolled
@@ -224,9 +228,18 @@ class FederatedProviders:
             if response is not None:
                 replies[node] = response
         tools, routes = catalog_from_nodes(builtins, replies)
+        conflicts = {} if catalog_only else None
         if self.canonical:
             from .mcp_node_routing import canonical_catalog
-            tools, routes = canonical_catalog(builtins, tools, routes, legacy_aliases=self.legacy_aliases)
+            tools, routes = canonical_catalog(builtins, tools, routes,
+                                              legacy_aliases=self.legacy_aliases,
+                                              catalog_conflicts=conflicts)
+            if conflicts:
+                # Identifiers are validated by catalog_from_nodes. Bound the
+                # log to one summary and never emit contract contents.
+                from itertools import islice
+                _LOG.warning("mcp_federation withheld_count=%d conflicts=%s", len(conflicts),
+                             [(c.tool, c.nodes, c.fields) for c in islice(conflicts.values(), 4)])
         # Only validated current declarations can update historical names.
         # Bounded by enrolled nodes and catalog limits; never used to dispatch.
         now = time.monotonic()
@@ -250,7 +263,7 @@ class FederatedProviders:
                     self._select_support.pop(node, None)
             self._prior = {n: entry for n, entry in self._prior.items()
                            if n in enrolled and now-entry[0] <= 300}
-            for node in replies if selection is None else ():
+            for node in replies if selection is None and not conflicts else ():
                 names = {name: route[3] for name, route in routes.items()
                          if node in (route[5] if len(route) > 5 else (route[0],))}
                 self._prior[node] = (now, names)
@@ -310,7 +323,14 @@ class FederatedProviders:
             try:
                 return channel.call(operation, request["arguments"])
             except NotDispatched:
-                pass  # No eligible v2 worker had the read handed off.
+                from .mcp_https_read_contract import ASSIGNMENTS, REPO_READS
+                from .mcp_perf_profile import no_https_worker
+                configured = getattr(channel, "repo_reads", ())
+                if ((operation in REPO_READS and isinstance(configured, (set, frozenset))
+                     and operation in configured)
+                    or (operation == ASSIGNMENTS and getattr(channel, "page_reads", False) is True)
+                    or (operation not in REPO_READS and operation != ASSIGNMENTS)):
+                    no_https_worker()  # Count misses only for enabled HTTPS routes.
         return self.transport.invoke("gway-001", request, trusted_scope="read")
 
     def bounded_read_provider(self, name, arguments):
@@ -412,6 +432,34 @@ class FederatedProviders:
                 return self._extended_https_or_ssh(operation, request)
         return self.transport.invoke(node, request, trusted_scope="read")
 
+    def exact_task_status_read(self, name, arguments, routes):
+        """Is this admitted discovery snapshot eligible for the opt-in read path?"""
+        from .mcp_https_read_contract import TASK_STATUS
+        return name == "agentops__task_status" and self._exact_https_read(
+            name, arguments, routes, "task_status", TASK_STATUS, "task_reads")
+
+    def _exact_https_read(self, name, arguments, routes, tool, operation, flag, *, provider="agentops"):
+        channel = self.agentops_status_channel
+        if provider == "repo" or flag == "ledger_pages":
+            configured = getattr(channel, flag, ())
+            enabled = isinstance(configured, (set, frozenset)) and operation in configured
+        else:
+            enabled = getattr(channel, flag, False) is True
+        if (not self.canonical or not enabled or type(arguments) is not dict
+                or arguments.get("node") != "gway-001" or name not in routes):
+            return False
+        from .mcp_node_routing import selected_route
+        from .mcp_https_read_contract import read_request
+        try:
+            route, downstream = selected_route(routes[name], name, arguments)
+            if (route[:4] != ("gway-001", provider, tool, "read")
+                    or len(route) < 5 or route[4] is not True):
+                return False
+            read_request(operation, downstream)
+        except (FederationError, PermissionError, ValueError):
+            return False
+        return True
+
     def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
         """Dispatch a route already authenticated and classified by the gateway.
 
@@ -421,9 +469,104 @@ class FederatedProviders:
         """
         if routes is None:
             _, routes = self.discover()
+        invoke = self.transport.invoke
+        channel = self.agentops_status_channel
+        from .mcp_https_read_contract import (RECURRING_GET, REPO_CONTEXT_CHECKS, SCHEDULED_GET,
+                                             TASK_LIST, TASK_STATUS, WORKSPACE_STATUS,
+                                             RECURRING_LIST, SCHEDULED_LIST,
+                                             DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR,
+                                             REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY, OBSERVE_SUMMARY)
+        read_operation = read_tool = None
+        read_provider = "agentops"
+        if self.exact_task_status_read(name, arguments, routes):
+            read_operation, read_tool = TASK_STATUS, "task_status"
+        elif name == "agentops__scheduled_get" and self._exact_https_read(
+                name, arguments, routes, "scheduled_get", SCHEDULED_GET, "scheduled_get"):
+            read_operation, read_tool = SCHEDULED_GET, "scheduled_get"
+        elif name == "agentops__recurring_get" and self._exact_https_read(
+                name, arguments, routes, "recurring_get", RECURRING_GET, "recurring_get"):
+            read_operation, read_tool = RECURRING_GET, "recurring_get"
+        elif name == "agentops__task_list" and self._exact_https_read(
+                name, arguments, routes, "task_list", TASK_LIST, "task_list"):
+            read_operation, read_tool = TASK_LIST, "task_list"
+        elif name == "agentops__scheduled_list" and self._exact_https_read(
+                name, arguments, routes, "scheduled_list", SCHEDULED_LIST, "ledger_pages"):
+            read_operation, read_tool = SCHEDULED_LIST, "scheduled_list"
+        elif name == "agentops__recurring_list" and self._exact_https_read(
+                name, arguments, routes, "recurring_list", RECURRING_LIST, "ledger_pages"):
+            read_operation, read_tool = RECURRING_LIST, "recurring_list"
+        elif name == "agentops__workspace_session_status" and self._exact_https_read(
+                name, arguments, routes, "workspace_session_status", WORKSPACE_STATUS, "workspace_status"):
+            read_operation, read_tool = WORKSPACE_STATUS, "workspace_session_status"
+        elif name == "agentops__observe" and self._exact_https_read(
+                name, arguments, routes, "observe", OBSERVE_SUMMARY, "observe_summary"):
+            read_operation, read_tool = OBSERVE_SUMMARY, "observe"
+        elif name == "agentops__daily_health_status" and self._exact_https_read(
+                name, arguments, routes, "daily_health_status", DAILY_HEALTH_STATUS, "daily_health"):
+            read_operation, read_tool = DAILY_HEALTH_STATUS, "daily_health_status"
+        elif name == "repo__github_workflow_list" and self._exact_https_read(
+                name, arguments, routes, "github_workflow_list", WORKFLOW_LIST, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", WORKFLOW_LIST, "github_workflow_list"
+        elif name == "repo__issue" and self._exact_https_read(
+                name, arguments, routes, "issue", REPO_ISSUE, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", REPO_ISSUE, "issue"
+        elif name == "repo__github_workflow_health" and self._exact_https_read(
+                name, arguments, routes, "github_workflow_health", WORKFLOW_HEALTH, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", WORKFLOW_HEALTH, "github_workflow_health"
+        elif name == "repo__reviews" and self._exact_https_read(
+                name, arguments, routes, "reviews", REVIEW_SUMMARY, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", REVIEW_SUMMARY, "reviews"
+        elif name == "repo__pr" and self._exact_https_read(
+                name, arguments, routes, "pr", REPO_PR, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", REPO_PR, "pr"
+        elif name == "repo__context" and self._exact_https_read(
+                name, arguments, routes, "context", REPO_CONTEXT_CHECKS, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", REPO_CONTEXT_CHECKS, "context"
+        exact_cancel = (self.canonical and name == "agentops__task_cancel"
+                        and type(arguments) is dict and arguments.get("node") == "gway-001"
+                        and getattr(channel, "task_cancel", False) is True)
+        if exact_cancel:
+            from .mcp_node_routing import selected_route
+            try:
+                selected, _ = selected_route(routes[name], name, arguments)
+                exact_cancel = selected[:4] == ("gway-001", "agentops", "task_cancel", "execute")
+            except (KeyError, FederationError):
+                exact_cancel = False
+        if read_operation or exact_cancel:
+            # Run after the public admission and canonical node selection.
+            # An exact lookup keeps read-only worker semantics even when the
+            # caller was admitted through the existing execute-shaped SSH verb.
+            def invoke(node, request, *, trusted_scope):
+                from .agentops_status_channel import NotDispatched
+                from .mcp_https_read_contract import TASK_CANCEL, execute_request
+                target = (request["provider"], request["tool"])
+                if node == "gway-001":
+                    if (read_operation and target == (read_provider, read_tool)
+                            and (trusted_scope, request["operation"]) in
+                            (("read", "provider_read"), ("execute", "provider_call"))):
+                        try:
+                            return channel.call(read_operation, request["arguments"])
+                        except NotDispatched:
+                            from .mcp_perf_profile import no_https_worker
+                            no_https_worker()
+                    if (exact_cancel and target == ("agentops", "task_cancel")
+                            and trusted_scope == "execute" and request["operation"] == "provider_call"):
+                        try:
+                            execute_request(TASK_CANCEL, request["arguments"], trusted_scope=trusted_scope)
+                        except ValueError:
+                            pass  # Preserve the original provider's error contract.
+                        else:
+                            try:
+                                return channel.call(TASK_CANCEL, request["arguments"], trusted_scope=trusted_scope)
+                            except NotDispatched:
+                                from .mcp_perf_profile import no_https_worker
+                                no_https_worker()
+                # Original scope and verb, only before the HTTPS worker has received work.
+                return self.transport.invoke(node, request, trusted_scope=trusted_scope)
+
         return route_provider_call(routes, name, arguments,
                                    authorized_scope=authorized_scope,
-                                   invoke=self.transport.invoke,
+                                   invoke=invoke,
                                    verified_principal=verified_principal,
                                    invoke_principal=getattr(self.transport, "invoke_principal", None))
 

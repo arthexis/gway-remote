@@ -253,24 +253,30 @@ def extended_probe(token, *, opener=None):
         exc.close()
     except (OSError,ValueError,TypeError,AttributeError):
         pass
+    stage='initialize'
     try:
         init=rpc('initialize',{'protocolVersion':'2025-03-26','capabilities':{},'clientInfo':{'name':'gway-health','version':'1'}})
         if init.get('protocolVersion')!='2025-03-26':
             raise ValueError('protocol_failure')
+        stage='tools_list'
         tools=rpc('tools/list',{})['tools']
         schemas={r['name']:r['inputSchema'] for r in tools}
+        stage='catalog_inspect'
         rows=call('mcp_catalog_inspect',{})['tools']
         def route(name,node):
             return {'node':node} if 'node' in schemas[name].get('properties',{}) else {}
         def declared(name,node):
             return name in schemas and any(r.get('name')==name and r.get('required_scope')=='gway:read' and node in (r.get('nodes') or [r.get('node')]) for r in rows)
+        stage='daily_health_status'
         name='agentops__daily_health_status'
         if not declared(name,'gway-001') or call(name,route(name,'gway-001')).get('schedule',{}).get('id')!='gway-001-daily-health':
             raise ValueError('provider_failure')
+        stage='exec_preview'
         preview=call('node_exec_preview',{'node':'gway-001','command':'true'})
         if preview.get('node')!='gway-001' or preview.get('status')!='preview_only' or preview.get('authorization',{}).get('required_scope')!='gway:execute':
             raise ValueError('preview_contract_failed')
         report['read']='ok'
+        stage='optional_checks'
         for name,node in [('agentops__status','gway-001'),('agentops__status','gway-004'),('gway_004_agentops__status','gway-004'),('android__status','gway-001'),('ocpp__charger_list','gway-001'),('odoo__currency_list','gway-001')]:
             if declared(name,node) and (node=='gway-001' or route(name,node) or name.startswith('gway_004_')):
                 report['optional_checked']+=1
@@ -285,9 +291,26 @@ def extended_probe(token, *, opener=None):
                     report['optional_failures']+=1
     except HTTPError as exc:
         report['read']='authorization' if exc.code in (401,403) else 'http_failure'
+        report['read_failure_stage']=stage
+        if type(exc.code) is int and 100 <= exc.code <= 599:
+            report['read_http_status']=exc.code
+        # Retain only opaque gateway correlation IDs, never response content,
+        # arbitrary headers, URLs, tokens, or exception text.
+        if hasattr(exc.headers,'get_all'):
+            if exc.code in (401,403):
+                ids=exc.headers.get_all('X-Gway-Request-ID', [])
+                field,pattern='read_request_id',r'[0-9a-f]{32}'
+            elif exc.code in (502,503):
+                ids=exc.headers.get_all('X-Gway-Incident-ID', [])
+                field,pattern='read_incident_id',r'[0-9a-f]{24}'
+            else:
+                ids=[]
+            if len(ids)==1 and isinstance(ids[0],str) and re.fullmatch(pattern,ids[0]):
+                report[field]=ids[0]
         exc.close()
     except (OSError,ValueError,KeyError,TypeError,IndexError,AttributeError):
         report['read']='transport_or_protocol'
+        report['read_failure_stage']=stage
     return report
 
 
@@ -349,6 +372,8 @@ def execution_probe(token, *, rid, submit, opener=None, sleep=time.sleep):
         d=call('node_exec_diagnostic',{'request_id':rid})
         if d.get('request_id')==rid and d.get('status')=='failure' and d.get('stage') in ('ssh_transport','worker_readiness'):
             return 'exec_infra_failure',d['stage'],terminal
+        if d.get('request_id')==rid and d.get('status')=='failure' and d.get('stage') in ('ssh_timeout','remote_rejected','receipt_missing'):
+            return 'execution_unverified',d['stage'],terminal
         return 'execution_unverified',None,terminal
     try:
         if submit:
@@ -366,7 +391,7 @@ def execution_probe(token, *, rid, submit, opener=None, sleep=time.sleep):
             if d['status'] in ('succeeded','failed','cancelled','timed_out','unknown'):return diagnostic(True)
             if d['status'] not in ('queued','running','dispatched'):return diagnostic()
             sleep(1)
-        return 'execution_unverified',None,False
+        return diagnostic()
     except HTTPError as e:
         code=e.code;e.close()
         return ('authorization' if code in (401,403) else 'http_failure' if 500<=code<600 else 'execution_unverified'),None,False

@@ -178,3 +178,56 @@ happens only when no eligible worker has been assigned the read.
 A rollout can stage the new tier before the approved Watchtower runtime
 restart and then restart only the 001 worker after both hosts verify. Keep
 the original tier for rollback; neither credentials nor routing change.
+
+### Exact AgentOps task receipt lookup (separate opt-in)
+
+`GWAY_AGENTOPS_STATUS_TASK_READS=1` adds `agentops__task_status` to v3 only when
+enabled on both Watchtower and the gway-001 worker. It is off by default.
+Use it only after verifying the installed AgentOps provider contains the
+non-creating task lookup in arthexis/gway-agent-ops#195. Deploying this
+gateway code does not enable the route or install the provider.
+
+The call must already be admitted by the normal provider catalog, be read
+scoped and explicitly name `gway-001`. The wire argument is only an exact
+lowercase 32-hex task ID. The ID is a locator, not an authorization token.
+The node still checks the installed provider's read declaration and invokes
+the same provider. Owner-bound routes, implicit nodes, other nodes, and
+execute-shaped calls keep their original transport. An unavailable v3 offer
+uses the original SSH read only before handoff; never replay after delivery.
+Only per-operation outcome and elapsed time are logged, not IDs or receipts.
+
+Before enabling: verify the exact installed provider revision and execution
+identity, including the same private task root and result visibility as SSH.
+Use the same explicitly targeted read-scoped request on both paths. Compare
+success and not-found envelopes locally with synthetic fixtures; run a live
+comparison only with an approved existing synthetic receipt, without creating
+tasks or logging receipt values. Report p50, p95 if the sample is large enough,
+errors and actual transport. A missing-ID-only test is not a success-path
+benchmark. Removing the task opt-in restores the original route without
+changing existing v3 operations.
+
+The owner-only cutover workflow uses the exact merged #960 runtime for
+`enable-task-status`, `verify-task-status` and `rollback-task-status`. It
+checks the #195 release on 001 before setting the task flag and restarts only
+the Watchtower gateway and the 001 HTTPS worker to load it. It leaves the
+two existing v3 drop-ins and certificates unchanged. Verification requires
+a returned HTTPS task-read receipt; a service restart alone is not evidence.
+
+### Exact schedule lookup pilot
+
+With `GWAY_AGENTOPS_STATUS_SCHEDULED_GET=1` on both the Watchtower listener
+and the agent worker, v3 may carry the live read-declared
+`agentops__scheduled_get` route for an explicit `gway-001` and a single
+64-character lowercase hexadecimal `schedule_id`. The flag is off by default,
+independent of task status and cancellation. Scheduling mutations, lists and
+recurring reads are unchanged. The existing AgentOps provider is authoritative
+for its response and errors. SSH is eligible only before HTTPS handoff.
+
+A read of the active SQLite ledger can create ordinary WAL coordination files
+even though it does not mutate schedule records. Verify with a disposable WAL
+fixture under the actual worker identity and bundled Python on 001 before
+activation. The fresh worker read must observe an uncheckpointed committed
+update. Verify the normal writable directory case with initially absent
+sidecars. No permission changes, immutable mode, production fixtures or
+forced checkpoints. Compare equivalent SSH and HTTPS calls on 001 for result
+parity and latency before keeping the flag on; remove both flags to roll back.

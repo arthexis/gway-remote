@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+from email.message import Message
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -206,7 +207,7 @@ class ExternalHealthTests(unittest.TestCase):
 
 
 class ExtendedHealthTests(unittest.TestCase):
-    def test_fixed_calls_and_no_secrets_in_report(self):
+    def fixture(self, fail_at=None, error=None):
         seen=[]
         names=['agentops__daily_health_status','agentops__status','android__status']
         def open_request(request, timeout):
@@ -215,6 +216,8 @@ class ExtendedHealthTests(unittest.TestCase):
                 raise HTTPError('private-url',401,'private',{},None)
             method=doc['method']; params=doc['params']
             seen.append((method,params))
+            if (params.get('name') if method=='tools/call' else method)==fail_at:
+                raise error
             if method=='initialize':
                 result={'protocolVersion':'2025-03-26'}
             elif method=='tools/list':
@@ -224,10 +227,85 @@ class ExtendedHealthTests(unittest.TestCase):
                 payload={'tools':[{'name':n,'required_scope':'gway:read','nodes':['gway-001','gway-004'] if n=='agentops__status' else ['gway-001']} for n in names]} if name=='mcp_catalog_inspect' else {'schedule':{'id':'gway-001-daily-health'}} if name==names[0] else {'node':'gway-001','status':'preview_only','authorization':{'required_scope':'gway:execute'}} if name=='node_exec_preview' else {'private':'never-publish'}
                 result={'content':[{'type':'text','text':json.dumps(payload)}]}
             return Response(json.dumps({'id':1,'result':result}).encode())
+        return open_request,seen
+
+    def test_fixed_calls_and_no_secrets_in_report(self):
+        open_request,seen=self.fixture()
         report=health.extended_probe('private-token',opener=open_request)
         self.assertEqual(report,{'anonymous':'denied','read':'ok','optional_failures':0,'optional_checked':3})
         self.assertIn(('tools/call',{'name':'agentops__status','arguments':{'node':'gway-004'}}),seen)
         self.assertNotIn('private',repr(report))
+
+    def test_http_failure_reports_the_fixed_step_and_exact_status(self):
+        for rpc,stage,status in (
+            ('initialize','initialize',429),
+            ('tools/list','tools_list',502),
+            ('mcp_catalog_inspect','catalog_inspect',503),
+            ('agentops__daily_health_status','daily_health_status',502),
+            ('node_exec_preview','exec_preview',503),
+        ):
+            with self.subTest(stage=stage,status=status):
+                error=HTTPError('private-url',status,'private-message',{},io.BytesIO(b'private-body'))
+                opener,_=self.fixture(rpc,error)
+                report=health.extended_probe('private-token',opener=opener)
+                self.assertEqual(report,{
+                    'anonymous':'denied','read':'http_failure','optional_failures':0,'optional_checked':0,
+                    'read_failure_stage':stage,'read_http_status':status,
+                })
+                self.assertTrue(error.fp.closed)
+
+    def test_gateway_correlation_headers_are_status_bound_and_validated(self):
+        for status,header,values,expected in (
+            (403,'X-Gway-Request-ID',['a'*32],{'read_request_id':'a'*32}),
+            (502,'X-Gway-Incident-ID',['b'*24],{'read_incident_id':'b'*24}),
+            (503,'X-Gway-Incident-ID',['c'*24,'d'*24],{}),
+            (502,'X-Gway-Incident-ID',['private-header'],{}),
+            (429,'X-Gway-Request-ID',['e'*32],{}),
+            (403,'X-Gway-Incident-ID',['f'*24],{}),
+        ):
+            with self.subTest(status=status,header=header,values=values):
+                headers=Message()
+                for value in values:
+                    headers[header]=value
+                headers['X-Other']='private-header'
+                error=HTTPError('private-url',status,'private-message',headers,io.BytesIO(b'private-body'))
+                opener,_=self.fixture('node_exec_preview',error)
+                report=health.extended_probe('private-token',opener=opener)
+                self.assertEqual(report['read'],'authorization' if status==403 else 'http_failure')
+                self.assertEqual({k:v for k,v in report.items()
+                                  if k in ('read_request_id','read_incident_id')},expected)
+                self.assertNotIn('private',repr(report))
+
+    def test_transport_failure_has_a_stage_but_no_http_status(self):
+        opener,_=self.fixture('tools/list',TimeoutError('private'))
+        report=health.extended_probe('private-token',opener=opener)
+        self.assertEqual(report['read'],'transport_or_protocol')
+        self.assertEqual(report['read_failure_stage'],'tools_list')
+        self.assertNotIn('read_http_status',report)
+        self.assertNotIn('private',repr(report))
+
+    def test_optional_http_failure_does_not_change_required_read_result(self):
+        opener,_=self.fixture('android__status',HTTPError('private-url',502,'private',{},None))
+        report=health.extended_probe('private-token',opener=opener)
+        self.assertEqual(report,{'anonymous':'denied','read':'ok',
+                                 'optional_failures':1,'optional_checked':3})
+
+    def test_projection_replaces_failure_details_on_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'status.json'
+            fail,_=self.fixture('initialize',HTTPError('private-url',503,'private',{},None))
+            success,_=self.fixture()
+            health.publish_extended('private',path=path,now=lambda:1000,
+                                    probe=lambda token: health.extended_probe(token,opener=fail))
+            view=json.loads(path.read_text())
+            self.assertEqual((view['schema'],view['read_failure_stage'],view['read_http_status']),
+                             (1,'initialize',503))
+            health.publish_extended('private',path=path,now=lambda:1001,
+                                    probe=lambda token: health.extended_probe(token,opener=success))
+            view=json.loads(path.read_text())
+            self.assertEqual(view['read'],'ok')
+            self.assertNotIn('read_failure_stage',view)
+            self.assertNotIn('read_http_status',view)
 
     def test_projection_caches_healthy_but_not_failure_or_auth(self):
         with tempfile.TemporaryDirectory() as tmp:

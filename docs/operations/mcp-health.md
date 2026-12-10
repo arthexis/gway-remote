@@ -66,6 +66,11 @@ The existing external monitor additionally samples public MCP initialization,
 list, catalog/scope, representative provider reads and execution preview every
 15 minutes when healthy; failures are retried at the existing two-minute cadence.
 The root-owned sanitized projection is `/var/lib/gway-mcp-external-health/status.json`.
+An authenticated read failure includes a fixed `read_failure_stage` and, when
+an HTTP error was received, `read_http_status`. If the gateway provided its
+validated opaque ID, use `read_request_id` for a 401/403 rejection or
+`read_incident_id` for a 502/503 incident to correlate the private gateway journal.
+The projection never includes response bodies or exception text.
 No OAuth credential is shared with AgentOps. The observer remains read-only.
 Deploy the observer with `ansible-playbook -i localhost, -c local ansible/playbooks/mcp-external-monitor.yml --tags mcp_external_monitor` from the approved revision.
 

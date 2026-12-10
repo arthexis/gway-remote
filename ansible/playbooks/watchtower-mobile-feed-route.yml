@@ -29,6 +29,18 @@
           proxy_read_timeout 8s;
           proxy_buffering off;
       }
+      {% if gway_mobile_push_proxy_enabled | default(false) | bool %}
+      location = /api/v1/feed/push-registration {
+          limit_except POST { deny all; }
+          client_max_body_size 1k;
+          proxy_pass http://127.0.0.1:19010;
+          proxy_set_header Authorization $http_authorization;
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-Proto https;
+          proxy_connect_timeout 3s;
+          proxy_read_timeout 12s;
+      }
+      {% endif %}
   tasks:
     - name: Require an existing, non-symlink GWay Remote gateway snippet
       become: true
@@ -65,7 +77,8 @@
         that:
           - >-
             ('location = /api/v1/feed/events {' not in (feed_gateway_original.content | b64decode)
-             and 'location = /api/feed/events {' not in (feed_gateway_original.content | b64decode))
+             and 'location = /api/feed/events {' not in (feed_gateway_original.content | b64decode)
+             and 'location = /api/v1/feed/push-registration {' not in (feed_gateway_original.content | b64decode))
             or '# BEGIN GWAY MOBILE ACTIVITY FEED' in
             (feed_gateway_original.content | b64decode)
         fail_msg: mobile Feed route exists without managed markers; review before deployment.
@@ -89,9 +102,9 @@
         argv: [nginx, -t]
       changed_when: false
 
-    - name: Update only the managed Feed route with rollback on errors
+    - name: Update only the managed Feed routes with rollback on errors
       block:
-        - name: Add bounded GET-only Feed location to existing proxy snippet
+        - name: Add bounded Feed locations to existing proxy snippet
           become: true
           ansible.builtin.blockinfile:
             path: "{{ feed_gateway_snippet }}"

@@ -51,7 +51,7 @@ class RollbackProbeTests(unittest.TestCase):
         play = yaml.safe_load((ROOT / 'ansible/playbooks/watchtower-mcp.yml').read_text())
         block = next(t for t in play[0]['tasks'] if 'rescue' in t)
         selected = [deepcopy(t) for t in block['rescue'] if t['name'] in (
-            'Restore previous pointer atomically if activation failed',
+            'Restore journal-bound previous pointer atomically if activation failed',
             'Restore original OAuth service unit exactly',
             'Restart previous private gateway after release rollback',
             'Restart existing OAuth link after rollback',
@@ -59,6 +59,7 @@ class RollbackProbeTests(unittest.TestCase):
             'Verify OAuth health independently after rollback',
             'Classify the complete rollback outcome',
             'Record private post-rollback diagnostics',
+            'Reopen gateway admission only after verified rollback',
             'Stop on failed MCP release activation')]
         named = {task['name']: task for task in selected}
         for name, port in (('Verify gateway health independently after rollback', gateway_port),
@@ -75,10 +76,24 @@ class RollbackProbeTests(unittest.TestCase):
             root = Path(tmp)
             (root / 'releases').mkdir()
             (root / 'current').symlink_to('releases/' + 'b' * 40)
-            pointer = named['Restore previous pointer atomically if activation failed']
+            pointer = named['Restore journal-bound previous pointer atomically if activation failed']
             pointer.pop('become', None)
-            pointer['ansible.builtin.shell'] = pointer['ansible.builtin.shell'].replace(
-                'cd /opt/gway-mcp', 'cd ' + (tmp + '/missing' if pointer_failure else tmp))
+            original=pointer['ansible.builtin.command']['argv']
+            self.assertIn('--token',original)
+            self.assertIn('rollback',original)
+            self.assertIn('--revision',original)
+            # The actual guarded pointer implementation is tested separately.
+            # Here exercise the production rescue/probe sequence on a
+            # disposable pointer with an injected failure.
+            pointer['ansible.builtin.command']['argv']=['/usr/bin/python3','-c',
+                'import pathlib,sys;p=pathlib.Path(sys.argv[1]);n=p/".next";n.symlink_to("releases/"+"a"*40);n.replace(p/"current")',
+                tmp + '/missing' if pointer_failure else tmp]
+            thaw=named['Reopen gateway admission only after verified rollback']
+            thaw.pop('become',None)
+            self.assertIn('--verified',thaw['ansible.builtin.command']['argv'])
+            self.assertIn('finish',thaw['ansible.builtin.command']['argv'])
+            thaw['ansible.builtin.command']['argv']=['/usr/bin/python3','-c',
+                'import pathlib,sys;pathlib.Path(sys.argv[1]).touch()',str(root/'thawed')]
             unit = named['Restore original OAuth service unit exactly']
             unit.pop('become', None)
             copy = unit['ansible.builtin.copy']
@@ -120,6 +135,7 @@ class RollbackProbeTests(unittest.TestCase):
             self.assertEqual(receipt.read_text(),
                              'rollback_healthy' if not pointer_failure and not unit_failure and not restart_failure and not wrong_issuer and gateway_port == oauth_port
                              else 'rollback_unhealthy')
+            self.assertEqual((root/'thawed').exists(),receipt.read_text()=='rollback_healthy')
             return result
 
     def test_restored_files_but_refused_gateway_reports_unhealthy(self):
