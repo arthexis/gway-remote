@@ -138,10 +138,19 @@ def run(entry, state_dir, *, runner=None, bastion=None, probe=False, force=False
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 1024:
                     raise PermissionError('unsafe renewal state')
                 previous = json.load(stream)
-            if previous.get('state') != 'complete': raise RuntimeError('feed renewal requires reconciliation')
-        atomic(state, {'state': 'uncertain'})
-        result = runner(entry)
+            if previous.get('state') != 'complete': raise RenewalUncertain('renewal requires reconciliation')
+        started_at = int(time.time())
+        atomic(state, {'state': 'uncertain', 'stage': 'dispatch', 'started_at': started_at})
+        try:
+            result = runner(entry)
+        except Exception:
+            atomic(state, {'state': 'uncertain', 'stage': 'dispatch_or_receipt', 'started_at': started_at})
+            raise
         if result not in ('not_due', 'rotated'): raise RuntimeError('invalid renewal result')
         atomic(state, {'state': 'complete', 'result': result})
         return result
     finally: os.close(lockfd)
+
+
+class RenewalUncertain(RuntimeError):
+    """A previous operation must be reconciled before dispatch."""

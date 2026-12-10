@@ -227,7 +227,7 @@ def main(*, force=False):
 def cli(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description='Check configured GWAY bearer renewal policies')
-    parser.add_argument('action', choices=('run','validate'))
+    parser.add_argument('action', choices=('run','validate','status','reconcile'))
     parser.add_argument('--config', type=Path, default=CONFIG)
     parser.add_argument('--identity', help='Configured identity (execute, observer, probe, feed:NODE, or lcd:ORIGIN)')
     parser.add_argument('--force', action='store_true', help='Renew the selected identity before its normal window')
@@ -239,6 +239,14 @@ def cli(argv=None):
         configured = ({'execute'} if execute else set()) | ({'probe'} if probe is not None else set()) | ({'observer'} if observer is not None else set()) | {'feed:'+x['node'] for x in feeds} | {'lcd:'+x['origin'] for x in lcd}
         if args.identity and args.identity not in configured:
             raise ValueError('identity is not configured')
+        if args.action in ('status', 'reconcile'):
+            if args.identity != 'probe': raise ValueError('select --identity probe')
+            from .bearer_renewal_probe_diagnostics import evidence, reconcile
+            if args.action == 'status':
+                print(json.dumps(evidence(STATE_DIR), sort_keys=True)); return 0
+            report, changed = reconcile(STATE_DIR)
+            print(json.dumps({'evidence': report, 'reconciled': changed}, sort_keys=True))
+            return 0 if changed else 1
         if args.action == 'validate':
             print('renewal policy valid; identities=' + str(int(execute) + len(feeds) + int(probe is not None) + int(observer is not None) + len(lcd)))
             return 0
@@ -261,7 +269,7 @@ def cli(argv=None):
         info = STATE_DIR.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise PermissionError('unsafe renewal state directory')
-        from .bearer_renewal_feed import run
+        from .bearer_renewal_feed import run, RenewalUncertain
         outcomes = []
         def run_one(name, fn):
             try:
@@ -269,7 +277,13 @@ def cli(argv=None):
                 print(name + ': ' + result)
                 outcomes.append(result != 'bastion_unavailable')
             except Exception as exc:
-                print(name + ': blocked (' + type(exc).__name__ + ')', file=sys.stderr)
+                if isinstance(exc, RenewalUncertain):
+                    hint = ('inspect status and reconcile' if name == 'probe' else 'review the prior operation')
+                    print(name + ': previous renewal is uncertain; ' + hint + ' before retrying', file=sys.stderr)
+                elif name == 'probe':
+                    print('probe: renewal failed; inspect status before retrying', file=sys.stderr)
+                else:
+                    print(name + ': blocked (' + type(exc).__name__ + ')', file=sys.stderr)
                 outcomes.append(False)
         if execute and (not args.identity or args.identity == 'execute'):
             def execute_check():

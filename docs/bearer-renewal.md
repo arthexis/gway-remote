@@ -54,3 +54,24 @@ copies of the previous units and preserve the existing execute state directory.
 A successful scheduler run or deployment is not proof of a live renewal: report
 individual correlated receipts, the monitor's next sampled result, and physical
 LCD/audio acceptance separately where applicable.
+
+### Probe diagnostics and reconciliation
+
+`gway-remote bearer-renewal status --identity probe` prints a bounded JSON
+summary of coordinator state, optional dispatch stage/time, node configuration,
+pending claim, refresh readiness, Watchtower parent validity and the latest
+local execution monitor result. Unknown or unreachable evidence is reported as
+unavailable; it is never treated as a success. The Watchtower and node must
+have the matching release for remote status. This command does not provision.
+The execution status is a recent monitor observation, not proof that an
+uncertain earlier issuance succeeded or that alternate routes are healthy.
+
+After reviewing that evidence and the original issuance history, an operator
+can run `gway-remote bearer-renewal reconcile --identity probe`. It holds the
+coordinator lock, checks for a configured idle ready identity with a valid
+parent and a recent successful execution observation, and privately archives
+an uncertain marker and a sanitized receipt. Any missing check preserves the
+marker. It does not reissue, revoke, delete a pending execution claim, or prove
+what happened during the original operation. Investigate unknown or orphaned
+Watchtower issuances separately; retained parents expire according to policy.
+Older markers have no dispatch timestamp or stage.
