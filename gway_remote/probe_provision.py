@@ -77,6 +77,23 @@ def provision(days,*,invoke=child):
         invoke(AUTH,'revoke',{'parent_id':parent});raise
 
 
+def inspect_renewal(*, invoke=child, now=time.time):
+    '''Read-only correlation; current validity is not an issuance receipt.'''
+    old = invoke(GATEWAY, 'renewal-status', {})
+    if (old.get('configured') is not True
+            or not ID.fullmatch(old.get('parent_id', ''))
+            or old.get('refresh_state') not in ('ready','uncertain')
+            or type(old.get('parent_expires_at')) is not int
+            or type(old.get('pending')) is not bool):
+        raise PermissionError('probe identity requires reconciliation')
+    verified = invoke(AUTH, 'inspect', {'parent_id':old['parent_id']})
+    matches = verified == {'unrevoked':True, 'parent_expires_at':old['parent_expires_at']}
+    return {'node':NODE,'scope':PROBE_SCOPE,'parent_verified':matches,
+            'parent_valid':matches and old['parent_expires_at']>int(now()),
+            'refresh_state':old['refresh_state'],'pending':old['pending'],
+            'previous_outcome':'unverified','replay_allowed':False}
+
+
 def renew_existing(days, lead_days, *, invoke=child, now=time.time, force=False):
     """Rotate an idle known probe without revoking any uncertain identity."""
     if type(days) is not int or type(lead_days) is not int or not 1 <= lead_days < days <= 30:
@@ -108,9 +125,12 @@ def renew_existing(days, lead_days, *, invoke=child, now=time.time, force=False)
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('node',choices=[NODE]);parser.add_argument('--days',type=int,default=30)
-    parser.add_argument('--renew-before-days',type=int);parser.add_argument('--force',action='store_true');args=parser.parse_args(argv)
+    parser.add_argument('--inspect-renewal',action='store_true');parser.add_argument('--renew-before-days',type=int);parser.add_argument('--force',action='store_true');args=parser.parse_args(argv)
     try:
         if os.geteuid()!=0 or not sys.stdin.isatty() or not sys.stdout.isatty():raise PermissionError('interactive root console required')
+        if args.inspect_renewal:
+            if args.force or args.renew_before_days is not None:raise ValueError('inspection cannot renew')
+            print(json.dumps(inspect_renewal(),sort_keys=True));return 0
         if not 1<=args.days<=30:raise ValueError('invalid lifetime')
         if args.renew_before_days is not None and not 1<=args.renew_before_days<args.days:raise ValueError('invalid renewal window')
         if args.force and args.renew_before_days is None:raise ValueError('force requires renewal mode')

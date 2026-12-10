@@ -104,3 +104,29 @@ class ProbeRenewalTests(unittest.TestCase):
             return self.invoke(account,action,payload)
         self.assertEqual(p.renew_existing(30,5,invoke=invoke,now=lambda:1000,force=True)['renewal'],'rotated')
         self.assertIn('replace',self.calls)
+
+class RenewalInspectionTests(unittest.TestCase):
+    def test_read_only_and_pending_preserved(self):
+        from gway_remote import probe_provision as p
+        calls=[]
+        def invoke(account,action,payload):
+            calls.append(action)
+            if action=='renewal-status':
+                return {'configured':True,'parent_id':'a'*24,'parent_expires_at':200,'refresh_state':'ready','pending':True}
+            if action=='inspect':
+                return {'unrevoked':True,'parent_expires_at':200}
+            self.fail('mutation')
+        result=p.inspect_renewal(invoke=invoke,now=lambda:100)
+        self.assertTrue(result['parent_valid'])
+        self.assertTrue(result['pending'])
+        self.assertFalse(result['replay_allowed'])
+        self.assertEqual(result['previous_outcome'],'unverified')
+        self.assertEqual(calls,['renewal-status','inspect'])
+
+    def test_mismatch_not_verified(self):
+        from gway_remote import probe_provision as p
+        def invoke(account,action,payload):
+            if action=='renewal-status':
+                return {'configured':True,'parent_id':'a'*24,'parent_expires_at':200,'refresh_state':'ready','pending':False}
+            return {'unrevoked':True,'parent_expires_at':201}
+        self.assertFalse(p.inspect_renewal(invoke=invoke,now=lambda:100)['parent_valid'])
