@@ -72,6 +72,12 @@ def _migrate_schema(db):
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )""")
+    # Advisory evidence only: independent of dispatch claims and state transitions.
+    db.execute("""CREATE TABLE IF NOT EXISTS execution_failure_receipts (
+        request_id TEXT NOT NULL, principal TEXT NOT NULL,
+        stage TEXT NOT NULL, outcome TEXT NOT NULL, observed_at REAL NOT NULL,
+        PRIMARY KEY(request_id,principal)
+    )""")
     db.execute("""CREATE TABLE IF NOT EXISTS request_admission_gate (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), token TEXT NOT NULL
     )""")
@@ -139,7 +145,7 @@ class RequestLedger:
             raise PermissionError("ledger cannot be a symlink")
 
     @contextmanager
-    def connection(self):
+    def connection(self, *, timeout=10):
         self._check_path()
         if self.path.exists():
             info = self.path.lstat()
@@ -148,14 +154,31 @@ class RequestLedger:
                 raise PermissionError("unsafe Watchtower ledger")
         old_mask = os.umask(0o077)
         try:
-            db = sqlite3.connect(self.path, timeout=10)
+            db = sqlite3.connect(self.path, timeout=timeout)
         finally:
             os.umask(old_mask)
         db.row_factory = sqlite3.Row
         try:
-            ensure_schema(db, "gateway_requests", 4, _migrate_schema)
+            ensure_schema(db, "gateway_requests", 5, _migrate_schema)
             with db:
                 yield db
+        finally:
+            db.close()
+
+    @contextmanager
+    def read_connection(self):
+        """Observe committed records without schema initialization or writes."""
+        self._check_path()
+        info = self.path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077):
+            raise PermissionError("unsafe Watchtower ledger")
+        db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro",
+                             uri=True, timeout=2)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA query_only=ON")
+            yield db
         finally:
             db.close()
 

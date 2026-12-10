@@ -52,12 +52,12 @@ def _rows(path):
                          uri=True, timeout=2) as db:
         db.execute("PRAGMA query_only=ON")
         rows = db.execute(
-            "SELECT node,host_key_sha256,state,updated_at FROM requests "
+            "SELECT node,host_key_sha256,state,updated_at,'request_probe' FROM requests "
             "WHERE command IN ('hostname','id -un') "
             "ORDER BY updated_at DESC LIMIT ?", (MAX_ROWS,)
         ).fetchall()
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='periodic_health_receipts'").fetchone():
-            rows.extend(db.execute("SELECT node,host_key_sha256,state,updated_at FROM periodic_health_receipts WHERE state != 'busy' ORDER BY updated_at DESC LIMIT ?", (MAX_ROWS,)).fetchall())
+            rows.extend(db.execute("SELECT node,host_key_sha256,state,updated_at,'periodic_probe' FROM periodic_health_receipts WHERE state != 'busy' ORDER BY updated_at DESC LIMIT ?", (MAX_ROWS,)).fetchall())
         return rows
 
 
@@ -75,7 +75,7 @@ def recent_probes(execution, *, now=None):
         return {}
 
     latest = {}
-    for node, host_key, state, observed_at in rows:
+    for node, host_key, state, observed_at, source in rows:
         if type(node) is not str or pins.get(node) != host_key:
             continue
         try:
@@ -86,17 +86,17 @@ def recent_probes(execution, *, now=None):
         if at.tzinfo is None or not 0 <= age <= MAX_AGE_SECONDS:
             continue
         if node not in latest or at > latest[node][0]:
-            latest[node] = (at, state, int(age))
+            latest[node] = (at, state, int(age), source)
 
     result = {}
-    for name, (when, state, age) in latest.items():
+    for name, (when, state, age, source) in latest.items():
         health = ("verified" if state == "succeeded" else
                   "degraded" if state in ("failed", "timed_out") else "unverified")
         item = {"execution_health": health}
         if state in ("succeeded", "failed", "timed_out"):
             item["last_health_probe"] = {
                 "status": state, "observed_at": when.isoformat(),
-                "age_seconds": age,
+                "age_seconds": age, "source": source, "scope": "node",
             }
         result[name] = item
     return result

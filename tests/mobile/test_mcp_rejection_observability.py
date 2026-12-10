@@ -224,6 +224,24 @@ class RejectionObservabilityTests(unittest.TestCase):
                             self.assertNotIn("private-", " ".join(logs.output))
                             with self.assertRaisesRegex(FederationError, "incompatible_tool_contract"):
                                 federation.discover_for_call("agentops__status")
+                            for name, arguments, status in (
+                                ("agentops__status", {}, 403),
+                                ("agentops__submit", {"node": "gway-004"}, 401),
+                                ("agentops__status", {"node": "unknown"}, 403),
+                            ):
+                                with self.assertRaises(HTTPError) as denied:
+                                    urlopen(bearer_post(endpoint, mcp_call(name, arguments), token),
+                                            timeout=5)
+                                with denied.exception as error:
+                                    self.assertEqual(error.code, status)
+                            self.assertEqual(transport.sent, [])
+                            with urlopen(bearer_post(endpoint, mcp_call("agentops__status",
+                                    {"node": "gway-004"}), token), timeout=5) as resp:
+                                self.assertEqual(resp.status, 200)
+                            self.assertEqual(transport.sent, [("gway-004", {
+                                "operation": "provider_read", "provider": "agentops",
+                                "tool": "status", "arguments": {}}, "read")])
+                            transport.sent.clear()
                             with patch.object(federation, "discover_catalog",
                                               side_effect=federation.discover):
                                 call(listing, "catalog_compose", "incompatible_tool_contract",

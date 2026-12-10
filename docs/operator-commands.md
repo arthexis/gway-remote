@@ -66,9 +66,33 @@ ledger contains a successful terminal result for an exact `hostname` or
 pinned SSH host key. A recent terminal failed/timed-out probe is `degraded`.
 Missing, stale, uncertain or inaccessible evidence remains `unverified`.
 
-The optional `last_health_probe` contains only status, time and age; no
+The optional `last_health_probe` contains status, time, age, a fixed source
+(`request_probe` or `periodic_probe`) and `scope=node`. The probe is not
+evidence of the current caller’s authorization or any individual dispatch. No
 principal, command, request ID, private output or SSH credential is exposed.
 Inventory reads never run remote probes or modify jobs. Success of unrelated
 commands and historical receipts does not establish current execution health.
 Read-only standalone enrollment inventory without the running execution
 service retains the safe `unverified` default.
+
+
+## Reconcile execution diagnostics
+
+`node_exec_diagnostic` retains its execute scope and principal ownership.
+It never dispatches or polls a node. When available, `ledger_state` is the
+last committed local request state, not a fresh result from the worker.
+A separate advisory failure observation (`status`, `stage`) may describe
+an earlier attempt; it does not override the ledger state. Only proven
+failure stages are stored, for up to one hour and at most 512 observations,
+in an auxiliary table of the existing private execution ledger. Restart
+does not discard committed observations. Missing, expired, inaccessible
+or unowned evidence remains unknown; this never proves non-execution.
+An opaque bridge failure does not prove a downstream failure.
+
+Authenticated start/result observations in the existing gateway journal
+use `gway_exec_observation` with the execution request ID (distinct from
+the gateway-generated HTTP rejection ID), operation, phase, and an
+allowlisted reported state when the returned ID matches. The journal does
+not include command, principal, credentials, or raw error text.
+A received event is not an admission receipt. Reconcile with the owned
+ledger and proven failure evidence rather than replay an uncertain start.
