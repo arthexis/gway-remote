@@ -210,6 +210,8 @@ class ArchiveInstallerTests(unittest.TestCase):
                 return {"ok": True}
             if operation == "drain":
                 return ledger.drain_step(gate.token)
+            if operation == "profile-status":
+                return ledger.profile_transition_status(gate.token)
             if operation == "thaw":
                 ledger.thaw_admission(gate.token)
                 return {"ok": True}
@@ -246,7 +248,7 @@ class ArchiveInstallerTests(unittest.TestCase):
     def test_gate_helper_prefers_installed_capability_over_older_target(self):
         ledger, old, gate = self.guarded_fixture()
         helper = self.repo/"gway_remote/node_exec_update_gate.py"
-        helper.write_text("GATE_CAPABILITY_VERSION = 2\nGATE_RUNTIME_BUDGETS = (60,300,900)\n")
+        helper.write_text("GATE_CAPABILITY_VERSION = 3\nGATE_RUNTIME_BUDGETS = (60,300,900)\n")
         self.commit()
         installed=self.install(gate=gate)
         live=self.root/".package-releases"/installed["sha256"]
@@ -260,6 +262,57 @@ class ArchiveInstallerTests(unittest.TestCase):
         downgrade.verify=verify
         self.assertTrue(self.install(gate=downgrade)["changed"])
         self.assertFalse(downgrade.call("status")["frozen"])
+
+    def test_capability_two_empty_profile_history_allows_legacy(self):
+        ledger, old, gate = self.guarded_fixture()
+        helper = self.repo/"gway_remote/node_exec_update_gate.py"
+        helper.write_text("GATE_CAPABILITY_VERSION = 2\nGATE_RUNTIME_BUDGETS = (60,300,900)\n")
+        self.commit()
+        def snapshot(*args, **kwargs):
+            return json.dumps(ledger.identity_transition_status(args[-1]))
+        gate._run = snapshot
+        self.install(gate=gate)
+        helper.write_text("fixture = True\n")
+        self.commit()
+        downgrade = self.guarded_gate(ledger)
+        downgrade._run = snapshot
+        self.assertTrue(self.install(gate=downgrade)["changed"])
+        self.assertFalse(downgrade.call("status")["frozen"])
+
+    def test_profile_receipts_block_legacy_downgrade_and_survive_recovery(self):
+        from gway_remote import node_exec_worker as w
+        ledger, old, gate = self.guarded_fixture()
+        helper = self.repo/"gway_remote/node_exec_update_gate.py"
+        helper.write_text("GATE_CAPABILITY_VERSION = 3\nGATE_RUNTIME_BUDGETS = (60,300,900)\n")
+        self.commit()
+        self.install(gate=gate)
+        current = os.readlink(self.root/"gway_remote")
+        keys = ["1"*32,"2"*32]
+        with ledger.connection() as db:
+            db.execute("INSERT INTO jobs(id,node,command,status,created_at,finished_at,output) VALUES (?,?,?,?,?,?,?)",
+                       (keys[0],"gway-001","true","unknown",w.utcnow(),w.utcnow(),b"preserved"))
+            db.execute("INSERT INTO job_tombstones VALUES (?,?,?,?)",
+                       (keys[1],"gway-001","a"*64,"timed_out"))
+            db.executemany("INSERT INTO job_runtime_profile(id,seconds) VALUES (?,?)",
+                           [(keys[0],300),(keys[1],900)])
+        before = [ledger.result(k) for k in keys]
+        helper.write_text("fixture = True\n")
+        self.commit()
+        downgrade = self.guarded_gate(ledger)
+        with self.assertRaisesRegex(RuntimeError,"retained profile history"):
+            self.install(gate=downgrade)
+        self.assertEqual(os.readlink(self.root/"gway_remote"),current)
+        self.assertTrue(downgrade.journal.exists())
+        self.assertTrue(downgrade.call("status")["frozen"])
+        self.guarded_gate(ledger).recover(current)
+        self.assertFalse(downgrade.call("status")["frozen"])
+        self.assertEqual([ledger.result(k) for k in keys],before)
+        self.assertEqual([ledger.runtime_profile_binding(k) for k in keys],[300,900])
+        # A compatible update is allowed and preserves the compacted receipt.
+        helper.write_text("GATE_CAPABILITY_VERSION = 3\nGATE_RUNTIME_BUDGETS = (60,300,900)\n# next\n")
+        self.commit()
+        self.assertTrue(self.install(gate=self.guarded_gate(ledger))["changed"])
+        self.assertEqual([ledger.result(k) for k in keys],before)
 
     def test_explicit_downgrade_uses_retained_gate_aware_release(self):
         ledger, old, gate = self.guarded_fixture()

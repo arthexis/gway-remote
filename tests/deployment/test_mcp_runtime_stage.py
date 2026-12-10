@@ -79,6 +79,56 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertFalse(frozen[0])
         self.assertFalse((self.prefix/STAGE.JOURNAL).exists())
 
+    def test_profile_history_transition_requires_both_sealed_releases(self):
+        from datetime import datetime, timezone, timedelta
+        from gway_remote.watchtower_exec_transport import RequestLedger
+        from gway_remote.watchtower_exec_update_gate import transition_all
+
+        def commit(text):
+            (self.source/"gway_remote/watchtower_exec_update_gate.py").write_text(text)
+            subprocess.run(["git","-C",str(self.source),"-c","user.name=Test",
+                "-c","user.email=test@example.invalid","commit","-qam","capability"],check=True)
+            return subprocess.check_output(["git","-C",str(self.source),"rev-parse","HEAD"],text=True).strip()
+
+        legacy = STAGE.stage(self.source,self.sha,self.prefix)
+        v2 = commit("PROFILE_TRANSITION_CAPABILITY = 2\n")
+        STAGE.stage(self.source,v2,self.prefix,stage_only=True)
+        v3 = commit("PROFILE_TRANSITION_CAPABILITY = 2\n# next release\n")
+        STAGE.stage(self.source,v3,self.prefix,stage_only=True)
+        ledger = RequestLedger(self.root/"requests.sqlite3")
+        token = "a"*32
+        key = "b"*32
+        ledger.reserve(request_id=key,node="gway-001",command="true",
+            principal="synthetic",host_key_sha256="c"*64,
+            expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+            profile="extended")
+        ledger.claim_dispatch(key,profile="extended")
+        ledger.mark_dispatched(key,confirmed=True)
+        ledger.record_result_state(key,"succeeded",profile="extended")
+        before=ledger.get(key)
+        def call(prefix,record,operation):
+            return transition_all(ledger,{},operation,record["token"],
+                profile_aware=STAGE.profile_transition_compatible(prefix,record))
+        with patch.object(STAGE,"gate_call",side_effect=call):
+            with self.assertRaisesRegex(RuntimeError,"evidence incomplete"):
+                STAGE.transition(self.prefix,"begin",v2,token,previous=self.sha)
+            self.assertEqual((self.prefix/"current").resolve(),legacy)
+            self.assertFalse(ledger.transition_owner_status(token)["frozen"])
+            # Untouched preparation can be aborted; use isolated fixture pointers
+            # to model a pre-profile baseline already at v2.
+            (self.prefix/STAGE.JOURNAL).unlink()
+            STAGE.switch_pointer(self.prefix,v2)
+            STAGE.transition(self.prefix,"begin",v3,token,previous=v2)
+            STAGE.transition(self.prefix,"activate",v3,token)
+            STAGE.transition(self.prefix,"rollback",v2,token)
+            STAGE.transition(self.prefix,"finish",v2,token,verified=True)
+            self.assertFalse(ledger.transition_owner_status(token)["frozen"])
+            self.assertEqual(ledger.get(key),before)
+            self.assertEqual(ledger.profile_binding(key),{"profile":"extended","seconds":900})
+            self.assertFalse(ledger.claim_dispatch(key,profile="extended"))
+            self.assertEqual(STAGE.current_revision(self.prefix),v2)
+            self.assertIsNone(STAGE.read_journal(self.prefix))
+
     def test_unit_backup_survives_controller_loss_and_wrong_process_blocks_thaw(self):
         STAGE.stage(self.source,self.sha,self.prefix)
         unit_root=self.root/"units"

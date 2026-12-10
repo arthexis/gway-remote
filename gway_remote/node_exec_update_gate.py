@@ -13,7 +13,7 @@ from . import node_exec_worker as w
 
 # Literal manifest read by the archive installer without executing target code.
 # Higher revisions must retain all earlier guarantees.
-GATE_CAPABILITY_VERSION = 2
+GATE_CAPABILITY_VERSION = 3
 GATE_RUNTIME_BUDGETS = (60, 300, 900)
 
 
@@ -55,7 +55,7 @@ def units_drained():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("freeze", "drain", "thaw", "status"))
+    parser.add_argument("operation", choices=("freeze", "drain", "thaw", "status", "profile-status"))
     parser.add_argument("token", nargs="?")
     args = parser.parse_args()
     w.require_account()
@@ -64,6 +64,9 @@ def main():
         with jobs.connection() as db:
             frozen = db.execute("SELECT 1 FROM job_admission_gate").fetchone() is not None
         print(json.dumps({"frozen": frozen}))
+        return
+    if args.operation == "profile-status":
+        print(json.dumps(jobs.profile_transition_status(args.token)))
         return
     if args.operation == "freeze":
         jobs.freeze_admission(args.token)
