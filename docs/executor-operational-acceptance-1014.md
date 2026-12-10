@@ -19,8 +19,23 @@ the legacy gate remains. Only confirmed terminal bindings with matching
 budget and closed dispatch authorization are accepted; active, uncertain,
 unknown, orphaned and inconsistent records block. No receipt deletion,
 replay or force-thaw. Establish a compatible rollback baseline before
-production activation. Node downgrade and abandoned-claim recovery remain
-review gates; fixture transitions are not privileged acceptance.
+production activation. Node archive installer capability 3 checks retained bindings under the
+owned, drained fence before pointer changes and during recovery. It
+requires both node selections to understand profile receipts when any
+binding exists, including compacted tombstones. The v2 helper can prove
+empty history under the existing identity fence; retained history needs
+v3 inspection. Node terminal unknown with confirmed cleanup remains
+unknown, not a confirmed gateway receipt. Inconsistent bindings block.
+Use the updated installer, never an older installer to evade this check.
+
+Abandoned gateway claim recovery uses the existing proven-generation
+cutoff and per-request pinned transport. Profiled claims use result_profile
+with exact version and budget. No submit/cancel; unavailable, wrong
+binding or unknown profile results remain uncertain. A full row comparison
+under the SQLite writer lock preserves concurrent authoritative receipts;
+the binding guard is opened only inside a correlated terminal transaction.
+Legacy claims retain their original recovery behavior. This is fixture
+acceptance, not privileged service acceptance.
 
 ## Operator-only soak
 From an independently authorized foreground login as the selected non-root

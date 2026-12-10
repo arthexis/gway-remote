@@ -682,6 +682,30 @@ class Jobs:
                     "profile_bindings":profiles,
                     "empty_identity_ledger":self._identity_history_empty(db)}
 
+    def profile_transition_status(self, token):
+        """Inspect bindings under the owned fence; drain separately proves cleanup.
+
+        A node's durable terminal unknown is preserved as unknown. It must
+        not be mistaken for a confirmed gateway receipt or a live job.
+        """
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            owner = db.execute("SELECT token FROM job_admission_gate").fetchone()
+            if owner is None or owner["token"] != token:
+                raise RuntimeError("executor freeze ownership mismatch")
+            profiles = db.execute("SELECT count(*) FROM job_runtime_profile").fetchone()[0]
+            unresolved = db.execute("""SELECT count(*) FROM job_runtime_profile p
+                LEFT JOIN jobs j ON j.id=p.id
+                LEFT JOIN job_tombstones t ON t.id=p.id
+                WHERE p.transition_allowed<>0 OR p.seconds NOT IN (300,900)
+                OR (j.id IS NULL AND t.id IS NULL)
+                OR (j.id IS NOT NULL AND t.id IS NOT NULL)
+                OR coalesce(j.status,t.status,'unknown') NOT IN
+                    ('succeeded','failed','cancelled','timed_out','unknown')
+                OR EXISTS (SELECT 1 FROM job_cleanup c WHERE c.id=p.id)""").fetchone()[0]
+            return {"profile_bindings": profiles, "unresolved_profile_bindings": unresolved}
+
     def thaw_admission(self, token):
         validate_request_id(token)
         with self.connection() as db:

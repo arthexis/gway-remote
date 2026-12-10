@@ -165,6 +165,41 @@ class ExecutorGate:
             raise RuntimeError("no gate-aware immutable helper for activation")
         self.helper = max(choices,key=lambda item:item[0])[1]
 
+    def package_capability(self, package):
+        helper = package / "node_exec_update_gate.py"
+        if not helper.is_file() or helper.is_symlink():
+            return 1
+        return self.capabilities(helper)[0]
+
+    def check_profile_history(self, *packages):
+        version = self.package_capability(self.helper / PACKAGE)
+        compatible = all(self.package_capability(p.resolve()) >= 2 for p in packages)
+        if version == 1:
+            # Neither selected immutable helper understands profiles.
+            return
+        if version == 2:
+            # Version 2 already provides an owned-fence identity snapshot.
+            # Preserve legacy downgrade for empty profile history without
+            # assuming that its drain certifies profile compatibility.
+            report = json.loads(self._run(self.helper,
+                "from gway_remote.node_exec_worker import Jobs,require_account;"
+                "require_account();import json;print(json.dumps(Jobs().identity_transition_status(sys.argv[1])))",
+                self.token))
+            count = report.get("profile_bindings")
+            if type(count) is not int or count < 0:
+                raise RuntimeError("invalid profile transition evidence")
+            if count:
+                raise RuntimeError("retained profile history requires capability 3")
+            return
+        report = self.call("profile-status")
+        count = report.get("profile_bindings")
+        unresolved = report.get("unresolved_profile_bindings")
+        if (type(count) is not int or type(unresolved) is not int
+                or not 0 <= unresolved <= count):
+            raise RuntimeError("invalid profile transition evidence")
+        if unresolved or (count and not compatible):
+            raise RuntimeError("retained profile history prevents incompatible transition")
+
     def call(self, operation, *, timeout=15):
         return json.loads(self._run(
             self.helper, "from gway_remote.node_exec_update_gate import main;main()",
@@ -200,6 +235,7 @@ class ExecutorGate:
         self._sync_root()
         self.call("freeze")
         self.drain()
+        self.check_profile_history(candidate, current)
 
     def drain(self):
         started = time.monotonic()
@@ -275,6 +311,7 @@ class ExecutorGate:
         # change to admission is needed. Otherwise verify token and drain.
         if self.call("status")["frozen"]:
             self.drain()
+            self.check_profile_history(current)
             self.verify(current)
             self.thaw()
         else:
