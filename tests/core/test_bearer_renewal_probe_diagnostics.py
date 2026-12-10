@@ -53,6 +53,20 @@ class DiagnosticTests(unittest.TestCase):
         with self.assertRaises(OSError):
             d.reconcile(self.root, remote=lambda: self.good, execution=lambda: 'ok')
 
+    def test_malformed_marker_is_reported_and_preserved(self):
+        for content in ('{private malformed content', '[]'):
+            with self.subTest(content=content):
+                self.state.write_text(content)
+                report = d.evidence(self.root, remote=lambda: self.good, execution=lambda: 'ok')
+                self.assertEqual(report['coordinator'], 'invalid')
+                self.assertEqual(report['execution'], 'ok')
+                self.assertTrue(report['configured'])
+                self.assertNotIn(content, str(report))
+                _, changed = d.reconcile(self.root, remote=lambda: self.good, execution=lambda: 'ok')
+                self.assertFalse(changed)
+                self.assertEqual(self.state.read_text(), content)
+        self.assertEqual(list(self.root.glob('*.reconciled-*.json')), [])
+
     def test_diagnostic_does_not_disclose_parent(self):
         parent = 'a' * 24
         def invoke(account, action, payload):

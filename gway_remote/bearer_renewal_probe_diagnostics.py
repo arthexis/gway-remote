@@ -69,6 +69,9 @@ def evidence(state_dir, *, remote=remote_status, execution=execution_status):
     except FileNotFoundError:
         coordinator = 'absent'
         stage, started_at = None, None
+    except ValueError:
+        coordinator = 'invalid'
+        stage, started_at = None, None
     try:
         node = remote()
     except (OSError, ValueError, subprocess.SubprocessError):
