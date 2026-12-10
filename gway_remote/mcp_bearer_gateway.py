@@ -204,9 +204,14 @@ def payload_is_exec(raw):
 SOURCE_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}__[a-z][a-z0-9_]{0,63}$")
 
 
+def _discover_catalog(federation, **kwargs):
+    # Separately scoped to read-only catalog views; dispatch uses strict discovery.
+    return getattr(federation, "discover_catalog", federation.discover)(**kwargs)
+
+
 def federated_source_status(federation, *, artifact_api=None):
     """Summarize the exact node-federated routes, without exposing transport details."""
-    _, routes = federation.discover()
+    _, routes = _discover_catalog(federation)
     sources = {}
     for name in sorted(routes):
         route = routes[name]
@@ -260,7 +265,7 @@ def _project_catalog(catalog, routes):
 
 def inspect_federated_catalog(federation, *, builtins=()):
     """Backward-compatible pure projection of an independently discovered catalog."""
-    return _project_catalog(*federation.discover(builtins=builtins))
+    return _project_catalog(*_discover_catalog(federation, builtins=builtins))
 
 
 def effective_catalog(upstream_tools, *, federation=None, execution=None, activity_feed=None, artifact_api=None):
@@ -282,8 +287,8 @@ def effective_catalog(upstream_tools, *, federation=None, execution=None, activi
         raise ValueError("duplicate backend tools")
     private_tools = [tool for tool in upstream_tools if tool["name"] in ALLOWED_TOOLS]
     if federation is not None:
-        selected, routes = federation.discover(
-            builtins=private_tools + list(NODE_TOOLS) + list(EXEC_TOOLS) + list(FEED_TOOLS))
+        selected, routes = _discover_catalog(
+            federation, builtins=private_tools + list(NODE_TOOLS) + list(EXEC_TOOLS) + list(FEED_TOOLS))
         # These local declarations are appended in their original order below.
         routes = {name: route for name, route in routes.items()
                   if route[1] != INTERNAL_SOURCE and not (artifact_api is not None and route[1] == 'desktop' and route[2] == 'capture')}
