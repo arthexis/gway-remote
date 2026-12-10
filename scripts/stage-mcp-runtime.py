@@ -41,6 +41,8 @@ elif command == "node_inventory":
     runpy.run_module("gway_remote.node_registry_inventory", run_name="__main__")
 elif command == "exec_eligibility":
     runpy.run_module("gway_remote.watchtower_exec_eligibility", run_name="__main__")
+elif command == "probe_recovery":
+    runpy.run_module("gway_remote.mcp_health_probe_recovery", run_name="__main__")
 elif command == "android_provider":
     runpy.run_module("gway_remote.mcp_android", run_name="__main__")
 elif command == "bearer":
