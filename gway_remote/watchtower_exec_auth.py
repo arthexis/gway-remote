@@ -198,6 +198,9 @@ class AuthorizedExecution:
         from .mcp_deployment_resolver import normalize_application
         from .watchtower_exec_transport import SSHTransportFailure
         application = normalize_application(application)
+        if node == RELAY_ONLY_NODE:
+            from .node_exec_contract import validate_abb_deployment_application
+            validate_abb_deployment_application(application)
         if type(node) is not str or revision != "main":
             raise ValueError("unsupported deployment revision or target")
         try:
@@ -216,6 +219,8 @@ class AuthorizedExecution:
             response = pinned.invoke({
                 "operation": "deployment_preview", "node": node,
                 "request_id": request_id, "application": application})
+        except PermissionError:
+            raise PermissionError("deployment_permission_denied") from None
         except (SSHTransportFailure, OSError, subprocess.SubprocessError):
             raise PermissionError("deployment_ssh_unverified") from None
         except (ValueError, KeyError, TypeError):
@@ -224,7 +229,7 @@ class AuthorizedExecution:
                 response.get("request_id") == request_id and response.get("error") in {
                     "deployment_invalid_application", "deployment_unknown_application",
                     "deployment_not_enabled", "deployment_no_declaration",
-                    "deployment_declaration_invalid"}):
+                    "deployment_declaration_invalid", "deployment_permission_denied"}):
             raise PermissionError(response["error"])
         if (type(response) is not dict or response.get("node") != node or
                 response.get("request_id") != request_id or
@@ -260,6 +265,8 @@ class AuthorizedExecution:
         try:
             response = pinned.invoke({"operation": "deployment_discovery", "node": node,
                                       "request_id": request_id})
+        except PermissionError:
+            raise PermissionError("deployment_permission_denied") from None
         except (SSHTransportFailure, OSError, subprocess.SubprocessError):
             raise PermissionError("deployment_ssh_unverified") from None
         except (ValueError, KeyError, TypeError):
@@ -282,6 +289,9 @@ class AuthorizedExecution:
                     or (row["status"] == "declared" and (type(row["revision"]) is not str or not re.fullmatch(r"[0-9a-f]{40}", row["revision"])))
                     or (row["status"] != "declared" and row["revision"] is not None)):
                 raise PermissionError("deployment_node_protocol_unavailable")
+            if node == RELAY_ONLY_NODE:
+                from .node_exec_contract import validate_abb_deployment_application
+                validate_abb_deployment_application(row["application"])
             seen.add(row["application"])
         return {"node": node, "applications": response["result"]}
 
@@ -300,6 +310,9 @@ class AuthorizedExecution:
         from .mcp_deployment_resolver import normalize_application, DEPLOYMENT_NODE_ERRORS
         from .watchtower_exec_transport import _digest
         application = normalize_application(application)
+        if node == RELAY_ONLY_NODE:
+            from .node_exec_contract import validate_abb_deployment_application
+            validate_abb_deployment_application(application)
         if type(status) is not bool:
             raise ValueError("invalid deployment status")
         self._allow(principal)
