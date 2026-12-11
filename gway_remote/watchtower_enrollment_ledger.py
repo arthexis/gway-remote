@@ -282,6 +282,7 @@ class Ledger:
                     JOIN invitations i ON i.id=? JOIN host_identities h ON h.device=d.device
                     WHERE d.device=? AND d.public_key=? AND d.state='active'
                     AND o.state='committed' AND o.token_hash=i.token_hash AND i.consumed_at IS NOT NULL
+                    AND o.device=d.device AND o.public_key=d.public_key AND o.address=d.address
                     AND i.revoked_at IS NULL AND h.state='active' AND h.operation_id=d.operation_id
                     AND h.wireguard_identity=d.public_key AND h.valid_until>?""",
                     (row["invitation_id"],device,public_key,_now())).fetchone()

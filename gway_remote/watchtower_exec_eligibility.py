@@ -23,7 +23,7 @@ DDL = """CREATE TABLE IF NOT EXISTS execution_eligibility (
 )"""
 
 
-def set_eligibility(node, enabled, *, ledger=LEDGER, operator="root", expected_host_key=None):
+def set_eligibility(node, enabled, *, ledger=LEDGER, operator="root", expected_host_key=None, expected_session=None):
     if os.geteuid() != 0:
         raise PermissionError("Watchtower execution eligibility requires root")
     from .node_registry_inventory import NODE, _stamp
@@ -50,6 +50,28 @@ def set_eligibility(node, enabled, *, ledger=LEDGER, operator="root", expected_h
         host_key = identity[0] if identity else ""
         if expected_host_key is not None and host_key != expected_host_key:
             raise PermissionError("attested host identity changed")
+        if expected_session is not None:
+            # Verify the original fresh enrollment, not merely a reused host key,
+            # in the same write transaction as eligibility.
+            if not enabled or expected_host_key is None:
+                raise ValueError("session grant requires exact host key")
+            bound = db.execute("""
+                SELECT 1 FROM satellite_bootstrap_plans p
+                JOIN bootstrap_sessions s ON s.id=p.session_id
+                JOIN invitations i ON i.id=s.invitation_id
+                JOIN devices d ON d.device=s.device
+                JOIN operations o ON o.id=d.operation_id
+                JOIN host_identities h ON h.device=d.device
+                WHERE s.id=? AND s.device=? AND s.consumed_at IS NOT NULL
+                AND s.revoked_at IS NULL AND i.revoked_at IS NULL
+                AND i.consumed_at IS NOT NULL AND d.state='active'
+                AND o.state='committed' AND o.token_hash=i.token_hash
+                AND o.device=d.device AND o.public_key=d.public_key AND o.address=d.address
+                AND h.state='active' AND h.operation_id=d.operation_id
+                AND h.wireguard_identity=d.public_key AND h.host_public_key=?
+                """, (expected_session,node,expected_host_key)).fetchone()
+            if bound is None:
+                raise PermissionError("satellite enrollment binding changed")
         db.execute("""INSERT INTO execution_eligibility
             (device,host_public_key,enabled,updated_at,updated_by) VALUES(?,?,?,?,?)
             ON CONFLICT(device) DO UPDATE SET host_public_key=excluded.host_public_key,

@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 NODE = "gway-003"
+ROOT_UID = 0
 ROOT = Path("/var/lib/gway-satellite-bootstrap")
 REPOS = ("gway-remote", "ocpp-csms", "ocpp-reports")
 
@@ -22,7 +23,7 @@ def require(ok, message):
 
 def read_private(path):
     st = path.lstat()
-    require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o077 and st.st_nlink == 1, "unsafe state")
+    require(stat.S_ISREG(st.st_mode) and st.st_uid == ROOT_UID and not st.st_mode & 0o077 and st.st_nlink == 1, "unsafe state")
     return path.read_bytes()
 
 def atomic(path, content, *, metadata=None):
@@ -50,12 +51,15 @@ def dump(path, value):
 def output(args):
     return subprocess.check_output(args, text=True, timeout=15).strip()
 
-def identity():
+def host_guard():
     require(os.geteuid() == 0 and socket.gethostname().split(".")[0] == NODE, "wrong satellite")
     for path in ("/etc/gway-remote/watchtower.json", "/etc/systemd/system/gway-remote-watchtower.service",
                  "/etc/gway-remote/experimental-runtime-profiles.json", "/opt/gway-remote/.executor-update.json",
                  "/etc/ocpp-reports/collector.toml"):
         require(not os.path.lexists(path), "incompatible host state")
+
+def identity():
+    host_guard()
     return {"machine": Path("/etc/machine-id").read_text().strip(),
             "wireguard": output(["wg","show","gway","public-key"]),
             "host": " ".join(Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text().split()[:2])}
@@ -89,16 +93,25 @@ def next_phase(state):
         require(steps[name] == "succeeded", "unresolved installer receipt; reconcile before continuing")
     return None
 
+def fresh_guard(user):
+    host_guard()
+    require(not os.path.lexists("/etc/ocpp-reports/forwarder.toml"),"existing forwarding config")
+    require(not os.path.lexists("/opt/ocpp-reports/current") and not os.path.lexists("/opt/gway-remote/gway_remote"),"existing installation needs separate reconciliation")
+    account=pwd.getpwnam(user)
+    require(account.pw_uid!=0 and user not in ("gway-relay","gway-exec"),"nonroot operator required")
+    require(not (Path(account.pw_dir)/"ocpp-csms-data").exists() and not os.path.lexists("/var/lib/ocpp-reports/warehouse.sqlite"),"historical evidence requires reconciliation")
+    require(Path("/sys/class/net/eth0/carrier").read_text().strip()=="0","disconnect charger before enrollment")
+    for family in ("-4","-6"):
+        routes=json.loads(output(["ip","-j",family,"route","show","default"]))
+        require(all(r.get("dev")!="eth0" for r in routes),"charger interface carries default route")
+    return account
+
 def prepare(plan_path, session, user):
     raw = Path(plan_path).read_bytes()
     parse_plan(raw)
     require(re.fullmatch("[a-f0-9]{32}",session), "invalid session")
-    require(not os.path.lexists("/etc/ocpp-reports/forwarder.toml"),"existing forwarding config")
-    require(not os.path.lexists("/opt/ocpp-reports/current") and not os.path.lexists("/opt/gway-remote/gway_remote"),"existing installation needs separate reconciliation")
-    account = pwd.getpwnam(user)
-    require(account.pw_uid != 0 and user not in ("gway-relay","gway-exec"), "nonroot operator required")
-    require(not (Path(account.pw_dir)/"ocpp-csms-data").exists() and not os.path.lexists("/var/lib/ocpp-reports/warehouse.sqlite"),"historical evidence requires reconciliation")
-    expected = {"plan":json.loads(raw),"session":session,"user":user,"identity":identity(),
+    account=fresh_guard(user)
+    expected = {"plan":json.loads(raw),"session":session,"user":user,"uid":account.pw_uid,"identity":identity(),
                 "runner_sha256":hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
     if os.path.lexists(ROOT/"binding.json"):
         require(json.loads(read_private(ROOT/"binding.json")) == expected, "existing bootstrap differs")
@@ -115,7 +128,9 @@ def bound():
     require(identity() == b["identity"], "local identity changed")
     require(hashlib.sha256(Path(__file__).read_bytes()).hexdigest() == b["runner_sha256"], "runner mismatch")
     parse_plan(json.dumps(b["plan"]))
-    return b, json.loads(read_private(ROOT/"state.json"))
+    state=json.loads(read_private(ROOT/"state.json"))
+    require(type(state.get("acknowledged")) is bool and type(state.get("steps")) is dict,"invalid receipt")
+    return b,state
 
 def operator_run(account, argv, *, cwd=None, tty=None, capture=False):
     # No caller-provided environment or root execution of checkout code.
@@ -127,7 +142,7 @@ def operator_run(account, argv, *, cwd=None, tty=None, capture=False):
 def install(b,state):
     require(state["acknowledged"] is True, "enrollment completion not confirmed")
     account = pwd.getpwnam(b["user"])
-    require(account.pw_uid != 0, "invalid operator")
+    require(account.pw_uid != 0 and account.pw_uid==b["uid"], "operator identity changed")
     checkout = Path(account.pw_dir)/".gway-satellite-bootstrap"
     plan = b["plan"]
     with open("/dev/tty","r") as tty:
@@ -183,9 +198,10 @@ def forward(b,state):
     require(sys.stdin.isatty() and sys.stdout.isatty(),"local operator console required")
     p=Path("/etc/ocpp-reports/forwarder.toml")
     st=p.lstat()
-    require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode) in (0o600,0o640),"unsafe forwarder configuration")
+    require(stat.S_ISREG(st.st_mode) and st.st_uid==ROOT_UID and st.st_nlink==1 and stat.S_IMODE(st.st_mode) in (0o600,0o640),"unsafe forwarder configuration")
     validate_forwarder(p.read_bytes(),b["plan"])
     account=pwd.getpwnam(b["user"])
+    require(account.pw_uid!=0 and account.pw_uid==b["uid"],"operator identity changed")
     repo=Path(account.pw_dir)/".gway-satellite-bootstrap/ocpp-reports"
     require(operator_run(account,["git","-C",str(repo),"rev-parse","HEAD"],capture=True).stdout.strip()==b["plan"]["revisions"]["ocpp-reports"],"checkout mismatch")
     require(not operator_run(account,["git","-C",str(repo),"status","--porcelain"],capture=True).stdout.strip(),"dirty checkout")
@@ -202,13 +218,53 @@ def forward(b,state):
         state["forwarder"]="failed";dump(ROOT/"state.json",state);raise
     state["forwarder"]="succeeded";dump(ROOT/"state.json",state)
 
+def reconcile(b,state, evidence_path):
+    """Record an explicit root-console recovery decision, never automatic replay."""
+    require(sys.stdin.isatty() and sys.stdout.isatty(),"trusted local console required")
+    raw=read_private(Path(evidence_path))
+    evidence=json.loads(raw)
+    require(type(evidence) is dict and set(evidence)=={"session","identity","phase","decision","evidence_sha256"}
+            and evidence["session"]==b["session"] and evidence["identity"]==b["identity"]
+            and isinstance(evidence["evidence_sha256"],str) and re.fullmatch("[a-f0-9]{64}",evidence["evidence_sha256"]),
+            "reconciliation evidence mismatch")
+    phase,decision=evidence["phase"],evidence["decision"]
+    if phase=="ack":
+        require(not state["acknowledged"] and not state["steps"] and decision=="verified","ack not unresolved")
+    elif phase=="forwarder":
+        require(state.get("forwarder") in ("running","failed") and next_phase(state) is None,
+                "forwarder not unresolved")
+        require(decision in ("verified","not_started_or_rolled_back"),"invalid decision")
+    else:
+        require(phase in REPOS and state["steps"].get(phase) in ("running","failed"),"installer not unresolved")
+        i=REPOS.index(phase)
+        require(all(state["steps"].get(n)=="succeeded" for n in REPOS[:i])
+                and not any(n in state["steps"] for n in REPOS[i+1:]),"invalid receipt order")
+        require(decision in ("verified","not_started_or_rolled_back"),"invalid decision")
+    require(input("Type RECONCILE gway-003 "+phase+" "+decision+": ")=="RECONCILE gway-003 "+phase+" "+decision,
+            "reconciliation not approved")
+    # Store decision and changed state in ONE atomic receipt, preserving old status.
+    record={**evidence,"previous":state["acknowledged"] if phase=="ack" else
+            state.get("forwarder") if phase=="forwarder" else state["steps"][phase]}
+    state.setdefault("reconciliations",[]).append(record)
+    if phase=="ack":
+        state["acknowledged"]=True
+    elif phase=="forwarder":
+        if decision=="verified":state["forwarder"]="succeeded"
+        else:del state["forwarder"]
+    elif decision=="verified":state["steps"][phase]="succeeded"
+    else:del state["steps"][phase]
+    dump(ROOT/"state.json",state)
+
 def main():
     os.umask(0o077)
     try:
+        if len(sys.argv)==3 and sys.argv[1]=="precheck":
+            fresh_guard(sys.argv[2])
+            return
         identity()
         ROOT.mkdir(mode=0o700,exist_ok=True)
         st=ROOT.lstat()
-        require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077,"unsafe receipt directory")
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid==ROOT_UID and not st.st_mode&0o077,"unsafe receipt directory")
         fd=os.open(ROOT/"lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         with os.fdopen(fd,"r+") as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -219,6 +275,8 @@ def main():
             if sys.argv[1:]==["ack"]:
                 state["acknowledged"]=True
                 dump(ROOT/"state.json",state)
+            elif len(sys.argv)==3 and sys.argv[1]=="reconcile":
+                reconcile(b,state,sys.argv[2])
             elif sys.argv[1:]==["resume"]:
                 install(b,state)
                 print("Satellite installers complete; Watchtower execution and Collector commissioning pending.")

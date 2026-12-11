@@ -85,3 +85,204 @@ def test_collector_preservation_and_history(tmp_path):
     collector.no_history(db)
     with sqlite3.connect(db) as conn:conn.execute("INSERT INTO collector_receipts VALUES ('gway-003')")
     with pytest.raises(ValueError):collector.no_history(db)
+
+def completed(ledger):
+    issued,secret=issue(ledger)
+    e=ledger.reserve(device="gway-003",public_key=WG,token=secret,occupied=[],ssh_host_key=HOST)
+    ledger.advance(e.operation_id,"committed")
+    ledger.complete_bootstrap(secret,"gway-003",WG)
+    return issued["id"]
+
+def test_grant_transaction_rejects_changed_session(ledger,monkeypatch):
+    from gway_remote.watchtower_exec_eligibility import set_eligibility
+    sid=completed(ledger)
+    monkeypatch.setattr("os.geteuid",lambda:0)
+    assert set_eligibility("gway-003",True,ledger=ledger.path,expected_host_key=HOST,expected_session=sid)["eligible"]
+    set_eligibility("gway-003",False,ledger=ledger.path)
+    with ledger._transaction() as db:
+        db.execute("UPDATE operations SET token_hash=? WHERE device='gway-003'",("f"*64,))
+    with pytest.raises(PermissionError,match="binding changed"):
+        set_eligibility("gway-003",True,ledger=ledger.path,expected_host_key=HOST,expected_session=sid)
+    with ledger._connect() as db:
+        assert db.execute("SELECT enabled FROM execution_eligibility WHERE device='gway-003'").fetchone()[0]==0
+
+@pytest.fixture
+def local_files(tmp_path,monkeypatch):
+    import os
+    uid=os.geteuid()
+    monkeypatch.setattr(local,"ROOT_UID",uid)
+    monkeypatch.setattr(collector,"ROOT_UID",uid)
+    monkeypatch.setattr(wt,"ROOT_UID",uid)
+    root=tmp_path/"state";root.mkdir(mode=0o700)
+    monkeypatch.setattr(local,"ROOT",root)
+    return root
+
+def test_collector_apply_recovery(ledger,tmp_path,monkeypatch,local_files):
+    sid=completed(ledger)
+    cfg=tmp_path/"collector.toml";old=b'[sources]\ngway-002 = "two"\ngway-005 = "five"\n\n'
+    cfg.write_bytes(old);cfg.chmod(0o640)
+    db=tmp_path/"warehouse.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.executescript("CREATE TABLE collector_cursors(source_id TEXT); CREATE TABLE collector_receipts(source_id TEXT); INSERT INTO collector_receipts VALUES ('gway-005')")
+    monkeypatch.setattr(collector,"CONFIG",cfg)
+    monkeypatch.setattr(collector,"WAREHOUSE",db)
+    monkeypatch.setattr(collector,"ROOT",local_files)
+    monkeypatch.setattr(collector.secrets,"token_urlsafe",lambda n:"x"*43)
+    r=collector.transaction("stage",sid)
+    assert cfg.read_bytes()==old
+    with pytest.raises(ValueError):collector.transaction("stage","f"*32)
+    assert not (local_files/("f"*32)).exists()
+    assert collector.transaction("stage",sid)==r
+    cfg.write_bytes(old+b'# concurrent configuration change\n')
+    with pytest.raises(ValueError,match="config changed"):collector.transaction("apply",sid)
+    cfg.write_bytes(old)
+    real=collector.atomic
+    def interrupt(path,data,**kw):
+        if path.name=="apply.json":raise OSError("lost receipt")
+        return real(path,data,**kw)
+    monkeypatch.setattr(collector,"atomic",interrupt)
+    with pytest.raises(OSError):collector.transaction("apply",sid)
+    assert cfg.read_bytes().startswith(old)
+    after=cfg.read_bytes()
+    monkeypatch.setattr(collector,"atomic",real)
+    assert collector.transaction("apply",sid)["phase"]=="apply"
+    assert cfg.read_bytes()==after
+    assert collector.sources(after)=={"gway-002":"two","gway-005":"five","gway-003":"x"*43}
+    assert cfg.stat().st_mode&0o777==0o640
+
+def test_reconciliation_preserves_old_receipt(local_files,monkeypatch):
+    b={"session":"a"*32,"identity":{"machine":"test"}}
+    state={"acknowledged":True,"steps":{"gway-remote":"running"}}
+    evidence={"session":b["session"],"identity":b["identity"],"phase":"gway-remote","decision":"verified","evidence_sha256":"e"*64}
+    p=local_files/"evidence";local.dump(p,evidence)
+    monkeypatch.setattr("sys.stdin.isatty",lambda:True)
+    monkeypatch.setattr("sys.stdout.isatty",lambda:True)
+    monkeypatch.setattr("builtins.input",lambda _: "RECONCILE gway-003 gway-remote verified")
+    local.reconcile(b,state,p)
+    saved=json.loads((local_files/"state.json").read_text())
+    assert saved["reconciliations"][0]["previous"]=="running"
+    assert local.next_phase(saved)=="ocpp-csms"
+    with pytest.raises(ValueError):local.reconcile(b,saved,p)
+
+def test_pin_publication_and_lost_receipt(ledger,tmp_path,monkeypatch,local_files):
+    import os
+    from gway_remote import watchtower_relay_public_key as relay
+    from gway_remote import node_registry_inventory as inv
+    sid=completed(ledger)
+    cfg=tmp_path/"execute.json"
+    identity=tmp_path/"relay";identity.write_text("fixture");identity.chmod(0o600)
+    source={"node":"gway-001","address":"10.90.0.200","ssh_host_alias":"gway-001","known_hosts":str(tmp_path/"known_hosts"),"identity_file":str(identity),"host_key_sha256":"f"*64,"remote_user":"gway-relay"}
+    entries=[source,dict(source,node="gway-002",address="10.90.0.201",ssh_host_alias="gway-002"),dict(source,node="gway-005",address="10.90.0.202",ssh_host_alias="gway-005")]
+    old=json.dumps({"enabled":True,"nodes":entries}).encode()
+    cfg.write_bytes(old);cfg.chmod(0o640)
+    uid=os.geteuid()
+    monkeypatch.setattr(relay,"ROOT_UID",uid)
+    monkeypatch.setattr(wt,"CONFIG",cfg)
+    monkeypatch.setattr(wt,"STAGING_ROOT",local_files)
+    monkeypatch.setattr(inv,"LEDGER",ledger.path)
+    monkeypatch.setattr(wt,"export_public_key",lambda *a,**kw:{"public_key":RELAY})
+    monkeypatch.setattr(wt,"trusted_parents",lambda *a:None)
+    monkeypatch.setattr("os.geteuid",lambda:0)
+    monkeypatch.setattr("sys.stdin.isatty",lambda:True)
+    monkeypatch.setattr("sys.stdout.isatty",lambda:True)
+    monkeypatch.setattr("builtins.input",lambda _: "STAGE PIN gway-003")
+    stage=local_files/("satellite-"+sid)
+    wt.stage_pin(ledger,sid,stage)
+    assert cfg.read_bytes()==old
+    monkeypatch.setattr("builtins.input",lambda _: "APPLY PIN gway-003")
+    cfg.write_bytes(old+b" ")
+    with pytest.raises(ValueError,match="configuration changed"):wt.apply_pin(ledger,sid)
+    assert not (tmp_path/"known_hosts.gway-003").exists()
+    cfg.write_bytes(old)
+    real=local.atomic
+    def interrupt(path,data,**kw):
+        if path.name=="pin-applied.json":raise OSError("lost receipt")
+        return real(path,data,**kw)
+    monkeypatch.setattr(local,"atomic",interrupt)
+    with pytest.raises(OSError):wt.apply_pin(ledger,sid)
+    after=cfg.read_bytes()
+    assert json.loads(after)["nodes"][:3]==entries
+    assert (stage/"execute.before.json").read_bytes()==old
+    monkeypatch.setattr(local,"atomic",real)
+    monkeypatch.setattr("builtins.input",lambda _: "GRANT gway-003")
+    with pytest.raises(FileNotFoundError):wt.grant(ledger,sid)
+    monkeypatch.setattr("builtins.input",lambda _: "APPLY PIN gway-003")
+    assert wt.apply_pin(ledger,sid)["pin_published"]
+    assert cfg.read_bytes()==after
+    assert cfg.stat().st_mode&0o777==0o640
+    monkeypatch.setattr("builtins.input",lambda _: "GRANT gway-003")
+    assert wt.grant(ledger,sid)["eligible"]
+    with ledger._connect() as db:
+        assert [tuple(r) for r in db.execute("SELECT device,enabled FROM execution_eligibility")]==[("gway-003",1)]
+
+def test_https_session_enrollment(ledger,tmp_path,monkeypatch):
+    """Actual TLS socket and canonical enrollment HTTP, no live services."""
+    import ssl
+    import threading
+    from http.client import HTTPSConnection
+    from http.server import ThreadingHTTPServer
+    from gway_remote import watchtower_enrollment as enrollment
+    from tests.bootstrap.fakes import MemoryWireGuard
+    key=tmp_path/"key.pem";cert=tmp_path/"cert.pem"
+    subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:P-256",
+                    "-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost",
+                    "-keyout",str(key),"-out",str(cert)],check=True,capture_output=True)
+    server_key=base64.b64encode(bytes(range(1,33))).decode()
+    monkeypatch.setattr(enrollment.subprocess,"run",lambda args,**kwargs:subprocess.CompletedProcess(args,0,server_key+"\n",""))
+    cfg=tmp_path/"hub.conf";cfg.write_text("[Interface]\nAddress = 10.90.0.1/24\n")
+    provisioner=enrollment.Provisioner(ledger,cfg,tmp_path/"backups",MemoryWireGuard(refuse_removal=True))
+    issued,secret=issue(ledger);prefix="/v1/bootstrap/"+secret
+    handler=enrollment.make_handler(provisioner,public_url=ORIGIN,wireguard_endpoint="register.gelectriic.com:51820")
+    server=ThreadingHTTPServer(("127.0.0.1",0),handler)
+    server_tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);server_tls.load_cert_chain(cert,key)
+    server.socket=server_tls.wrap_socket(server.socket,server_side=True)
+    worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+    client=ssl.create_default_context(cafile=str(cert))
+    def request(method,path,data=None):
+        conn=HTTPSConnection("localhost",server.server_address[1],context=client,timeout=12)
+        try:
+            conn.request(method,path,body=json.dumps(data) if data else None,headers={"Content-Type":"application/json"})
+            r=conn.getresponse();return r.status,r.read()
+        finally:conn.close()
+    try:
+        code,script=request("GET",prefix)
+        assert code==200 and b' precheck ' in script and b'runner.py resume' in script
+        payload={"device":"gway-003","public_key":WG,"token":secret,"ssh_host_key":HOST}
+        assert request("POST","/v1/enroll",dict(payload,device="gway-002"))[0]==403
+        assert request("POST","/v1/enroll",payload)[0]==200
+        assert request("POST",prefix+"/complete",{"device":"gway-003","public_key":WG})[0]==200
+        assert request("GET",prefix)[0]==404
+        assert request("POST","/v1/enroll",payload)[0]==403
+        assert wt.status(ledger,issued["id"])["attested_enrollment"]
+    finally:
+        server.shutdown();server.server_close();worker.join(timeout=3)
+
+def test_installer_interruption_does_not_replay(local_files,monkeypatch,tmp_path):
+    import builtins
+    import io
+    from pathlib import Path
+    from types import SimpleNamespace
+    b={"session":"a"*32,"identity":{"machine":"test"},"plan":PLAN,"uid":123,"user":"fixture"}
+    state={"acknowledged":True,"steps":{}}
+    monkeypatch.setattr(local.pwd,"getpwnam",lambda _:SimpleNamespace(pw_uid=123,pw_dir=str(tmp_path),pw_name="fixture"))
+    monkeypatch.setattr(local,"identity",lambda:b["identity"])
+    monkeypatch.setattr(local,"output",lambda argv:"[]")
+    real_read=Path.read_text
+    monkeypatch.setattr(Path,"read_text",lambda p,*a,**kw:"0" if str(p)=="/sys/class/net/eth0/carrier" else real_read(p,*a,**kw))
+    real_lexists=local.os.path.lexists
+    monkeypatch.setattr(local.os.path,"lexists",lambda p:False if str(p)=="/etc/ocpp-reports/forwarder.toml" else real_lexists(p))
+    real_open=builtins.open
+    monkeypatch.setattr(builtins,"open",lambda p,*a,**kw:io.StringIO() if str(p)=="/dev/tty" else real_open(p,*a,**kw))
+    calls=[]
+    def fake(account,argv,**kw):
+        if argv[0]=="./deploy.sh":
+            calls.append(argv)
+            assert json.loads((local_files/"state.json").read_text())["steps"]["gway-remote"]=="running"
+            raise KeyboardInterrupt
+        if "rev-parse" in argv:return SimpleNamespace(stdout=PLAN["revisions"]["gway-remote"])
+        return SimpleNamespace(stdout="")
+    monkeypatch.setattr(local,"operator_run",fake)
+    with pytest.raises(KeyboardInterrupt):local.install(b,state)
+    state=json.loads((local_files/"state.json").read_text())
+    with pytest.raises(ValueError,match="unresolved"):local.install(b,state)
+    assert len(calls)==1

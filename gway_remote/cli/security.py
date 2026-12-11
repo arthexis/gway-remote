@@ -198,7 +198,12 @@ def dispatch(args, parser):
                 url = ledger.register(args.target, minutes=args.minutes,
                                       public_url=settings["public_url"],
                                       repair_host_identity=args.repair_host_identity, replace=args.replace, satellite_plan=plan)["url"]
-                print(f"curl -fsSL '{url}' | sudo sh")
+                if plan is not None:
+                    # Fetch complete HTTPS artifact before invoking privileged shell.
+                    # No redirect and no pipeline that can hide a failed download.
+                    print(f"f=$(mktemp) && (trap 'rm -f \"$f\"' EXIT; curl -fsS --proto '=https' --max-redirs 0 '{url}' -o \"$f\" && sudo sh \"$f\")")
+                else:
+                    print(f"curl -fsSL '{url}' | sudo sh")
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
             parser.exit(1, "gway-remote: Watchtower registration unavailable: "
                         + type(exc).__name__ + "\\n")

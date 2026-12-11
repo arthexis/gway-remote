@@ -106,3 +106,29 @@ All code must first pass exact-head CI, then disposable clean-image tests
 including interruption at each publication, real SSH/Ansible/TLS/Collector
 acceptance and actual receipt reconciliation. No live bootstrap URL, secret,
 enrollment, config, grant or service change is authorized by this document.
+
+## Explicit recovery and serialized publications
+
+The integrated registration prints a complete-download command without
+redirects; legacy registration retains its existing output. The local
+precheck precedes enrollment and refuses historical install state and
+charger/default-route conflicts. The local binding includes operator UID.
+
+Pin staging, apply and grant share a nonblocking lock. The grant requires
+the published pin receipt and rechecks the original committed enrollment
+session in the same transaction that writes eligibility. Collector staging
+uses a single-source lock and excludes concurrent or unresolved sessions;
+its stage and apply receipts bind the candidate hash. Reconcile a lost apply
+receipt by repeating the reviewed publication only if all bytes and identity
+still match. Other config writers and daemon reloads must be excluded by
+an independently approved maintenance window.
+
+For a lost ACK or uncertain installer, use root-console
+`runner.py reconcile /root/reconciliation.json`. The root-private JSON
+must contain session, identity (exact local binding), phase (ack, one of
+the three repository names, or forwarder), decision (verified or
+not_started_or_rolled_back; ACK accepts only verified), and evidence_sha256.
+The operator must independently verify actual evidence (including
+Watchtower's session/identity for lost ACK) and retain it securely. The
+hash is an operator reference, not automatic proof of health. The previous
+receipt and decision are persisted together; no automatic uncertain replay.

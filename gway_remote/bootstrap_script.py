@@ -71,11 +71,13 @@ curl -fsS --proto '=https' --max-redirs 0 -X POST -H 'Content-Type: application/
         )
         source = source.replace("command -v apt-get", guard + "command -v apt-get", 1)
         source = source.replace("python3 curl wireguard-tools", "python3 curl wireguard-tools git ansible-core openssh-server", 1)
-        prepare = (
+        payload_stage = (
             f"printf '%s' '{payload}' | base64 -d > \"$temp/plan.json\"\n"
             f"printf '%s' '{code}' | base64 -d > \"$temp/runner.py\"\n"
-            f"python3 \"$temp/runner.py\" prepare \"$temp/plan.json\" '{session_id}' \"$SUDO_USER\"\n"
+            'python3 "$temp/runner.py" precheck "$SUDO_USER"\n'
         )
+        source = source.replace('curl -fsS --proto', payload_stage + 'curl -fsS --proto', 1)
+        prepare = f"python3 \"$temp/runner.py\" prepare \"$temp/plan.json\" '{session_id}' \"$SUDO_USER\"\n"
         source = source.replace('pub="$(wg show gway public-key)"', prepare + 'pub="$(wg show gway public-key)"', 1)
         source += 'rm -rf "$temp"\npython3 /var/lib/gway-satellite-bootstrap/runner.py ack\npython3 /var/lib/gway-satellite-bootstrap/runner.py resume\n'
     return source.encode("utf-8")
