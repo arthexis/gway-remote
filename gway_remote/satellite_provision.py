@@ -15,7 +15,16 @@ import tempfile
 NODE = "gway-003"
 ROOT_UID = 0
 ROOT = Path("/var/lib/gway-satellite-bootstrap")
-REPOS = ("gway-remote", "ocpp-csms", "ocpp-reports")
+REPOS = ("gway-remote", "ocpp-csms", "ocpp-reports", "gway-agent-ops")
+
+AGENTOPS_ROOT = Path("/home/arthe/.local/share/gway-agent-ops")
+AGENTOPS_POLICY = Path("/etc/gway-remote/satellite-agentops.json")
+AGENTOPS_PROVIDER = Path("/etc/gway-mcp-providers")
+MAX_AGENTOPS_REPOS = tuple("arthexis/"+name for name in REPOS)
+
+def validate_agentops_repositories(repos):
+    require(type(repos) is list and bool(repos) and all(type(r) is str and r in MAX_AGENTOPS_REPOS for r in repos)
+            and len(set(repos))==len(repos), "invalid satellite AgentOps repository restriction")
 
 def require(ok, message):
     if not ok:
@@ -26,7 +35,7 @@ def read_private(path):
     require(stat.S_ISREG(st.st_mode) and st.st_uid == ROOT_UID and not st.st_mode & 0o077 and st.st_nlink == 1, "unsafe state")
     return path.read_bytes()
 
-def atomic(path, content, *, metadata=None):
+def atomic(path, content, *, metadata=None, mode=0o600):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         tmp = Path(f.name)
         try:
@@ -35,6 +44,8 @@ def atomic(path, content, *, metadata=None):
             if metadata is not None:
                 os.fchown(f.fileno(),metadata.st_uid,metadata.st_gid)
                 os.fchmod(f.fileno(),stat.S_IMODE(metadata.st_mode))
+            else:
+                os.fchmod(f.fileno(),mode)
             os.fsync(f.fileno())
             os.replace(tmp, path)
             fd = os.open(path.parent, os.O_DIRECTORY)
@@ -80,13 +91,14 @@ def identity():
 
 def parse_plan(raw):
     p = json.loads(raw)
-    require(set(p) == {"schema","node","site","source_id","collector","revisions","relay_public_key"}
-            and p["schema"] == 1 and p["node"] == p["source_id"] == NODE
+    require(set(p) == {"schema","node","site","source_id","collector","revisions","relay_public_key", "agentops_repositories"}
+            and type(p["schema"]) is int and p["schema"] == 2 and p["node"] == p["source_id"] == NODE
             and p["site"] == "Audi San Pedro"
             and p["collector"] == "https://collector.gelectriic.com/api/replication", "wrong plan")
     require(set(p["revisions"]) == set(REPOS)
             and all(re.fullmatch("[a-f0-9]{40}", v) for v in p["revisions"].values()), "wrong revisions")
     require(re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+", p["relay_public_key"]), "wrong relay key")
+    validate_agentops_repositories(p["agentops_repositories"])
     return p
 
 def phases(plan):
@@ -96,7 +108,8 @@ def phases(plan):
         ("ocpp-csms", ["./deploy.sh","--no-private-diag-probe","--","-e",json.dumps({
             "ocpp_discover_dhcp_enabled":False,"ocpp_discover_direct_pair":[],
             "ocpp_discover_duplicate_recovery":[],"ocpp_csms_mcp_enabled":False,"ocpp_csms_mcp_execute":False})]),
-        ("ocpp-reports", ["./deploy.sh","--satellite"])]
+        ("ocpp-reports", ["./deploy.sh","--satellite"]),
+        ("gway-agent-ops", ["sh","./deploy.sh","--expected-sha",plan["revisions"]["gway-agent-ops"]])]
 def next_phase(state):
     steps = state["steps"]
     require(set(steps) <= set(REPOS), "unknown phase")
@@ -112,6 +125,11 @@ def fresh_guard(user):
     require(not os.path.lexists("/etc/ocpp-reports/forwarder.toml"),"existing forwarding config")
     require(not os.path.lexists("/opt/ocpp-reports/current") and not os.path.lexists("/opt/gway-remote/gway_remote"),"existing installation needs separate reconciliation")
     account=pwd.getpwnam(user)
+    require(user=="arthe" and account.pw_dir=="/home/arthe", "canonical AgentOps owner required")
+    for path in (AGENTOPS_ROOT, AGENTOPS_POLICY, AGENTOPS_PROVIDER/"agentops.json",
+                 AGENTOPS_PROVIDER/"agentops.runtime.json", AGENTOPS_PROVIDER/"agentops.repositories",
+                 Path(account.pw_dir)/".config/gway-agent-ops", Path(account.pw_dir)/".local/bin/agent"):
+        require(not os.path.lexists(path), "existing AgentOps state needs reconciliation")
     require(account.pw_uid!=0 and user not in ("gway-relay","gway-exec"),"nonroot operator required")
     require(not (Path(account.pw_dir)/"ocpp-csms-data").exists() and not os.path.lexists("/var/lib/ocpp-reports/warehouse.sqlite")
             and not os.path.lexists("/var/lib/ocpp-reports/forwarder.sqlite"),"historical evidence requires reconciliation")
@@ -154,6 +172,55 @@ def operator_run(account, argv, *, cwd=None, tty=None, capture=False):
            "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",*argv]
     return subprocess.run(cmd,cwd=cwd,stdin=tty,check=True,text=True,capture_output=capture)
 
+def protected_policy_directory(path):
+    st=path.lstat()
+    require(stat.S_ISDIR(st.st_mode) and st.st_uid==ROOT_UID and not st.st_mode&0o022,
+            "unsafe AgentOps policy directory")
+
+def protected_policy(path):
+    protected_policy_directory(path.parent)
+    st=path.lstat()
+    require(stat.S_ISREG(st.st_mode) and st.st_uid==ROOT_UID and st.st_nlink==1
+            and not st.st_mode&0o022 and st.st_size<=8192, "unsafe AgentOps policy")
+    return path.read_bytes()
+
+def private_owner_path(path,uid,directory=False):
+    st=path.lstat()
+    require((stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode))
+            and st.st_uid==uid and not st.st_mode&0o077,"unsafe AgentOps private state")
+
+def agentops_install_guard(account):
+    require(account.pw_name=="arthe" and account.pw_dir=="/home/arthe" and account.pw_uid!=0,
+            "canonical AgentOps owner required")
+    require(json.loads(protected_policy(Path("/etc/gway-remote/executor-identity.json")))=={"user":"arthe"},
+            "AgentOps and node executor identities differ")
+    for path in (AGENTOPS_POLICY,AGENTOPS_PROVIDER/"agentops.json",
+                 AGENTOPS_PROVIDER/"agentops.runtime.json",AGENTOPS_ROOT/"current"):
+        require(not os.path.lexists(path),"existing AgentOps activation needs reconciliation")
+    require(sys.stdin.isatty() and sys.stdout.isatty(),"AgentOps requires local console")
+
+def verify_agentops_install(account,revision):
+    release=AGENTOPS_ROOT/"releases"/revision
+    current=AGENTOPS_ROOT/"current"
+    require(current.is_symlink() and current.resolve(strict=True)==release,
+            "AgentOps active release mismatch")
+    expected=str(current/"bin/agent-mcp")
+    require(json.loads(protected_policy(AGENTOPS_PROVIDER/"agentops.json"))==
+            {"source_id":"agentops","revision":revision,"executable":expected,"argv":[expected]},
+            "AgentOps manifest mismatch or unexpected broker grant")
+    for name in ("agent","agent-mcp"):
+        p=release/"bin"/name; st=p.lstat()
+        require(stat.S_ISREG(st.st_mode) and st.st_uid==account.pw_uid and st.st_mode&0o111
+                and not st.st_mode&0o022,"unsafe pinned AgentOps executable")
+
+def publish_policy_once(path,value):
+    raw=json.dumps(value,sort_keys=True).encode()+b"\n"
+    protected_policy_directory(path.parent)
+    if os.path.lexists(path):
+        require(protected_policy(path)==raw,"existing policy differs; reconcile")
+    else:
+        atomic(path,raw,mode=0o644)
+
 def install(b,state):
     require(state["acknowledged"] is True, "enrollment completion not confirmed")
     account = pwd.getpwnam(b["user"])
@@ -168,6 +235,10 @@ def install(b,state):
                 require(all(r.get("dev")!="eth0" for r in routes),"charger interface carries default route")
             require(not os.path.lexists("/etc/ocpp-reports/forwarder.toml"), "forwarding requires separate onboarding")
             require(identity()==b["identity"],"identity changed")
+            if name=="gway-agent-ops":
+                agentops_install_guard(account)
+                require(input("Type INSTALL AGENTOPS gway-003: ")=="INSTALL AGENTOPS gway-003",
+                        "AgentOps installation not approved")
             rev = plan["revisions"][name]
             repo = checkout/name
             state["steps"][name]="running"
@@ -183,6 +254,8 @@ def install(b,state):
                 require(not operator_run(account,["git","-C",str(repo),"status","--porcelain"],capture=True).stdout.strip(),"dirty checkout")
                 argv = dict(phases(plan))[name]
                 operator_run(account,argv,cwd=repo,tty=tty)
+                if name=="gway-agent-ops":
+                    verify_agentops_install(account,rev)
             except (OSError,ValueError,subprocess.SubprocessError):
                 state["steps"][name]="failed"
                 dump(ROOT/"state.json",state)
@@ -270,6 +343,49 @@ def reconcile(b,state, evidence_path):
     else:del state["steps"][phase]
     dump(ROOT/"state.json",state)
 
+def authorize_agentops(b,state,evidence_path):
+    """Explicit local approval after installation and independent credential review."""
+    require(state["acknowledged"] is True and next_phase(state) is None,
+            "all four installations required")
+    account=pwd.getpwnam(b["user"])
+    require(account.pw_uid==b["uid"] and account.pw_name=="arthe" and account.pw_dir=="/home/arthe",
+            "operator identity mismatch")
+    require(sys.stdin.isatty() and sys.stdout.isatty(),"local console required")
+    revision=b["plan"]["revisions"]["gway-agent-ops"]
+    verify_agentops_install(account,revision)
+    evidence=json.loads(read_private(Path(evidence_path)))
+    require(type(evidence) is dict and set(evidence)=={"session","repositories","credential_scope_verified","evidence_sha256","codex_executable"}
+            and evidence["session"]==b["session"] and evidence["repositories"]==b["plan"]["agentops_repositories"]
+            and evidence["credential_scope_verified"] is True and re.fullmatch("[a-f0-9]{64}",evidence["evidence_sha256"]),
+            "independent restricted credential review required")
+    codex=Path(evidence["codex_executable"])
+    require(codex.is_absolute() and codex.name=="codex" and ".." not in codex.parts,
+            "invalid approved Codex path")
+    resolved=codex.resolve(strict=True)
+    for p in (codex.parent,resolved.parent,resolved):
+        st=p.lstat()
+        require(st.st_uid in (0,account.pw_uid) and not st.st_mode&0o022,
+                "unsafe Codex path")
+    require(resolved.is_file() and resolved.stat().st_mode&0o111,"Codex executable required")
+    workspace=AGENTOPS_ROOT/"workspaces"
+    private_owner_path(workspace,account.pw_uid,True)
+    private_owner_path(AGENTOPS_ROOT/"codex-home",account.pw_uid,True)
+    for name in ("auth.json","config.toml"):
+        private_owner_path(AGENTOPS_ROOT/"codex-home"/name,account.pw_uid)
+    require(json.loads(protected_policy(Path("/etc/gway-remote/executor-identity.json")))=={"user":"arthe"},
+            "AgentOps executor mismatch")
+    require(input("Type AUTHORIZE AGENTOPS gway-003: ")=="AUTHORIZE AGENTOPS gway-003",
+            "authorization refused")
+    runtime={"workspace":str(workspace),"agent_executable":str(AGENTOPS_ROOT/"releases"/revision/"bin/agent"),
+             "codex_executable":str(codex)}
+    publish_policy_once(AGENTOPS_PROVIDER/"agentops.runtime.json",runtime)
+    policy={"session":b["session"],"revision":revision,"repositories":evidence["repositories"],
+            "evidence_sha256":evidence["evidence_sha256"],"enabled":True,
+            "runtime_sha256":hashlib.sha256(protected_policy(AGENTOPS_PROVIDER/"agentops.runtime.json")).hexdigest()}
+    publish_policy_once(AGENTOPS_POLICY,policy)
+    state["agentops_authorization"]=policy
+    dump(ROOT/"state.json",state)
+
 def main():
     os.umask(0o077)
     try:
@@ -295,6 +411,8 @@ def main():
             elif sys.argv[1:]==["resume"]:
                 install(b,state)
                 print("Satellite installers complete; Watchtower execution and Collector commissioning pending.")
+            elif len(sys.argv)==3 and sys.argv[1]=="agentops-authorize":
+                authorize_agentops(b,state,sys.argv[2])
             elif sys.argv[1:]==["forward"]:
                 forward(b,state)
             elif sys.argv[1:]==["status"]:

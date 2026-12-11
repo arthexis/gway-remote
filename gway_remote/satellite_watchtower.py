@@ -61,6 +61,7 @@ def session(ledger, session_id):
 def status(ledger, session_id):
     row,plan=session(ledger,session_id)
     result={"session":session_id,"node":NODE,"revisions":plan["revisions"],
+            "agentops_repository_plan":plan["agentops_repositories"],
             "enrollment_acknowledged":bool(row["consumed_at"] and not row["revoked_at"]),
             "attested_enrollment":False}
     if result["enrollment_acknowledged"] and row["bound"]:

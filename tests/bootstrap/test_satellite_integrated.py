@@ -11,9 +11,10 @@ from gway_remote.satellite_plan import validate_plan
 from tests.bootstrap.test_host_identity_end_to_end import HOST, WG, HEADER
 
 RELAY="ssh-ed25519 "+base64.b64encode(HEADER+bytes(range(1,33))).decode()
-PLAN={"schema":1,"node":"gway-003","source_id":"gway-003","site":"Audi San Pedro",
+PLAN={"schema":2,"node":"gway-003","source_id":"gway-003","site":"Audi San Pedro",
       "collector":"https://collector.gelectriic.com/api/replication","relay_public_key":RELAY,
-      "revisions":{"gway-remote":"a"*40,"ocpp-csms":"b"*40,"ocpp-reports":"c"*40}}
+      "revisions":{"gway-remote":"a"*40,"ocpp-csms":"b"*40,"ocpp-reports":"c"*40,"gway-agent-ops":"d"*40},
+      "agentops_repositories":["arthexis/ocpp-csms","arthexis/gway-agent-ops"]}
 ORIGIN="https://register.gelectriic.com"
 
 def issue(ledger):
@@ -294,3 +295,150 @@ def test_exact_canonical_source_identity():
                         ("gway-003",b'[node]\nid = "gway-005"\n'),
                         ("gway-003",b'[node]\nid = "gway-003"\nextra = true\n')):
         with pytest.raises(ValueError):local.validate_source_identity(host,config)
+
+def test_mandatory_agentops_plan():
+    assert dict(local.phases(PLAN))["gway-agent-ops"]==["sh","./deploy.sh","--expected-sha","d"*40]
+    steps={n:"succeeded" for n in local.REPOS[:-1]}
+    assert local.next_phase({"steps":steps})=="gway-agent-ops"
+    steps["gway-agent-ops"]="running"
+    with pytest.raises(ValueError):local.next_phase({"steps":steps})
+    steps["gway-agent-ops"]="succeeded"
+    assert local.next_phase({"steps":steps}) is None
+    for delta in ({"schema":1},{"agentops_repositories":[]},{"agentops_repositories":["arthexis/gway-ap-kiosk"]},
+                  {"agentops_repositories":["arthexis/*"]},{"agentops_repositories":["arthexis/ocpp-csms"]*2},
+                  {"revisions":{n:sha for n,sha in PLAN["revisions"].items() if n!="gway-agent-ops"}}):
+        bad=dict(PLAN,**delta)
+        with pytest.raises(ValueError):local.parse_plan(json.dumps(bad))
+        with pytest.raises(ValueError):validate_plan("gway-003",bad)
+
+def test_satellite_agentops_ingress(local_files,monkeypatch):
+    from gway_remote import satellite_agentops_policy as gate
+    from gway_remote.mcp_source_registry import SourceRegistration
+    monkeypatch.setattr(gate.socket,"gethostname",lambda:"gway-003")
+    root=local_files/"agentops";root.mkdir()
+    release=root/"releases"/("d"*40)/"bin";release.mkdir(parents=True)
+    exe=release/"agent-mcp";exe.write_text("fixture");exe.chmod(0o700)
+    (root/"current").symlink_to(release.parent)
+    stable=str(root/"current/bin/agent-mcp")
+    reg=SourceRegistration("agentops","d"*40,stable,(stable,),"arthe",True)
+    policy=local_files/"policy.json"
+    monkeypatch.setattr(local,"AGENTOPS_POLICY",policy)
+    monkeypatch.setattr(local,"AGENTOPS_ROOT",root)
+    assert gate.permitted_tools(reg)=={"status"}
+    gate.authorize(reg,"status",{},"read")
+    args={"ref":"arthexis/ocpp-csms#1","at":"2026-12-11T00:00:00Z"}
+    with pytest.raises(ValueError):gate.authorize(reg,"submit",args,"execute")
+    import hashlib
+    monkeypatch.setattr(local,"AGENTOPS_PROVIDER",local_files)
+    runtime=local_files/"agentops.runtime.json"
+    local.dump(runtime,{"workspace":"fixture"})
+    data={"session":"a"*32,"revision":"d"*40,"repositories":["arthexis/ocpp-csms"],"evidence_sha256":"f"*64,"enabled":True,
+          "runtime_sha256":hashlib.sha256(runtime.read_bytes()).hexdigest()}
+    local.dump(policy,data)
+    gate.authorize(reg,"submit",args,"execute")
+    assert "submit" in gate.permitted_tools(reg)
+    for tool,params,scope in (("submit",args,"read"),("submit",dict(args,ref="arthexis/ocpp-reports#1"),"execute"),
+                              ("submit",dict(args,ref="arthexis/ocpp-csms#0"),"execute"),("schedule",args,"execute"),
+                              ("task_start",{},"execute"),("workspace_session_open",{},"execute"),("assignment_candidates",{},"read")):
+        with pytest.raises(ValueError):gate.authorize(reg,tool,params,scope)
+    local.dump(runtime,{"workspace":"changed"})
+    with pytest.raises(ValueError):gate.authorize(reg,"submit",args,"execute")
+    local.dump(policy,dict(data,revision="e"*40))
+    with pytest.raises(ValueError):gate.authorize(reg,"submit",args,"execute")
+    for node in ("gway-001","gway-002","gway-005"):
+        monkeypatch.setattr(gate.socket,"gethostname",lambda:node)
+        assert gate.permitted_tools(reg) is None
+        gate.authorize(reg,"submit",args,"execute")
+
+def test_agentops_publication_explicit_and_recoverable(local_files,monkeypatch):
+    import os
+    from types import SimpleNamespace
+    root=local_files/"agentops";root.mkdir(mode=0o700)
+    provider=local_files/"provider";provider.mkdir(mode=0o700)
+    policy=local_files/"agentops-policy.json"
+    monkeypatch.setattr(local,"AGENTOPS_ROOT",root)
+    monkeypatch.setattr(local,"AGENTOPS_PROVIDER",provider)
+    monkeypatch.setattr(local,"AGENTOPS_POLICY",policy)
+    uid=os.geteuid()
+    monkeypatch.setattr(local.pwd,"getpwnam",lambda _:SimpleNamespace(pw_uid=uid,pw_name="arthe",pw_dir="/home/arthe"))
+    monkeypatch.setattr(local,"verify_agentops_install",lambda account,sha:None)
+    original=local.protected_policy
+    monkeypatch.setattr(local,"protected_policy",lambda p:b'{"user":"arthe"}' if str(p)=="/etc/gway-remote/executor-identity.json" else original(p))
+    monkeypatch.setattr("sys.stdin.isatty",lambda:True)
+    monkeypatch.setattr("sys.stdout.isatty",lambda:True)
+    for name in ("workspaces","codex-home"):
+        (root/name).mkdir(mode=0o700)
+    for name in ("auth.json","config.toml"):
+        local.atomic(root/"codex-home"/name,b"fixture")
+    codex=local_files/"codex";codex.write_text("fixture");codex.chmod(0o700)
+    b={"session":"a"*32,"uid":uid,"user":"arthe","plan":PLAN}
+    state={"acknowledged":True,"steps":{n:"succeeded" for n in local.REPOS}}
+    e=local_files/"evidence"
+    evidence={"session":b["session"],"repositories":PLAN["agentops_repositories"],
+              "credential_scope_verified":True,"evidence_sha256":"a"*64,"codex_executable":str(codex)}
+    local.dump(e,dict(evidence,credential_scope_verified=False))
+    with pytest.raises(ValueError):local.authorize_agentops(b,state,e)
+    assert not policy.exists()
+    local.dump(e,evidence)
+    monkeypatch.setattr("builtins.input",lambda _:"NO")
+    with pytest.raises(ValueError):local.authorize_agentops(b,state,e)
+    assert not policy.exists()
+    monkeypatch.setattr("builtins.input",lambda _:"AUTHORIZE AGENTOPS gway-003")
+    real=local.dump
+    def interrupted(path,obj):
+        if path.name=="state.json":raise OSError("lost receipt")
+        real(path,obj)
+    monkeypatch.setattr(local,"dump",interrupted)
+    with pytest.raises(OSError):local.authorize_agentops(b,state,e)
+    assert policy.exists()
+    before=policy.read_bytes()
+    monkeypatch.setattr(local,"dump",real)
+    local.authorize_agentops(b,state,e)
+    assert policy.read_bytes()==before
+    assert json.loads((local_files/"state.json").read_bytes())["agentops_authorization"]==json.loads(before)
+    local.dump(e,dict(evidence,evidence_sha256="b"*64))
+    with pytest.raises(ValueError):local.authorize_agentops(b,state,e)
+    assert policy.read_bytes()==before
+
+def test_agentops_stdio_does_not_dispatch_stale_catalog(local_files,monkeypatch):
+    import hashlib
+    from gway_remote import satellite_agentops_policy as gate,mcp_source_stdio as stdio
+    from gway_remote.mcp_source_registry import SourceRegistration
+    monkeypatch.setattr(gate.socket,"gethostname",lambda:"gway-003")
+    root=local_files/"agentops";root.mkdir()
+    exe=root/"releases"/("d"*40)/"bin"/"agent-mcp"
+    exe.parent.mkdir(parents=True);exe.write_text("fixture");exe.chmod(0o700)
+    reg=SourceRegistration("agentops","d"*40,str(exe),(str(exe),),"arthe",True)
+    policy=local_files/"policy.json"
+    monkeypatch.setattr(local,"AGENTOPS_ROOT",root)
+    monkeypatch.setattr(local,"AGENTOPS_POLICY",policy)
+    monkeypatch.setattr(local,"AGENTOPS_PROVIDER",local_files)
+    runtime=local_files/"agentops.runtime.json";local.dump(runtime,{"workspace":"fixture"})
+    data={"session":"a"*32,"revision":"d"*40,"repositories":["arthexis/ocpp-csms"],
+          "evidence_sha256":"f"*64,"enabled":True,"runtime_sha256":hashlib.sha256(runtime.read_bytes()).hexdigest()}
+    decl={"name":"submit","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":False}}
+    status={"name":"status","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":True}}
+    calls=[];stale=[False]
+    class Session:
+        def __init__(self,*a,**k):calls.append("open")
+        def __enter__(self):return self
+        def __exit__(self,*a):pass
+        def initialize(self):pass
+        def request(self,rid,method,params):
+            calls.append(method)
+            if method=="tools/list":
+                if stale[0]:policy.unlink()
+                return {"tools":[status,decl]}
+            return {"content":[]}
+    monkeypatch.setattr(stdio,"_Session",Session)
+    args={"ref":"arthexis/ocpp-csms#1","at":"2026-12-11T00:00:00Z"}
+    assert stdio.list_source_tools(reg)==[status]
+    calls.clear()
+    with pytest.raises(stdio.SourceProtocolError):stdio.call_source_tool(reg,"submit",args,decl,authorized_scope="execute")
+    assert not calls
+    local.dump(policy,data)
+    assert stdio.list_source_tools(reg)==[status,decl]
+    assert stdio.call_source_tool(reg,"submit",args,decl,authorized_scope="execute")=={"content":[]}
+    calls.clear();stale[0]=True
+    with pytest.raises(stdio.SourceProtocolError):stdio.call_source_tool(reg,"submit",args,decl,authorized_scope="execute")
+    assert calls==["open","tools/list"]

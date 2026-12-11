@@ -2,7 +2,7 @@
 
 Opt-in draft workflow, not a deployed service. Existing registration URLs,
 repair URLs, 002/005, and enrollment authority remain unchanged. The plan
-binds one fresh gway-003 enrollment session to exactly three reviewed Git
+binds one fresh gway-003 enrollment session to exactly four reviewed Git
 revisions, the approved Watchtower relay public key, Audi San Pedro and
 its independent Collector source. It contains no credentials.
 
@@ -10,10 +10,11 @@ its independent Collector source. It contains no credentials.
 
 At the trusted Watchtower console verify no active, historical, unmanaged
 or archived 003 peer/source conflict. Review exact CI and compatible
-releases. Make a root-owned nonwritable JSON plan with schema=1,
+releases. Make a root-owned nonwritable JSON plan with schema=2,
 node/source_id=gway-003, site="Audi San Pedro",
 collector="https://collector.gelectriic.com/api/replication", revisions
-(object with gway-remote, ocpp-csms and ocpp-reports full commit SHAs),
+(object with gway-remote, ocpp-csms, ocpp-reports and gway-agent-ops full commit SHAs),
+agentops_repositories (nonempty explicit subset of the four exact arthexis/ repository names; no wildcards),
 relay_public_key (canonical ED25519 client public key exported from the
 existing approved relay transport). Use the canonical export command
 `sudo gway-remote watchtower relay-public-key gway-001`; no private key.
@@ -24,7 +25,7 @@ sudo gway-remote register gway-003 --satellite-plan /root/gway-003-plan.json
 
 The short-lived URL is printed only at the operator console. Run the
 printed command on the freshly imaged Pi, hostname gway-003, existing
-non-root sudo operator and separate management uplink; eth0 disconnected.
+non-root sudo operator arthe with home /home/arthe and separate management uplink; eth0 disconnected.
 Never log/share the URL. The original enrollment and host attestation
 precede ACK and local installers. No token is needed for subsequent
 provisioning. The root-owned runner and receipts are bound to machine ID,
@@ -126,7 +127,7 @@ an independently approved maintenance window.
 For a lost ACK or uncertain installer, use root-console
 `runner.py reconcile /root/reconciliation.json`. The root-private JSON
 must contain session, identity (exact local binding), phase (ack, one of
-the three repository names, or forwarder), decision (verified or
+the four repository names, or forwarder), decision (verified or
 not_started_or_rolled_back; ACK accepts only verified), and evidence_sha256.
 The operator must independently verify actual evidence (including
 Watchtower's session/identity for lost ACK) and retain it securely. The
@@ -136,7 +137,7 @@ receipt and decision are persisted together; no automatic uncertain replay.
 ## Physical readiness gate (003 pilot)
 
 Before issuing a real URL, re-review the exact merged/published release
-and CI for all three repositories. Audit snapshots are not deployment
+and CI for all four repositories. Audit snapshots are not deployment
 approvals. Confirm the full OS hostname is exactly gway-003 (not an FQDN);
 if node.toml exists, require a protected regular file with exactly
 [node] id = "gway-003". Fresh installation refuses pre-existing
@@ -164,7 +165,51 @@ Field evidence required in order:
 - Verify local CSMS/Discover/Reports services, immutable source identity,
   actual replication ACK, dashboard, charger identity/topology, authorized
   charging and reboot convergence. Compare 002/005 before and after.
-  No deployment grants, provider activation or experimental profiles.
+  No deployment grants, unapproved provider activation or experimental profiles.
 
 The offline suite and canonical schema checks are not field acceptance.
 Other configuration writers must be excluded during publication.
+
+
+## AgentOps — required satellite installation, separate activation
+
+The fourth phase runs the owning repository's canonical
+`sh ./deploy.sh --expected-sha FULL_SHA` as arthe, only after the first
+three phases and explicit INSTALL AGENTOPS gway-003 confirmation.
+The publisher verifies the exact installed revision and live local MCP
+ping. The runner checks the selected node executor, active release and
+manifest (no broker deployment declaration). Failed/interrupted AgentOps
+installation has the same durable phase receipt and reconciliation rule
+as other installers. No AgentOps credentials are copied or created.
+
+The current reviewed AgentOps revision 938ccf476326ef9a39eb2cf993cd53751fce4f1a
+does not enforce the legacy GWAY_AGENT_ALLOWED_REPOS variable. On 003 the
+GWay Remote MCP ingress therefore permits only status until a separately
+approved root-owned policy exists. Prepare the canonical private workspace,
+owner-local Codex CLI and authentication using independent scoped
+credentials. Verify actual GitHub access is restricted to the approved
+repositories and retain operator evidence. Never copy controller credentials.
+
+After installation and independent credential review, at the local trusted
+console supply root-private JSON with session, repositories (exact plan
+list), credential_scope_verified=true, evidence_sha256 (reference to retained
+review evidence), codex_executable (absolute reviewed path ending in codex).
+Then run:
+```sh
+sudo python3 /var/lib/gway-satellite-bootstrap/runner.py agentops-authorize /root/agentops-approval.json
+```
+This requires explicit AUTHORIZE AGENTOPS gway-003 confirmation and publishes
+the canonical root-managed runtime policy first, then the session/revision/
+repository/runtime-hash authorization. The latter is the commit point.
+A lost receipt can be recovered only by verifying identical publication.
+No broader deployment rights, automatic pickup, timers, scheduling,
+recurring work, arbitrary background tasks or workspace-session mutation
+are enabled by this pilot. MCP submit requires gway:execute, canonical
+trusted-issue admission, and an exact authorized repo; preview/observe/report
+are likewise repo-scoped. Existing bearer and Watchtower pin/eligibility
+requirements remain in force. Changes to approved scope require separate
+review. This is an MCP ingress restriction, not an OS sandbox or enforcement
+of GitHub credential permissions inside a running agent or node_exec.
+Do not activate without independently verified scoped credentials.
+003 provider discovery and actual owner-local execution must be verified
+in the field; no live authorization follows from offline tests.
