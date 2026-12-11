@@ -37,6 +37,37 @@ class MCPRuntimeStageTests(unittest.TestCase):
                         "user.email=test@example.invalid", "commit", "-qm", "fixture"], check=True)
         self.sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
 
+    def test_gate_call_renders_only_validated_failure_reports(self):
+        token = "a" * 32
+        record = {"target": self.sha, "token": token}
+        report = dict(schema="watchtower-gate-failure/v1", reason="drain_blocked",
+                      dispatching=1, profile_bindings=0, periodic_inflight=0)
+        cases = (
+            (78, json.dumps(report), "drain_blocked dispatching=1 profile_bindings=0 periodic_inflight=0"),
+            (78, json.dumps({**report, "dispatching": True}), "invalid_failure_report"),
+            (78, json.dumps({**report, "profile_bindings": 10**10}), "invalid_failure_report"),
+            (78, json.dumps({**report, "token": token}), "invalid_failure_report"),
+            (78, json.dumps({**report, "reason": [token]}), "invalid_failure_report"),
+            (78, token * 40, "invalid_failure_report"),
+            (1, token, "helper_exit_failed"),
+            (0, json.dumps(report), "invalid_helper_output"),
+        )
+        for rc, output, detail in cases:
+            with self.subTest(detail=detail, rc=rc):
+                result = subprocess.CompletedProcess([token], rc, output, token)
+                with patch.object(STAGE.subprocess, "run", return_value=result):
+                    with self.assertRaises(STAGE.GateCallError) as failure:
+                        STAGE.gate_call(self.prefix, record, "freeze")
+                self.assertEqual(str(failure.exception), f"watchtower_gate freeze {detail}")
+                self.assertNotIn(token, str(failure.exception))
+
+    def test_gate_call_distinguishes_timeout_without_exposing_subprocess_data(self):
+        token = "a" * 32
+        error = subprocess.TimeoutExpired([token], 15, output=token, stderr=token)
+        with patch.object(STAGE.subprocess, "run", side_effect=error):
+            with self.assertRaisesRegex(STAGE.GateCallError, "^watchtower_gate owner helper_timeout$"):
+                STAGE.gate_call(self.prefix, {"target": self.sha, "token": token}, "owner")
+
     def test_stages_exact_committed_package_and_importable_launcher(self):
         (self.source / "gway_remote/mcp_http.py").write_text("raise RuntimeError('dirty')\n")
         (self.source / "gway_remote/untracked.py").write_text("secret = True\n")

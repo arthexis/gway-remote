@@ -175,22 +175,31 @@
           - --stage-only
       changed_when: false
 
-    - name: Journal exact releases and close gateway execution admission
-      become: true
-      ansible.builtin.command:
-        argv:
-          - /usr/bin/python3
-          - -I
-          - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
-          - --operation
-          - begin
-          - --revision
-          - "{{ mcp_sha.stdout }}"
-          - --token
-          - "{{ mcp_correlation.stdout }}"
-          - --previous
-          - "{{ mcp_original_target.stdout.split('/')[1] }}"
-      changed_when: true
+    - name: Close gateway admission before activation
+      block:
+        - name: Journal exact releases and close gateway execution admission
+          become: true
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -I
+              - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+              - --operation
+              - begin
+              - --revision
+              - "{{ mcp_sha.stdout }}"
+              - --token
+              - "{{ mcp_correlation.stdout }}"
+              - --previous
+              - "{{ mcp_original_target.stdout.split('/')[1] }}"
+          changed_when: true
+          no_log: true
+      rescue:
+        - name: Report only validated gateway admission diagnostics
+          ansible.builtin.fail:
+            msg: "{{ (ansible_failed_result.stderr | default('') | trim | regex_search(mcp_gate_error_pattern)) or 'Watchtower admission failed without a validated diagnostic' }}"
+          vars:
+            mcp_gate_error_pattern: '\Awatchtower_gate (owner|freeze) (helper_error|owner_mismatch|auxiliary_freeze_failed|permission_denied|ledger_busy|ledger_error|helper_timeout|helper_launch_failed|helper_exit_failed|invalid_helper_output|invalid_failure_report|drain_blocked dispatching=[0-9]{1,9} profile_bindings=[0-9]{1,9} periodic_inflight=[0-9]{1,9})\Z'
 
     - name: Stage and activate only the dedicated MCP runtime
       block:

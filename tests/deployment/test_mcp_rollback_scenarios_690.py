@@ -49,7 +49,8 @@ class InvalidChallengesHandler(Handler):
 class RollbackProbeTests(unittest.TestCase):
     def run_probes(self, gateway_port, oauth_port, *, pointer_failure=False, unit_failure=False, restart_failure=False, wrong_issuer=False):
         play = yaml.safe_load((ROOT / 'ansible/playbooks/watchtower-mcp.yml').read_text())
-        block = next(t for t in play[0]['tasks'] if 'rescue' in t)
+        block = next(t for t in play[0]['tasks']
+                     if t['name'] == 'Stage and activate only the dedicated MCP runtime')
         selected = [deepcopy(t) for t in block['rescue'] if t['name'] in (
             'Restore journal-bound previous pointer atomically if activation failed',
             'Restore original OAuth service unit exactly',
@@ -137,6 +138,37 @@ class RollbackProbeTests(unittest.TestCase):
                              else 'rollback_unhealthy')
             self.assertEqual((root/'thawed').exists(),receipt.read_text()=='rollback_healthy')
             return result
+
+    def test_admission_refusals_only_emit_validated_diagnostics_and_stop_activation(self):
+        play = yaml.safe_load((ROOT / 'ansible/playbooks/watchtower-mcp.yml').read_text())
+        admission = next(t for t in play[0]['tasks']
+                         if t['name'] == 'Close gateway admission before activation')
+        diagnostic = ('watchtower_gate freeze drain_blocked dispatching=1 '
+                      'profile_bindings=0 periodic_inflight=0')
+        generic = 'Watchtower admission failed without a validated diagnostic'
+        private = 'private fixture value'
+        for stderr, expected in ((diagnostic, diagnostic), (private, generic),
+                                  (diagnostic + '\n' + private, generic)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                task = deepcopy(admission)
+                command = task['block'][0]
+                command.pop('become', None)
+                command['ansible.builtin.command']['argv'] = [
+                    '/usr/bin/python3', '-c',
+                    'import sys; print(sys.argv[1], file=sys.stderr); sys.exit(1)', stderr,
+                ]
+                playbook = Path(tmp) / 'admission.yml'
+                marker = Path(tmp) / 'activation-started'
+                playbook.write_text(yaml.safe_dump([{
+                    'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
+                    'tasks': [task, {'ansible.builtin.file': {'path': str(marker), 'state': 'touch'}}],
+                }]))
+                result = subprocess.run(['ansible-playbook', '-i', 'localhost,', str(playbook)],
+                                        text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(expected, result.stdout)
+                self.assertNotIn(private, result.stdout + result.stderr)
+                self.assertFalse(marker.exists())
 
     def test_restored_files_but_refused_gateway_reports_unhealthy(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
