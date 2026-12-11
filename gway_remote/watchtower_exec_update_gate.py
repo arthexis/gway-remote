@@ -8,8 +8,10 @@ import argparse
 import json
 import os
 import pwd
+import sqlite3
 
-from .watchtower_exec_transport import RequestLedger, DEFAULT_LEDGER
+from .watchtower_exec_transport import (DEFAULT_LEDGER, LegacyTransitionBlocked,
+                                        RequestLedger, TransitionOwnershipMismatch)
 
 
 def configured_auxiliary_ledgers():
@@ -28,6 +30,10 @@ def configured_auxiliary_ledgers():
     return result
 
 
+class AuxiliaryFreezeError(ValueError):
+    """An auxiliary freeze failed; previously acquired gates stay held."""
+
+
 def transition_all(ledger, auxiliaries, operation, token):
     names=sorted(auxiliaries)
     # Separate SQLite transactions: a partial acquisition deliberately
@@ -35,7 +41,10 @@ def transition_all(ledger, auxiliaries, operation, token):
     if operation=="freeze":
         report=ledger.freeze_for_legacy_transition(token)
         for aux in auxiliaries.values():
-            aux.transition_gate("freeze",token)
+            try:
+                aux.transition_gate("freeze",token)
+            except Exception as exc:
+                raise AuxiliaryFreezeError("auxiliary freeze incomplete") from exc
     elif operation=="status":
         report=ledger.transition_status(token)
         for aux in auxiliaries.values():
@@ -145,6 +154,37 @@ def main():
     parser.add_argument("token")
     parser.add_argument("--cutoff")
     args = parser.parse_args()
+    if args.operation == "reconcile-abandoned":
+        print(json.dumps(run_operation(args), sort_keys=True))
+        return
+    try:
+        result = run_operation(args)
+    except Exception as exc:
+        print(json.dumps(failure_report(exc), sort_keys=True))
+        raise SystemExit(78) from None
+    print(json.dumps(result, sort_keys=True))
+
+
+def failure_report(exc):
+    report = {"schema": "watchtower-gate-failure/v1", "reason": "helper_error"}
+    if isinstance(exc, LegacyTransitionBlocked):
+        report["reason"] = "drain_blocked"
+        for key in ("dispatching", "profile_bindings", "periodic_inflight"):
+            report[key] = min(exc.report[key], 999999999)
+    elif isinstance(exc, TransitionOwnershipMismatch):
+        report["reason"] = "owner_mismatch"
+    elif isinstance(exc, AuxiliaryFreezeError):
+        report["reason"] = "auxiliary_freeze_failed"
+    elif isinstance(exc, PermissionError):
+        report["reason"] = "permission_denied"
+    elif isinstance(exc, sqlite3.Error):
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+        report["reason"] = ("ledger_busy" if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                            else "ledger_error")
+    return report
+
+
+def run_operation(args):
     if os.geteuid() != pwd.getpwnam("gway-mcp-gateway").pw_uid or os.geteuid() == 0:
         raise PermissionError("existing gateway service account required")
     if not DEFAULT_LEDGER.is_file() or DEFAULT_LEDGER.is_symlink():
@@ -155,15 +195,15 @@ def main():
         from .watchtower_exec_service import load_service
         validate_request_id(args.token)
         if args.cutoff is None:
-            parser.error("proven gateway generation cutoff required")
+            raise ValueError("proven gateway generation cutoff required")
         if transition_all(ledger, configured_auxiliary_ledgers(), "owner", args.token)["frozen"]:
             raise RuntimeError("recovery requires an unfrozen preparation")
         result = reconcile_abandoned(load_service(), args.cutoff)
     else:
         if args.cutoff is not None:
-            parser.error("cutoff is recovery-only")
+            raise ValueError("cutoff is recovery-only")
         result = transition_all(ledger,configured_auxiliary_ledgers(),args.operation,args.token)
-    print(json.dumps(result, sort_keys=True))
+    return result
 
 
 if __name__ == "__main__":

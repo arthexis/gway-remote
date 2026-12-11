@@ -1,5 +1,8 @@
 """Durable transition tests: private ledgers and synthetic operator only."""
 import importlib.util
+import io
+import json
+from contextlib import redirect_stdout
 import os
 from pathlib import Path
 import sqlite3
@@ -54,20 +57,26 @@ class TransitionFences981(unittest.TestCase):
         key="1"*32
         self.reserve(key)
         self.assertTrue(self.ledger.claim_dispatch(key))
-        with self.assertRaisesRegex(RuntimeError,"evidence incomplete"):
+        from gway_remote.watchtower_exec_update_gate import failure_report
+        with self.assertRaisesRegex(RuntimeError,"evidence incomplete") as blocked:
             self.ledger.freeze_for_legacy_transition(self.token)
+        self.assertEqual(failure_report(blocked.exception), {
+            "schema": "watchtower-gate-failure/v1", "reason": "drain_blocked",
+            "dispatching": 1, "profile_bindings": 0, "periodic_inflight": 0,
+        })
         self.ledger.mark_dispatched(key,confirmed=False)
         self.ledger.record_result_state(key,"succeeded")
         self.reserve("2"*32,"extended")
-        with self.assertRaisesRegex(RuntimeError,"evidence incomplete"):
+        with self.assertRaisesRegex(RuntimeError,"evidence incomplete") as blocked:
             self.ledger.freeze_for_legacy_transition(self.token)
+        self.assertEqual(failure_report(blocked.exception)["profile_bindings"], 1)
         with self.ledger.connection() as db:
             self.assertIsNone(db.execute("SELECT token FROM request_admission_gate").fetchone())
 
     def test_periodic_claims_and_auxiliary_reservations_share_transition(self):
         from gway_remote import agentops_coordination as c
         from gway_remote import periodic_execution_health as p
-        from gway_remote.watchtower_exec_update_gate import transition_all
+        from gway_remote.watchtower_exec_update_gate import failure_report, transition_all
         aux=c.Ledger(self.root/"coord.sqlite3",epoch="e"*32,members=["gway-001"])
         aux.initialize([])
         node="gway-001"
@@ -76,12 +85,14 @@ class TransitionFences981(unittest.TestCase):
         from gway_remote.periodic_health_contract import current_slot
         slot=current_slot()
         self.assertTrue(p.claim(self.ledger,node,slot,"b"*64))
-        with self.assertRaisesRegex(RuntimeError,"evidence incomplete"):
+        with self.assertRaisesRegex(RuntimeError,"evidence incomplete") as blocked:
             transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
+        self.assertEqual(failure_report(blocked.exception)["periodic_inflight"], 1)
         p.record(self.ledger,node,slot,"b"*64,"succeeded")
         # First gate acquired, auxiliary active reservation prevents freeze.
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as blocked:
             transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
+        self.assertEqual(failure_report(blocked.exception)["reason"], "auxiliary_freeze_failed")
         self.assertTrue(self.ledger.transition_owner_status(self.token)["frozen"])
         with self.assertRaisesRegex(sqlite3.IntegrityError,"periodic admission closed"):
             p.claim(self.ledger,node,slot+1,"b"*64)
@@ -96,6 +107,37 @@ class TransitionFences981(unittest.TestCase):
         self.assertFalse(transition_all(self.ledger,{"coordination":aux},"owner",self.token)["frozen"])
         self.assertTrue(p.claim(self.ledger,node,slot+1,"b"*64))
         self.assertEqual(aux.resolve(node,{**row,"identity":"d"*64})["state"],"reserved")
+
+    def test_gate_entrypoint_uses_nonzero_safe_report_on_unexpected_errors(self):
+        from gway_remote import watchtower_exec_update_gate as gate
+        busy = sqlite3.OperationalError("private SQL and paths")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        errors = [
+            (ValueError(self.token), "helper_error"),
+            (PermissionError(self.token), "permission_denied"),
+            (busy, "ledger_busy"),
+            (sqlite3.DatabaseError(self.token), "ledger_error"),
+        ]
+        for exc, reason in errors:
+            with self.subTest(reason=reason), patch("sys.argv", ["gate", "freeze", self.token]):
+                out = io.StringIO()
+                with patch.object(gate, "run_operation", side_effect=exc), redirect_stdout(out):
+                    with self.assertRaises(SystemExit) as failure:
+                        gate.main()
+                self.assertEqual(failure.exception.code, 78)
+                self.assertEqual(json.loads(out.getvalue()), {
+                    "schema": "watchtower-gate-failure/v1", "reason": reason,
+                })
+
+    def test_conflicting_owner_remains_installed_and_is_not_disclosed(self):
+        from gway_remote.watchtower_exec_update_gate import failure_report
+        self.ledger.freeze_for_legacy_transition(self.token)
+        with self.assertRaisesRegex(RuntimeError, "already frozen") as blocked:
+            self.ledger.freeze_for_legacy_transition("c"*32)
+        self.assertEqual(failure_report(blocked.exception), {
+            "schema": "watchtower-gate-failure/v1", "reason": "owner_mismatch",
+        })
+        self.assertTrue(self.ledger.transition_owner_status(self.token)["frozen"])
 
     def test_historical_periodic_uncertainty_is_not_erased(self):
         from gway_remote import periodic_execution_health as p
