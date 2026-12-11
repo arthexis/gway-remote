@@ -100,6 +100,20 @@ plan_or_apply() {
         -e "{\"nm_uplink\":$config}" "$@"
 }
 plan_or_apply --check
+# Exercise the real composition entrypoint, selecting only its read-only hook.
+provision_plan() {
+    ANSIBLE_LOCAL_TEMP=/run/ansible-local ANSIBLE_REMOTE_TEMP=/run/ansible-remote \
+        ansible-playbook -i 'gway_remote,' -c local ansible/playbook.yml \
+        --tags nm_uplink_preflight -e "{\"nm_uplink\":$config,\"nm_uplink_provision_plan\":true}" "$@"
+}
+provision_plan --check
+nmcli -g UUID con show | assert_absent -Fx "$primary"
+if provision_plan -e nm_uplink_action=apply; then
+    echo 'Provisioning unexpectedly admitted network activation' >&2
+    exit 1
+fi
+nmcli -g UUID con show | assert_absent -Fx "$primary"
+echo 'PASS: appliance preflight plans only and rejects activation'
 # A new profile must disappear on rollback, including from the keyfile store.
 trial=af477433-1bf2-4f54-9f2f-1d68dc2e112e
 cp=$(checkpoint)
