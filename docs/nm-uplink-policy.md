@@ -4,9 +4,15 @@ Use the [NetworkManager role](../ansible/roles/nm_uplink/tasks/main.yml) through
 the [local-console playbook](../ansible/playbooks/nm-uplink.yml). The role is an
 explicit component for the appliance composition work in
 [#1012](https://github.com/arthexis/gway-remote/issues/1012). It defaults to
-planning, including in Ansible check mode. The standard GWAY Remote install
-and enrollment do not invoke it. Choosing this component issues no
-deployment or provider grant.
+planning, including in Ansible check mode. Ordinary GWAY Remote provisioning
+and enrollment do not invoke it by default. A reviewed provisioning inventory
+can select `nm_uplink_provision_plan: true` and supply the explicit `nm_uplink`
+configuration; the canonical `ansible/playbook.yml` runs a read-only preflight
+before its ordinary installation roles. Use `--tags nm_uplink_preflight` to
+select only that hook. It rejects apply/confirm/rollback requests; actual
+profile trials remain on the separate console playbook. This is an explicit
+composition hook, not the completed versioned profile framework in #1012.
+Choosing this component issues no deployment or provider grant.
 
 ## Ownership and rollout review
 
