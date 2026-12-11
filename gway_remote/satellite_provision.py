@@ -1,0 +1,234 @@
+"""Standalone local bootstrap continuation. No enrollment bearer is retained."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+
+NODE = "gway-003"
+ROOT = Path("/var/lib/gway-satellite-bootstrap")
+REPOS = ("gway-remote", "ocpp-csms", "ocpp-reports")
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+def read_private(path):
+    st = path.lstat()
+    require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o077 and st.st_nlink == 1, "unsafe state")
+    return path.read_bytes()
+
+def atomic(path, content, *, metadata=None):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(content)
+            f.flush()
+            if metadata is not None:
+                os.fchown(f.fileno(),metadata.st_uid,metadata.st_gid)
+                os.fchmod(f.fileno(),stat.S_IMODE(metadata.st_mode))
+            os.fsync(f.fileno())
+            os.replace(tmp, path)
+            fd = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+def dump(path, value):
+    atomic(path, json.dumps(value, sort_keys=True).encode())
+
+def output(args):
+    return subprocess.check_output(args, text=True, timeout=15).strip()
+
+def identity():
+    require(os.geteuid() == 0 and socket.gethostname().split(".")[0] == NODE, "wrong satellite")
+    for path in ("/etc/gway-remote/watchtower.json", "/etc/systemd/system/gway-remote-watchtower.service",
+                 "/etc/gway-remote/experimental-runtime-profiles.json", "/opt/gway-remote/.executor-update.json",
+                 "/etc/ocpp-reports/collector.toml"):
+        require(not os.path.lexists(path), "incompatible host state")
+    return {"machine": Path("/etc/machine-id").read_text().strip(),
+            "wireguard": output(["wg","show","gway","public-key"]),
+            "host": " ".join(Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text().split()[:2])}
+
+def parse_plan(raw):
+    p = json.loads(raw)
+    require(set(p) == {"schema","node","site","source_id","collector","revisions","relay_public_key"}
+            and p["schema"] == 1 and p["node"] == p["source_id"] == NODE
+            and p["site"] == "Audi San Pedro"
+            and p["collector"] == "https://collector.gelectriic.com/api/replication", "wrong plan")
+    require(set(p["revisions"]) == set(REPOS)
+            and all(re.fullmatch("[a-f0-9]{40}", v) for v in p["revisions"].values()), "wrong revisions")
+    require(re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+", p["relay_public_key"]), "wrong relay key")
+    return p
+
+def phases(plan):
+    return [
+        ("gway-remote", ["./deploy.sh", "-e", json.dumps({"gway_exec_transport_prepare":True,
+            "gway_exec_relay_public_key":plan["relay_public_key"]})]),
+        ("ocpp-csms", ["./deploy.sh","--no-private-diag-probe","--","-e",json.dumps({
+            "ocpp_discover_dhcp_enabled":False,"ocpp_discover_direct_pair":[],
+            "ocpp_discover_duplicate_recovery":[],"ocpp_csms_mcp_enabled":False,"ocpp_csms_mcp_execute":False})]),
+        ("ocpp-reports", ["./deploy.sh","--satellite"])]
+def next_phase(state):
+    steps = state["steps"]
+    require(set(steps) <= set(REPOS), "unknown phase")
+    for i, name in enumerate(REPOS):
+        if name not in steps:
+            require(not any(n in steps for n in REPOS[i+1:]), "invalid phase order")
+            return name
+        require(steps[name] == "succeeded", "unresolved installer receipt; reconcile before continuing")
+    return None
+
+def prepare(plan_path, session, user):
+    raw = Path(plan_path).read_bytes()
+    parse_plan(raw)
+    require(re.fullmatch("[a-f0-9]{32}",session), "invalid session")
+    require(not os.path.lexists("/etc/ocpp-reports/forwarder.toml"),"existing forwarding config")
+    require(not os.path.lexists("/opt/ocpp-reports/current") and not os.path.lexists("/opt/gway-remote/gway_remote"),"existing installation needs separate reconciliation")
+    account = pwd.getpwnam(user)
+    require(account.pw_uid != 0 and user not in ("gway-relay","gway-exec"), "nonroot operator required")
+    require(not (Path(account.pw_dir)/"ocpp-csms-data").exists() and not os.path.lexists("/var/lib/ocpp-reports/warehouse.sqlite"),"historical evidence requires reconciliation")
+    expected = {"plan":json.loads(raw),"session":session,"user":user,"identity":identity(),
+                "runner_sha256":hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    if os.path.lexists(ROOT/"binding.json"):
+        require(json.loads(read_private(ROOT/"binding.json")) == expected, "existing bootstrap differs")
+        require(read_private(ROOT/"runner.py") == Path(__file__).read_bytes(), "runner mismatch")
+        read_private(ROOT/"state.json")
+        return
+    require(not any((ROOT/n).exists() for n in ("runner.py","state.json")), "partial preparation; reconcile")
+    atomic(ROOT/"runner.py",Path(__file__).read_bytes())
+    dump(ROOT/"binding.json", expected)
+    dump(ROOT/"state.json", {"acknowledged":False,"steps":{}})
+
+def bound():
+    b = json.loads(read_private(ROOT/"binding.json"))
+    require(identity() == b["identity"], "local identity changed")
+    require(hashlib.sha256(Path(__file__).read_bytes()).hexdigest() == b["runner_sha256"], "runner mismatch")
+    parse_plan(json.dumps(b["plan"]))
+    return b, json.loads(read_private(ROOT/"state.json"))
+
+def operator_run(account, argv, *, cwd=None, tty=None, capture=False):
+    # No caller-provided environment or root execution of checkout code.
+    cmd = ["/usr/bin/sudo","-H","-u",account.pw_name,"--","/usr/bin/env","-i",
+           "HOME="+account.pw_dir,"USER="+account.pw_name,"LOGNAME="+account.pw_name,
+           "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",*argv]
+    return subprocess.run(cmd,cwd=cwd,stdin=tty,check=True,text=True,capture_output=capture)
+
+def install(b,state):
+    require(state["acknowledged"] is True, "enrollment completion not confirmed")
+    account = pwd.getpwnam(b["user"])
+    require(account.pw_uid != 0, "invalid operator")
+    checkout = Path(account.pw_dir)/".gway-satellite-bootstrap"
+    plan = b["plan"]
+    with open("/dev/tty","r") as tty:
+        while (name := next_phase(state)) is not None:
+            require(Path("/sys/class/net/eth0/carrier").read_text().strip()=="0", "disconnect charger before install")
+            for family in ("-4","-6"):
+                routes=json.loads(output(["ip","-j",family,"route","show","default"]))
+                require(all(r.get("dev")!="eth0" for r in routes),"charger interface carries default route")
+            require(not os.path.lexists("/etc/ocpp-reports/forwarder.toml"), "forwarding requires separate onboarding")
+            require(identity()==b["identity"],"identity changed")
+            rev = plan["revisions"][name]
+            repo = checkout/name
+            state["steps"][name]="running"
+            dump(ROOT/"state.json",state)
+            try:
+                operator_run(account,["mkdir","-p","-m","0700",str(checkout)],tty=tty)
+                if not repo.exists():
+                    operator_run(account,["git","init","-q",str(repo)],tty=tty)
+                    operator_run(account,["git","-C",str(repo),"fetch","--depth=1","--no-tags",
+                        "https://github.com/arthexis/"+name+".git",rev],tty=tty)
+                    operator_run(account,["git","-C",str(repo),"checkout","--detach",rev],tty=tty)
+                require(operator_run(account,["git","-C",str(repo),"rev-parse","HEAD"],capture=True).stdout.strip()==rev,"checkout mismatch")
+                require(not operator_run(account,["git","-C",str(repo),"status","--porcelain"],capture=True).stdout.strip(),"dirty checkout")
+                argv = dict(phases(plan))[name]
+                operator_run(account,argv,cwd=repo,tty=tty)
+            except (OSError,ValueError,subprocess.SubprocessError):
+                state["steps"][name]="failed"
+                dump(ROOT/"state.json",state)
+                raise
+            state["steps"][name]="succeeded"
+            dump(ROOT/"state.json",state)
+
+def validate_forwarder(raw, plan):
+    import tomllib
+    data=tomllib.loads(raw.decode())
+    require(set(data)=={"forwarder"} and type(data["forwarder"]) is dict,"invalid forwarder")
+    f=data["forwarder"]
+    require(set(f)=={"source_id","endpoint","token"} and f["source_id"]==NODE and f["endpoint"]==plan["collector"]
+            and isinstance(f["token"],str) and f["token"].strip(),"wrong collector source/config")
+
+def validate_readiness(raw):
+    result=json.loads(raw)
+    require(result.get("ready") is True and result.get("source_id")==NODE and result.get("tls_verified") is True
+            and type(result.get("collector_cursor")) is int and result["collector_cursor"]==0,
+            "collector not ready for fresh source")
+
+def forward(b,state):
+    require(state["acknowledged"] is True and next_phase(state) is None,"initial installation incomplete")
+    require(state.get("forwarder") in (None,"succeeded"),"unresolved forwarding receipt")
+    if state.get("forwarder")=="succeeded":
+        print("Forwarding installer already completed; verify actual replication separately.")
+        return
+    require(sys.stdin.isatty() and sys.stdout.isatty(),"local operator console required")
+    p=Path("/etc/ocpp-reports/forwarder.toml")
+    st=p.lstat()
+    require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode) in (0o600,0o640),"unsafe forwarder configuration")
+    validate_forwarder(p.read_bytes(),b["plan"])
+    account=pwd.getpwnam(b["user"])
+    repo=Path(account.pw_dir)/".gway-satellite-bootstrap/ocpp-reports"
+    require(operator_run(account,["git","-C",str(repo),"rev-parse","HEAD"],capture=True).stdout.strip()==b["plan"]["revisions"]["ocpp-reports"],"checkout mismatch")
+    require(not operator_run(account,["git","-C",str(repo),"status","--porcelain"],capture=True).stdout.strip(),"dirty checkout")
+    # Canonical authenticated readiness; no replication batch or ACK mutation.
+    ready=operator_run(pwd.getpwnam("ocpp-reports"),["/usr/local/bin/ocpp-reports","forwarder","check","--remote","--json"],capture=True)
+    validate_readiness(ready.stdout)
+    require(input("Type FORWARD gway-003: ")=="FORWARD gway-003","not approved")
+    state["forwarder"]="running"
+    dump(ROOT/"state.json",state)
+    try:
+        with open("/dev/tty","r") as tty:
+            operator_run(account,["./deploy.sh","--satellite"],cwd=repo,tty=tty)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        state["forwarder"]="failed";dump(ROOT/"state.json",state);raise
+    state["forwarder"]="succeeded";dump(ROOT/"state.json",state)
+
+def main():
+    os.umask(0o077)
+    try:
+        identity()
+        ROOT.mkdir(mode=0o700,exist_ok=True)
+        st=ROOT.lstat()
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077,"unsafe receipt directory")
+        fd=os.open(ROOT/"lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,"r+") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if len(sys.argv)==5 and sys.argv[1]=="prepare":
+                prepare(*sys.argv[2:])
+                return
+            b,state=bound()
+            if sys.argv[1:]==["ack"]:
+                state["acknowledged"]=True
+                dump(ROOT/"state.json",state)
+            elif sys.argv[1:]==["resume"]:
+                install(b,state)
+                print("Satellite installers complete; Watchtower execution and Collector commissioning pending.")
+            elif sys.argv[1:]==["forward"]:
+                forward(b,state)
+            elif sys.argv[1:]==["status"]:
+                print(json.dumps({"node":NODE,"session":b["session"],"revisions":b["plan"]["revisions"],**state}))
+            else:
+                raise ValueError("unsupported operation")
+    except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+        raise SystemExit("Satellite provisioning blocked; inspect protected receipt and reconcile before retrying.") from None
+if __name__=="__main__":
+    main()

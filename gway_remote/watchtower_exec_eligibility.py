@@ -23,7 +23,7 @@ DDL = """CREATE TABLE IF NOT EXISTS execution_eligibility (
 )"""
 
 
-def set_eligibility(node, enabled, *, ledger=LEDGER, operator="root"):
+def set_eligibility(node, enabled, *, ledger=LEDGER, operator="root", expected_host_key=None):
     if os.geteuid() != 0:
         raise PermissionError("Watchtower execution eligibility requires root")
     from .node_registry_inventory import NODE, _stamp
@@ -48,6 +48,8 @@ def set_eligibility(node, enabled, *, ledger=LEDGER, operator="root"):
             if not identity or identity[1] != "active" or datetime.fromisoformat(identity[2]) <= datetime.now(timezone.utc):
                 raise PermissionError("verified active host identity required")
         host_key = identity[0] if identity else ""
+        if expected_host_key is not None and host_key != expected_host_key:
+            raise PermissionError("attested host identity changed")
         db.execute("""INSERT INTO execution_eligibility
             (device,host_public_key,enabled,updated_at,updated_by) VALUES(?,?,?,?,?)
             ON CONFLICT(device) DO UPDATE SET host_public_key=excluded.host_public_key,

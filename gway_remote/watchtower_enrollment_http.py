@@ -40,11 +40,11 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                 self.wfile.write(encoded)
 
         def _script(self, secret: str, device: str, server_key: str,
-                    *, repair_host_identity: bool = False) -> bytes:
+                    *, repair_host_identity: bool = False, satellite_plan=None, session_id=None) -> bytes:
             """HTTPS-distributed stage-one script; never includes an invitation token."""
             # URL bearer characters are restricted by the route regexp.
             return render_bootstrap_script(secret, device, server_key,
-                                           repair_host_identity=repair_host_identity)
+                                           repair_host_identity=repair_host_identity, satellite_plan=satellite_plan, session_id=session_id)
 
         def _send_artifact(self, data: bytes, media_type: str) -> None:
             self.send_response(200)
@@ -82,10 +82,11 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         ).stdout.strip()
                         self._send_artifact(
                             self._script(bootstrap_match.group(1), session["device"], key,
-                                         repair_host_identity=session["repair_host_identity"]),
+                                         repair_host_identity=session["repair_host_identity"],
+                                         satellite_plan=session.get("satellite_plan"), session_id=session["id"]),
                             "text/x-shellscript; charset=utf-8",
                         )
-                except (EnrollmentRejected, OSError, subprocess.CalledProcessError):
+                except (EnrollmentRejected, OSError, ValueError, subprocess.CalledProcessError):
                     self._send(404, {"error": "not_found"})
                 return
             if self.path == "/health":

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 
 def render_bootstrap_script(secret: str, device: str, server_key: str,
-                            *, repair_host_identity: bool = False) -> bytes:
+                            *, repair_host_identity: bool = False, satellite_plan=None, session_id=None) -> bytes:
     """Return the established stage-one shell bytes, without side effects."""
     source = f"""#!/bin/sh
 set -eu
@@ -51,4 +51,31 @@ pub="$(wg show gway public-key)"
 printf '{{"device":"%s","public_key":"%s"}}' '{device}' "$pub" > "$temp/ack.json"
 curl -fsS --proto '=https' --max-redirs 0 -X POST -H 'Content-Type: application/json' --data-binary @"$temp/ack.json" 'https://register.gelectriic.com/v1/bootstrap/{secret}/complete' >/dev/null
 """
+    if satellite_plan is not None:
+        import base64
+        import re
+        from pathlib import Path
+        from .satellite_plan import validate_plan
+        plan = validate_plan(device, satellite_plan)
+        if repair_host_identity or not isinstance(session_id,str) or not re.fullmatch("[a-f0-9]{32}", session_id):
+            raise ValueError("invalid satellite session")
+        runner = Path(__file__).with_name("satellite_provision.py").read_bytes()
+        # No shell interpolation of the approved JSON or Python artifact.
+        payload = base64.b64encode(plan.encode()).decode("ascii")
+        code = base64.b64encode(runner).decode("ascii")
+        guard = (
+            'test "$#" -eq 0 && test -n "${SUDO_USER:-}" && test "$SUDO_USER" != root '
+            '|| { echo "satellite requires local non-root sudo origin" >&2; exit 1; }\n'
+            'test -r /sys/class/net/eth0/carrier && test "$(cat /sys/class/net/eth0/carrier)" = 0 '
+            '|| { echo "disconnect charger before bootstrap" >&2; exit 1; }\n'
+        )
+        source = source.replace("command -v apt-get", guard + "command -v apt-get", 1)
+        source = source.replace("python3 curl wireguard-tools", "python3 curl wireguard-tools git ansible-core openssh-server", 1)
+        prepare = (
+            f"printf '%s' '{payload}' | base64 -d > \"$temp/plan.json\"\n"
+            f"printf '%s' '{code}' | base64 -d > \"$temp/runner.py\"\n"
+            f"python3 \"$temp/runner.py\" prepare \"$temp/plan.json\" '{session_id}' \"$SUDO_USER\"\n"
+        )
+        source = source.replace('pub="$(wg show gway public-key)"', prepare + 'pub="$(wg show gway public-key)"', 1)
+        source += 'rm -rf "$temp"\npython3 /var/lib/gway-satellite-bootstrap/runner.py ack\npython3 /var/lib/gway-satellite-bootstrap/runner.py resume\n'
     return source.encode("utf-8")

@@ -1,0 +1,108 @@
+# Integrated satellite bootstrap (initially gway-003)
+
+Opt-in draft workflow, not a deployed service. Existing registration URLs,
+repair URLs, 002/005, and enrollment authority remain unchanged. The plan
+binds one fresh gway-003 enrollment session to exactly three reviewed Git
+revisions, the approved Watchtower relay public key, Audi San Pedro and
+its independent Collector source. It contains no credentials.
+
+## Before issuing the URL
+
+At the trusted Watchtower console verify no active, historical, unmanaged
+or archived 003 peer/source conflict. Review exact CI and compatible
+releases. Make a root-owned nonwritable JSON plan with schema=1,
+node/source_id=gway-003, site="Audi San Pedro",
+collector="https://collector.gelectriic.com/api/replication", revisions
+(object with gway-remote, ocpp-csms and ocpp-reports full commit SHAs),
+relay_public_key (canonical ED25519 client public key exported from the
+existing approved relay transport). Use the canonical export command
+`sudo gway-remote watchtower relay-public-key gway-001`; no private key.
+
+```sh
+sudo gway-remote register gway-003 --satellite-plan /root/gway-003-plan.json
+```
+
+The short-lived URL is printed only at the operator console. Run the
+printed command on the freshly imaged Pi, hostname gway-003, existing
+non-root sudo operator and separate management uplink; eth0 disconnected.
+Never log/share the URL. The original enrollment and host attestation
+precede ACK and local installers. No token is needed for subsequent
+provisioning. The root-owned runner and receipts are bound to machine ID,
+WG/SSH keys, session, exact plan and runner digest. It invokes canonical
+local installers as the original non-root sudo user; no remote shell.
+Discover DHCP/direct recovery and CSMS MCP registration stay disabled.
+No forwarder activation or experimental runtime profiles.
+
+```sh
+sudo python3 /var/lib/gway-satellite-bootstrap/runner.py status
+sudo python3 /var/lib/gway-satellite-bootstrap/runner.py resume
+```
+
+Resume skips successful phases; uncertain/running/failed phases block.
+Reconcile actual canonical installer journal and release health before
+any authorized recovery. No automatic replay. Lost ACK: verify the
+matching completed attested session at Watchtower before operator
+reconciling the local ack; do not reissue a fresh identity.
+
+## Watchtower execution authorization
+
+Find the non-secret session ID with the canonical registration status.
+On the trusted root console, verify the session-bound committed enrollment,
+current host attestation and actual Pi host key independently. Then:
+```sh
+sudo gway-remote register satellite-status SESSION_ID
+sudo gway-remote register satellite-pin-preview SESSION_ID
+sudo gway-remote register satellite-pin-stage SESSION_ID
+sudo gway-remote register satellite-pin-apply SESSION_ID
+```
+Staging retains the exact prior config hash, candidate, dedicated 003 pin
+and backup; apply only during an exclusive operator maintenance window.
+Other entries remain unchanged. The pin uses the existing authorized
+relay private identity on Watchtower only. Never copy it to the satellite.
+A mismatched pin or concurrent config change requires reconciliation,
+not overwrite. No gateway restart or grant is performed by pin apply.
+Review the installed node relay, reload/restart only the gateway with
+separate authorization and verify existing satellites. Then explicitly:
+```sh
+sudo gway-remote register satellite-grant SESSION_ID
+```
+This grants eligibility to the exact attested key only. Canonical periodic
+inventory refresh retains reachability ownership. Wait for fresh inventory,
+verify strict-pinned limits, then a separately authorized terminal receipt.
+No change to bearer scope, command authorization, provider routing or
+remote deployment grants. Do not report healthy until these checks pass.
+
+## Collector and charger commissioning
+
+On the actual Collector owner (currently ocpp-abb-1), independently verify
+the Watchtower session and absence of 003 source history, including any
+archives. From the trusted root console with this reviewed package:
+```sh
+sudo python3 -m gway_remote.satellite_collector stage SESSION_ID
+sudo python3 -m gway_remote.satellite_collector apply SESSION_ID
+```
+The source token is created once in a protected per-session directory,
+never printed; staged candidate appends only gway-003, preserving other
+sources and bytes. Apply requires unchanged config and no 003 history.
+Reconcile partial/ambiguous files, never rotate or recreate another token.
+Coordinate Collector reload separately. Transfer only the protected
+forwarder.toml to 003 via the authorized secret channel; install with
+root:ocpp 0640 and verify canonical config. No other site credentials.
+On 003 run:
+```sh
+sudo python3 /var/lib/gway-satellite-bootstrap/runner.py forward
+```
+This checks live authenticated readiness, TLS, exact source and zero cursor,
+then prompts for permission and invokes the canonical Reports satellite
+installer. Installer success is not replication acceptance. Verify ingestion,
+ACK, dashboard source, charger-specific isolated network, private diagnostics,
+actual charge, reboot and all existing satellites. Provider registration and
+site network remain separate approvals. #1014 isolated runtime acceptance
+precedes production commissioning; do not enable profiles on production 003.
+
+## Acceptance limits
+
+All code must first pass exact-head CI, then disposable clean-image tests
+including interruption at each publication, real SSH/Ansible/TLS/Collector
+acceptance and actual receipt reconciliation. No live bootstrap URL, secret,
+enrollment, config, grant or service change is authorized by this document.

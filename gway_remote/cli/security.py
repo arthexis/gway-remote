@@ -65,6 +65,7 @@ def register(subparsers, names):
         register_parser.add_argument("--replace", action="store_true", help="issue a server-authorized replacement URL")
         register_parser.add_argument("--repair", dest="repair_host_identity", action="store_true",
                                      help="issue an explicit one-time attestation repair bootstrap")
+        register_parser.add_argument("--satellite-plan", type=Path, help="Root-owned reviewed fresh satellite plan (gway-003 only)")
         register_parser.add_argument("--settings", type=Path, default=Path("/etc/gway-remote/watchtower.json"))
     if "watchtower" in names:
         watchtower_parser = subparsers.add_parser("watchtower", help="Root-only Watchtower enrollment administration")
@@ -159,7 +160,27 @@ def dispatch(args, parser):
             settings = json.loads(path.read_text())
             ledger = Ledger(Path(settings["ledger"]), network=settings["network"],
                             gateway=settings["gateway"])
-            if args.target == "status":
+            if args.satellite_plan is not None and (args.target in ("status", "revoke", "satellite-status", "satellite-pin-preview", "satellite-pin-stage", "satellite-pin-apply", "satellite-grant") or args.repair_host_identity or args.replace):
+                raise ValueError("satellite plan requires fresh registration")
+            if args.target in ("satellite-pin-preview","satellite-pin-stage", "satellite-pin-apply", "satellite-grant"):
+                from ..satellite_watchtower import pin_preview, stage_pin, apply_pin, grant
+                if args.repair_host_identity or args.replace:
+                    raise ValueError("pin operation takes no enrollment flags")
+                if args.target=="satellite-pin-preview":
+                    result=pin_preview(ledger,args.session_id)
+                elif args.target=="satellite-pin-stage":
+                    result=stage_pin(ledger,args.session_id,Path("/var/lib/gway-remote/watchtower")/("satellite-"+str(args.session_id)))
+                elif args.target=="satellite-pin-apply":
+                    result=apply_pin(ledger,args.session_id)
+                else:
+                    result=grant(ledger,args.session_id)
+                print(json.dumps(result,sort_keys=True))
+            elif args.target == "satellite-status":
+                if args.repair_host_identity or args.replace:
+                    raise ValueError("status takes no enrollment flags")
+                from ..satellite_watchtower import status
+                print(json.dumps(status(ledger, args.session_id), sort_keys=True))
+            elif args.target == "status":
                 if args.session_id or args.repair_host_identity or args.replace:
                     parser.error("register status takes no session ID")
                 print(json.dumps(ledger.bootstrap_status(), sort_keys=True))
@@ -170,9 +191,13 @@ def dispatch(args, parser):
             else:
                 if args.session_id or not DEVICE.fullmatch(args.target):
                     parser.error("register requires exactly one valid node identifier")
+                plan = None
+                if args.satellite_plan is not None:
+                    from ..satellite_watchtower import approved_plan
+                    plan = approved_plan(args.satellite_plan, args.target)
                 url = ledger.register(args.target, minutes=args.minutes,
                                       public_url=settings["public_url"],
-                                      repair_host_identity=args.repair_host_identity, replace=args.replace)["url"]
+                                      repair_host_identity=args.repair_host_identity, replace=args.replace, satellite_plan=plan)["url"]
                 print(f"curl -fsSL '{url}' | sudo sh")
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
             parser.exit(1, "gway-remote: Watchtower registration unavailable: "

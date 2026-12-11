@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS bootstrap_sessions (
     consumed_at TEXT,
     revoked_at TEXT
 );
+CREATE TABLE IF NOT EXISTS satellite_bootstrap_plans (
+    session_id TEXT PRIMARY KEY REFERENCES bootstrap_sessions(id),
+    plan_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS devices (
     device TEXT PRIMARY KEY,
     public_key TEXT NOT NULL UNIQUE,
@@ -161,6 +165,11 @@ class Ledger:
 
     def invite(self, device: str, *, minutes: int = 15,
                purpose: str = "enroll", replace: bool = False, supersede_pending: bool = False) -> dict:
+        with self._transaction() as connection:
+            return self._invite(connection, device, minutes=minutes, purpose=purpose,
+                                replace=replace, supersede_pending=supersede_pending)
+
+    def _invite(self, connection, device, *, minutes, purpose, replace, supersede_pending):
         if not isinstance(device, str) or not DEVICE.fullmatch(device):
             raise ValueError("invalid Watchtower device")
         if not 1 <= minutes <= 60:
@@ -170,25 +179,24 @@ class Ledger:
         token = secrets.token_urlsafe(32)
         ident = secrets.token_hex(16)
         expires = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
-        with self._transaction() as connection:
-            if supersede_pending:
-                # Reissuing a bootstrap URL invalidates the previous unused URL and
-                # invitation atomically; an enrolled device is never modified.
-                connection.execute(
-                    "UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
-                    "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
-                connection.execute(
-                    "UPDATE invitations SET revoked_at=? WHERE device=? "
-                    "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
-            connection.execute("UPDATE invitations SET revoked_at=? WHERE device=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at<=?", (_now(), device, _now()))
+        if supersede_pending:
+            # Reissuing a bootstrap URL invalidates the previous unused URL and
+            # invitation atomically; an enrolled device is never modified.
             connection.execute(
-                "INSERT INTO invitations(id,device,token_hash,expires_at,purpose,replace_authorized) VALUES(?,?,?,?,?,?)",
-                (ident, device, _digest(token), expires, purpose, int(replace)),
-            )
+                "UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
+                "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
+            connection.execute(
+                "UPDATE invitations SET revoked_at=? WHERE device=? "
+                "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
+        connection.execute("UPDATE invitations SET revoked_at=? WHERE device=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at<=?", (_now(), device, _now()))
+        connection.execute(
+            "INSERT INTO invitations(id,device,token_hash,expires_at,purpose,replace_authorized) VALUES(?,?,?,?,?,?)",
+            (ident, device, _digest(token), expires, purpose, int(replace)),
+        )
         return {"id": ident, "device": device, "token": token, "expires_at": expires}
 
     def register(self, device: str, *, minutes: int = 15, public_url: str,
-                 repair_host_identity: bool = False, replace: bool = False) -> dict:
+                 repair_host_identity: bool = False, replace: bool = False, satellite_plan=None) -> dict:
         """Create one short-lived URL bearer; underlying invitation token stays private."""
         from urllib.parse import urlsplit
 
@@ -199,18 +207,30 @@ class Ledger:
             raise ValueError("invalid approved registration origin")
         if repair_host_identity and replace:
             raise ValueError("replacement and host identity repair are mutually exclusive")
-        invitation = self.invite(
-            device, minutes=minutes,
-            purpose="host_identity_repair" if repair_host_identity else "enroll", replace=replace,
-            supersede_pending=True,
-        )
+        plan_json = None
+        if satellite_plan is not None:
+            from .satellite_plan import validate_plan
+            plan_json = validate_plan(device, satellite_plan)
+            if repair_host_identity or replace:
+                raise ValueError("satellite provisioning requires fresh enrollment")
         secret = secrets.token_urlsafe(32)
         session_id = secrets.token_hex(16)
         with self._transaction() as connection:
+            if plan_json is not None:
+                for table in ("devices", "operations", "host_identities"):
+                    if connection.execute(f"SELECT 1 FROM {table} WHERE device=?", (device,)).fetchone():
+                        raise ValueError("historical device requires explicit reconciliation")
+            invitation = self._invite(
+                connection, device, minutes=minutes,
+                purpose="host_identity_repair" if repair_host_identity else "enroll",
+                replace=replace, supersede_pending=True,
+            )
             connection.execute(
                 "INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at) VALUES(?,?,?,?,?)",
                 (session_id, _digest(secret), invitation["id"], device, invitation["expires_at"]),
             )
+            if plan_json is not None:
+                connection.execute("INSERT INTO satellite_bootstrap_plans VALUES(?,?)", (session_id, plan_json))
         return {"id": session_id, "device": device,
                 "repair_host_identity": repair_host_identity,
                 "replace": replace,
@@ -231,9 +251,16 @@ class Ledger:
                 row["invitation_revoked"] or
                 row["expires_at"] <= _now()):
             raise EnrollmentRejected("bootstrap rejected")
-        return {"id": row["id"], "device": row["device"], "expires_at": row["expires_at"],
+        result = {"id": row["id"], "device": row["device"], "expires_at": row["expires_at"],
                 "repair_host_identity": row["purpose"] == "host_identity_repair",
                 "replace": bool(row["replace_authorized"])}
+        with self._connect() as connection:
+            present = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='satellite_bootstrap_plans'").fetchone()
+            plan = connection.execute("SELECT plan_json FROM satellite_bootstrap_plans WHERE session_id=?", (row["id"],)).fetchone() if present else None
+        if plan:
+            import json
+            result["satellite_plan"] = json.loads(plan[0])
+        return result
 
     def complete_bootstrap(self, secret: str, device: str, public_key: str) -> bool:
         """Consume URL after client confirms local installation and startup."""
@@ -249,6 +276,17 @@ class Ledger:
             ).fetchone()
             if peer is None:
                 raise EnrollmentRejected("bootstrap rejected")
+            if connection.execute("SELECT 1 FROM satellite_bootstrap_plans WHERE session_id=?", (row["id"],)).fetchone():
+                bound = connection.execute("""
+                    SELECT 1 FROM devices d JOIN operations o ON o.id=d.operation_id
+                    JOIN invitations i ON i.id=? JOIN host_identities h ON h.device=d.device
+                    WHERE d.device=? AND d.public_key=? AND d.state='active'
+                    AND o.state='committed' AND o.token_hash=i.token_hash AND i.consumed_at IS NOT NULL
+                    AND i.revoked_at IS NULL AND h.state='active' AND h.operation_id=d.operation_id
+                    AND h.wireguard_identity=d.public_key AND h.valid_until>?""",
+                    (row["invitation_id"],device,public_key,_now())).fetchone()
+                if bound is None:
+                    raise EnrollmentRejected("bootstrap rejected")
             if row["consumed_at"]:
                 return False
             connection.execute(
@@ -307,6 +345,7 @@ class Ledger:
         now = _now()
         token_hash = _digest(token)
         with self._transaction() as connection:
+            satellite = False
             invitation = connection.execute("SELECT * FROM invitations WHERE token_hash=?", (token_hash,)).fetchone()
             if invitation is None:
                 session = connection.execute(
@@ -318,6 +357,9 @@ class Ledger:
                 invitation = connection.execute(
                     "SELECT * FROM invitations WHERE id=?", (session["invitation_id"],),
                 ).fetchone()
+                satellite = connection.execute("SELECT 1 FROM satellite_bootstrap_plans WHERE session_id=?", (session["id"],)).fetchone() is not None
+                if satellite and ssh_host_key is None:
+                    raise EnrollmentRejected("enrollment rejected")
                 token_hash = invitation["token_hash"]
             if invitation is None or invitation["revoked_at"]:
                 raise EnrollmentRejected("enrollment rejected")
@@ -333,6 +375,8 @@ class Ledger:
                 if ssh_host_key is not None and (identity is None or identity["host_public_key"] != ssh_host_key):
                     raise EnrollmentRejected("enrollment rejected")
                 operation = connection.execute("SELECT * FROM operations WHERE id=?", (existing["operation_id"],)).fetchone()
+                if satellite and (not operation or operation["token_hash"] != token_hash):
+                    raise EnrollmentRejected("enrollment rejected")
                 if operation and operation["state"] == "committed":
                     return Enrollment(operation["id"], device, public_key, existing["address"], True)
                 return Enrollment(existing["operation_id"], device, public_key, existing["address"])
