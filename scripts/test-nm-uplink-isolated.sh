@@ -2,15 +2,18 @@
 # Debian NetworkManager integration test. All links, daemon state and buses are disposable.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-exec unshare -Urnmpf --mount-proc bash -s <<'LAB'
+userns=(-Ur)
+if [[ $(id -u) == 0 ]]; then userns=(); fi
+exec unshare "${userns[@]}" -nmpf --mount-proc bash -s <<'LAB'
 set -euo pipefail
 mount --make-rprivate /
 mount -t sysfs sysfs /sys
-for path in /run /etc/NetworkManager /var/lib/NetworkManager; do
+for path in /run /etc/NetworkManager /var/lib/NetworkManager /etc/sysctl.d; do
     mount -t tmpfs tmpfs "$path"
 done
 mount -t tmpfs tmpfs /var/log
-mkdir -p /run/dbus /run/udev/data
+mkdir -p /run/dbus /run/udev/data /etc/NetworkManager/system-connections
+export HOME=/run
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket
 cat >/run/bus.conf <<'XML'
 <busconfig>
@@ -24,6 +27,7 @@ cat >/run/bus.conf <<'XML'
 </busconfig>
 XML
 dbus-daemon --config-file=/run/bus.conf --fork
+trap 'echo "Lab failed on line $LINENO" >&2; nmcli -f DEVICE,STATE,CONNECTION device status >&2 || :; ip -4 route show >&2' ERR
 printf '[main]\nplugins=keyfile\ndns=none\nrc-manager=unmanaged\nno-auto-default=*\n'     >/etc/NetworkManager/NetworkManager.conf
 wait_netns() {
     for _ in {1..50}; do
@@ -41,8 +45,8 @@ charger=$!
 wait_netns "$router"
 wait_netns "$charger"
 ip link add eth0 type veth peer name router0 netns "$router"
-ip link add preferred0 type veth peer name preferred-peer netns "$router"
-for link in eth0 preferred0; do
+ip link add wlan1 type veth peer name preferred-peer netns "$router"
+for link in eth0 wlan1; do
     printf 'I:1000\nE:ID_NET_DRIVER=veth\n' >"/run/udev/data/n$(cat /sys/class/net/$link/ifindex)"
 done
 router_run() { nsenter --target "$router" --net -- "$@"; }
@@ -74,7 +78,7 @@ checkpoint() { bus CheckpointCreate aouu 0 90 2 | cut -d '"' -f2; }
 primary=ecaa8ad0-4a17-4576-abde-4a17149dbb48
 fallback=e1fbed31-0637-4ac9-9e07-33757987010b
 config="{\"ethernet_uuid\":\"$primary\",\"direct_uuid\":\"$fallback\",\"direct_address\":\"192.0.2.2/24\"}"
-apply() { python3 ansible/roles/nm_uplink/files/nm-uplink.py "$config" apply; }
+policy() { python3 ansible/roles/nm_uplink/files/nm-uplink.py "$config" "$1"; }
 active() { nmcli -g UUID,DEVICE con show --active | grep -Fx "$1:eth0"; }
 assert_absent() {
     if grep "$@"; then
@@ -103,7 +107,6 @@ nmcli con add type ethernet ifname eth0 con-name trial connection.uuid "$trial" 
 bus CheckpointRollback o "$cp"
 nmcli -g UUID con show | assert_absent -Fx "$trial"
 echo "PASS: checkpoint removed a newly persisted profile"
-cp=$(checkpoint)
 plan_or_apply -e nm_uplink_apply=true
 [[ "$(nmcli -g ipv4.route-metric,ipv6.route-metric con show uuid "$wifi")" = $'50\n50' ]]
 [[ "$(nmcli -g 802-11-wireless.mode,ipv4.method,ipv4.route-metric con show lab-ap)" = $'ap\nshared\n-1' ]]
@@ -111,8 +114,8 @@ echo 'PASS: Ansible set both client metrics and preserved the shared AP profile'
 active "$fallback"
 ip -4 -o address show eth0 | grep -F '192.0.2.2/24'
 ping -I eth0 -c1 -W2 192.0.2.1
-apply | grep -Fx 'profiles current'
-bus CheckpointDestroy o "$cp"
+policy confirm
+policy apply | grep -Fx 'profiles current'
 echo 'PASS: direct fallback without DHCP and idempotent repeat'
 
 kill "$manager"
@@ -135,6 +138,7 @@ pidfile /run/udhcpd.pid
 lease_file /run/leases
 option subnet 255.255.255.0
 option router 192.0.2.1
+option dns 192.0.2.1
 option 0x79 20cb007101c000020100c0000201
 DHCP
 touch /run/leases
@@ -146,16 +150,29 @@ for _ in {1..30}; do
     kill -0 "$dhcp" || { cat /run/udhcpd.log >&2; exit 1; }
     sleep .1
 done
-nmcli con up uuid "$primary" ifname eth0
-nmcli con add type ethernet ifname preferred0 con-name preferred     ipv4.method manual ipv4.addresses 198.51.100.2/24 ipv4.gateway 198.51.100.1     ipv4.route-metric 50 ipv6.method disabled
+router_run ip link set router0 down
+sleep 8
+router_run ip link set router0 up
+for _ in {1..40}; do
+    if active "$primary" && ip -4 route show default dev eth0 | grep -q .; then break; fi
+    sleep 1
+done
+active "$primary"
+ip -4 route show default dev eth0 | grep -F 'via 192.0.2.1'
+nmcli -g IP4.DNS device show eth0 | grep -Fx "192.0.2.1"
+echo 'PASS: after carrier loss the DHCP profile reclaimed Ethernet from static fallback'
+nmcli con add type ethernet ifname wlan1 con-name preferred     ipv4.method manual ipv4.addresses 198.51.100.2/24 ipv4.gateway 198.51.100.1     ipv4.route-metric 50 ipv6.method disabled
 nmcli con up preferred
 ip -4 route show default | grep -E 'dev eth0.*metric 200'
-ip -4 route get 203.0.113.2 | grep -F 'dev preferred0'
+ip -4 route get 203.0.113.2 | grep -F 'dev wlan1'
 ip -4 route get 203.0.113.1 from 192.0.2.2 | grep -F 'dev eth0'
 ping -I 192.0.2.2 -c1 -W2 203.0.113.1
-python3 - <<'PYTEST' &
+ocpp_exchange() {
+    rm -f /run/ocpp-ready
+    OCPP_ADDRESS="$1" python3 - <<'PYTEST' &
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import websockets
@@ -179,28 +196,29 @@ async def main():
         except Exception as exc:
             complete.set_exception(exc)
 
-    async with websockets.serve(handle, "192.0.2.2", 8000, subprotocols=["ocpp1.6"]):
+    async with websockets.serve(handle, os.environ["OCPP_ADDRESS"], 8000, subprotocols=["ocpp1.6"]):
         Path("/run/ocpp-ready").touch()
         await asyncio.wait_for(complete, timeout=6)
 
 
 asyncio.run(main())
 PYTEST
-listener=$!
-for _ in {1..30}; do
-    [[ -f /run/ocpp-ready ]] && break
-    sleep .1
-done
-charger_run python3 - <<'PYTEST'
+    listener=$!
+    for _ in {1..30}; do
+        [[ -f /run/ocpp-ready ]] && break
+        sleep .1
+    done
+    charger_run env OCPP_ADDRESS="$1" python3 - <<'PYTEST'
 import asyncio
 import json
+import os
 
 import websockets
 
 
 async def main():
     async with websockets.connect(
-        "ws://192.0.2.2:8000/lab", subprotocols=["ocpp1.6"], open_timeout=2,
+        f'ws://{os.environ["OCPP_ADDRESS"]}:8000/lab', subprotocols=["ocpp1.6"], open_timeout=2,
     ) as socket:
         await socket.send(json.dumps([2, "lab-boot", "BootNotification", {
             "chargePointVendor": "Lab",
@@ -213,7 +231,9 @@ async def main():
 
 asyncio.run(main())
 PYTEST
-wait "$listener"
+    wait "$listener"
+}
+ocpp_exchange 192.0.2.2
 nmcli con down preferred
 ip -4 route get 203.0.113.2 | grep -F 'dev eth0'
 echo 'PASS: DHCP default, preferred uplink, routed OCPP BootNotification on eth0 and link-loss fallback'
@@ -241,7 +261,8 @@ if command -v wg >/dev/null && ip link add wg-trial type wireguard; then
     umask 022
     echo 'PASS: WireGuard exchanged traffic via the Ethernet default'
 else
-    echo 'SKIP: WireGuard is unavailable in this namespace'
+    echo 'WireGuard is required for the isolated acceptance lab' >&2
+    exit 1
 fi
 
 # An overlapping live subnet must block the candidate and rollback must
@@ -251,7 +272,7 @@ nmcli con up preferred
 old_metric=$(nmcli -g ipv4.route-metric con show uuid "$primary")
 cp=$(checkpoint)
 nmcli con modify uuid "$primary" ipv4.route-metric 299
-if apply; then
+if policy plan; then
     echo 'Overlapping candidate unexpectedly accepted' >&2
     exit 1
 fi
@@ -281,6 +302,7 @@ sed -i -e 's/^start .*/start 192.0.2.105/' -e 's/^end .*/end 192.0.2.105/' /run/
 rm -f /run/udhcpd.pid
 nsenter --target "$router" --net -- busybox udhcpd -f -I 192.0.2.1 -a 0 \
     /run/udhcpd.conf >/run/udhcpd-conflict.log 2>&1 &
+conflict_dhcp=$!
 for _ in {1..30}; do
     [[ -s /run/udhcpd.pid ]] && break
     sleep .1
@@ -292,4 +314,76 @@ fi
 grep -Ei 'ACK.*192[.]0[.]2[.]105' /run/udhcpd-conflict.log
 ip -4 -o addr show eth0 | assert_absent -F '192.0.2.105/'
 echo 'PASS: duplicate DHCP lease rejected'
+# Build a real shared Ethernet segment. The second veth is the preferred
+# NIC model. The stored Wi-Fi client and AP remain separately tested above.
+kill "$conflict_dhcp"
+wait "$conflict_dhcp" || :
+router_run ip addr flush dev router0
+router_run ip addr flush dev preferred-peer
+router_run ip link add lan type bridge
+router_run ip link set router0 master lan
+router_run ip link set preferred-peer master lan
+router_run ip addr add 192.0.2.1/24 dev lan
+router_run ip link set lan up
+rm -f /run/udhcpd.pid
+: >/run/leases
+sed -i 's/^interface router0/interface lan/' /run/udhcpd.conf
+router_run busybox udhcpd -f -I 192.0.2.1 -a 500 /run/udhcpd.conf >/run/udhcpd-shared.log 2>&1 &
+for _ in {1..30}; do
+    [[ -s /run/udhcpd.pid ]] && break
+    sleep .1
+done
+nmcli con modify preferred ipv4.addresses 192.0.2.250/24 ipv4.gateway 192.0.2.1
+nmcli con up preferred
+nmcli con modify uuid "$primary" ipv4.addresses '' ipv4.never-default yes \
+    ipv4.ignore-auto-routes yes ipv4.ignore-auto-dns yes connection.autoconnect-priority 5
+nmcli con modify uuid "$fallback" connection.autoconnect-priority 99
+nmcli con up uuid "$fallback"
+config="{\"ethernet_uuid\":\"$primary\",\"legacy_static_uuid\":\"$fallback\",
+  \"restore_auto_routes\":true,\"wifi\":{\"wlan1\":{\"uuid\":\"$wifi\"}},
+  \"same_lan\":{\"wifi_interface\":\"wlan1\",\"ethernet_lease\":\"192.0.2.105/24\",
+                 \"gateway\":\"192.0.2.1\",\"table\":1100,\"priority\":1100}}"
+policy apply
+# Test the resulting routing under strict filtering. NetworkManager can
+# select its own rp_filter value during a connection activation.
+sysctl -qw net.ipv4.conf.eth0.rp_filter=1 net.ipv4.conf.wlan1.rp_filter=1
+active "$primary"
+[[ "$(nmcli -g ipv4.never-default,ipv4.ignore-auto-routes,ipv4.ignore-auto-dns con show uuid "$primary")" = $'no\nno\nno' ]]
+[[ "$(nmcli -g connection.autoconnect,connection.autoconnect-priority con show uuid "$fallback")" = $'no\n99' ]]
+ip -4 route show default | grep -E 'dev eth0.*metric 200'
+ip -4 route get 203.0.113.2 | grep -E 'dev wlan1.*src 192.0.2.250'
+ip -4 route get 203.0.113.1 from 192.0.2.105 | grep -E 'dev eth0 table 1100'
+ip -4 route get 192.0.2.1 from 192.0.2.105 | grep -E 'dev eth0 table 1100'
+ping -I 192.0.2.105 -c2 -W2 203.0.113.1
+router_run ip neigh flush dev lan
+router_run ping -c2 -W2 192.0.2.105
+router_run ping -c2 -W2 192.0.2.250
+router_run ip neigh show to 192.0.2.105 dev lan | grep -F "lladdr $(cat /sys/class/net/eth0/address)"
+router_run ip neigh show to 192.0.2.250 dev lan | grep -F "lladdr $(cat /sys/class/net/wlan1/address)"
+for link in eth0 wlan1; do
+    [[ "$(cat /proc/sys/net/ipv4/conf/"$link"/arp_ignore)" = 1 ]]
+    [[ "$(cat /proc/sys/net/ipv4/conf/"$link"/arp_announce)" = 2 ]]
+    [[ "$(cat /proc/sys/net/ipv4/conf/"$link"/rp_filter)" = 1 ]]
+done
+ocpp_exchange 192.0.2.105
+echo 'PASS: shared LAN kept both defaults, Ethernet source/return path, per-interface ARP and routed OCPP'
+policy confirm
+policy apply | grep -Fx 'profiles current'
+
+# Stage a real persistent edit, then discard NetworkManager's in-memory
+# checkpoint by restarting NM before explicit recovery.
+config="${config%\}},\"ethernet_metric\":222}"
+nmcli con modify uuid "$primary" ipv4.route-metric -1 ipv6.route-metric -1
+policy apply
+kill "$manager"
+wait "$manager" || :
+start_nm
+if policy confirm; then
+    echo 'Confirmation accepted a lost runtime checkpoint' >&2
+    exit 1
+fi
+policy rollback
+[[ "$(nmcli -g ipv4.route-metric,ipv6.route-metric con show uuid "$primary")" = $'-1\n-1' ]]
+test ! -e /var/lib/NetworkManager/gway-uplink-trial/pending.json
+echo 'PASS: persistent rollback restored saved settings after NetworkManager restart'
 LAB

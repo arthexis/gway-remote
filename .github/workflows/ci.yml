@@ -40,6 +40,26 @@ jobs:
         if: matrix.group == 'core'
         run: python -m pytest tests/test_mcp_android_device.py -v
 
+  networkmanager-uplink:
+    name: NetworkManager uplink / isolated DHCP and routing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise real NetworkManager in a disposable container and namespaces
+        run: |
+          sudo modprobe wireguard
+          docker run --rm --privileged \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" \
+            --workdir /workspace debian:12-slim bash -ec '
+              apt-get update
+              apt-get install -y --no-install-recommends ansible-core busybox dbus iproute2 \
+                iputils-ping network-manager python3-websockets systemd wireguard-tools
+              bash scripts/test-nm-uplink-isolated.sh
+            '
+
   bootstrap:
     name: Bootstrap / enrollment, repair and host trust
     runs-on: ubuntu-latest

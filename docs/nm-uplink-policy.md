@@ -1,152 +1,162 @@
 # Appliance NetworkManager uplink policy
 
-The standalone [Ansible playbook](../ansible/playbooks/nm-uplink.yml) is a
-local-console provisioning step for a NetworkManager appliance. Appliance
-composition in [#1012](https://github.com/arthexis/gway-remote/issues/1012) can
-reference it as an approved component. Enrollment and the standard GWAY Remote
-install do not run it.
+Use the [NetworkManager role](../ansible/roles/nm_uplink/tasks/main.yml) through
+the [local-console playbook](../ansible/playbooks/nm-uplink.yml). The role is an
+explicit component for the appliance composition work in
+[#1012](https://github.com/arthexis/gway-remote/issues/1012). It defaults to
+planning, including in Ansible check mode. The standard GWAY Remote install
+and enrollment do not invoke it. Choosing this component issues no
+deployment or provider grant.
 
-## Ownership and migration inventory
+## Ownership and rollout review
 
-GWay Box's gway-001 manifest inventories local uplink profiles and delegates
-NetworkManager helpers to their component sources. The old GWAY monitor's
-`projects/monitor/nmcli.py` and Raspberry Pi setup helper are historical code.
-GWay AP Kiosk's Ansible installer owns the periodic `gway-uplink-recovery.timer`
-and companion service. Its separate `90-arthexis-wifi-role` dispatcher, service
-and timer can switch wlan0 between its AP and an explicitly configured fallback
-client. Preserve those AP functions. Inventory local dispatcher and systemd
-overrides even if the package file list is clean. The source and installed
-inventory on the development host showed the AP Kiosk recovery timer enabled
-and the Wi-Fi role dispatcher present. That observation does not establish the
-installed state of 004.
+- GWay Box's gway-001 manifest inventories uplink profiles and delegates
+  NetworkManager helpers to component sources. The old GWAY monitor's
+  `projects/monitor/nmcli.py` and Raspberry Pi setup helper are historical.
+- GWay AP Kiosk owns `gway-uplink-recovery.timer` and its companion service.
+  At AP Kiosk revision `e951b1e`, its installer enables the timer and its helper
+  can install a temporary IPv4 default with metric 5 and protocol 242. A rollout opt-out needs review in AP
+  Kiosk. Have its installer preserve the existing default and honor a
+  site-selected opt-out on both fresh installs and reinstall. Before any
+  authorized retirement, record enablement, activity, installed unit
+  ownership, helper state and both default routes. Stop the timer, let any
+  running recovery invocation finish, and inspect `ip -4 route show default proto 242`.
+  If ownership and the exact gateway and interface match the helper's last
+  override, remove that one route with
+  `ip -4 route del default via GATEWAY dev INTERFACE metric 5 proto 242`.
+  Verify that NetworkManager still supplies both intended defaults. Restore
+  the previous enablement and activity on rollback. This repository changes
+  neither unit. The separate `90-arthexis-wifi-role` dispatcher and its units
+  manage wlan0 AP/client policy and stay installed.
+- Discover owns proven aliases, redirects and any dedicated-link DHCP server.
+  Keep DHCP server opt-ins on their dedicated links. Before connecting 004
+  to shared Ethernet, verify locally that eth0 cannot serve DHCP there.
+  An active eth0 IPv4 /32 blocks Ethernet reactivation pending ownership
+  review. Preserve Discover settings and firewall policy. Coordinate packet
+  acceptance with [#415](https://github.com/arthexis/ocpp-csms/issues/415),
+  [PR #416](https://github.com/arthexis/ocpp-csms/pull/416),
+  [#413](https://github.com/arthexis/ocpp-csms/issues/413) and
+  [#355](https://github.com/arthexis/ocpp-csms/issues/355).
 
-The recovery timer's health-based route overrides differ from NetworkManager
-metric ordering. Where the timer is installed and source ownership is verified,
-retire it during separately approved rollout, including an AP Kiosk installer
-change or supported opt-out so reinstall does not re-enable it. Record its
-prior service and timer state and inspect its owned policy routes before
-declaring retirement complete. Keep unrelated dispatchers, services and
-routes. The new playbook leaves service state untouched.
+## Local recovery and staged migration
 
-Discover owns its proven aliases, scoped redirects and any dedicated charger
-DHCP server opt-in. Inventory those settings locally before moving a node to
-shared Ethernet. A dedicated-link DHCP server must stay off the shared LAN.
-An active IPv4 /32 on eth0 blocks playbook changes that would reactivate
-Ethernet because Discover can own such aliases. Review their ownership and
-schedule any necessary migration with the Discover operator.
-Keep the interface and redirect acceptance with
-[ocpp-csms #413](https://github.com/arthexis/ocpp-csms/issues/413) and
-[#355](https://github.com/arthexis/ocpp-csms/issues/355). No part of this
-playbook changes Discover or the firewall.
+For 004, use a local HDMI keyboard or authorized serial console. Identify the
+DHCP LAN cable, inspect carrier, NetworkManager management state, active
+profile UUIDs, both route families and VLAN or policy rules. Inventory
+dispatchers and service ownership. Keep the known working console. Save
+private copies of selected keyfiles and record their original activation
+state, ownership and modes. Do not attach the LAN cable until the
+dedicated-link DHCP server check is complete. Keep private profile output
+and credentials on the console.
 
-## Local recovery and staged configuration
-
-For an unreachable 004, use local HDMI/keyboard or an authorized serial
-console. First check carrier, NetworkManager management state, active profile
-UUIDs, both route families, saved autoconnect priorities and any dispatcher or
-charger DHCP server on eth0. Keep a known working console and establish which
-cable leads to a normal DHCP router before trying shared-LAN recovery. Save
-the selected profiles privately with original ownership and modes. Include
-their backend paths and the active UUIDs in the local recovery notes. Keep
-credentials and raw profile output local. If the node already has a working
-management uplink, verify it before proceeding.
-
-Create a private local Ansible variable file. Select a new Ethernet UUID
-(`uuidgen`) or an existing independent, interface-bound DHCP profile. Keep
-the old static profile available for recovery. Resolve any competing
-autoconnect priorities before trying the new policy on reboot. Select Wi-Fi
-profiles only by reviewed, interface-bound client UUID. Omit wlan0 on AP-only
-nodes and omit Wi-Fi on nodes without a selected client. Values below are
-examples.
+Use a private Ansible variable file and select interface-bound profiles by
+UUID. Select an existing DHCP Ethernet profile or assign a new UUID with
+`uuidgen`. Name any active static Ethernet profile in `legacy_static_uuid`
+only after verifying it is the superseded one. The migration disables its
+autoconnect while retaining its addresses, priority and ability to activate
+manually. With `restore_auto_routes: true`, the selected DHCP profile
+accepts automatic routes and DNS and can supply a default in both families,
+and gets autoconnect priority 20. Omit the option where a restrictive setting
+is intentional. Review competing profile priorities separately. Select only
+reviewed Wi-Fi clients and omit wlan0 on AP-only nodes.
 
 ```yaml
 nm_uplink:
   ethernet_uuid: "ecaa8ad0-4a17-4576-abde-4a17149dbb48"
+  # Enable only for the reviewed managed legacy migration.
+  # legacy_static_uuid: "e662044d-0b8d-423e-9f7a-e4b644b840de"
+  # restore_auto_routes: true
   wifi:
     wlan1:
       uuid: "f8cec35d-82d8-4a96-a0ab-9784900585fa"
-  # Enable only for a reviewed static charger subnet, using a reserved address
-  # outside all DHCP pools and other interface subnets.
-  # direct_address: "192.0.2.2/24"
+  # Optional direct charger link, using an address reserved outside every
+  # DHCP pool and on a different subnet from other local interfaces.
+  # direct_address: "198.51.100.2/24"
   # direct_uuid: "e1fbed31-0637-4ac9-9e07-33757987010b"
-  # Optional source-qualified return-route check for a known routed charger.
+  # Optional shared IPv4 LAN. Reserve the Ethernet lease at the router.
+  # same_lan:
+  #   wifi_interface: wlan1
+  #   ethernet_lease: "192.0.2.100/24"
+  #   gateway: "192.0.2.1"
+  #   table: 1100
+  #   priority: 1100
+  # Optional source-qualified OCPP path check.
   # routed_peer: "203.0.113.10"
-  # routed_source: "192.0.2.2"
+  # routed_source: "192.0.2.100"
 ```
 
-The plan reports how many selected profiles would change. Run it first.
+Run the plan first. Only an approved console trial should run the apply
+command from a root shell. Pause concurrent administration during the trial.
 
 ```bash
 ansible-playbook -i localhost, ansible/playbooks/nm-uplink.yml -e @uplink.yml
+ansible-playbook -i localhost, ansible/playbooks/nm-uplink.yml -e @uplink.yml \
+    -e nm_uplink_action=apply
 ```
 
-For an approved trial, enter the following in one local root Bash console.
-NetworkManager's `CheckpointCreate` with no device list covers all current
-devices. Flag 2 deletes profiles created during the trial on rollback. Keep
-the checkpoint path for explicit rollback or confirmation. The timeout bounds
-an interrupted trial. Adjust the 300-second window before creating it if the
-checks need more time.
+Apply stages persistent profiles under a 300-second checkpoint scoped to the
+present devices being changed. It records the selected preexisting keyfiles,
+new UUIDs and affected sysctls in a private durable journal before writing.
+A failure attempts rollback. A pending trial blocks subsequent applies.
+The NetworkManager timeout handles runtime rollback if the console drops.
+After timeout, a process interruption or a system restart, use the rollback
+command to reconcile the disk journal. If the runtime checkpoint is already
+gone, activate the recorded previous profile UUIDs on their original links
+after restoring the keyfiles. Verify management reachability from the
+console before leaving the node. If NetworkManager cannot start, use the
+private copies collected before the trial and recover the daemon locally
+before reconciling the journal. Treat the journal like a credential store.
+
+Before confirming, verify DHCP lease and DNS, both defaults, Ethernet
+fallback after real carrier loss, AP access, WireGuard handshake and
+management reachability. With an OCPP peer, check ingress on eth0 and
+`ip route get PEER from ETHERNET_ADDRESS` for return traffic. Check packets
+in both directions. Confirm within the checkpoint window after checks pass,
+or roll back. Then repeat the plan and schedule any approved reboot
+verification separately.
 
 ```bash
-nm_bus() {
-    busctl --system call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager \
-        org.freedesktop.NetworkManager "$@"
-}
-receipt=$(nm_bus CheckpointCreate aouu 0 300 2) &&
-    checkpoint=$(printf '%s\n' "$receipt" | cut -d '"' -f2) &&
-    test -n "$checkpoint" &&
-    ansible-playbook -i localhost, ansible/playbooks/nm-uplink.yml \
-        -e @uplink.yml -e nm_uplink_apply=true
+ansible-playbook -i localhost, ansible/playbooks/nm-uplink.yml -e nm_uplink_action=confirm
+# To reject or recover a pending trial:
+ansible-playbook -i localhost, ansible/playbooks/nm-uplink.yml -e nm_uplink_action=rollback
 ```
 
-After a successful trial verify both default routes and DNS, the router's
-lease, WireGuard handshake and management reachability, AP access, and the
-actual selected OCPP path. With a routed peer, confirm ingress on eth0 and
-use `ip route get PEER from LOCAL_ETHERNET_ADDRESS` for egress. Use a
-specific Ethernet route from the router's DHCP configuration or reviewed
-site routes and rules, including when Wi-Fi carries the better Internet
-default. Check both directions with actual packets before accepting the
-site. Source selection, policy rules and reverse-path filtering can matter
-on a multihomed node. A metric does not isolate traffic.
+## Routing behavior
 
-Keep the configuration with `nm_bus CheckpointDestroy o "$checkpoint"` only
-after verification. On failure, run
-`nm_bus CheckpointRollback o "$checkpoint"` and verify active UUIDs, profile
-contents and reachability. If recovery from a reboot or crash is necessary,
-use the console and the private copies to restore only selected preexisting
-profiles, delete only UUIDs created by the trial, reload NetworkManager
-profiles, then activate the previous UUID on the correct interface. A daemon
-checkpoint is runtime state. It cannot serve as a backup across reboot.
-Repeat the plan after acceptance and review an approved reboot separately.
+IPv4 and IPv6 client route metrics default to 50 for wlan1, 100 for optional
+client wlan0 and 200 for eth0. Explicit profile metrics and site overrides
+remain in place. Metrics choose among installed routes. Ethernet can carry
+ordinary traffic and WireGuard when the preferred default disappears.
+A Wi-Fi default can stay installed while the upstream is broken.
 
-## Routing and direct-link behavior
+The shared-LAN option uses two distinct IPv4 addresses on the same subnet
+and requires a dedicated wlan1 client.
+Reserve the Ethernet address in DHCP, and reserve the selected route table
+and rule priority for this role. The main table retains both default routes.
+An Ethernet-source rule uses a connected route and the reviewed gateway in
+its own table. Per-interface ARP settings limit replies to the address-owning link. The
+role leaves reverse-path filtering to NetworkManager and site policy.
+Review site sysctl overrides and additional policy rules. The shared-LAN option
+rejects collisions, overlap on unrelated interfaces and existing competing
+route settings. The reservation and gateway must remain stable after
+confirmation. An IPv6 same-prefix source-routing policy and IPv6 RA
+failover need separate validation. Metrics and source rules do not isolate
+OCPP traffic. Discover owns its interface binding and ingress checks.
 
-New profiles use DHCP/autoconf and automatic routes and DNS. The default
-interface metrics are 50 for wlan1, 100 for a selected wlan0 client, and 200
-for eth0, for both IP families. Existing explicit metrics and site route,
-DNS and addressing overrides remain in place. Confirm that any such
-overrides produce the intended ordering and account for globally configured
-NetworkManager settings. When the Wi-Fi default route disappears, Ethernet
-can carry ordinary traffic and WireGuard if it has working upstream service.
-Metrics alone cannot detect a broken upstream behind an installed default
-route.
+For a direct link, NetworkManager probes the explicitly reserved secondary
+address for duplicates. If DHCP does not yield usable IPv4 within the
+bounded activation window, the lower-priority static fallback has the
+secondary address and no default. NetworkManager retries DHCP after a
+carrier-down interval long enough to deactivate the fallback. If carrier
+stays up, use the console to select the DHCP UUID after verifying the
+topology. Avoid a secondary subnet overlapping another interface, including
+inactive site profiles that the current overlap check cannot see.
 
-The optional direct case adds the same reserved secondary IPv4 address to
-the DHCP profile and a lower-priority, Ethernet-only static fallback.
-NetworkManager probes for duplicates on activation. With the default
-12-second IPv4 DHCP timeout and one autoconnect attempt, NetworkManager can
-try the fallback when IPv4 is unavailable. Carrier cycling after moving the
-cable gives DHCP preference again. If the carrier stays up when the topology
-changes, reselect the DHCP profile from the local console. The fallback has
-no default route and no IPv6. On a shared LAN use the direct option only
-when the address remains reserved and its subnet can coexist with every
-uplink. Otherwise omit it and preserve the dedicated topology's profile.
-The playbook rejects overlap against current interface prefixes before
-adding a direct address and checks active Ethernet prefixes after activation.
-Future lease changes and inactive interfaces require site address planning.
-
-Run `bash scripts/test-nm-uplink-isolated.sh` on a development machine with
-unprivileged user namespaces, NetworkManager, D-Bus, iproute2, BusyBox udhcpd, and Python websockets.
-The lab uses veth for the preferred uplink. Field acceptance requires a
-separately authorized 001 simulator to 004 Discover test over an Ethernet
-router, with packets and matched OCPP events proving the path.
+The [isolated lab](../scripts/test-nm-uplink-isolated.sh) uses real
+NetworkManager, BusyBox DHCP, a shared bridge, separate router and peer
+namespaces, WireGuard and a fixture that exchanges OCPP 1.6 messages. A
+veth models the preferred Wi-Fi link. NetworkManager restart exercises
+persistent configuration and interruption recovery. A host reboot, radio
+behavior, IPv6 RA and 001 simulator → router → 004 Discover each require
+separate evidence. Physical validation waits for explicit authorization
+and verified reachability.

@@ -2,6 +2,7 @@
 
 import importlib.util
 import ipaddress
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -67,18 +68,63 @@ class NetworkManagerUplinkTests(unittest.TestCase):
             POLICY.plan(self.config)
         self.nm.assert_not_called()
 
-    def test_apply_without_checkpoint_has_no_effect(self):
-        with patch.object(POLICY, "run", return_value="ao 0"):
-            with self.assertRaisesRegex(ValueError, "requires an active"):
-                POLICY.apply([(ETHERNET, "eth0", {"ipv4.method": "auto"}, True)], None)
+    def test_shared_prefix_requires_selected_interface_and_unique_addresses(self):
+        eth = ipaddress.ip_interface("192.0.2.100/24")
+        shared = ("wlan1", eth)
+        wifi = ipaddress.ip_interface("192.0.2.101/24")
+        POLICY.check_overlap([eth], {"wlan1": [wifi]}, shared)
+        with self.assertRaisesRegex(ValueError, "duplicates"):
+            POLICY.check_overlap([eth], {"wlan1": [eth]}, shared)
+        with self.assertRaisesRegex(ValueError, "overlaps wlan0"):
+            POLICY.check_overlap([eth], {"wlan0": [wifi]}, shared)
+
+    def test_pending_trial_blocks_apply_before_network_calls(self):
+        with patch.object(Path, "exists", return_value=True):
+            with self.assertRaisesRegex(ValueError, "pending uplink trial"):
+                POLICY.start_trial(self.config, [], None, Path("/pending"))
         self.nm.assert_not_called()
 
     def test_active_alias_blocks_ethernet_reactivation_before_writes(self):
         self.addresses.return_value = {"eth0": [ipaddress.ip_interface("192.0.2.5/32")]}
-        with patch.object(POLICY, "run", return_value='ao 1 "/checkpoint"'):
-            with self.assertRaisesRegex(ValueError, "IPv4 /32 ownership"):
-                POLICY.apply([(ETHERNET, "eth0", {"ipv4.method": "auto"}, True)], None)
+        with self.assertRaisesRegex(ValueError, "IPv4 /32 ownership"):
+            POLICY.guard_activation([(ETHERNET, "eth0", {"ipv4.method": "auto"}, True)])
         self.nm.assert_not_called()
+
+    def test_explicit_legacy_migration_preserves_other_profile_fields(self):
+        self.nm.return_value = f"{ETHERNET}\n{DIRECT}"
+        self.config.pop("wifi")
+        self.config.update(legacy_static_uuid=DIRECT, restore_auto_routes=True)
+        values = {
+            "connection.type": "802-3-ethernet", "connection.interface-name": "eth0",
+            "ipv6.method": "disabled", "ipv4.route-metric": "230", "ipv6.route-metric": "240",
+            "ipv4.dad-timeout": "-1", "ipv4.dhcp-timeout": "0", "ipv6.dhcp-timeout": "0",
+            "ipv4.never-default": "yes", "ipv4.ignore-auto-routes": "yes",
+        }
+
+        def read(profile, key):
+            if key == "ipv4.method":
+                return "manual" if profile == DIRECT else "auto"
+            return values.get(key, "")
+
+        with patch.object(POLICY, "get", side_effect=read):
+            changes, _ = POLICY.plan(self.config)
+        self.assertEqual(changes[0][2]["ipv4.never-default"], "no")
+        self.assertEqual(changes[0][2]["ipv4.ignore-auto-routes"], "no")
+        self.assertNotIn("ipv4.route-metric", changes[0][2])
+        self.assertNotIn("ipv6.method", changes[0][2])
+        self.assertEqual(changes[1], (DIRECT, "eth0", {"connection.autoconnect": "no"}, False))
+
+    def test_confirmation_refuses_missing_checkpoint_and_keeps_journal(self):
+        with (
+            patch.object(Path, "read_text", return_value=json.dumps({"checkpoint": "/trial"})),
+            patch.object(POLICY, "checkpoint_present", return_value=False),
+            patch.object(POLICY, "bus") as bus,
+            patch.object(Path, "unlink") as unlink,
+        ):
+            with self.assertRaisesRegex(ValueError, "run rollback"):
+                POLICY.finish_trial(Path("/pending"), "confirm")
+        bus.assert_not_called()
+        unlink.assert_not_called()
 
     def test_routed_peer_rejects_wifi_return_path(self):
         source = ipaddress.ip_interface("192.0.2.2/24")
