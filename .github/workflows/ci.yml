@@ -56,7 +56,7 @@ jobs:
             --workdir /workspace debian:12-slim bash -ec '
               apt-get update
               apt-get install -y --no-install-recommends ansible-core busybox dbus iproute2 \
-                iputils-ping network-manager python3-websockets systemd wireguard-tools
+                iputils-ping network-manager procps python3-websockets systemd wireguard-tools
               bash scripts/test-nm-uplink-isolated.sh
             '
 
