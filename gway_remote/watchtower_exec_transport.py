@@ -34,6 +34,18 @@ TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timed_out", "u
 ALL_STATES = ACTIVE_STATES | TERMINAL_STATES
 
 
+class LegacyTransitionBlocked(RuntimeError):
+    """Drain counters read in the same transaction that refused the freeze."""
+
+    def __init__(self, report):
+        super().__init__("gateway transition evidence incomplete")
+        self.report = report
+
+
+class TransitionOwnershipMismatch(RuntimeError):
+    """A different transition owns the gateway fence."""
+
+
 def _now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -198,12 +210,12 @@ class RequestLedger:
             db.execute("BEGIN IMMEDIATE")
             owner = db.execute("SELECT token FROM request_admission_gate").fetchone()
             if owner is not None and owner["token"] != token:
-                raise RuntimeError("gateway already frozen; explicit recovery required")
+                raise TransitionOwnershipMismatch("gateway already frozen; explicit recovery required")
             db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
             report = self._transition_status(db, token)
             if not report["legacy_rollback_ready"]:
                 # No transition was started. Roll back the newly inserted gate.
-                raise RuntimeError("gateway transition evidence incomplete")
+                raise LegacyTransitionBlocked(report)
             return report
 
     def transition_owner_status(self, token):
@@ -212,7 +224,7 @@ class RequestLedger:
         with self.connection() as db:
             row = db.execute("SELECT token FROM request_admission_gate").fetchone()
             if row is not None and row["token"] != token:
-                raise RuntimeError("gateway freeze ownership mismatch")
+                raise TransitionOwnershipMismatch("gateway freeze ownership mismatch")
             return {"frozen":row is not None}
 
     def transition_status(self, token):
@@ -225,7 +237,7 @@ class RequestLedger:
     def _transition_status(db, token):
         row = db.execute("SELECT token FROM request_admission_gate").fetchone()
         if row is None or row["token"] != token:
-            raise RuntimeError("gateway freeze ownership mismatch")
+            raise TransitionOwnershipMismatch("gateway freeze ownership mismatch")
         inflight = db.execute("SELECT count(*) FROM requests WHERE state='dispatching'").fetchone()[0]
         profiles = db.execute("SELECT count(*) FROM request_runtime_profile").fetchone()[0]
         # A historical uncertain probe outside the node result window cannot

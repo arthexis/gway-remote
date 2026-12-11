@@ -247,14 +247,66 @@ def write_journal(prefix, record):
         path.unlink(missing_ok=True)
 
 
+GATE_FAILURE_CODES = frozenset({
+    "helper_error", "owner_mismatch", "auxiliary_freeze_failed",
+    "permission_denied", "ledger_busy", "ledger_error",
+})
+GATE_COUNTERS = ("dispatching", "profile_bindings", "periodic_inflight")
+
+
+def gate_failure_detail(stdout):
+    # A subprocess failure is never success. Render only our fixed vocabulary
+    # and validated counters, never child stderr, argv, or unknown JSON fields.
+    if len(stdout) > 512:
+        return "invalid_failure_report"
+    try:
+        report = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return "invalid_failure_report"
+    if not isinstance(report, dict) or report.get("schema") != "watchtower-gate-failure/v1":
+        return "invalid_failure_report"
+    reason = report.get("reason")
+    if isinstance(reason, str) and reason in GATE_FAILURE_CODES:
+        if set(report) == {"schema", "reason"}:
+            return reason
+    elif reason == "drain_blocked":
+        if (set(report) == {"schema", "reason", *GATE_COUNTERS}
+                and all(type(report[key]) is int and 0 <= report[key] <= 999999999
+                        for key in GATE_COUNTERS)
+                and any(report[key] for key in GATE_COUNTERS)):
+            return reason + " " + " ".join(f"{key}={report[key]}" for key in GATE_COUNTERS)
+    return "invalid_failure_report"
+
+
+class GateCallError(RuntimeError):
+    pass
+
+
 def gate_call(prefix, record, operation):
     helper=prefix/"releases"/record["target"]
-    result=subprocess.run(["/usr/bin/sudo","-n","-H","-u","gway-mcp-gateway",
-        "/usr/bin/python3","-B","-I","-c",
-        "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
-        str(helper),operation,record["token"]],
-        cwd="/",capture_output=True,text=True,check=True,timeout=15)
-    return json.loads(result.stdout)
+    try:
+        result=subprocess.run(["/usr/bin/sudo","-n","-H","-u","gway-mcp-gateway",
+            "/usr/bin/python3","-B","-I","-c",
+            "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
+            str(helper),operation,record["token"]],
+            cwd="/",capture_output=True,text=True,check=False,timeout=15)
+    except subprocess.TimeoutExpired:
+        raise GateCallError(f"watchtower_gate {operation} helper_timeout") from None
+    except OSError:
+        raise GateCallError(f"watchtower_gate {operation} helper_launch_failed") from None
+    except UnicodeError:
+        raise GateCallError(f"watchtower_gate {operation} invalid_helper_output") from None
+    if result.returncode:
+        detail = (gate_failure_detail(result.stdout) if result.returncode == 78
+                  else "helper_exit_failed")
+        raise GateCallError(f"watchtower_gate {operation} {detail}")
+    try:
+        report = json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        raise GateCallError(f"watchtower_gate {operation} invalid_helper_output") from None
+    if not isinstance(report, dict) or report.get("schema") == "watchtower-gate-failure/v1":
+        raise GateCallError(f"watchtower_gate {operation} invalid_helper_output")
+    return report
 
 
 def abort_prepared(prefix, revision, token, unit_root):
@@ -731,4 +783,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except GateCallError as exc:
+        raise SystemExit(str(exc)) from None
