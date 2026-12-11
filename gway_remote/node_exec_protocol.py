@@ -320,8 +320,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             raise PermissionError('probe_node_denied')
         command = nonce_command(rid)
         if op == 'health_probe_submit':
+            from .node_exec_worker import ExecutorBusy
             try:
                 jobs.submit(host, command, request_id=rid,health_probe=True)
+            except ExecutorBusy:
+                return {'node': host, 'request_id': rid, 'status': 'busy'}
             except RuntimeError as exc:
                 if str(exc) == 'executor user manager unavailable':
                     return {'node':host,'request_id':rid,'status':'rejected','failure_stage':'worker_readiness'}

@@ -372,7 +372,7 @@ def execution_probe(token, *, rid, submit, opener=None, sleep=time.sleep):
         d=call('node_exec_diagnostic',{'request_id':rid})
         if d.get('request_id')==rid and d.get('status')=='failure' and d.get('stage') in ('ssh_transport','worker_readiness'):
             return 'exec_infra_failure',d['stage'],terminal
-        if d.get('request_id')==rid and d.get('status')=='failure' and d.get('stage') in ('ssh_timeout','remote_rejected','receipt_missing'):
+        if d.get('request_id')==rid and d.get('status')=='failure' and d.get('stage') in ('ssh_timeout','remote_rejected','receipt_missing','executor_busy'):
             return 'execution_unverified',d['stage'],terminal
         return 'execution_unverified',None,terminal
     try:

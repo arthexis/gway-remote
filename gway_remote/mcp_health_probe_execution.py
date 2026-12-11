@@ -9,7 +9,7 @@ import time
 from .mcp_health_probe_contract import NODE, validate_call
 from .watchtower_exec_transport import pinned_transport, SSHTransportFailure
 
-FAILURE_STAGES = frozenset(('ssh_transport','worker_readiness','ssh_timeout','remote_rejected','receipt_missing'))
+FAILURE_STAGES = frozenset(('ssh_transport','worker_readiness','ssh_timeout','remote_rejected','receipt_missing','executor_busy'))
 
 TERMINAL = frozenset(('succeeded','failed','cancelled','timed_out','unknown'))
 PROBE_WINDOW_SECONDS = 1800
@@ -69,6 +69,13 @@ class ProbeExecution:
             return {'schema':1,'node':NODE,'request_id':rid,'status':'uncertain','nonce_match':False}
         if type(response) is not dict or response.get('node')!=NODE or response.get('request_id')!=rid:
             raise PermissionError('probe_receipt_mismatch')
+        if response == {'node': NODE, 'request_id': rid, 'status': 'busy'}:
+            with self.ledger.connection() as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute("UPDATE health_probe_requests SET status='failed', failure_stage='executor_busy' "
+                           "WHERE request_id=? AND status='uncertain'", (rid,))
+                row = db.execute('SELECT * FROM health_probe_requests WHERE request_id=?', (rid,)).fetchone()
+                return self._projection(row)
         if response.get('status')=='rejected' and response.get('failure_stage')=='worker_readiness':
             self._failure(rid,'worker_readiness')
         if response.get('status')=='accepted':
@@ -125,7 +132,8 @@ class ProbeExecution:
             row = db.execute(query, binding).fetchone()
             if (row is None or row['created'] >= cutoff
                     or row['status'] not in ('uncertain', 'dispatched')
-                    or row['failure_stage'] != 'receipt_missing' or row['nonce_match'] != 0):
+                    or row['failure_stage'] not in ('receipt_missing', 'remote_rejected')
+                    or row['nonce_match'] != 0):
                 raise PermissionError('probe claim is not eligible for retirement')
             original = tuple(row)
 

@@ -94,6 +94,13 @@ class SchemaAndFairness981(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM periodic_health_jobs").fetchone()[0],0)
                 db.execute("UPDATE jobs SET status='succeeded' WHERE id=?",(keys[0],))
             now[0]=(slot+1)*p.INTERVAL-94
+            from gway_remote.mcp_health_probe_contract import nonce_command
+            probe_id = "e"*32
+            with self.assertRaises(w.ExecutorBusy):
+                reopened.submit(node, nonce_command(probe_id), request_id=probe_id,
+                                health_probe=True, execute=launch)
+            with reopened.connection() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM health_probe_jobs WHERE id=?", (probe_id,)).fetchone())
             with self.assertRaisesRegex(RuntimeError,"executor busy"):
                 reopened.submit(node,"true",request_id="d"*32,execute=launch)
             self.assertEqual(reopened.rollback_ready()["active"],2)
