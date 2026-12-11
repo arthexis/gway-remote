@@ -2,5 +2,24 @@
 - name: Provision Gway Remote CLI
   hosts: gway_remote
   become: true
+  pre_tasks:
+    - name: Preflight explicitly selected NetworkManager uplink component
+      when: nm_uplink_provision_plan | default(false) | bool
+      tags: [nm_uplink_preflight]
+      block:
+        - name: Reject activation through ordinary appliance provisioning
+          ansible.builtin.assert:
+            that:
+              - nm_uplink is defined
+              - nm_uplink_action | default('plan') == 'plan'
+              - not (nm_uplink_apply | default(false) | bool)
+            fail_msg: Use the separately authorized console playbook for uplink trials.
+        - name: Plan the selected NetworkManager component without activation
+          ansible.builtin.include_role:
+            name: nm_uplink
+            apply:
+              tags: [nm_uplink_preflight]
+          vars:
+            nm_uplink_action: plan
   roles:
     - gway_remote

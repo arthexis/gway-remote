@@ -1,0 +1,7 @@
+---
+- name: Plan or stage the appliance NetworkManager component on the local console
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - ../roles/nm_uplink

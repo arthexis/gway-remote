@@ -1,0 +1,22 @@
+---
+- name: Run the selected uplink action
+  vars:
+    uplink_action: >-
+      {{ 'plan' if ansible_check_mode else
+         nm_uplink_action | default('apply' if nm_uplink_apply | default(false) | bool else 'plan') }}
+  ansible.builtin.script:
+    cmd: >-
+      nm-uplink.py
+      {{ (nm_uplink | mandatory | to_json | quote) if uplink_action in ['plan', 'apply'] else "'{}'" }}
+      {{ uplink_action | quote }}
+    executable: python3
+  check_mode: false
+  register: nm_uplink_result
+  changed_when: >-
+    'profiles changed' in nm_uplink_result.stdout or
+    'trial confirmed' in nm_uplink_result.stdout or
+    'trial rolled back' in nm_uplink_result.stdout
+
+- name: Report the uplink plan or trial status
+  ansible.builtin.debug:
+    msg: "{{ nm_uplink_result.stdout_lines }}"
