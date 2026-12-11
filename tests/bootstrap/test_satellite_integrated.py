@@ -286,3 +286,11 @@ def test_installer_interruption_does_not_replay(local_files,monkeypatch,tmp_path
     state=json.loads((local_files/"state.json").read_text())
     with pytest.raises(ValueError,match="unresolved"):local.install(b,state)
     assert len(calls)==1
+
+def test_exact_canonical_source_identity():
+    local.validate_source_identity("gway-003",None)
+    local.validate_source_identity("gway-003",b'[node]\nid = "gway-003"\n')
+    for host,config in (("gway-003.local",None),("gway-002",None),
+                        ("gway-003",b'[node]\nid = "gway-005"\n'),
+                        ("gway-003",b'[node]\nid = "gway-003"\nextra = true\n')):
+        with pytest.raises(ValueError):local.validate_source_identity(host,config)

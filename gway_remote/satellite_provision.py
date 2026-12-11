@@ -51,8 +51,22 @@ def dump(path, value):
 def output(args):
     return subprocess.check_output(args, text=True, timeout=15).strip()
 
+def validate_source_identity(hostname, config):
+    require(hostname == NODE, "exact satellite hostname required")
+    if config is not None:
+        import tomllib
+        require(tomllib.loads(config.decode()) == {"node":{"id":NODE}}, "foreign CSMS source identity")
+
 def host_guard():
-    require(os.geteuid() == 0 and socket.gethostname().split(".")[0] == NODE, "wrong satellite")
+    require(os.geteuid() == 0, "root required")
+    config=Path("/etc/ocpp-csms/node.toml")
+    raw=None
+    if os.path.lexists(config):
+        st=config.lstat()
+        require(stat.S_ISREG(st.st_mode) and st.st_uid==ROOT_UID and st.st_nlink==1
+                and not st.st_mode&0o022 and st.st_size<=4096, "unsafe CSMS identity configuration")
+        raw=config.read_bytes()
+    validate_source_identity(socket.gethostname(),raw)
     for path in ("/etc/gway-remote/watchtower.json", "/etc/systemd/system/gway-remote-watchtower.service",
                  "/etc/gway-remote/experimental-runtime-profiles.json", "/opt/gway-remote/.executor-update.json",
                  "/etc/ocpp-reports/collector.toml"):
@@ -99,7 +113,8 @@ def fresh_guard(user):
     require(not os.path.lexists("/opt/ocpp-reports/current") and not os.path.lexists("/opt/gway-remote/gway_remote"),"existing installation needs separate reconciliation")
     account=pwd.getpwnam(user)
     require(account.pw_uid!=0 and user not in ("gway-relay","gway-exec"),"nonroot operator required")
-    require(not (Path(account.pw_dir)/"ocpp-csms-data").exists() and not os.path.lexists("/var/lib/ocpp-reports/warehouse.sqlite"),"historical evidence requires reconciliation")
+    require(not (Path(account.pw_dir)/"ocpp-csms-data").exists() and not os.path.lexists("/var/lib/ocpp-reports/warehouse.sqlite")
+            and not os.path.lexists("/var/lib/ocpp-reports/forwarder.sqlite"),"historical evidence requires reconciliation")
     require(Path("/sys/class/net/eth0/carrier").read_text().strip()=="0","disconnect charger before enrollment")
     for family in ("-4","-6"):
         routes=json.loads(output(["ip","-j",family,"route","show","default"]))

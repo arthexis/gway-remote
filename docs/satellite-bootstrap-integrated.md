@@ -132,3 +132,39 @@ The operator must independently verify actual evidence (including
 Watchtower's session/identity for lost ACK) and retain it securely. The
 hash is an operator reference, not automatic proof of health. The previous
 receipt and decision are persisted together; no automatic uncertain replay.
+
+## Physical readiness gate (003 pilot)
+
+Before issuing a real URL, re-review the exact merged/published release
+and CI for all three repositories. Audit snapshots are not deployment
+approvals. Confirm the full OS hostname is exactly gway-003 (not an FQDN);
+if node.toml exists, require a protected regular file with exactly
+[node] id = "gway-003". Fresh installation refuses pre-existing
+warehouse and forwarder cursor databases. Never reset a cursor to zero
+to conceal history. The Collector history gate rejects even a retained
+003 cursor with sequence zero.
+
+Field evidence required in order:
+- Supported fresh Pi OS (Python 3.11+), nonroot sudo operator, independent
+  management uplink, disconnected charger port and no eth0 default route.
+- Independently reconcile historical ledger, peers, archives and source;
+  verify machine identity and key fingerprints. No identity replacement
+  or source reuse through this pilot.
+- Before production commissioning, isolate #1014 executor acceptance
+  with disposable stores and gateway, compatible rollback and no
+  production runtime profile policy. Restore a clean commissioning image.
+- Issue a new short-lived node-bound URL only after explicit approval;
+  confirm actual TLS, enrollment, handshake, attestation, local receipt
+  binding and installer health. Reconcile any ambiguous result.
+- Review and authorize pin, separately reload gateway and grant
+  eligibility. Verify fresh inventory, strict relay and bounded receipt.
+- Review Collector source history, authorize protected staging/apply,
+  reload separately, install only 003's credential, verify authenticated
+  zero-cursor readiness and explicitly enable forwarding.
+- Verify local CSMS/Discover/Reports services, immutable source identity,
+  actual replication ACK, dashboard, charger identity/topology, authorized
+  charging and reboot convergence. Compare 002/005 before and after.
+  No deployment grants, provider activation or experimental profiles.
+
+The offline suite and canonical schema checks are not field acceptance.
+Other configuration writers must be excluded during publication.
