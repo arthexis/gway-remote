@@ -23,6 +23,11 @@ class PushImpactTests(unittest.TestCase):
                      "gway_remote/development_evidence.py/extra"):
             self.assertEqual(classify_paths([*SAFE_PATHS, path]), "deploy")
 
+    def test_arthexis_abb_delivery_does_not_redeploy_backend(self):
+        reviewed = deploy_impact.ARTHEXIS_ABB_DELIVERY_PATHS | POLICY_PATHS
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_deployment_broker.py"})), "deploy")
+
     def test_agentops_status_readiness_workflow_does_not_redeploy(self):
         reviewed = deploy_impact._AGENTOPS_HTTPS_CUTOVER_PATHS | POLICY_PATHS
         self.assertIn("tests/core/test_task_status_cutover.py", reviewed)

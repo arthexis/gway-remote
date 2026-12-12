@@ -141,7 +141,15 @@ WATCHTOWER_ODOO_STAGE_PATHS = frozenset({
     "scripts/watchtower-odoo-local-optin.py",
     "tests/deployment/test_watchtower_odoo_local_optin.py",
 })
-SAFE_PATHS = (WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+ARTHEXIS_ABB_DELIVERY_PATHS = frozenset({
+    ".github/workflows/arthexis-abb-auto.yml",
+    "scripts/arthexis-main-admission.py",
+    "scripts/reconcile-arthexis-main.sh",
+    "scripts/stage-abb-deployments.py",
+    "tests/deployment/test_arthexis_main_admission.py",
+    "docs/operations/arthexis-abb-auto.md",
+})
+SAFE_PATHS = (ARTHEXIS_ABB_DELIVERY_PATHS | WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS | ANDROID_ODOO_NAVIGATION_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a
