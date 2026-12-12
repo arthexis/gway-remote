@@ -136,3 +136,19 @@ match. Missing/uncertain/expired or unavailable receipts do not wake work.
 No arbitrary shell, new OAuth credentials, permissions changes or config
 installation. This is a staged integration requiring a coordinated rollout
 and explicit root delegation. Limit four watches per tick.
+
+### Exact-invocation quota probe grants (disabled by default)
+
+With the general quota gate still false, the root-managed Watchtower
+coordination configuration may contain `quota_probe_scopes` (at most 16).
+Each entry pins `node`, `issue_identity`, `account_partition`,
+`probe_identity` (existing wire hashes), and UTC `expires_at`.
+The current ledger epoch is implicit in its validated configuration.
+Only a new probe matching all three wire identities and an existing
+reserved ordinary issue claim on that node can be granted before expiry.
+The existing account exclusivity, cooldown, token, replay and release
+checks remain authoritative. Expiry/revocation never releases or replays
+an existing grant; exact terminal settlement remains possible.
+No new wire fields, transport verbs, public routes or general pickup.
+Provisioning requires separately approved matching node and Watchtower
+configuration; do not activate this in the existing mailbox-only canary.
