@@ -101,3 +101,63 @@ class AbbRecipesTests(unittest.TestCase):
                 activation.restore(None, failed)
             self.assertFalse(source.exists())
             activation.checked_db(failed / "db.sqlite3")
+
+    def test_failed_upgrade_restores_prior_pointer_and_sqlite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "app"
+            data = Path(directory) / "data"
+            backups = Path(directory) / "backups"
+            for path in (root, data, backups):
+                path.mkdir()
+            old = root / "releases" / ("b" * 40) / "source"
+            target = root / "releases" / SHA / "source"
+            old.mkdir(parents=True)
+            target.mkdir(parents=True)
+            (target.parent / ".complete").write_text(SHA + "\n")
+            (root / "current").symlink_to(old)
+            database = data / "db.sqlite3"
+            with sqlite3.connect(database) as db:
+                db.execute("CREATE TABLE retained (id INTEGER PRIMARY KEY, value TEXT)")
+                db.execute("INSERT INTO retained VALUES (1, 'before')")
+            def failed_migration(*args):
+                with sqlite3.connect(database) as db:
+                    db.execute("UPDATE retained SET value='after'")
+                raise RuntimeError("synthetic migration failure")
+            with patch.multiple(activation, ROOT=root, DATA=data, BACKUPS=backups, DB=database), \
+                    patch.object(activation, "run"), patch.object(activation, "ready"), \
+                    patch.object(activation, "migrate", side_effect=failed_migration), \
+                    patch.object(activation.shutil, "chown"):
+                with self.assertRaisesRegex(RuntimeError, "synthetic migration failure"):
+                    activation.activate(SHA)
+            self.assertEqual((root / "current").resolve(), old)
+            with sqlite3.connect(database) as db:
+                self.assertEqual(db.execute("SELECT value FROM retained").fetchone(), ("before",))
+            evidence = next(backups.iterdir())
+            self.assertTrue((evidence / "rolled-back.json").is_file())
+            self.assertFalse((root / ".activation-pending").exists())
+            with sqlite3.connect(evidence / "db.sqlite3") as db:
+                self.assertEqual(db.execute("SELECT value FROM retained").fetchone(), ("after",))
+
+    def test_policy_publication_occurs_after_both_recipe_files(self):
+        pins = {"arthexis": SHA, "ocpp_reports": SHA}
+        def fake(*args):
+            if args[0] == "git":
+                return SHA + "\trefs/heads/main"
+            if args[0] == "ansible-inventory":
+                return json.dumps({"remote_managed_repositories": [],
+                                   "abb_deployment_repositories": ["arthexis", "ocpp-reports"]})
+            if args[0] == "cat":
+                return "watchtower"
+            self.assertEqual(args[:3], ("systemctl", "is-active", "--quiet"))
+            return ""
+        with patch.object(stage, "run", side_effect=fake), \
+                patch.object(stage, "read_root_file", return_value=b"fixture"), \
+                patch.object(stage, "require_dir"), patch.object(stage, "mkdir"), \
+                patch.object(stage.pwd, "getpwnam") as owner, patch.object(stage, "atomic") as write:
+            owner.return_value.pw_uid = 1000
+            owner.return_value.pw_gid = 1000
+            self.assertEqual(stage.stage(pins, apply=True)["status"], "staged")
+            paths = [call.args[0] for call in write.call_args_list]
+            self.assertEqual(paths[-1], stage.POLICY)
+            for repo in ("arthexis", "ocpp-reports"):
+                self.assertIn(stage.ROOT / repo / SHA / "deploy.sh", paths[:-1])
