@@ -14,7 +14,7 @@ import time
 
 from .node_exec_identity import require_account
 from .node_exec_internal_wire import COORDINATION_OPS, OWNER_FIELDS, OWNER_OPS
-from .node_exec_contract import (ABB_PROVIDER_READ_OPERATIONS, RELAY_ONLY_NODE,
+from .node_exec_contract import (ABB_DEPLOYMENT_OPERATIONS, ABB_PROVIDER_READ_OPERATIONS, RELAY_ONLY_NODE,
                                  abb_ocpp_catalog_allowed, abb_ocpp_registration,
                                  validate_abb_relay_request, validate_command,
                                  validate_request_id, PROFILE_PROTOCOL_VERSION,
@@ -83,7 +83,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         raise PermissionError("unapproved node")
     if host == RELAY_ONLY_NODE:
         validate_abb_relay_request(req)
-        if op in ABB_PROVIDER_READ_OPERATIONS and trusted_relay is not True:
+        if op in (ABB_PROVIDER_READ_OPERATIONS | ABB_DEPLOYMENT_OPERATIONS) and trusted_relay is not True:
             raise PermissionError("ABB provider read requires trusted relay")
     rid = validate_request_id(req["request_id"])
     if op in ("submit", "result", "cancel", "submit_profile", "result_profile", "cancel_profile"):
@@ -143,20 +143,28 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     if op == "deployment_discovery":
         from .mcp_deployment_resolver import deployment_catalog
         try:
-            result = deployment_catalog()
+            if host == RELAY_ONLY_NODE:
+                from .abb_deployment_policy import catalog
+                result = catalog()
+            else:
+                result = deployment_catalog()
         except (ValueError, PermissionError, OSError):
             return {"node": host, "request_id": rid, "error": "deployment_declaration_invalid"}
         return {"node": host, "request_id": rid, "result": result}
     if op in ("deployment_preview", "deployment_status", "deployment_run"):
         from .mcp_deployment_broker import preview, request_status, accept
         from .mcp_deployment_resolver import deployment_error_code
+        options = {}
+        if host == RELAY_ONLY_NODE:
+            from .abb_deployment_policy import resolve
+            options["resolve"] = resolve
         try:
             if op == "deployment_preview":
-                result = preview(req["application"])
+                result = preview(req["application"], **options)
             elif op == "deployment_status":
-                result = request_status(req["application"], rid)
+                result = request_status(req["application"], rid, **options)
             else:
-                result = accept(req["application"], rid, expected_revision=req["expected_revision"])
+                result = accept(req["application"], rid, expected_revision=req["expected_revision"], **options)
         except (ValueError, PermissionError, OSError) as exc:
             return {"node": host, "request_id": rid, "error": deployment_error_code(exc)}
         return {"node": host, "request_id": rid, "result": result}

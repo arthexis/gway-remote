@@ -64,7 +64,7 @@ TRANSITIONS = {
 RELAY_ONLY_NODE = "ocpp-abb-1"
 RELAY_ONLY_OPERATIONS = frozenset({"submit", "result", "cancel", "limits", "periodic_health_submit", "periodic_health_result",
                                    "feed_provision_status", "feed_provision_install"})
-# ABB remains excluded from managed deployment and general provider federation.
+# ABB retains its relay-only boundary except for explicit deployment-only opt-ins.
 # Only the existing root-console, feed-only credential delivery is admitted.
 # The original relay-only grant remains unchanged. This narrow extension
 # allows discovery and read RPCs for one installed, read-only CSMS provider.
@@ -73,8 +73,22 @@ ABB_OCPP_READ_TOOLS = frozenset({"charger_list", "charger_status", "connector_li
                                  "transaction_list", "event_list"})
 
 
+ABB_DEPLOYMENT_APPLICATIONS = frozenset({"arthexis", "ocpp_reports"})
+ABB_DEPLOYMENT_OPERATIONS = frozenset({"deployment_discovery", "deployment_preview",
+                                       "deployment_status", "deployment_run"})
+
+
+def validate_abb_deployment_application(application):
+    if type(application) is not str or application not in ABB_DEPLOYMENT_APPLICATIONS:
+        raise PermissionError("deployment_permission_denied")
+
+
 def validate_abb_relay_request(request):
     op = request["operation"]
+    if op in ABB_DEPLOYMENT_OPERATIONS:
+        if op != "deployment_discovery":
+            validate_abb_deployment_application(request.get("application"))
+        return
     if op in RELAY_ONLY_OPERATIONS or op == "provider_list":
         return
     if (op == "provider_read" and request.get("provider") == "ocpp"

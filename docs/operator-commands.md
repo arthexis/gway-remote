@@ -30,9 +30,9 @@ The low-level `watchtower invite` action issues an invitation record, **not** th
 
 ## Enrollment is not deployment authorization
 
-A registered WireGuard node is not automatically an Ansible deployment target or an MCP executor. The canonical deployment inventory is `ansible/inventory/deployment.yml`; its `remote_managed_repositories` list controls repository scope. An empty list denies writes. The current inventory has `customer.gelectriic.com` with an empty list, **not** a ready-to-deploy `ocpp-reports` target. The current `deployment_policy.require_local_deployment` also limits local appliance writes to `gway-001`.
+A registered WireGuard node is not automatically an Ansible deployment target or an MCP executor. The canonical deployment inventory is `ansible/inventory/deployment.yml`; its `remote_managed_repositories` list controls repository scope. An empty list denies writes. The generic `deployment_policy.require_local_deployment` remains limited to `gway-001`. The distinct ABB broker path is described below.
 
-For the intended customer host, the proposed identity is `ocpp-abb-1` and DNS name `customer.gelectriic.com`. Naming support is implemented in this PR. Do not enable deployment until Ansible targeting and an `ocpp-reports`-only authorization path have been implemented and validated. A `deploy --all` must never bypass that restriction.
+For `ocpp-abb-1`, #1021 adds a separate `abb_deployment_repositories` inventory of exactly `arthexis` and `ocpp-reports`. Generic `remote_managed_repositories` stays empty. This inventory is not itself authorization. The root-owned node policy and exact staged recipes are required; `deploy --all` must not bypass this separation. See [ABB scoped deployment eligibility](abb-scoped-deployment.md).
 
 ## Where to look
 

@@ -32,7 +32,7 @@ jobs:
         run: python -m pytest tests/${{ matrix.group }} -v --durations=0 --durations-min=0
       - name: Exercise root-level workspace inspect security suite
         if: matrix.group == 'core'
-        run: python -m pytest tests/test_workspace_inspect_mcp.py -v
+        run: python -m pytest tests/test_workspace_inspect_mcp.py tests/test_abb_deployment_policy.py -v
       - name: Exercise signed bridge response budgets and isolated HTTP gateway
         if: matrix.group == 'core'
         run: python -m pytest tests/test_mcp_bridge_gateway_dispatch.py tests/test_mcp_bridge_multinode_p2.py tests/test_mcp_bridge_transport.py -v

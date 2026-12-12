@@ -3,6 +3,7 @@
 This read-only resolver does not dispatch or grant execute permission.
 """
 import re
+import socket
 
 from .mcp_installed_providers import discover_installed_providers
 
@@ -10,7 +11,7 @@ _APP = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 _IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{1,39}$")
 
 # These aliases are code-owned, not supplied by a caller or inventory.
-APPLICATION_ALIASES = {"gway-lcd-sound": "lcd_sound", "gway-agent-ops": "agentops"}
+APPLICATION_ALIASES = {"gway-lcd-sound": "lcd_sound", "gway-agent-ops": "agentops", "ocpp-reports": "ocpp_reports"}
 
 
 def normalize_application(application):
@@ -62,6 +63,10 @@ def deployment_catalog(*, discover=discover_installed_providers):
 
 
 def resolve_deployment(application, *, discover=discover_installed_providers):
+    from .node_exec_contract import RELAY_ONLY_NODE
+    if socket.gethostname() == RELAY_ONLY_NODE:
+        from .abb_deployment_policy import resolve
+        return resolve(application)
     if type(application) is not str or not _APP.fullmatch(application):
         raise ValueError("invalid deployment application")
     sources = tuple(discover())

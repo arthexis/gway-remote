@@ -311,8 +311,11 @@ class RequestLedger:
         if (type(application) is not str or not _APP.fullmatch(application)
                 or type(revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", revision)):
             raise ValueError("invalid deployment target")
-        if type(node) is not str or not re.fullmatch(r"gway-[0-9]+", node):
+        if type(node) is not str or (node != RELAY_ONLY_NODE and not re.fullmatch(r"gway-[0-9]+", node)):
             raise ValueError("invalid deployment node")
+        if node == RELAY_ONLY_NODE:
+            from .node_exec_contract import validate_abb_deployment_application
+            validate_abb_deployment_application(application)
         if type(principal) is not str or not principal or len(principal) > 256:
             raise ValueError("invalid principal")
         if type(host_key_sha256) is not str or not HEX_SHA256.fullmatch(host_key_sha256):

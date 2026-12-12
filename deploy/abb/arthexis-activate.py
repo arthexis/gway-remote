@@ -1,0 +1,216 @@
+#!/usr/bin/python3
+"""Transaction boundary for explicit Arthexis deployment, never eligibility staging."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import Request, urlopen
+
+ROOT = Path("/opt/arthexis")
+DATA = Path("/var/lib/arthexis")
+BACKUPS = Path("/var/lib/arthexis-backups")
+SERVICE = "arthexis.service"
+DB = DATA / "db.sqlite3"
+
+
+def run(*args):
+    subprocess.run(args, check=True, timeout=600)
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def point(target):
+    pointer = ROOT / "current"
+    if target is None:
+        pointer.unlink(missing_ok=True)
+    else:
+        pending = ROOT / ".current-next"
+        if os.path.lexists(pending):
+            raise RuntimeError("unreconciled release pointer")
+        pending.symlink_to(target)
+        os.replace(pending, pointer)
+    sync_dir(ROOT)
+
+
+def ready(expected):
+    for _ in range(20):
+        try:
+            subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=True, timeout=5)
+            pid = int(subprocess.check_output(["systemctl", "show", SERVICE, "-p", "MainPID", "--value"], text=True, timeout=5))
+            if pid <= 0 or Path("/proc", str(pid), "cwd").resolve(strict=True) != Path(expected).resolve(strict=True):
+                raise RuntimeError("wrong active Arthexis release")
+            listeners = subprocess.check_output(["ss", "-H", "-lntp", "( sport = :8888 )"], text=True, timeout=5).splitlines()
+            if (len(listeners) != 1 or "127.0.0.1:8888" not in listeners[0].split()
+                    or not re.search(r"pid=" + str(pid) + r",", listeners[0])):
+                raise RuntimeError("loopback listener does not belong to active Arthexis process")
+            request = Request("http://127.0.0.1:8888/health/", headers={"Host": "arthexis.com"})
+            with urlopen(request, timeout=2) as response:
+                if response.status == 200 and json.load(response) == {"status": "ok"}:
+                    return
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass
+        time.sleep(1)
+    raise RuntimeError("Arthexis loopback health not verified")
+
+
+def checked_db(path):
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError("unsafe SQLite file")
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+            raise RuntimeError("SQLite integrity check failed")
+
+
+def backup(source, destination):
+    checked_db(source)
+    with sqlite3.connect(source.as_uri() + "?mode=ro", uri=True) as old:
+        with sqlite3.connect(destination) as new:
+            old.backup(new)
+    os.chmod(destination, 0o600)
+    checked_db(destination)
+    with destination.open("rb") as stream:
+        os.fsync(stream.fileno())
+    sync_dir(destination.parent)
+
+
+def run_as_arthexis(source, command):
+    run("/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+        "--unit=arthexis-schema-maintenance", "--slice=arthexis.slice",
+        "-p", "User=arthexis", "-p", "Group=arthexis",
+        "-p", "RuntimeMaxSec=540", "-p", "TimeoutStopSec=15",
+        "-p", "KillMode=control-group", "-p", "BindsTo=arthexis-deployment.service",
+        "-p", "EnvironmentFile=/etc/arthexis/runtime.env",
+        "-p", "WorkingDirectory=" + str(source),
+        "--setenv=ARTHEXIS_DATA_DIR=/var/lib/arthexis",
+        "--setenv=PYTHONDONTWRITEBYTECODE=1",
+        str(source / ".venv/bin/python"), *command)
+
+
+def migrate(source, command):
+    run_as_arthexis(source, [str(source / "manage.py"), *command])
+
+
+def validate_generation(source):
+    # Match the product installer: no implicit legacy database migration.
+    run_as_arthexis(source, ["-c", "from pathlib import Path; "
+        "from arthexis.reconciliation.source import classify_database; "
+        "import sys; sys.exit(0 if classify_database(Path(\x27/var/lib/arthexis/db.sqlite3\x27)) "
+        "in {\x27fresh\x27, \x27v2\x27} else 2)"])
+
+
+def restore(snapshot, failed):
+    # Called only after confirmed service stop. Preserve unsuccessful DB
+    # and sidecars as evidence rather than silently deleting them.
+    for path in (DB, Path(str(DB) + "-wal"), Path(str(DB) + "-shm"), Path(str(DB) + "-journal")):
+        if os.path.lexists(path):
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeError("unsafe database recovery file")
+            shutil.move(path, failed / path.name)
+    if snapshot:
+        checked_db(snapshot)
+        shutil.copyfile(snapshot, DB)
+        shutil.chown(DB, user="arthexis", group="arthexis")
+        os.chmod(DB, 0o600)
+        checked_db(DB)
+    sync_dir(DATA)
+
+
+def activate(revision):
+    target = ROOT / "releases" / revision / "source"
+    if (target.parent / ".complete").read_text().strip() != revision:
+        raise RuntimeError("incomplete release")
+    pointer = ROOT / "current"
+    old = os.readlink(pointer) if pointer.is_symlink() else None
+    if old == str(target):
+        run("systemctl", "daemon-reload")
+        run("systemctl", "start", SERVICE)
+        ready(target)
+        run("systemctl", "enable", SERVICE)
+        print("verified")
+        return
+    if old is None and DB.exists():
+        raise RuntimeError("unmanaged database")
+    if old is None and subprocess.check_output(["ss", "-H", "-lnt", "( sport = :8888 )"], text=True, timeout=5).strip():
+        raise RuntimeError("Arthexis loopback port already occupied")
+    if old and not DB.is_file():
+        raise RuntimeError("missing existing database")
+    # A root-only durable pending marker prevents blind retry after interruption.
+    journal = ROOT / ".activation-pending"
+    fd = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump({"previous": old, "target": str(target)}, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_dir(ROOT)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "stop", SERVICE)
+    evidence = Path(tempfile.mkdtemp(prefix=revision + "-", dir=BACKUPS))
+    snapshot = evidence / "before.sqlite3" if old else None
+    if snapshot:
+        backup(DB, snapshot)
+    # Record durable recovery evidence before first schema change.
+    with journal.open("a") as stream:
+        stream.write("\n" + json.dumps({"backup": str(snapshot) if snapshot else None,
+                                       "evidence": str(evidence)}))
+        stream.flush()
+        os.fsync(stream.fileno())
+    try:
+        validate_generation(target)
+        migrate(target, ["migrate", "--noinput"])
+        migrate(target, ["seed"])
+        checked_db(DB)
+        point(str(target))
+        run("systemctl", "start", SERVICE)
+        ready(target)
+        run("systemctl", "enable", SERVICE)
+    except Exception:
+        # If stop or rollback fails, retain the pending marker for explicit
+        # reconciliation; do not claim success or attempt automatic replay.
+        run("systemctl", "stop", SERVICE)
+        restore(snapshot, evidence)
+        point(old)
+        if old:
+            run("systemctl", "start", SERVICE)
+            ready(old)
+        else:
+            run("systemctl", "disable", SERVICE)
+        journal.rename(evidence / "rolled-back.json")
+        sync_dir(ROOT)
+        raise
+    journal.rename(evidence / "activated.json")
+    sync_dir(ROOT)
+    sync_dir(evidence)
+    print("activated")
+
+
+def main():
+    if (len(sys.argv) != 2 or os.geteuid() != 0 or socket.gethostname() != "ocpp-abb-1"
+            or not re.fullmatch(r"[a-f0-9]{40}", sys.argv[1])):
+        raise SystemExit("exact ABB root and revision required")
+    os.umask(0o077)
+    fd = os.open(ROOT / ".activation.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.path.lexists(ROOT / ".activation-pending"):
+            raise RuntimeError("previous activation must be reconciled")
+        activate(sys.argv[1])
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    main()

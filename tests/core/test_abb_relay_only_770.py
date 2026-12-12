@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 from gway_remote.node_exec_contract import (validate_command, RELAY_ONLY_OPERATIONS,
-    ABB_PROVIDER_READ_OPERATIONS, ABB_OCPP_READ_TOOLS, abb_ocpp_registration)
+    ABB_DEPLOYMENT_OPERATIONS, ABB_PROVIDER_READ_OPERATIONS, ABB_OCPP_READ_TOOLS, abb_ocpp_registration)
 from gway_remote.node_exec_protocol import serve_one, OPERATIONS
 from gway_remote.watchtower_exec_transport import SSHTransport, RequestLedger
 
@@ -30,7 +30,7 @@ class AbbRelayTests(unittest.TestCase):
         jobs.submit.assert_called_once_with(NODE, 'hostname', request_id=RID)
 
     def test_all_other_operations_denied_before_dispatch(self):
-        for op in sorted(set(OPERATIONS) - RELAY_ONLY_OPERATIONS - ABB_PROVIDER_READ_OPERATIONS):
+        for op in sorted(set(OPERATIONS) - RELAY_ONLY_OPERATIONS - ABB_PROVIDER_READ_OPERATIONS - ABB_DEPLOYMENT_OPERATIONS):
             with self.subTest(op=op):
                 payload = {key: None for key in OPERATIONS[op]}
                 payload.update(operation=op, node=NODE, request_id=RID)
@@ -68,19 +68,19 @@ class AbbRelayTests(unittest.TestCase):
             self.assertEqual(response['result'], {'configured': True})
             install.assert_called_once_with(NODE, 'b'*24, 'test-fixture')
 
-    def test_transport_denies_deploy_before_ssh(self):
+    def test_transport_denies_unapproved_deploy_before_ssh(self):
         pinned = Mock(node=NODE)
         run = Mock()
         transport = SSHTransport(pinned, run=run)
-        with self.assertRaisesRegex(PermissionError, 'relay-only'):
-            transport.invoke(dict(operation='deployment_discovery', node=NODE, request_id=RID))
+        with self.assertRaisesRegex(PermissionError, 'deployment_permission_denied'):
+            transport.invoke(dict(operation='deployment_preview', node=NODE, request_id=RID, application='ocpp_csms'))
         run.assert_not_called()
 
-    def test_deployment_ledger_still_rejects_abb(self):
+    def test_deployment_ledger_rejects_unapproved_abb_application(self):
         with TemporaryDirectory() as root:
             ledger = RequestLedger(Path(root) / 'requests.sqlite3')
-            with self.assertRaisesRegex(ValueError, 'deployment node'):
-                ledger.reserve_deployment(request_id=RID, node=NODE, application='ocpp_reports', revision='b'*40, principal='test', host_key_sha256='c'*64, expires_at='unused')
+            with self.assertRaisesRegex(PermissionError, 'deployment_permission_denied'):
+                ledger.reserve_deployment(request_id=RID, node=NODE, application='ocpp_csms', revision='b'*40, principal='test', host_key_sha256='c'*64, expires_at='unused')
 
 
 def _registration(*, execute=False, source="ocpp"):
