@@ -137,7 +137,7 @@
         - ansible.builtin.command:
             argv: [/usr/bin/python3, -m, venv, "{{ source }}/.venv"]
         - ansible.builtin.command:
-            argv: ["{{ source }}/.venv/bin/python", -m, pip, install, --only-binary=:all:, -r, "{{ source }}/requirements.txt"]
+            argv: ["{{ source }}/.venv/bin/python", -m, pip, install, '--only-binary=:all:', -r, "{{ source }}/requirements.txt"]
         - ansible.builtin.copy:
             dest: "{{ release }}/.complete"
             content: "{{ arthexis_revision }}\n"
