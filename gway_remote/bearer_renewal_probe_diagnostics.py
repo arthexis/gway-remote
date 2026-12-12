@@ -8,7 +8,7 @@ import subprocess
 import time
 import uuid
 
-from .bearer_renewal_feed import atomic
+from .bearer_renewal_feed import PROBE_FAILURE_REASONS, atomic
 
 EXECUTION_STATUS = Path('/var/lib/gway-mcp-execution-health/status.json')
 
@@ -61,10 +61,13 @@ def execution_status(path=EXECUTION_STATUS, *, now=time.time):
 
 def evidence(state_dir, *, remote=remote_status, execution=execution_status):
     state_dir = Path(state_dir)
+    reason = None
     try:
         state = _read_private(state_dir / 'probe-gway-001.json')
         coordinator = state.get('state') if state.get('state') in ('uncertain', 'complete') else 'invalid'
         stage = state.get('stage') if state.get('stage') in ('dispatch', 'dispatch_or_receipt') else None
+        if coordinator == 'uncertain' and state.get('reason') in PROBE_FAILURE_REASONS:
+            reason = state['reason']
         started_at = state.get('started_at') if type(state.get('started_at')) is int else None
     except FileNotFoundError:
         coordinator = 'absent'
@@ -76,7 +79,7 @@ def evidence(state_dir, *, remote=remote_status, execution=execution_status):
         node = remote()
     except (OSError, ValueError, subprocess.SubprocessError):
         node = {'configured': None, 'pending': None, 'refresh_ready': None, 'parent_valid': None}
-    return {'coordinator': coordinator, 'stage': stage, 'started_at': started_at, **node, 'execution': execution()}
+    return {'coordinator': coordinator, 'stage': stage, 'started_at': started_at, 'reason': reason, **node, 'execution': execution()}
 
 
 def reconcile(state_dir, *, remote=remote_status, execution=execution_status):

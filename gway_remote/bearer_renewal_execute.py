@@ -269,7 +269,7 @@ def cli(argv=None):
         info = STATE_DIR.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise PermissionError('unsafe renewal state directory')
-        from .bearer_renewal_feed import run, RenewalUncertain
+        from .bearer_renewal_feed import ProbeRenewalFailure, RenewalUncertain, run
         outcomes = []
         def run_one(name, fn):
             try:
@@ -281,7 +281,8 @@ def cli(argv=None):
                     hint = ('inspect status and reconcile' if name == 'probe' else 'review the prior operation')
                     print(name + ': previous renewal is uncertain; ' + hint + ' before retrying', file=sys.stderr)
                 elif name == 'probe':
-                    print('probe: renewal failed; inspect status before retrying', file=sys.stderr)
+                    reason = exc.reason if isinstance(exc, ProbeRenewalFailure) else 'unexpected_error'
+                    print(f'probe: renewal failed ({reason}); inspect status before retrying', file=sys.stderr)
                 else:
                     print(name + ': blocked (' + type(exc).__name__ + ')', file=sys.stderr)
                 outcomes.append(False)

@@ -58,7 +58,8 @@ LCD/audio acceptance separately where applicable.
 ### Probe diagnostics and reconciliation
 
 `gway-remote bearer-renewal status --identity probe` prints a bounded JSON
-summary of coordinator state, optional dispatch stage/time, node configuration,
+summary of coordinator state, optional dispatch stage, time and failure reason,
+node configuration,
 pending claim, refresh readiness, Watchtower parent validity and the latest
 local execution monitor result. Unknown or unreachable evidence is reported as
 unavailable; it is never treated as a success. The Watchtower and node must
@@ -74,7 +75,9 @@ an uncertain marker and a sanitized receipt. Any missing check preserves the
 marker. It does not reissue, revoke, delete a pending execution claim, or prove
 what happened during the original operation. Investigate unknown or orphaned
 Watchtower issuances separately; retained parents expire according to policy.
-Older markers have no dispatch timestamp or stage.
+Older markers may lack a stage, timestamp or failure reason. Failure reasons
+are fixed labels such as `timeout` and `unverified_receipt`. The journal and
+status omit raw console output. An uncertain attempt still requires reconciliation.
 
 ### Retiring an unresolved execution receipt
 

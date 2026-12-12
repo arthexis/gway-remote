@@ -49,8 +49,23 @@ def atomic(path, data):
         if os.path.exists(name): os.unlink(name)
 
 
+PROBE_FAILURE_REASONS = (
+    'timeout', 'ssh_nonzero_exit', 'confirmation_prompt_missing',
+    'console_output_limit', 'unverified_receipt', 'unexpected_error',
+)
+
+
+class ProbeRenewalFailure(RuntimeError):
+    def __init__(self, reason):
+        self.reason = reason if reason in PROBE_FAILURE_REASONS else 'unexpected_error'
+        super().__init__(self.reason)
+
+
 def invoke(entry, *, probe=False, observer=False, force=False):
     """PTY is required by the existing root console; never return raw output."""
+    def failure(reason, message='renewal result uncertain'):
+        return ProbeRenewalFailure(reason) if probe else RuntimeError(message)
+
     args = ['ssh', '-tt', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
             '-o', 'ConnectTimeout=10', 'watchtower', 'sudo', '-n', 'gway-remote']
     if observer:
@@ -80,22 +95,27 @@ def invoke(entry, *, probe=False, observer=False, force=False):
                     raise
                 if not chunk: break
                 output += chunk
-                if len(output) > 16384: raise RuntimeError('unbounded console output')
+                if len(output) > 16384: raise failure('console_output_limit', 'unbounded console output')
                 if not confirmed and (b'Type the node name to confirm:' in output or b'Type gway-001 to provision the isolated health probe:' in output or b'Type gway-001 to renew the read-only observer:' in output):
                     os.write(master, (entry['node'] + '\n').encode('ascii'))
                     confirmed = True
             elif proc.poll() is not None: break
         try: rc = proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            proc.kill(); proc.wait(); raise RuntimeError('renewal result uncertain')
-        if rc != 0 or not confirmed: raise RuntimeError('renewal result uncertain')
+            proc.kill()
+            proc.wait()
+            raise failure('timeout') from None
+        if rc != 0:
+            raise failure('ssh_nonzero_exit')
+        if not confirmed:
+            raise failure('confirmation_prompt_missing')
         records = []
         for line in output.decode('utf-8', 'replace').splitlines():
             try: value = json.loads(line)
             except ValueError: continue
             if isinstance(value, dict): records.append(value)
         if len(records) != 1 or records[0].get('node') != entry['node'] or records[0].get('scope') != ('gway:read' if observer else 'gway:health-probe' if probe else 'gway:feed-publish') or records[0].get('renewal') not in ('not_due', 'rotated'):
-            raise RuntimeError('unverified renewal receipt')
+            raise failure('unverified_receipt', 'unverified renewal receipt')
         return records[0]['renewal']
     finally:
         if proc.poll() is None: proc.kill(); proc.wait()
@@ -143,8 +163,13 @@ def run(entry, state_dir, *, runner=None, bastion=None, probe=False, force=False
         atomic(state, {'state': 'uncertain', 'stage': 'dispatch', 'started_at': started_at})
         try:
             result = runner(entry)
-        except Exception:
-            atomic(state, {'state': 'uncertain', 'stage': 'dispatch_or_receipt', 'started_at': started_at})
+            if probe and result not in ('not_due', 'rotated'):
+                raise ProbeRenewalFailure('unverified_receipt')
+        except Exception as exc:
+            marker = {'state': 'uncertain', 'stage': 'dispatch_or_receipt', 'started_at': started_at}
+            if probe:
+                marker['reason'] = exc.reason if isinstance(exc, ProbeRenewalFailure) else 'unexpected_error'
+            atomic(state, marker)
             raise
         if result not in ('not_due', 'rotated'): raise RuntimeError('invalid renewal result')
         atomic(state, {'state': 'complete', 'result': result})
