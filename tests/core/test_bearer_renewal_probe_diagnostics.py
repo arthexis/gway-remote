@@ -98,3 +98,11 @@ class DiagnosticTests(unittest.TestCase):
         self.state.write_text(json.dumps({'state': 'uncertain', 'stage': 'dispatch', 'started_at': 123}))
         report = d.evidence(self.root, remote=lambda: self.good, execution=lambda: 'ok')
         self.assertEqual((report['stage'], report['started_at']), ('dispatch', 123))
+
+
+    def test_status_only_reports_known_failure_reasons(self):
+        for reason, expected in [('timeout', 'timeout'), ('private text', None)]:
+            with self.subTest(reason=reason):
+                self.state.write_text(json.dumps({'state': 'uncertain', 'reason': reason}))
+                report = d.evidence(self.root, remote=lambda: self.good, execution=lambda: 'ok')
+                self.assertEqual(report['reason'], expected)
