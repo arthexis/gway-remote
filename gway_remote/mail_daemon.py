@@ -19,6 +19,8 @@ def main():
     cfg = json.loads(path.read_text())
     if set(cfg) != {"schema", "bind", "port", "clients", "smtp"} or cfg["schema"] != 1:
         raise SystemExit("Invalid policy")
+    if cfg["bind"] != "127.0.0.1":
+        raise SystemExit("Mail listener must remain loopback-only")
     policies, certificates = {}, {}
     for principal, row in cfg["clients"].items():
         if set(row) != {"fingerprint", "sender", "recipients", "purposes", "hourly_limit"}:
