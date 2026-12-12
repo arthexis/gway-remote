@@ -149,7 +149,20 @@ ARTHEXIS_ABB_DELIVERY_PATHS = frozenset({
     "tests/deployment/test_arthexis_main_admission.py",
     "docs/operations/arthexis-abb-auto.md",
 })
-SAFE_PATHS = (ARTHEXIS_ABB_DELIVERY_PATHS | WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+# Standalone mail process is installed separately, not by the backend deploy.
+GWAY_MAIL_DELIVERY_PATHS = frozenset({
+    "gway_remote/mail_daemon.py",
+    "gway_remote/mail_http.py",
+    "gway_remote/mail_service.py",
+    "gway_remote/mail_smtp.py",
+    "deploy/mail/gway-mail.service",
+    "deploy/mail/gway-mail-abb-tunnel.service",
+    "deploy/mail/install.sh",
+    "docs/operations/gway-mail.md",
+    "tests/infrastructure/test_mail_http.py",
+    "tests/infrastructure/test_mail_service.py",
+})
+SAFE_PATHS = (GWAY_MAIL_DELIVERY_PATHS | ARTHEXIS_ABB_DELIVERY_PATHS | WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS | ANDROID_ODOO_NAVIGATION_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a
