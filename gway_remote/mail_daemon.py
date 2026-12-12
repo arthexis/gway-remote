@@ -35,11 +35,20 @@ def main():
         policies[principal] = MailPolicy(row["sender"], frozenset(row["recipients"]),
                                         frozenset(row["purposes"]), limit)
     smtp = cfg["smtp"]
-    if smtp["security"] not in {"ssl", "starttls"}:
-        raise SystemExit("TLS required")
-    # Standard service-local SMTP settings, no secret lookup through MCP.
-    sender = smtp_sender(smtp["host"], smtp["port"], os.environ["GWAY_MAIL_SMTP_USER"],
-                         os.environ["GWAY_MAIL_SMTP_PASSWORD"], implicit_tls=smtp["security"] == "ssl")
+    if smtp != {"source": "bastion-runtime"}:
+        raise SystemExit("Unsupported local SMTP profile")
+    # The existing local service environment is loaded by systemd.
+    # Never return, serialize or copy it to the client.
+    user = os.environ.get("EMAIL_HOST_USER", "")
+    host = os.environ.get("EMAIL_HOST", "")
+    password = os.environ.get("EMAIL_HOST_PASSWORD", "")
+    ssl_enabled = os.environ.get("EMAIL_USE_SSL") == "true"
+    tls_enabled = os.environ.get("EMAIL_USE_TLS") == "true"
+    if (not user or not host or not password or ssl_enabled == tls_enabled
+            or any(policy.sender != user for policy in policies.values())):
+        raise SystemExit("Local SMTP identity unavailable or policy mismatch")
+    sender = smtp_sender(host, int(os.environ["EMAIL_PORT"]), user, password,
+                         implicit_tls=ssl_enabled)
     os.umask(0o077)
     svc = MailService("/var/lib/gway-mail/receipts.sqlite3", policies, sender)
     with server((cfg["bind"], cfg["port"]), svc, certificates,
