@@ -251,7 +251,13 @@ def list_source_tools(registration, timeout=10, *, requested_tool=None):
     from .mcp_provider_selection import catalog_params
     with _Session(registration, timeout) as session:
         session.initialize()
-        return _check_tool_list(session.request(2, "tools/list", catalog_params(registration, requested_tool)))
+        tools = _check_tool_list(session.request(2, "tools/list", catalog_params(registration, requested_tool)))
+        from .satellite_agentops_policy import permitted_tools
+        try:
+            allowed=permitted_tools(registration)
+        except (ValueError,TypeError,OSError) as exc:
+            raise SourceProtocolError("permission_denied") from exc
+        return tools if allowed is None else [tool for tool in tools if tool["name"] in allowed]
 
 
 def call_source_tool(registration, name, arguments, declared_tool, *, authorized_scope="read",
@@ -282,6 +288,13 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
         validate_owner_arguments(arguments)
     elif verified_principal is not None:
         raise SourceProtocolError("unexpected_provider_identity")
+    from .satellite_agentops_policy import authorize as satellite_authorize
+    def check_satellite_policy():
+        try:
+            satellite_authorize(registration,name,arguments,authorized_scope)
+        except (ValueError,TypeError,OSError) as exc:
+            raise SourceProtocolError("permission_denied") from exc
+    check_satellite_policy()
     rpc_id = 3
     if invocation_id is not None:
         from .agentops_invocation_trace import valid_id
@@ -331,6 +344,7 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
         if expected_scope is not None and scope != expected_scope:
             raise SourceProtocolError("tool_declaration_changed")
         started = time.monotonic_ns()
+        check_satellite_policy()
         result = session.request(rpc_id, "tools/call", {"name": name, "arguments": arguments})
         if registration.source_id == "android":
             meta = result.get("_meta")

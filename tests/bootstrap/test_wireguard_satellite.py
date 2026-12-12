@@ -32,6 +32,9 @@ def enrollment():
 @pytest.fixture
 def root(monkeypatch):
     monkeypatch.setattr(satellite.os, "geteuid", lambda: 0)
+    # Model the fixture interface, never the controller's actual tunnel.
+    exists = satellite.Path.exists
+    monkeypatch.setattr(satellite.Path, "exists", lambda p: False if str(p)=="/sys/class/net/gway" else exists(p))
     # No host-owned /etc/ssh key can leak into an offline test.
     monkeypatch.setattr(satellite, "_ssh_host_public_key",
                         lambda: "ssh-ed25519 " + base64.b64encode(
@@ -147,10 +150,21 @@ def test_fresh_bootstrap_writes_config_and_activates(tmp_path, monkeypatch, root
 
     assert result == {"device": DEVICE, "configured": True, "reused": False}
     assert "PrivateKey = private" in config.read_text()
+    assert f"# GWAY Remote Device = {DEVICE}" in config.read_text()
     assert f"PublicKey = {OTHER}" in config.read_text()
     assert config.stat().st_mode & 0o777 == 0o600
     assert commands[-2][0] == ("systemctl", "enable", "--now", "wg-quick@gway.service")
     assert commands[-1][0] == ("wg", "show", "gway", "public-key")
+    monkeypatch.setattr(satellite, "_enroll", lambda *a, **k: pytest.fail("must not enroll twice"))
+    assert satellite.bootstrap(DEVICE, OTHER, TOKEN, config=config)["reused"] is True
+
+
+def test_active_unmanaged_interface_refused(tmp_path, monkeypatch, root, commands):
+    exists = satellite.Path.exists
+    monkeypatch.setattr(satellite.Path, "exists", lambda p: True if str(p)=="/sys/class/net/gway" else exists(p))
+    with pytest.raises(ValueError, match="existing active gway interface"):
+        satellite.bootstrap(DEVICE, OTHER, TOKEN, config=tmp_path/"gway.conf")
+    assert not commands
 
 
 def test_invalid_response_does_not_install_or_activate(tmp_path, monkeypatch, root, commands, enrollment):
