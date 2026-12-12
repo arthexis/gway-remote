@@ -1,6 +1,7 @@
 """Offline acceptance for the ABB stage and Arthexis recovery boundaries."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -161,3 +162,16 @@ class AbbRecipesTests(unittest.TestCase):
             self.assertEqual(paths[-1], stage.POLICY)
             for repo in ("arthexis", "ocpp-reports"):
                 self.assertIn(stage.ROOT / repo / SHA / "deploy.sh", paths[:-1])
+
+    def test_health_cannot_accept_unrelated_loopback_listener(self):
+        pid = os.getpid()
+        def output(argv, **kwargs):
+            if argv[0] == "systemctl":
+                return str(pid) + "\n"
+            return 'LISTEN 0 10 127.0.0.1:8888 0.0.0.0:* users:(("other",pid=999999999,fd=5))\n'
+        with patch.object(activation.subprocess, "run"), \
+                patch.object(activation.subprocess, "check_output", side_effect=output), \
+                patch.object(activation.time, "sleep"), patch.object(activation, "urlopen") as http:
+            with self.assertRaisesRegex(RuntimeError, "health not verified"):
+                activation.ready(Path.cwd())
+            http.assert_not_called()
