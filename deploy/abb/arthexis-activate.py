@@ -79,15 +79,29 @@ def backup(source, destination):
     sync_dir(destination.parent)
 
 
-def migrate(source, command):
+def run_as_arthexis(source, command):
     run("/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
         "--unit=arthexis-schema-maintenance", "--slice=arthexis.slice",
         "-p", "User=arthexis", "-p", "Group=arthexis",
+        "-p", "RuntimeMaxSec=540", "-p", "TimeoutStopSec=15",
+        "-p", "KillMode=control-group", "-p", "BindsTo=arthexis-deployment.service",
         "-p", "EnvironmentFile=/etc/arthexis/runtime.env",
         "-p", "WorkingDirectory=" + str(source),
         "--setenv=ARTHEXIS_DATA_DIR=/var/lib/arthexis",
         "--setenv=PYTHONDONTWRITEBYTECODE=1",
-        str(source / ".venv/bin/python"), str(source / "manage.py"), *command)
+        str(source / ".venv/bin/python"), *command)
+
+
+def migrate(source, command):
+    run_as_arthexis(source, [str(source / "manage.py"), *command])
+
+
+def validate_generation(source):
+    # Match the product installer: no implicit legacy database migration.
+    run_as_arthexis(source, ["-c", "from pathlib import Path; "
+        "from arthexis.reconciliation.source import classify_database; "
+        "import sys; sys.exit(0 if classify_database(Path(\x27/var/lib/arthexis/db.sqlite3\x27)) "
+        "in {\x27fresh\x27, \x27v2\x27} else 2)"])
 
 
 def restore(snapshot, failed):
@@ -145,6 +159,7 @@ def activate(revision):
         stream.flush()
         os.fsync(stream.fileno())
     try:
+        validate_generation(target)
         migrate(target, ["migrate", "--noinput"])
         migrate(target, ["seed"])
         checked_db(DB)
