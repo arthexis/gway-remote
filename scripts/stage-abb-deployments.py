@@ -85,6 +85,11 @@ def stage(pins, *, apply):
                        "https://github.com/arthexis/" + APPS[app] + ".git", "refs/heads/main")
         if upstream.split() != [pin, "refs/heads/main"]:
             raise RuntimeError("reviewed application main has changed: " + app)
+    inventory = json.loads(run("ansible-inventory", "-i", str(SOURCE / "ansible/inventory/deployment.yml"),
+                               "--host", "ocpp-abb-1"))
+    if (inventory.get("remote_managed_repositories") != []
+            or sorted(inventory.get("abb_deployment_repositories", [])) != sorted(APPS.values())):
+        raise RuntimeError("ABB canonical inventory does not grant exact scoped eligibility")
     if run("cat", "/opt/ocpp-reports/role") != "watchtower":
         raise RuntimeError("unexpected Reports role")
     for service in ("ocpp-csms", "ocpp-reports-collector", "ocpp-reports-ingest",
