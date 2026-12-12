@@ -98,6 +98,7 @@ def run_as_arthexis(source, command):
         "-p", "EnvironmentFile=-/etc/arthexis/mail.env",
         "-p", "WorkingDirectory=" + str(source),
         "--setenv=ARTHEXIS_DATA_DIR=/var/lib/arthexis",
+        "--setenv=ARTHEXIS_ALLOWED_HOSTS=arthexis.com,www.arthexis.com,127.0.0.1,localhost",
         "--setenv=PYTHONDONTWRITEBYTECODE=1",
         str(source / ".venv/bin/python"), *command)
 
