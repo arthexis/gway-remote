@@ -475,7 +475,7 @@ class FederatedProviders:
                                              TASK_LIST, TASK_STATUS, WORKSPACE_STATUS,
                                              RECURRING_LIST, SCHEDULED_LIST,
                                              DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR,
-                                             REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY, OBSERVE_SUMMARY)
+                                             REPO_ISSUE, REPO_PRS, WORKFLOW_HEALTH, REVIEW_SUMMARY, OBSERVE_SUMMARY)
         read_operation = read_tool = None
         read_provider = "agentops"
         if self.exact_task_status_read(name, arguments, routes):
@@ -510,6 +510,9 @@ class FederatedProviders:
         elif name == "repo__issue" and self._exact_https_read(
                 name, arguments, routes, "issue", REPO_ISSUE, "repo_reads", provider="repo"):
             read_provider, read_operation, read_tool = "repo", REPO_ISSUE, "issue"
+        elif name == "repo__prs" and self._exact_https_read(
+                name, arguments, routes, "prs", REPO_PRS, "repo_reads", provider="repo"):
+            read_provider, read_operation, read_tool = "repo", REPO_PRS, "prs"
         elif name == "repo__github_workflow_health" and self._exact_https_read(
                 name, arguments, routes, "github_workflow_health", WORKFLOW_HEALTH, "repo_reads", provider="repo"):
             read_provider, read_operation, read_tool = "repo", WORKFLOW_HEALTH, "github_workflow_health"

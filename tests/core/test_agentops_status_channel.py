@@ -23,6 +23,41 @@ class WireModeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sc.repo_reads_enabled({flag: "1"})
 
+    def test_all_known_https_operations_fit_in_one_offer(self):
+        from gway_remote.mcp_https_read_contract import poll_offers
+
+        offers = (sc.TASK_READS | sc.REPO_READS | sc.LEDGER_PAGES |
+                  {sc.TASK_CANCEL, sc.SCHEDULED_GET, sc.RECURRING_GET, sc.WORKSPACE_STATUS,
+                   sc.TASK_LIST, sc.DAILY_HEALTH_STATUS, sc.OBSERVE_SUMMARY})
+        self.assertEqual(len(offers), 24)
+        self.assertEqual(poll_offers(sorted(offers), task_reads=True, task_cancel=True,
+                                    scheduled_get=True, recurring_get=True, repo_reads=sc.REPO_READS,
+                                    workspace_status=True, task_list=True, ledger_pages=sc.LEDGER_PAGES,
+                                    daily_health=True, observe_summary=True), offers)
+
+    def test_repo_prs_evidence_rejects_wrong_issue_counts_and_mcp_error(self):
+        from gway_remote.mcp_https_read_contract import repo_prs_evidence
+
+        args = {"repository": "arthexis/GWay-Remote", "number": 981}
+        payload = {"repository": "arthexis/gway-remote", "issue": 981,
+                   "kind": "issue_pull_requests",
+                   "summary": {"pull_requests": 0, "events_scanned": 2, "timeline_truncated": False},
+                   "pull_requests": [], "pull_requests_truncated": False}
+
+        def envelope(value, error=False):
+            return {"content": [{"type": "text", "text": json.dumps(value)}], "isError": error}
+
+        self.assertTrue(repo_prs_evidence(envelope(payload), args))
+        self.assertTrue(repo_prs_evidence(envelope({
+            **payload, "summary": {"pull_requests": 21, "events_scanned": 300, "timeline_truncated": True},
+            "pull_requests": [{}] * 20, "pull_requests_truncated": True,
+        }), args))
+        for changed in ({"issue": 982}, {"repository": "other/gway-remote"},
+                        {"pull_requests_truncated": 0}, {"pull_requests": [{}]},
+                        {"summary": {**payload["summary"], "events_scanned": 301}}):
+            self.assertFalse(repo_prs_evidence(envelope({**payload, **changed}), args))
+        self.assertFalse(repo_prs_evidence(envelope(payload, error=True), args))
+
     def test_ledger_pages_have_separate_flags_and_require_v3(self):
         self.assertEqual(sc.ledger_pages_enabled({}), frozenset())
         env = {sc.EXTENDED_FLAG: "1", sc.PAGE_FLAG: "1"}
@@ -415,6 +450,9 @@ class RoutingTests(unittest.TestCase):
                  [repo, {**repo, "limit": 11}, {**repo, "limit": True}, {**repo, "limit": 5, "page": 51}]),
                 ("repo", "issue", sc.REPO_ISSUE, {**repo, "number": 981},
                  [repo, {**repo, "number": True}, {**repo, "number": 981, "path": "."}]),
+                ("repo", "prs", sc.REPO_PRS, {**repo, "number": 981},
+                 [repo, {**repo, "number": True}, {**repo, "number": 2**31},
+                  {**repo, "number": 981, "event_limit": 1000}]),
                 ("repo", "github_workflow_health", sc.WORKFLOW_HEALTH,
                  {**repo, "branch": "main", "limit": 5},
                  [repo, {**repo, "limit": 21}, {**repo, "limit": 5, "page": 2}]),
@@ -905,6 +943,7 @@ class LoopbackTLS(unittest.TestCase):
                                   (sc.WORKFLOW_LIST, {"limit": 5, "page": 1}),
                                   (sc.REPO_PR, {"number": 977}),
                                   (sc.REPO_ISSUE, {"number": 981}),
+                                  (sc.REPO_PRS, {"number": 981}),
                                   (sc.WORKFLOW_HEALTH, {"limit": 5, "branch": "main"}),
                                   (sc.REVIEW_SUMMARY, {"number": 977, "summary_only": True})):
             self._assert_exact_tls_lookup(operation, "repo_reads",

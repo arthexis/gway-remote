@@ -178,3 +178,19 @@ The workflow verifies transport evidence, not cross-transport equality;
 leave the flag off (or roll back the trial) if parity or evidence is missing.
 The summary avoids report content and progress snapshots in the response;
 it does not eliminate reading the acceptance ledger or underlying reports.
+
+## Linked pull requests for an issue
+
+`repo__prs` can use the private HTTPS worker when explicitly directed at
+`gway-001` with an exact repository and issue number. The existing read
+admission, provider identity and repository permissions remain unchanged.
+The provider still returns up to 20 linked PRs from 300 timeline events,
+including both truncation indicators. No response cache is introduced.
+
+`GWAY_REPO_HTTPS_PRS` is off by default. Before a temporary canary, confirm
+the installed provider rejects malformed timeline pages, and compare the same
+provider revision over SSH and HTTPS. Include an issue with links and an issue
+without links. Check the entire response, including counts and truncation,
+and separately verify a matching HTTPS timing receipt per call. Do not treat
+a transport receipt on its own as proof of success. Preserve the existing
+fallback only when the worker has not accepted the call.
