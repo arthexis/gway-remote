@@ -79,14 +79,31 @@ def batch(rows, *, decision=False):
     return rows
 
 
+def validate_quota_scopes(scopes, members):
+    require(type(scopes) is list and len(scopes) <= 16)
+    seen = set()
+    for scope in scopes:
+        require(type(scope) is dict and set(scope) == {
+            "node", "issue_identity", "account_partition", "probe_identity", "expires_at"})
+        require(scope["node"] in members and all(matches(HEX, scope[k]) for k in
+                ("issue_identity", "account_partition", "probe_identity")))
+        require(scope["issue_identity"] != scope["probe_identity"]
+                and scope["probe_identity"] not in seen)
+        stamp = datetime.fromisoformat(scope["expires_at"].replace("Z", "+00:00"))
+        require(stamp.tzinfo is not None and stamp.utcoffset().total_seconds() == 0)
+        seen.add(scope["probe_identity"])
+    return scopes
+
+
 class Ledger:
-    def __init__(self, path, *, epoch, members, external_enabled=False, quota_enabled=False):
+    def __init__(self, path, *, epoch, members, external_enabled=False, quota_enabled=False, quota_scopes=None):
         membership(epoch,members)
         self.path = Path(path)
         self.epoch = epoch
         self.members = sorted(members)
         self.external_enabled = external_enabled is True
         self.quota_enabled = quota_enabled is True
+        self.quota_scopes = validate_quota_scopes(quota_scopes if quota_scopes is not None else [], members)
 
     def _check(self, *, exists=True):
         info = self.path.parent.lstat()
@@ -241,7 +258,18 @@ class Ledger:
             elif old:
                 state="reserved" if same and old["state"]=="reserved" else "replayed"
             else:
-                require(self.quota_enabled)
+                if not self.quota_enabled:
+                    allowed = False
+                    for scope in self.quota_scopes:
+                        if (scope["node"], scope["account_partition"], scope["probe_identity"]) != (node, account, ident):
+                            continue
+                        if datetime.now(timezone.utc) >= datetime.fromisoformat(scope["expires_at"].replace("Z", "+00:00")):
+                            continue
+                        claim = db.execute("SELECT node,state,kind FROM reservations WHERE identity=?",
+                                           (scope["issue_identity"],)).fetchone()
+                        if claim and (claim["node"], claim["state"], claim["kind"]) == (node, "reserved", "issue"):
+                            allowed = True
+                    require(allowed)
                 require(db.execute("SELECT 1 FROM reservations WHERE identity=?",(ident,)).fetchone() is None)
                 cooldown=db.execute("SELECT not_before FROM quota_cooldowns WHERE account=?",(account,)).fetchone()
                 if ((cooldown and time.time()<cooldown[0]) or
@@ -340,10 +368,11 @@ def load_config(path=CONFIG):
     require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022
             and info.st_nlink==1 and info.st_size<=4096)
     data=json.loads(Path(path).read_text())
-    require(type(data) is dict and {"schema","epoch","members"} <= set(data) <= {"schema","epoch","members","external_repository_leases","quota_probe_coordination"} and data["schema"]==1
+    require(type(data) is dict and {"schema","epoch","members"} <= set(data) <= {"schema","epoch","members","external_repository_leases","quota_probe_coordination","quota_probe_scopes"} and data["schema"]==1
             and type(data.get("external_repository_leases", False)) is bool
             and type(data.get("quota_probe_coordination", False)) is bool)
     membership(data["epoch"],data["members"])
+    validate_quota_scopes(data.get("quota_probe_scopes", []), data["members"])
     return data
 
 
@@ -360,7 +389,8 @@ def main():
     ledger=Ledger(CANARY_DATABASE if args.canary else DATABASE,
                   epoch=cfg["epoch"],members=cfg["members"],
                   external_enabled=cfg.get("external_repository_leases", False),
-                  quota_enabled=cfg.get("quota_probe_coordination", False))
+                  quota_enabled=cfg.get("quota_probe_coordination", False),
+                  quota_scopes=cfg.get("quota_probe_scopes", []))
     if args.counts:
         print(json.dumps(ledger.counts(),sort_keys=True))
         return 0
