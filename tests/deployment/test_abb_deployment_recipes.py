@@ -42,6 +42,9 @@ class AbbRecipesTests(unittest.TestCase):
         def fake(*args):
             if args[0] == "git":
                 return SHA + "\trefs/heads/main"
+            if args[0] == "ansible-inventory":
+                return json.dumps({"remote_managed_repositories": [],
+                                   "abb_deployment_repositories": ["arthexis", "ocpp-reports"]})
             if args[0] == "cat":
                 return "watchtower"
             self.assertEqual(args[:3], ("systemctl", "is-active", "--quiet"))
