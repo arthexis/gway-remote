@@ -239,3 +239,28 @@ class ScopedQuotaTests(unittest.TestCase):
         self.ledger.resolve(NODES[0],{**claim,"state":"terminal"})
         with self.assertRaises(ValueError):
             self.ledger.resolve(NODES[0],self.probe)
+
+    def test_denied_pending_does_not_block_independent_ack(self):
+        self.ledger.resolve(NODES[0],intent())
+        other=intent("f"*64,token="1"*32)
+        denied={**self.probe,"identity":"5"*64}
+        applied=[]
+        class Wire:
+            def invoke(self,p):
+                node=p["node"]
+                if p["operation"].endswith("snapshot"):
+                    data={"node":node,"epoch":EPOCH,"intents":[denied,other] if node==NODES[0] else []}
+                else:
+                    applied.extend(p["decisions"])
+                    data={"node":node,"epoch":EPOCH,"applied":len(p["decisions"])}
+                return {"node":node,"request_id":p["request_id"],"result":data}
+        result=c.tick(self.ledger,Wire())
+        self.assertEqual(result[NODES[0]]["quota_denied"],1)
+        self.assertEqual(applied,[{**other,"state":"reserved"}])
+        self.assertEqual(self.ledger.counts()["reserved"],2)
+
+    def test_scope_rejects_other_node_and_duplicate_issue(self):
+        for scopes in ([{**self.scope,"node":NODES[1]}],
+                       [self.scope,{**self.scope,"probe_identity":"5"*64}]):
+            with self.assertRaises(ValueError):
+                c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_scopes=scopes)

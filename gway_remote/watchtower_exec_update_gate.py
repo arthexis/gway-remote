@@ -24,7 +24,8 @@ def configured_auxiliary_ledgers():
         cfg=c.load_config(config)
         ledger=c.Ledger(database,epoch=cfg["epoch"],members=cfg["members"],
             external_enabled=cfg.get("external_repository_leases",False),
-            quota_enabled=cfg.get("quota_probe_coordination",False))
+            quota_enabled=cfg.get("quota_probe_coordination",False),
+            quota_scopes=cfg.get("quota_probe_scopes",[]))
         ledger._check()
         result[name]=ledger
     return result
