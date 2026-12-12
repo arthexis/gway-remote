@@ -46,14 +46,22 @@ def point(target):
     sync_dir(ROOT)
 
 
-def ready():
+def ready(expected):
     for _ in range(20):
         try:
+            subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=True, timeout=5)
+            pid = int(subprocess.check_output(["systemctl", "show", SERVICE, "-p", "MainPID", "--value"], text=True, timeout=5))
+            if pid <= 0 or Path("/proc", str(pid), "cwd").resolve(strict=True) != Path(expected).resolve(strict=True):
+                raise RuntimeError("wrong active Arthexis release")
+            listeners = subprocess.check_output(["ss", "-H", "-lntp", "( sport = :8888 )"], text=True, timeout=5).splitlines()
+            if (len(listeners) != 1 or "127.0.0.1:8888" not in listeners[0].split()
+                    or not re.search(r"pid=" + str(pid) + r",", listeners[0])):
+                raise RuntimeError("loopback listener does not belong to active Arthexis process")
             request = Request("http://127.0.0.1:8888/health/", headers={"Host": "arthexis.com"})
             with urlopen(request, timeout=2) as response:
                 if response.status == 200 and json.load(response) == {"status": "ok"}:
                     return
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             pass
         time.sleep(1)
     raise RuntimeError("Arthexis loopback health not verified")
@@ -130,12 +138,14 @@ def activate(revision):
     if old == str(target):
         run("systemctl", "daemon-reload")
         run("systemctl", "start", SERVICE)
-        ready()
+        ready(target)
         run("systemctl", "enable", SERVICE)
         print("verified")
         return
     if old is None and DB.exists():
         raise RuntimeError("unmanaged database")
+    if old is None and subprocess.check_output(["ss", "-H", "-lnt", "( sport = :8888 )"], text=True, timeout=5).strip():
+        raise RuntimeError("Arthexis loopback port already occupied")
     if old and not DB.is_file():
         raise RuntimeError("missing existing database")
     # A root-only durable pending marker prevents blind retry after interruption.
@@ -165,7 +175,7 @@ def activate(revision):
         checked_db(DB)
         point(str(target))
         run("systemctl", "start", SERVICE)
-        ready()
+        ready(target)
         run("systemctl", "enable", SERVICE)
     except Exception:
         # If stop or rollback fails, retain the pending marker for explicit
@@ -175,7 +185,7 @@ def activate(revision):
         point(old)
         if old:
             run("systemctl", "start", SERVICE)
-            ready()
+            ready(old)
         else:
             run("systemctl", "disable", SERVICE)
         journal.rename(evidence / "rolled-back.json")
