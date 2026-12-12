@@ -94,6 +94,8 @@ def run_as_arthexis(source, command):
         "-p", "RuntimeMaxSec=540", "-p", "TimeoutStopSec=15",
         "-p", "KillMode=control-group", "-p", "BindsTo=arthexis-deployment.service",
         "-p", "EnvironmentFile=/etc/arthexis/runtime.env",
+        "-p", "EnvironmentFile=-/etc/arthexis/site.env",
+        "-p", "EnvironmentFile=-/etc/arthexis/mail.env",
         "-p", "WorkingDirectory=" + str(source),
         "--setenv=ARTHEXIS_DATA_DIR=/var/lib/arthexis",
         "--setenv=PYTHONDONTWRITEBYTECODE=1",
@@ -195,6 +197,15 @@ def activate(revision):
     sync_dir(ROOT)
     sync_dir(evidence)
     print("activated")
+    # External email delivery must occur after the SQLite activation commits.
+    # The application durably claims each message before sending; no replay
+    # of uncertain SMTP acceptance and no database rollback after sending.
+    command = target / "apps/base/management/commands/administrator_account.py"
+    if command.is_file():
+        try:
+            migrate(target, ["administrator_account", "--deliver-pending", "--confirm-local-operator"])
+        except (subprocess.SubprocessError, OSError):
+            print("Administrator setup delivery unconfirmed; reconcile explicitly.")
 
 
 def main():

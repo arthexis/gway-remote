@@ -88,6 +88,8 @@ class AbbRecipesTests(unittest.TestCase):
             self.assertIn("--slice=arthexis.slice", argv)
             self.assertIn("User=arthexis", argv)
             self.assertIn("EnvironmentFile=/etc/arthexis/runtime.env", argv)
+            self.assertIn("EnvironmentFile=-/etc/arthexis/site.env", argv)
+            self.assertIn("EnvironmentFile=-/etc/arthexis/mail.env", argv)
             self.assertNotIn("sudo", argv)
 
     def test_failed_first_install_preserves_database_evidence(self):

@@ -34,6 +34,34 @@
             assert re.fullmatch(r"ARTHEXIS_SECRET_KEY=[A-Za-z0-9_-]{50,256}\n?", p.read_text())
       changed_when: false
       no_log: true
+    - name: Validate persistent owner-controlled web and mail configuration
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - |
+            import os, pathlib, re, stat
+            keys = {
+                "site.env": {"ARTHEXIS_DEFAULT_ADMIN_EMAIL", "ARTHEXIS_PUBLIC_WEB", "ARTHEXIS_RECOVERY_ORIGIN"},
+                "mail.env": {"ARTHEXIS_EMAIL_ENABLED", "ARTHEXIS_RECOVERY_EMAIL_ENABLED",
+                             "ARTHEXIS_EMAIL_HOST", "ARTHEXIS_EMAIL_PORT", "ARTHEXIS_EMAIL_USER",
+                             "ARTHEXIS_EMAIL_PASSWORD", "ARTHEXIS_EMAIL_FROM", "ARTHEXIS_EMAIL_SECURITY"},
+            }
+            for name, allowed in keys.items():
+                p = pathlib.Path("/etc/arthexis") / name
+                if not os.path.lexists(p):
+                    continue
+                s = p.lstat()
+                assert stat.S_ISREG(s.st_mode) and s.st_uid == 0 and stat.S_IMODE(s.st_mode) == 0o600
+                seen = set()
+                for line in p.read_text().splitlines():
+                    if not line.strip() or line.lstrip().startswith("#"):
+                        continue
+                    key, sep, value = line.partition("=")
+                    assert sep and key in allowed and key not in seen and "\\x00" not in value
+                    seen.add(key)
+      no_log: true
+      changed_when: false
     - name: Check exact main revision
       ansible.builtin.command:
         argv: [git, ls-remote, --exit-code, 'https://github.com/arthexis/arthexis.git', refs/heads/main]
@@ -166,6 +194,8 @@
           Slice=arthexis.slice
           WorkingDirectory=/opt/arthexis/current
           EnvironmentFile=/etc/arthexis/runtime.env
+          EnvironmentFile=-/etc/arthexis/site.env
+          EnvironmentFile=-/etc/arthexis/mail.env
           Environment=ARTHEXIS_DATA_DIR=/var/lib/arthexis
           Environment=ARTHEXIS_ALLOWED_HOSTS=arthexis.com,www.arthexis.com,127.0.0.1,localhost
           Environment=ARTHEXIS_DEBUG=0
