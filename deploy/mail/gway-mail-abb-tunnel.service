@@ -1,0 +1,22 @@
+[Unit]
+Description=GWay Mail private reverse route to ABB1
+After=network.target bastion-ssh-agent.service
+ConditionPathExists=/run/bastion-ssh/agent.sock
+
+[Service]
+Type=simple
+User=arthe
+Group=arthe
+ExecStart=/usr/bin/ssh -F /dev/null -NT -o IdentityAgent=/run/bastion-ssh/agent.sock -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ExitOnForwardFailure=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -R 127.0.0.1:18772:127.0.0.1:18772 ubuntu@customer.gelectriic.com
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+MemoryMax=64M
+CPUWeight=10
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

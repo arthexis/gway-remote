@@ -1,0 +1,30 @@
+[Unit]
+Description=GWay Mail private loopback relay
+After=network.target
+ConditionPathExists=/etc/gway-mail/policy.json
+
+[Service]
+Type=simple
+User=gway-mail
+Group=gway-mail
+WorkingDirectory=/opt/gway-mail/current
+EnvironmentFile=/dev/shm/gway-admin-email.env
+Environment=GWAY_MAIL_ENABLED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m gway_remote.mail_daemon
+Restart=on-failure
+RestartSec=30
+StateDirectory=gway-mail
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=128M
+CPUWeight=10
+IOWeight=10
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target
