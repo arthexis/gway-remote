@@ -148,6 +148,9 @@ ARTHEXIS_ABB_DELIVERY_PATHS = frozenset({
     "scripts/stage-abb-deployments.py",
     "tests/deployment/test_arthexis_main_admission.py",
     "docs/operations/arthexis-abb-auto.md",
+    "deploy/abb/arthexis.yml",
+    "deploy/abb/arthexis-activate.py",
+    "tests/deployment/test_abb_deployment_recipes.py",
 })
 # Standalone mail process is installed separately, not by the backend deploy.
 GWAY_MAIL_DELIVERY_PATHS = frozenset({
