@@ -77,10 +77,22 @@ def rendered(template, app, revision):
     return template.replace(b"@APP@", APPS[app].encode()).replace(b"@REVISION@", revision.encode())
 
 
-def stage(pins, *, apply):
+def stage(pins, *, apply, preserve_reports=False):
     if set(pins) != set(APPS) or any(not SHA.fullmatch(sha) for sha in pins.values()):
         raise ValueError("two exact application pins required")
+    if preserve_reports:
+        import sys
+        sys.path.insert(0, str(SOURCE))
+        from gway_remote.abb_deployment_policy import resolve
+        installed = json.loads(read_root_file(POLICY))
+        if (installed.get("schema") != 1 or set(installed.get("applications", {})) != set(APPS)
+                or installed["applications"]["ocpp_reports"] != pins["ocpp_reports"]):
+            raise RuntimeError("Reports policy changed; refusing Arthexis-only update")
+        if resolve("ocpp_reports")["revision"] != pins["ocpp_reports"]:
+            raise RuntimeError("Reports recipe changed")
     for app, pin in pins.items():
+        if preserve_reports and app == "ocpp_reports":
+            continue
         upstream = run("git", "ls-remote", "--exit-code",
                        "https://github.com/arthexis/" + APPS[app] + ".git", "refs/heads/main")
         if upstream.split() != [pin, "refs/heads/main"]:
@@ -107,6 +119,8 @@ def stage(pins, *, apply):
     owner = pwd.getpwnam("ubuntu")
     mkdir(RECEIPTS, 0o700, owner.pw_uid, owner.pw_gid)
     for app, pin in pins.items():
+        if preserve_reports and app == "ocpp_reports":
+            continue
         parent = ROOT / APPS[app]
         mkdir(parent)
         checkout = parent / pin
@@ -126,6 +140,7 @@ def main():
     parser.add_argument("--arthexis-revision", required=True)
     parser.add_argument("--reports-revision", required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--preserve-reports", action="store_true")
     args = parser.parse_args()
     if os.geteuid() != 0 or socket.gethostname() != "ocpp-abb-1":
         parser.error("root on exact ABB node required")
@@ -140,7 +155,7 @@ def main():
     os.umask(0o022)
     pins = {"arthexis": args.arthexis_revision, "ocpp_reports": args.reports_revision}
     if not args.apply:
-        print(json.dumps(stage(pins, apply=False), sort_keys=True))
+        print(json.dumps(stage(pins, apply=False, preserve_reports=args.preserve_reports), sort_keys=True))
         return
     lock = os.open(POLICY.parent / ".abb-deployment-stage.lock",
                    os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -149,7 +164,7 @@ def main():
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
             raise RuntimeError("unsafe stage lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(json.dumps(stage(pins, apply=True), sort_keys=True))
+        print(json.dumps(stage(pins, apply=True, preserve_reports=args.preserve_reports), sort_keys=True))
     finally:
         os.close(lock)
 

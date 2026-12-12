@@ -1,0 +1,52 @@
+name: Reconcile Arthexis main on ABB
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ocpp-abb-1-deployment
+  cancel-in-progress: false
+jobs:
+  admission:
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.actor == 'arthexis')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.admit.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: admit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          revision="$(python3 scripts/arthexis-main-admission.py)"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          if [ -z "$revision" ]; then echo "Main is awaiting complete passing hosted CI"; fi
+  deploy:
+    needs: admission
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.result == 'success' && needs.admission.outputs.revision != ''
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recheck both repositories and reconcile exact approved revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ needs.admission.outputs.revision }}
+        run: |
+          set -eu
+          test "$(hostname -s)" = gway-001
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote https://github.com/arthexis/gway-remote.git refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          current="$(python3 scripts/arthexis-main-admission.py)"
+          if [ "$current" != "$TARGET" ]; then echo "Main or CI superseded; no deployment"; exit 0; fi
+          unset GH_TOKEN
+          bash scripts/reconcile-arthexis-main.sh "$GITHUB_SHA" "$TARGET"
