@@ -8,6 +8,13 @@ for sha in "$gway" "$arthexis" "$reports"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || 
 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 ocpp-abb-1 "bash -s -- '$mode' '$gway' '$arthexis' '$reports'" <<'ABB'
 set -euo pipefail
 [[ $(hostname -s) == ocpp-abb-1 && $(id -un) == ubuntu ]] || exit 2
+if [[ "$1" == apply ]]; then
+  state="$HOME/.local/state"
+  [[ -d "$state" && ! -L "$state" && ! -L "$state/ocpp-abb-1-deploy.lock" ]] || exit 2
+  umask 077
+  exec 9>>"$state/ocpp-abb-1-deploy.lock"
+  flock -n 9 || { echo "Existing ABB deployment busy" >&2; exit 3; }
+fi
 sudo -n /bin/bash -s -- "$@" <<'ROOT'
 set -euo pipefail
 umask 077
