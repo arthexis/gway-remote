@@ -177,3 +177,29 @@ class AbbRecipesTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "health not verified"):
                 activation.ready(Path.cwd())
             http.assert_not_called()
+
+
+class MailIsolationTests(unittest.TestCase):
+    def test_timer_scheduled_without_delivery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            cmd = target / "apps/base/management/commands/mail_drain.py"
+            cmd.parent.mkdir(parents=True)
+            cmd.touch()
+            with patch.object(activation, "run") as run, patch.object(activation, "migrate") as migrate:
+                activation.schedule_mail(target)
+                migrate.assert_not_called()
+                self.assertEqual([c.args for c in run.call_args_list], [
+                    ("systemctl", "enable", "arthexis-mail.timer"),
+                    ("systemctl", "start", "--no-block", "arthexis-mail.timer"),
+                ])
+
+    def test_worker_has_separate_hard_deadline_and_timer(self):
+        recipe = (ROOT / "deploy/abb/arthexis.yml").read_text()
+        self.assertIn("TimeoutStartSec=45", recipe)
+        self.assertIn("OnUnitInactiveSec=60s", recipe)
+        self.assertIn("ConditionPathExists=!/opt/arthexis/.activation-pending", recipe)
+        self.assertIn("MemoryMax=256M", recipe)
+        runtime = recipe.split("Install isolated loopback service", 1)[1].split("Install independent bounded mail worker", 1)[0]
+        self.assertNotIn("arthexis-mail", runtime)
+        self.assertNotIn("network-online.target", runtime)

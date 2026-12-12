@@ -132,6 +132,17 @@ def restore(snapshot, failed):
     sync_dir(DATA)
 
 
+def schedule_mail(target):
+    """Start a timer only; do not contact the mail relay or wait for mail."""
+    if not (Path(target) / "apps/base/management/commands/mail_drain.py").is_file():
+        return
+    try:
+        run("systemctl", "enable", "arthexis-mail.timer")
+        run("systemctl", "start", "--no-block", "arthexis-mail.timer")
+    except (subprocess.SubprocessError, OSError):
+        print("Mail timer unavailable; application activation unaffected.")
+
+
 def activate(revision):
     target = ROOT / "releases" / revision / "source"
     if (target.parent / ".complete").read_text().strip() != revision:
@@ -143,6 +154,7 @@ def activate(revision):
         run("systemctl", "start", SERVICE)
         ready(target)
         run("systemctl", "enable", SERVICE)
+        schedule_mail(target)
         print("verified")
         return
     if old is None and DB.exists():
@@ -160,6 +172,7 @@ def activate(revision):
         os.fsync(stream.fileno())
     sync_dir(ROOT)
     run("systemctl", "daemon-reload")
+    run("systemctl", "stop", "arthexis-mail.timer", "arthexis-mail.service")
     run("systemctl", "stop", SERVICE)
     evidence = Path(tempfile.mkdtemp(prefix=revision + "-", dir=BACKUPS))
     snapshot = evidence / "before.sqlite3" if old else None
@@ -193,20 +206,14 @@ def activate(revision):
             run("systemctl", "disable", SERVICE)
         journal.rename(evidence / "rolled-back.json")
         sync_dir(ROOT)
+        if old:
+            schedule_mail(old)
         raise
     journal.rename(evidence / "activated.json")
     sync_dir(ROOT)
     sync_dir(evidence)
     print("activated")
-    # External email delivery must occur after the SQLite activation commits.
-    # The application durably claims each message before sending; no replay
-    # of uncertain SMTP acceptance and no database rollback after sending.
-    command = target / "apps/base/management/commands/administrator_account.py"
-    if command.is_file():
-        try:
-            migrate(target, ["administrator_account", "--deliver-pending", "--confirm-local-operator"])
-        except (subprocess.SubprocessError, OSError):
-            print("Administrator setup delivery unconfirmed; reconcile explicitly.")
+    schedule_mail(target)
 
 
 def main():

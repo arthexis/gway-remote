@@ -45,11 +45,24 @@ through command arguments, Git, chat, or CI secrets/output:
 Do not enable delivery with placeholder credentials. SMTP settings are not
 copied from OCPP and are never generated or overwritten by deployments.
 Both the runtime service and transient schema maintenance process load these
-files. After activation commits, the local administrator_account command
-claims pending setup intents; never replay uncertain external sends. Failed
-or unconfigured mail does not roll back the healthy release. Once a provider
-is configured, verify an authenticated TLS connection with manage.py
-mail_status --connect under the same supervised identity and environment,
-then run administrator_account --deliver-pending --confirm-local-operator.
-Explicit password reset uses --reset USERNAME --confirm-local-operator and
-only the recorded email; it never accepts a password or arbitrary recipient.
+files. For GWay Mail use ARTHEXIS_MAIL_PROVIDER_MODE=gway and configure the
+independently provisioned private HTTPS origin and client identity paths
+(ARTHEXIS_GWAY_MAIL_ORIGIN, ARTHEXIS_GWAY_MAIL_CA, ARTHEXIS_GWAY_MAIL_CERT,
+ARTHEXIS_GWAY_MAIL_KEY). Set the sender address and enable recovery only
+after the provider is authorized. No remote SMTP credential copy is needed.
+
+Arthexis startup, deployment migrations, health and web requests perform no
+relay network operation in GWay mode. The deployment schedules a separate
+oneshot worker via arthexis-mail.timer, never waits for message delivery.
+One invocation processes at most one intent, starts at boot after 60s or
+60s after the prior worker becomes inactive, and is bounded to 45s by
+systemd including DNS/TLS stalls. A failed short reachability probe leaves
+pending intents untouched. A delivery with uncertain outcome is not
+automatically replayed. Expired ordinary message bodies are cleared;
+recovery intents contain no token and expire locally after 25 minutes.
+Stop the worker before backup and migration; do not restore its old
+attempting state as a new pending send.
+
+The SMTP alternative remains independently configured. No mail is sent
+by the deployment itself. Explicit operator mail status with --connect
+is a diagnostic, not an application readiness gate.
