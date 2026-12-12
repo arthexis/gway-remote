@@ -38,6 +38,17 @@ class AgentNativeWaitTest {
             assertEquals(case.getString("android"), nativeWaitLabel(case.getJSONObject("wait"), now.plusSeconds(case.getLong("offset"))))
         }
     }
+    @Test fun noninteractiveDispatchDoesNotProjectQuestion() {
+        val ordinary = JSONObject().put("issue","owner/repo#2").put("at",now.toString())
+            .put("state","accepted").put("progress",JSONObject().put("phase","executing"))
+        val historical = JSONObject().put("issue","owner/repo#1").put("at",now.toString())
+            .put("native_wait",wait().put("state","abandoned"))
+        val admission = JSONObject().put("reservations",JSONArray().put(ordinary).put(historical))
+        val rows = nativeWaitRows(admission,now)
+        assertEquals(1,rows.size)
+        assertEquals("owner/repo#1",rows[0].issue)
+        assertEquals("Wait abandoned; outcome unconfirmed",rows[0].label)
+    }
     @Test fun nonterminalLifecycle() {
         listOf("quota_suspended","external_waiting","quota_resume_queued","quota_resume_uncertain","yielded").forEach {
             val state = AgentSubmissionStatus.parse(it)
