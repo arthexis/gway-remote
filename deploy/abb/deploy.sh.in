@@ -1,0 +1,44 @@
+#!/bin/bash
+# Installed only as a root-owned, revision-specific recipe by ABB staging.
+set -euo pipefail
+[[ $# == 0 && $(hostname -s) == ocpp-abb-1 && $(id -un) == ubuntu ]] || exit 2
+application=@APP@
+revision=@REVISION@
+here="$(cd "$(dirname "$0")" && pwd -P)"
+[[ "$here" == "/opt/gway-abb-deploy/$application/$revision" ]] || exit 2
+case "$application" in arthexis|ocpp-reports) ;; *) exit 2 ;; esac
+[[ "$revision" =~ ^[a-f0-9]{40}$ ]] || exit 2
+# Share the existing ABB deployment serialization with the legacy owner route.
+state="$HOME/.local/state"
+[[ ! -L "$state" && -d "$state" && ! -L "$state/ocpp-abb-1-deploy.lock" ]] || exit 2
+umask 077
+exec 9>>"$state/ocpp-abb-1-deploy.lock"
+flock -n 9 || { echo "ABB deployment busy" >&2; exit 3; }
+# A stale approved pin must never silently become the current main revision.
+source="$(mktemp -d "$HOME/.abb-deploy.XXXXXXXX")"
+trap 'rm -rf -- "$source"' EXIT
+GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --single-branch --branch main   "https://github.com/arthexis/$application.git" "$source"
+[[ "$(git -C "$source" rev-parse HEAD)" == "$revision" ]] || exit 4
+[[ -z "$(git -C "$source" status --porcelain --untracked-files=all)" ]] || exit 4
+
+if [[ "$application" == ocpp-reports ]]; then
+  [[ "$(cat /opt/ocpp-reports/role)" == watchtower ]] || exit 2
+  for svc in ocpp-csms ocpp-reports-collector ocpp-reports-ingest ocpp-reports-dashboard ocpp-reports-dashboard-admin ocpp-reports-dashboard-audi; do
+    systemctl is-active --quiet "$svc.service"
+  done
+  # Use the established Reports installer, existing state, role and explicit
+  # operator. Existing customer vhosts remain managed by their existing
+  # inventories; do not generate default/placeholder collector vhosts.
+  csms_before="$(systemctl show ocpp-csms.service -p MainPID -p ExecMainStartTimestampMonotonic)"
+  (cd "$source"; OCPP_REPORTS_OPERATOR=ubuntu OCPP_REPORTS_LOCAL_INGEST_ENABLED=true     OCPP_REPORTS_NGINX_ENABLED=false OCPP_REPORTS_DIAGNOSTICS_NGINX_ENABLED=false     ./deploy.sh --watchtower)
+  [[ "$(readlink -f /opt/ocpp-reports/current)" == "/opt/ocpp-reports/releases/$revision-pkg" ]] || exit 4
+  [[ "$(systemctl show ocpp-csms.service -p MainPID -p ExecMainStartTimestampMonotonic)" == "$csms_before" ]] || exit 4
+  for svc in ocpp-csms ocpp-reports-collector ocpp-reports-ingest ocpp-reports-dashboard ocpp-reports-dashboard-admin ocpp-reports-dashboard-audi; do
+    systemctl is-active --quiet "$svc.service"
+  done
+else
+  # Install only through the dedicated, root-owned local Ansible recipe.
+  # No public ingress, TLS, credential or charger configuration is created.
+  sudo -n /usr/bin/ansible-playbook -i localhost, -c local "$here/arthexis.yml"     -e "arthexis_revision=$revision" -e "arthexis_source=$source"
+fi
+printf 'deployment_completed application=%s revision=%s\n' "$application" "$revision"
