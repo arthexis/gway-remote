@@ -63,7 +63,8 @@ def entry(row, *, decision=False):
                 and (not terminal or row["outcome"] in QUOTA_BACKOFF))
         return row
     require(type(row) is dict and (set(row) == keys or
-            (set(row) == keys | {"kind"} and row["kind"] == "external_repository"))
+            (set(row) == keys | {"kind"} and row["kind"] == "external_repository")
+            or (set(row) == keys | {"issue_key"} and matches(HEX,row["issue_key"])))
             and matches(HEX,row["repo"]) and matches(HEX,row["identity"])
             and matches(TOKEN,row["token"])
             and row["state"] in (("reserved","busy","replayed","released") if decision
@@ -156,6 +157,11 @@ class Ledger:
             columns = {r[1] for r in db.execute("PRAGMA table_info(reservations)")}
             if "kind" not in columns:
                 db.execute("ALTER TABLE reservations ADD COLUMN kind TEXT NOT NULL DEFAULT 'issue' CHECK(kind IN ('issue','external_repository'))")
+            if "issue_key" not in columns:
+                db.execute("ALTER TABLE reservations ADD COLUMN issue_key TEXT")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS active_issue_key
+                       ON reservations(repo,issue_key)
+                       WHERE state='reserved' AND issue_key IS NOT NULL""")
             db.execute("""CREATE TABLE IF NOT EXISTS quota_probes (
                 identity TEXT PRIMARY KEY, account TEXT NOT NULL, node TEXT NOT NULL,
                 token TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','released')),
@@ -206,6 +212,7 @@ class Ledger:
         entry(row)
         repo,identity,token = row["repo"],row["identity"],row["token"]
         kind = row.get("kind", "issue")
+        issue_key = row.get("issue_key")
         if kind == "quota_probe":
             return self.resolve_quota(node,row)
         with self.transaction() as db:
@@ -213,7 +220,7 @@ class Ledger:
             # identity primary key and exact owner/token remain authoritative.
             db.execute("DROP INDEX IF EXISTS active_repo")
             old=db.execute("SELECT * FROM reservations WHERE identity=?",(identity,)).fetchone()
-            same=bool(old and (old["repo"],old["node"],old["token"],old["kind"])==(repo,node,token,kind))
+            same=bool(old and (old["repo"],old["node"],old["token"],old["kind"],old["issue_key"])==(repo,node,token,kind,issue_key))
             if row["state"]=="terminal":
                 # Never release another owner or infer termination from age.
                 require(same and old["state"] in ("reserved","released"))
@@ -229,16 +236,18 @@ class Ledger:
                 require(db.execute("SELECT 1 FROM quota_probes WHERE identity=?", (identity,)).fetchone() is None)
                 conflicting = db.execute(
                     """SELECT 1 FROM reservations WHERE repo=? AND state='reserved'
-                       AND (?='external_repository' OR kind='external_repository') LIMIT 1""",
-                    (repo,kind)).fetchone()
+                       AND (?='external_repository' OR kind='external_repository'
+                            OR issue_key=? OR (issue_key IS NULL AND ? IS NOT NULL)
+                            OR (issue_key IS NOT NULL AND ? IS NULL)) LIMIT 1""",
+                    (repo,kind,issue_key,issue_key,issue_key)).fetchone()
                 if conflicting:
                     state="busy"
                 else:
                     require(db.execute("SELECT count(*) FROM reservations").fetchone()[0]<MAX_HISTORY)
                     db.execute("""INSERT INTO reservations
-                       (identity,repo,node,token,state,created_at,released_at,kind)
-                       VALUES (?,?,?,?,'reserved',?,NULL,?)""",
-                       (identity,repo,node,token,now(),kind))
+                       (identity,repo,node,token,state,created_at,released_at,kind,issue_key)
+                       VALUES (?,?,?,?,'reserved',?,NULL,?,?)""",
+                       (identity,repo,node,token,now(),kind,issue_key))
                     state="reserved"
         return {**row,"state":state}
 

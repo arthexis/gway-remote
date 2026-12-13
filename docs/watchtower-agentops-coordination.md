@@ -152,3 +152,20 @@ an existing grant; exact terminal settlement remains possible.
 No new wire fields, transport verbs, public routes or general pickup.
 Provisioning requires separately approved matching node and Watchtower
 configuration; do not activate this in the existing mailbox-only canary.
+
+## Issue-scoped execution claims (staged, off by default)
+
+An upgraded AgentOps mailbox may include an `issue_key` on issue entries.
+This is a domain-separated hash of the case-normalized repository and issue
+number, independent of submission timestamp and node. Active scoped claims
+on different issues in one repository coexist. The same issue, an active
+unscoped claim in that repository, or a repository-wide writer conflicts with
+a scoped claim. Old rows retain their existing identity; an unscoped entry
+may not interleave with a scoped claim in its repository during transition.
+Release still requires the exact invocation, owner, token, and issue key.
+
+Deploy compatible Watchtower and node binaries before considering activation.
+Keep the node flag disabled on production. Before changing the flag or rolling
+back either component, quiesce admission and reconcile all scoped work,
+including suspended work. Never downgrade a ledger with scoped claims still
+active. No live ledger migration or configuration change is part of this PR.
