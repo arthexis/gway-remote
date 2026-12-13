@@ -1,5 +1,9 @@
 [Unit]
 Description=Private Arthexis Drive typed relay
+# This socket follows the web service, not the early boot sockets.target.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
 BindsTo=arthexis.service
 PartOf=arthexis.service
 After=arthexis.service
