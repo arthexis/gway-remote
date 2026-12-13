@@ -1,0 +1,13 @@
+[Unit]
+Description=Recover an interrupted Watchtower MCP preparation
+ConditionPathExists=/opt/gway-mcp/.runtime-transition.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/gway-mcp-recovery-stager --recovery-watchdog
+TimeoutStartSec=120s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/gway-mcp /var/lib/gway-mcp-exec

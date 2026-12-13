@@ -622,3 +622,37 @@
           - "{{ mcp_correlation.stdout }}"
           - --verified
       changed_when: true
+
+    - name: Enable local recovery on an explicitly selected Watchtower rollout
+      become: true
+      when: mcp_enable_recovery_watchdog | default(false) | bool
+      block:
+        - name: Ensure the local libexec directory exists
+          ansible.builtin.file:
+            path: /usr/local/libexec
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Install the reviewed recovery stager and systemd units
+          ansible.builtin.copy:
+            src: "{{ mcp_source }}/{{ item.src }}"
+            dest: "{{ item.dest }}"
+            owner: root
+            group: root
+            mode: '0644'
+          loop:
+            - src: scripts/stage-mcp-runtime.py
+              dest: /usr/local/libexec/gway-mcp-recovery-stager
+            - src: deploy/mcp-bearer/gway-mcp-recovery-watchdog.service
+              dest: /etc/systemd/system/gway-mcp-recovery-watchdog.service
+            - src: deploy/mcp-bearer/gway-mcp-recovery-watchdog.timer
+              dest: /etc/systemd/system/gway-mcp-recovery-watchdog.timer
+
+        - name: Start the independent recovery timer
+          ansible.builtin.systemd:
+            daemon_reload: true
+            name: gway-mcp-recovery-watchdog.timer
+            enabled: true
+            state: started

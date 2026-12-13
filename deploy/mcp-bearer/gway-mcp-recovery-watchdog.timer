@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for an interrupted Watchtower MCP preparation
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -197,3 +197,38 @@ the installed helper on ties; pre-manifest helpers are legacy capability
 1. Manifests are inspected without executing target code. No capability
 enables experimental profiles. The gate-aware installer must still be
 used for downgrades.
+
+### Watchtower recovery watchdog
+
+An ordinary reviewed Watchtower MCP rollout can opt in with
+`mcp_enable_recovery_watchdog=true`. The rollout installs the root-owned
+stager copy and starts `gway-mcp-recovery-watchdog.timer`. Keep the opt-in
+setting in the rollout configuration to refresh the installed stager on
+subsequent rollouts. The timer checks once a minute through systemd and
+does not depend on MCP connectivity.
+
+On a guarded preparation, the gate helper inherits the read-only runtime
+transition lock. If the stager dies after the helper acquires a fence, the
+helper still holds that lock until it exits. The watchdog uses the existing
+Ubuntu operator deploy lock and the runtime transition lock, then uses
+the same journal token and original-runtime proofs as `recover-prepared`.
+It can only recover a `prepared` journal written with the inherited-lock
+contract. Older, frozen or verified journals require independent operator
+inspection. A refused recovery leaves the journal available and raises a
+failed systemd unit with a sanitized reason in the journal.
+
+Inspect the local status with
+`systemctl status gway-mcp-recovery-watchdog.service` and
+`journalctl -u gway-mcp-recovery-watchdog.service`. A lock-held message
+means recovery was deferred; a blocked message requires investigation.
+
+For staging acceptance, use an isolated Watchtower and disposable copies of
+the primary and auxiliary ledgers. Interrupt the stager after the freeze
+commits but before the stager records its acknowledgement. Check that the
+watchdog defers while the gate helper holds the transition lock. After the
+helper exits, verify the original runtime and both services, compare the
+archived receipt SHA-256 to the pre-recovery journal, and check that the
+admission gates are empty and existing ledger receipts are intact. Submit
+`/usr/bin/true` through the staging gateway using the ordinary authenticated
+MCP execution tool and require terminal success with exit code 0. Run the
+interruption test only against the disposable staging ledgers.

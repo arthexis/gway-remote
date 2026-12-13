@@ -4,12 +4,14 @@ import argparse
 import ast
 import base64
 from contextlib import contextmanager
+from contextvars import ContextVar
 import fcntl
 import stat
 import hashlib
 import io
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import subprocess
@@ -56,6 +58,7 @@ else:
 
 JOURNAL = ".runtime-transition.json"
 LOCK = ".runtime-transition.lock"
+HELD_TRANSITION_LOCK = ContextVar("held_transition_lock", default=None)
 SHA = re.compile(r"[0-9a-f]{40}")
 TOKEN = re.compile(r"[0-9a-f]{32}")
 
@@ -74,13 +77,17 @@ def transition_lock(prefix):
             or not prefix.is_dir() or prefix.stat().st_uid != os.geteuid()
             or prefix.stat().st_mode & 0o022):
         raise PermissionError("unsafe runtime transition root")
-    fd = os.open(prefix / LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = os.open(prefix / LOCK, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise PermissionError("unsafe runtime transition lock")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        held = HELD_TRANSITION_LOCK.set((prefix, fd))
+        try:
+            yield
+        finally:
+            HELD_TRANSITION_LOCK.reset(held)
     finally:
         os.close(fd)
 
@@ -176,7 +183,6 @@ def restore_units(root,units):
 
 def verify_processes(prefix,revision,unit_root):
     """Evidence for the two long-lived services, not a general code attestation."""
-    import pwd
     expected=str(prefix/"releases"/revision/"run.py")
     for name,module in UNIT_MODULES.items():
         user="gway-mcp-gateway" if module=="mcp_bearer_gateway" else "gway-mcp-auth"
@@ -216,7 +222,9 @@ def read_journal(prefix):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 100000:
             raise PermissionError("unsafe runtime transition journal")
         record = json.load(stream)
-    if (type(record) is not dict or set(record) != {"token","previous","target","digests","phase","selected","units","auxiliary"}
+    if (type(record) is not dict
+            or set(record) - {"helper_retains_lock"} != {"token","previous","target","digests","phase","selected","units","auxiliary"}
+            or record.get("helper_retains_lock", True) is not True
             or not isinstance(record["token"],str) or not TOKEN.fullmatch(record["token"])
             or not all(isinstance(record[k],str) and SHA.fullmatch(record[k]) for k in ("previous","target"))
             or type(record["digests"]) is not dict
@@ -325,16 +333,42 @@ def transition_ready(prefix, record, report):
     return report.get(key) is True
 
 
+def run_gate_helper(prefix, record, revision, operation, extra=(), *, timeout=15):
+    guarded = record.get("helper_retains_lock") is True
+    bootstrap = "import sys;sys.path.insert(0,sys.argv.pop(1));"
+    if guarded:
+        bootstrap += "sys.argv.insert(2,sys.stdin.read());"
+    bootstrap += "from gway_remote.watchtower_exec_update_gate import main;main()"
+    argv = ["/usr/bin/python3", "-B", "-I", "-c", bootstrap,
+            str(prefix / "releases" / revision), operation]
+    if not guarded:
+        argv.append(record["token"])
+    argv.extend(extra)
+    if guarded:
+        held = HELD_TRANSITION_LOCK.get()
+        if held is None or held[0] != prefix:
+            raise RuntimeError("gate helper requires the held transition lock")
+        # The same open-file description survives a killed stager until the
+        # helper exits. The inherited descriptor is read-only.
+        account = pwd.getpwnam("gway-mcp-gateway")
+        if account.pw_uid == 0 or account.pw_gid == 0:
+            raise PermissionError("unsafe gateway service identity")
+        identity = ["/usr/bin/setpriv", f"--reuid={account.pw_uid}",
+                    f"--regid={account.pw_gid}", "--init-groups", "--reset-env"]
+        pass_fds = (held[1],)
+    else:
+        identity = ["/usr/bin/sudo", "-n", "-H", "-u", "gway-mcp-gateway"]
+        pass_fds = ()
+    return subprocess.run([*identity, *argv], cwd="/", capture_output=True,
+                          text=True, check=False, timeout=timeout, pass_fds=pass_fds,
+                          input=record["token"] if guarded else None)
+
+
 def gate_call(prefix, record, operation):
-    helper=prefix/"releases"/record["target"]
     try:
-        result=subprocess.run(["/usr/bin/sudo","-n","-H","-u","gway-mcp-gateway",
-            "/usr/bin/python3","-B","-I","-c",
-            "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
-            str(helper),operation,record["token"],
-            *(["--profile-aware"] if operation in ("freeze", "status", "thaw")
-               and profile_transition(prefix, record) else [])],
-            cwd="/",capture_output=True,text=True,check=False,timeout=15)
+        extra = (["--profile-aware"] if operation in ("freeze", "status", "thaw")
+                 and profile_transition(prefix, record) else [])
+        result = run_gate_helper(prefix, record, record["target"], operation, extra)
     except subprocess.TimeoutExpired:
         raise GateCallError(f"watchtower_gate {operation} helper_timeout") from None
     except OSError:
@@ -436,6 +470,45 @@ def recover_prepared(prefix, revision, token, unit_root):
         recover_prepared_locked(prefix, record, unit_root)
 
 
+def watchdog_recover_prepared(prefix, unit_root, operator):
+    """Recover an interrupted deployment under both ordinary deployment locks."""
+    # Use the existing operator's lock inode, never create a substitute.
+    deploy_lock = Path(operator.pw_dir) / ".local/state/gway-remote/deploy.lock"
+    if any(path.is_symlink() for path in deploy_lock.parents):
+        raise PermissionError("unsafe deployment lock path")
+    fd = os.open(deploy_lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != operator.pw_uid
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise PermissionError("unsafe deployment lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not os.path.samestat(info, deploy_lock.lstat()):
+            raise PermissionError("deployment lock changed")
+        with transition_lock(prefix):
+            record = read_journal(prefix)
+            if record is None:
+                return False
+            if not record.get("helper_retains_lock"):
+                raise RuntimeError("preparation requires independent operator recovery")
+            recover_prepared_locked(prefix, record, unit_root)
+            return True
+    finally:
+        os.close(fd)
+
+
+def run_recovery_watchdog():
+    try:
+        if watchdog_recover_prepared(Path("/opt/gway-mcp"), UNIT_ROOT, pwd.getpwnam("ubuntu")):
+            print("Watchtower recovery: prepared transition recovered")
+    except BlockingIOError:
+        print("Watchtower recovery: deferred while deployment or gate helper holds lock")
+    except GateCallError as exc:
+        raise SystemExit(f"Watchtower recovery blocked: {exc}") from None
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+        raise SystemExit("Watchtower recovery blocked: journal, lock or original-runtime proof failed") from None
+
+
 def supersede_prepared(prefix, revision, unit_root):
     """Retain an untouched failed preparation before a different reviewed release."""
     with transition_lock(prefix):
@@ -452,7 +525,6 @@ def supersede_prepared(prefix, revision, unit_root):
 
 def gateway_generation(prefix, revision):
     """Verify the current managed gateway generation, not an age-only guess."""
-    import pwd
     import time
     from datetime import datetime, timezone, timedelta
 
@@ -514,12 +586,10 @@ def reconcile_prepared(prefix, revision, token, helper_revision):
             raise RuntimeError("prepared transition has acquired or changed fences")
         verify_release(prefix, helper_revision)
         generation = gateway_generation(prefix, record["previous"])
-        helper = prefix / "releases" / helper_revision
-        result = subprocess.run(["/usr/bin/sudo", "-n", "-H", "-u", "gway-mcp-gateway",
-            "/usr/bin/python3", "-B", "-I", "-c",
-            "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
-            str(helper), "reconcile-abandoned", token, "--cutoff", generation[2]],
-            cwd="/", capture_output=True, text=True, check=True, timeout=45)
+        result = run_gate_helper(prefix, record, helper_revision, "reconcile-abandoned",
+                                 ("--cutoff", generation[2]), timeout=45)
+        if result.returncode:
+            raise GateCallError("watchtower_gate reconcile-abandoned helper_exit_failed")
         after = gateway_generation(prefix, record["previous"])
         if after[:2] != generation[:2] or current_revision(prefix) != record["previous"]:
             raise RuntimeError("gateway generation changed during recovery")
@@ -558,6 +628,8 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             record={"token":token,"previous":previous,"target":revision,"digests":digests,
                     "phase":"prepared","selected":previous,
                     "units":snapshot_units(unit_root) if unit_root is not None else {}, "auxiliary":[]}
+            if unit_root is not None:
+                record["helper_retains_lock"] = True
             owner=gate_call(prefix,record,"owner")
             if owner.get("frozen") is not False:
                 raise RuntimeError("unowned runtime fence; explicit recovery required")
@@ -890,7 +962,8 @@ def stage(source, revision, prefix, *, stage_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--revision", required=True)
+    parser.add_argument("--revision")
+    parser.add_argument("--recovery-watchdog", action="store_true")
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared","supersede-prepared","recover-prepared"))
@@ -900,6 +973,15 @@ def main():
     parser.add_argument("--token")
     parser.add_argument("--verified",action="store_true")
     args = parser.parse_args()
+    if args.recovery_watchdog:
+        if (os.geteuid() != 0 or args.prefix != Path("/opt/gway-mcp")
+                or args.revision or args.operation or args.stage_only or args.local_converge
+                or args.token or args.previous or args.verified or args.helper_revision):
+            parser.error("Watchtower watchdog requires root and the installed MCP runtime")
+        run_recovery_watchdog()
+        return
+    if args.revision is None:
+        parser.error("--revision is required")
     if args.local_converge:
         import socket
         if (os.geteuid() != 0 or socket.gethostname() != "gway-001"

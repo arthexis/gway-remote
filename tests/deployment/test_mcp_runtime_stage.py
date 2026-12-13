@@ -530,6 +530,213 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertIsNone(STAGE.read_journal(self.prefix))
         self.assertEqual(list((self.prefix/".runtime-preparation-receipts").iterdir())[0].read_bytes(),before)
 
+    def test_watchdog_recovers_after_stager_dies_and_helper_exits(self):
+        from datetime import datetime, timedelta, timezone
+        import hashlib
+        import socket
+        import sqlite3
+        import sys
+        import threading
+        from types import SimpleNamespace
+        from urllib.request import urlopen
+
+        from gway_remote.agentops_coordination import Ledger
+        from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier
+        from gway_remote.mcp_bearer_gateway import make_server
+        from gway_remote.watchtower_exec_auth import AuthorizedExecution
+        from gway_remote.watchtower_exec_transport import DormantRelay, RequestLedger
+        from gway_remote.watchtower_exec_update_gate import transition_all
+        from tests.helpers.mcp_http import bearer_post, mcp_call
+
+        state = self.root / "state"
+        state.mkdir(mode=0o700)
+        ledger = RequestLedger(state / "requests.sqlite3")
+        auxiliary = Ledger(state / "coord.sqlite3", epoch="e"*32, members=["gway-001"])
+        auxiliary.initialize(["a"*64])
+        auxiliary.transition_gate("owner", "e"*32)
+        historical = "1"*32
+        expiry = (datetime.now(timezone.utc) + timedelta(seconds=120)).isoformat()
+        ledger.reserve(request_id=historical, node="gway-001", command="true",
+                       principal="synthetic", host_key_sha256="b"*64, expires_at=expiry)
+        self.assertTrue(ledger.claim_dispatch(historical))
+        ledger.mark_dispatched(historical, confirmed=True)
+        ledger.record_result_state(historical, "succeeded")
+        old_result = ledger.get(historical)
+        with sqlite3.connect(auxiliary.path) as db:
+            old_coordination = db.execute("SELECT * FROM reservations").fetchall()
+
+        unit_root = self.root / "units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root / name).write_text("[Service]\n")
+            (unit_root / name).chmod(0o644)
+        deploy_lock = self.root / ".local/state/gway-remote/deploy.lock"
+        deploy_lock.parent.mkdir(parents=True)
+        deploy_lock.touch(mode=0o600)
+        operator = SimpleNamespace(pw_dir=str(self.root), pw_uid=os.getuid())
+        token = "e"*32
+
+        # The helper holds the inherited runtime lock while its freeze
+        # acknowledgement is deliberately withheld on the fixture socket.
+        endpoint = self.root / "gate.sock"
+        probe = self.root / "fixture_gate.py"
+        probe.write_text(f"""
+import json
+import socket
+import sys
+sys.path.insert(0, {str(ROOT)!r})
+from gway_remote.agentops_coordination import Ledger
+from gway_remote.watchtower_exec_transport import RequestLedger
+from gway_remote.watchtower_exec_update_gate import transition_all
+op, token = sys.argv[1], sys.stdin.read()
+primary = RequestLedger({str(ledger.path)!r})
+coordination = Ledger({str(auxiliary.path)!r}, epoch="e"*32, members=["gway-001"])
+report = transition_all(primary, {{"coordination": coordination}}, op, token)
+if op == "freeze":
+    with socket.socket(socket.AF_UNIX) as control:
+        control.connect({str(endpoint)!r})
+        control.sendall(b"frozen")
+        control.recv(1)
+print(json.dumps(report))
+""")
+        gate = self.source / "gway_remote/watchtower_exec_update_gate.py"
+        gate.write_text("# distinct fixture target\n")
+        subprocess.run(["git", "add", "."], cwd=self.source, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "test gate"], cwd=self.source, check=True)
+        target = subprocess.check_output(["git", "rev-parse", "HEAD"],
+                                         cwd=self.source, text=True).strip()
+        STAGE.stage(self.source, self.sha, self.prefix)
+        STAGE.stage(self.source, target, self.prefix, stage_only=True)
+
+        driver = f"""
+import fcntl
+import importlib.util
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location("stage", {str(ROOT / 'scripts/stage-mcp-runtime.py')!r})
+stage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage)
+run = subprocess.run
+
+def fixture_identity(argv, **kwargs):
+    # Keep the setpriv exec and inherited lock with the synthetic ledger
+    # and the test runner's identity.
+    assert argv[0] == "/usr/bin/setpriv"
+    assert kwargs["input"] and kwargs["input"] not in argv
+    result = run([argv[0], "--no-new-privs", *argv[5:8], {str(probe)!r}, *argv[11:]], **kwargs)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return result
+
+with open({str(deploy_lock)!r}, "rb") as deploy:
+    fcntl.flock(deploy, fcntl.LOCK_EX)
+    with patch.object(stage.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000)), \
+         patch.object(stage.subprocess, "run", side_effect=fixture_identity):
+        stage.transition(Path({str(self.prefix)!r}), "begin", {target!r}, {token!r},
+                         previous={self.sha!r}, unit_root=Path({str(unit_root)!r}))
+"""
+        with socket.socket(socket.AF_UNIX) as control:
+            control.bind(str(endpoint))
+            control.listen()
+            control.settimeout(20)
+            with subprocess.Popen([sys.executable, "-c", driver], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE, text=True) as stager:
+                try:
+                    try:
+                        helper, _ = control.accept()
+                    except TimeoutError:
+                        stager.kill()
+                        _, diagnostic = stager.communicate(timeout=5)
+                        self.fail(diagnostic or "fixture helper did not acquire its fences")
+                    with helper:
+                        helper.settimeout(5)
+                        self.assertEqual(helper.recv(6), b"frozen")
+                        pending = self.prefix / STAGE.JOURNAL
+                        journal = pending.read_bytes()
+                        with self.assertRaises(BlockingIOError):
+                            STAGE.watchdog_recover_prepared(self.prefix, unit_root, operator)
+                        stager.kill()
+                        stager.wait(timeout=5)
+                        with self.assertRaises(BlockingIOError):
+                            STAGE.watchdog_recover_prepared(self.prefix, unit_root, operator)
+                        self.assertEqual(pending.read_bytes(), journal)
+                        with self.assertRaisesRegex(sqlite3.IntegrityError, "admission closed"):
+                            ledger.reserve(request_id="2"*32, node="gway-001", command="true",
+                                           principal="synthetic", host_key_sha256="b"*64, expires_at=expiry)
+                        helper.sendall(b"x")
+                finally:
+                    if stager.poll() is None:
+                        stager.kill()
+                    stager.wait(timeout=5)
+            # Wait for the orphaned helper to release its inherited lock.
+            subprocess.run(["flock", "-x", str(self.prefix / STAGE.LOCK), "true"],
+                           check=True, timeout=5)
+
+        def gate_call(prefix, record, operation):
+            return transition_all(ledger, {"coordination": auxiliary}, operation, record["token"])
+
+        with patch.object(STAGE, "verify_processes", side_effect=RuntimeError("wrong process")), \
+             patch.object(STAGE, "gate_call", side_effect=gate_call) as gate:
+            with self.assertRaisesRegex(RuntimeError, "wrong process"):
+                STAGE.watchdog_recover_prepared(self.prefix, unit_root, operator)
+            gate.assert_not_called()
+        self.assertEqual(pending.read_bytes(), journal)
+        with patch.object(STAGE, "verify_processes"), patch.object(STAGE, "gate_call", side_effect=gate_call):
+            self.assertTrue(STAGE.watchdog_recover_prepared(self.prefix, unit_root, operator))
+            self.assertFalse(STAGE.watchdog_recover_prepared(self.prefix, unit_root, operator))
+        self.assertEqual(STAGE.current_revision(self.prefix), self.sha)
+        self.assertFalse(pending.exists())
+        digest = hashlib.sha256(journal).hexdigest()
+        self.assertEqual((self.prefix / ".runtime-preparation-receipts" / (digest + ".json")).read_bytes(), journal)
+        self.assertFalse(gate_call(self.prefix, {"token": token}, "owner")["frozen"])
+        self.assertEqual(ledger.get(historical), old_result)
+        with sqlite3.connect(auxiliary.path) as db:
+            self.assertEqual(db.execute("SELECT * FROM reservations").fetchall(), old_coordination)
+
+        results = {}
+
+        def invoke(request):
+            self.assertEqual(request["node"], "gway-001")
+            request_id = request["request_id"]
+            if request["operation"] == "submit":
+                self.assertEqual(request["command"], "/usr/bin/true")
+                results[request_id] = subprocess.run(["/usr/bin/true"], check=True, timeout=5)
+                return {"status": "accepted"}
+            self.assertEqual(request["operation"], "result")
+            return {"status": "succeeded", "exit_code": results[request_id].returncode,
+                    "request_id": request_id, "node": request["node"]}
+
+        transport = SimpleNamespace(node=SimpleNamespace(node="gway-001", host_key_sha256="b"*64,
+                                    wireguard_address="192.0.2.1"), invoke=invoke)
+        inventory = {"nodes": [dict(node="gway-001", registered=True, identity_verified=True,
+                                   execute_eligible=True, reachable="reachable", address="192.0.2.1")]}
+        execution = AuthorizedExecution(ledger, None, DormantRelay(ledger, transport, enabled=True), enabled=True)
+        registry = BearerRegistry(state / "credentials.sqlite3")
+        parent = registry.issue(scope="gway:execute", operator_approved=True)
+        bearer = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
+        with patch("gway_remote.watchtower_exec_auth.node_registry_inventory.load", return_value=inventory), \
+             make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                         "http://127.0.0.1:19011/mcp", "fixture", execution=execution) as gateway:
+            thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+            thread.start()
+            try:
+                request_id = "3"*32
+                request = bearer_post(f"http://127.0.0.1:{gateway.server_port}/mcp",
+                                      mcp_call("node_exec", {"node": "gway-001", "command": "/usr/bin/true",
+                                                            "request_id": request_id}), bearer)
+                with urlopen(request, timeout=5) as response:
+                    result = json.load(response)
+                receipt = json.loads(result["result"]["content"][0]["text"])
+                self.assertEqual(receipt["status"], "succeeded")
+                self.assertEqual(receipt["exit_code"], 0)
+                self.assertEqual(ledger.get(request_id)["state"], "succeeded")
+            finally:
+                gateway.shutdown()
+                thread.join(timeout=5)
+
     def test_partial_freeze_cannot_omit_original_auxiliary_ledger(self):
         STAGE.stage(self.source,self.sha,self.prefix)
         token="e"*32
