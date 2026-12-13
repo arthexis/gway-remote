@@ -32,20 +32,46 @@ def configured_auxiliary_ledgers():
 
 
 class AuxiliaryFreezeError(ValueError):
-    """An auxiliary freeze failed; previously acquired gates stay held."""
+    """An auxiliary ledger is not ready or acquisition failed."""
+
+
+def freeze_all(ledger, auxiliaries, token):
+    """Acquire auxiliary fences first; never strand a fresh gateway on refusal.
+
+    The owner probes are advisory; each freeze rechecks readiness atomically.
+    Resume with pre-existing same-token fences retains those fences on error.
+    Unknown or interrupted compensation remains journal-owned for recovery.
+    """
+    ordered = [auxiliaries[name] for name in sorted(auxiliaries)]
+    gateway = ledger.transition_owner_status(token)
+    owners = [aux.transition_gate("owner", token) for aux in ordered]
+    if any(owner["ready"] is not True for owner in owners):
+        raise AuxiliaryFreezeError("auxiliary freeze incomplete")
+    fresh = not gateway["frozen"] and not any(owner["frozen"] for owner in owners)
+    try:
+        for aux in ordered:
+            try:
+                aux.transition_gate("freeze", token)
+            except Exception as exc:
+                raise AuxiliaryFreezeError("auxiliary freeze incomplete") from exc
+        # The global execution gate is acquired last, after both auxiliary
+        # transactions have committed. No active claim is ever released here.
+        return ledger.freeze_for_legacy_transition(token)
+    except Exception:
+        if fresh and ledger.transition_owner_status(token)["frozen"] is False:
+            # Validate ownership of every ledger before compensating. A lost
+            # gateway ACK or conflicting owner requires explicit recovery.
+            acquired = [aux.transition_gate("owner", token) for aux in ordered]
+            for aux, owner in reversed(list(zip(ordered, acquired))):
+                if owner["frozen"]:
+                    aux.transition_gate("thaw", token)
+        raise
 
 
 def transition_all(ledger, auxiliaries, operation, token):
     names=sorted(auxiliaries)
-    # Separate SQLite transactions: a partial acquisition deliberately
-    # retains acquired gates, and same-token resume is idempotent.
     if operation=="freeze":
-        report=ledger.freeze_for_legacy_transition(token)
-        for aux in auxiliaries.values():
-            try:
-                aux.transition_gate("freeze",token)
-            except Exception as exc:
-                raise AuxiliaryFreezeError("auxiliary freeze incomplete") from exc
+        report=freeze_all(ledger, auxiliaries, token)
     elif operation=="status":
         report=ledger.transition_status(token)
         for aux in auxiliaries.values():
