@@ -524,6 +524,14 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             if owner.get("frozen") is not False:
                 raise RuntimeError("unowned runtime fence; explicit recovery required")
             record["auxiliary"]=owner.get("auxiliary",[])
+            not_ready=owner.get("auxiliary_not_ready", [])
+            if (type(not_ready) is not list or any(
+                    type(name) is not str or name not in record["auxiliary"]
+                    or name not in ("coordination", "coordination_canary")
+                    for name in not_ready)):
+                raise RuntimeError("invalid auxiliary preflight evidence")
+            if not_ready:
+                raise RuntimeError("auxiliary preflight blocked: " + ", ".join(sorted(set(not_ready))))
             write_journal(prefix,record)
         elif record is None or record["token"]!=token:
             raise RuntimeError("runtime transition ownership mismatch")
