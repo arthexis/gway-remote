@@ -32,28 +32,39 @@ def configured_auxiliary_ledgers():
 
 
 class AuxiliaryFreezeError(ValueError):
-    """An auxiliary freeze failed; previously acquired gates stay held."""
+    """An auxiliary freeze failed; the root stager must reconcile ownership."""
 
 
 def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False):
     names=sorted(auxiliaries)
-    # Separate SQLite transactions: a partial acquisition deliberately
-    # retains acquired gates, and same-token resume is idempotent.
+    # Separate SQLite transactions: check all ownership first, then acquire
+    # auxiliary fences before the primary administrative execution fence.
+    # The root stager compensates a confirmed pre-activation rejection after
+    # verifying the original runtime and exact journal ownership.
     if operation=="freeze":
-        report=ledger.freeze_for_legacy_transition(token, profile_aware=profile_aware)
-        for aux in auxiliaries.values():
+        ledger.transition_owner_status(token)
+        for name in names:
+            auxiliaries[name].transition_gate("owner",token)
+        for name in names:
             try:
-                aux.transition_gate("freeze",token)
+                auxiliaries[name].transition_gate("freeze",token)
             except Exception as exc:
                 raise AuxiliaryFreezeError("auxiliary freeze incomplete") from exc
+        report=ledger.freeze_for_legacy_transition(token, profile_aware=profile_aware)
     elif operation=="status":
         report=ledger.transition_status(token, profile_aware=profile_aware)
         for aux in auxiliaries.values():
             aux.transition_gate("status",token)
     elif operation=="owner":
         report=ledger.transition_owner_status(token)
-        aux_states=[aux.transition_gate("owner",token)["frozen"] for aux in auxiliaries.values()]
-        report["frozen"]=report["frozen"] or any(aux_states)
+        # Report bounded readiness before the stager creates a journal or
+        # acquires the primary fence. This is advisory; each freeze still
+        # checks ownership and readiness atomically under its own lock.
+        aux_states={name: auxiliaries[name].transition_gate("owner",token)
+                    for name in names}
+        report["frozen"]=report["frozen"] or any(s["frozen"] for s in aux_states.values())
+        report["auxiliary_not_ready"]=[name for name in names
+                                       if aux_states[name]["ready"] is not True]
     elif operation=="thaw":
         # Validate all ownership before releasing any gate.
         gateway=ledger.transition_owner_status(token)

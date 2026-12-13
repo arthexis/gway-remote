@@ -109,20 +109,23 @@ class TransitionFences981(unittest.TestCase):
         node="gway-001"
         row={"repo":"a"*64,"identity":"b"*64,"token":"c"*32,"state":"pending"}
         self.assertEqual(aux.resolve(node,row)["state"],"reserved")
+        owner=transition_all(self.ledger,{"coordination":aux},"owner",self.token)
+        self.assertEqual(owner["auxiliary_not_ready"], ["coordination"])
+        self.assertFalse(owner["frozen"])
+        self.assertFalse(self.ledger.transition_owner_status(self.token)["frozen"])
         from gway_remote.periodic_health_contract import current_slot
         slot=current_slot()
         self.assertTrue(p.claim(self.ledger,node,slot,"b"*64))
         with self.assertRaisesRegex(RuntimeError,"evidence incomplete") as blocked:
-            transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
+            transition_all(self.ledger,{},"freeze",self.token)
         self.assertEqual(failure_report(blocked.exception)["periodic_inflight"], 1)
         p.record(self.ledger,node,slot,"b"*64,"succeeded")
-        # First gate acquired, auxiliary active reservation prevents freeze.
+        # Busy auxiliary no longer closes primary execution admission.
         with self.assertRaises(ValueError) as blocked:
             transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
         self.assertEqual(failure_report(blocked.exception)["reason"], "auxiliary_freeze_failed")
-        self.assertTrue(self.ledger.transition_owner_status(self.token)["frozen"])
-        with self.assertRaisesRegex(sqlite3.IntegrityError,"periodic admission closed"):
-            p.claim(self.ledger,node,slot+1,"b"*64)
+        self.assertFalse(self.ledger.transition_owner_status(self.token)["frozen"])
+        self.assertFalse(aux.transition_gate("owner",self.token)["frozen"])
         aux.resolve(node,{**row,"state":"terminal"})
         report=transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
         self.assertEqual(report["auxiliary"],["coordination"])
@@ -134,6 +137,45 @@ class TransitionFences981(unittest.TestCase):
         self.assertFalse(transition_all(self.ledger,{"coordination":aux},"owner",self.token)["frozen"])
         self.assertTrue(p.claim(self.ledger,node,slot+1,"b"*64))
         self.assertEqual(aux.resolve(node,{**row,"identity":"d"*64})["state"],"reserved")
+
+    def test_partial_auxiliary_acquisition_never_fences_gateway(self):
+        from gway_remote import agentops_coordination as c
+        from gway_remote.watchtower_exec_update_gate import AuxiliaryFreezeError, transition_all
+        first=c.Ledger(self.root/"first.sqlite3",epoch="e"*32,members=["gway-001"])
+        second=c.Ledger(self.root/"second.sqlite3",epoch="f"*32,members=["gway-001"])
+        first.initialize([])
+        second.initialize([])
+        row={"repo":"a"*64,"identity":"b"*64,"token":"c"*32,"state":"pending"}
+        second.resolve("gway-001",row)
+        auxiliaries={"coordination":first,"coordination_canary":second}
+        with self.assertRaises(AuxiliaryFreezeError):
+            transition_all(self.ledger,auxiliaries,"freeze",self.token)
+        self.assertFalse(self.ledger.transition_owner_status(self.token)["frozen"])
+        self.assertTrue(first.transition_gate("owner",self.token)["frozen"])
+        self.assertFalse(second.transition_gate("owner",self.token)["frozen"])
+        # Simulate root stager's proven-original compensation. The active
+        # reservation in the unowned auxiliary is not altered.
+        transition_all(self.ledger,auxiliaries,"thaw",self.token)
+        self.assertFalse(transition_all(self.ledger,auxiliaries,"owner",self.token)["frozen"])
+        self.assertEqual(second.counts(),{"reserved":1})
+
+    def test_primary_rejection_after_auxiliary_acquisition_preserves_receipts(self):
+        from gway_remote import agentops_coordination as c
+        from gway_remote.watchtower_exec_transport import LegacyTransitionBlocked
+        from gway_remote.watchtower_exec_update_gate import transition_all
+        aux=c.Ledger(self.root/"coord.sqlite3",epoch="e"*32,members=["gway-001"])
+        aux.initialize([])
+        key="1"*32
+        self.reserve(key)
+        self.assertTrue(self.ledger.claim_dispatch(key))
+        before=self.ledger.get(key)
+        with self.assertRaises(LegacyTransitionBlocked):
+            transition_all(self.ledger,{"coordination":aux},"freeze",self.token)
+        self.assertFalse(self.ledger.transition_owner_status(self.token)["frozen"])
+        self.assertTrue(aux.transition_gate("owner",self.token)["frozen"])
+        transition_all(self.ledger,{"coordination":aux},"thaw",self.token)
+        self.assertFalse(aux.transition_gate("owner",self.token)["frozen"])
+        self.assertEqual(self.ledger.get(key),before)
 
     def test_gate_entrypoint_uses_nonzero_safe_report_on_unexpected_errors(self):
         from gway_remote import watchtower_exec_update_gate as gate

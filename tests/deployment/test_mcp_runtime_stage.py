@@ -439,6 +439,97 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual(ledger.get(key),before)
         self.assertTrue(ledger.claim_dispatch(key))
 
+    def test_busy_auxiliary_refuses_preparation_before_primary_freeze(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        token="e"*32
+        with patch.object(STAGE,"gate_call",return_value={
+                "frozen":False, "auxiliary":["coordination"],
+                "auxiliary_not_ready":["coordination"]}) as call:
+            with self.assertRaisesRegex(RuntimeError,"auxiliary preflight blocked: coordination"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+        self.assertEqual(call.call_count,1)
+        self.assertEqual(call.call_args.args[2],"owner")
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(STAGE.current_revision(self.prefix),self.sha)
+
+    def test_confirmed_freeze_rejection_compensates_and_archives(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        unit_root=self.root/"units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root/name).write_text("[Service]\n")
+            (unit_root/name).chmod(0o644)
+        token="e"*32
+        names=["coordination","coordination_canary"]
+        frozen=[False]
+        before=[]
+        def call(prefix,record,op):
+            self.assertEqual(record["token"],token)
+            if op=="owner":
+                return {"frozen":frozen[0],"auxiliary":names}
+            if op=="freeze":
+                before.append((prefix/STAGE.JOURNAL).read_bytes())
+                frozen[0]=True
+                raise STAGE.GateCallError("watchtower_gate freeze auxiliary_freeze_failed")
+            if op=="thaw":
+                frozen[0]=False
+                return {"thawed":True,"auxiliary":names}
+            self.fail(op)
+        with patch.object(STAGE,"gate_call",side_effect=call), \
+             patch.object(STAGE,"verify_processes") as verify:
+            with self.assertRaisesRegex(STAGE.GateCallError,"auxiliary_freeze_failed recovered"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root)
+            self.assertEqual(verify.call_count,2)
+        self.assertFalse(frozen[0])
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        receipts=list((self.prefix/".runtime-preparation-receipts").iterdir())
+        self.assertEqual(len(receipts),1)
+        self.assertEqual(receipts[0].read_bytes(),before[0])
+        self.assertEqual(STAGE.current_revision(self.prefix),self.sha)
+
+    def test_unknown_freeze_outcome_or_failed_proof_retains_preparation(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        unit_root=self.root/"units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root/name).write_text("[Service]\n")
+            (unit_root/name).chmod(0o644)
+        token="e"*32
+        names=["coordination"]
+        owner={"frozen":False,"auxiliary":names}
+        with patch.object(STAGE,"gate_call",side_effect=[
+                owner,owner,STAGE.GateCallError("watchtower_gate freeze helper_timeout")]) as call, \
+             patch.object(STAGE,"verify_processes") as verify:
+            with self.assertRaisesRegex(STAGE.GateCallError,"helper_timeout"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root)
+            self.assertEqual(call.call_count,3)
+            verify.assert_not_called()
+        pending=self.prefix/STAGE.JOURNAL
+        before=pending.read_bytes()
+        with patch.object(STAGE,"gate_call") as call, \
+             patch.object(STAGE,"verify_processes",side_effect=RuntimeError("identity not proven")):
+            with self.assertRaisesRegex(RuntimeError,"untouched owned"):
+                STAGE.recover_prepared(self.prefix,self.sha,"a"*32,unit_root)
+            with self.assertRaisesRegex(RuntimeError,"identity not proven"):
+                STAGE.recover_prepared(self.prefix,self.sha,token,unit_root)
+            call.assert_not_called()
+        self.assertEqual(pending.read_bytes(),before)
+        with patch.object(STAGE,"verify_processes"), \
+             patch.object(STAGE,"gate_call",side_effect=[
+                 {"frozen":True,"auxiliary":names},
+                 STAGE.GateCallError("watchtower_gate thaw owner_mismatch")]):
+            with self.assertRaisesRegex(STAGE.GateCallError,"owner_mismatch"):
+                STAGE.recover_prepared(self.prefix,self.sha,token,unit_root)
+        self.assertEqual(pending.read_bytes(),before)
+        with patch.object(STAGE,"verify_processes"), \
+             patch.object(STAGE,"gate_call",side_effect=[
+                 {"frozen":True,"auxiliary":names},
+                 {"thawed":True,"auxiliary":names},
+                 owner]):
+            STAGE.recover_prepared(self.prefix,self.sha,token,unit_root)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(list((self.prefix/".runtime-preparation-receipts").iterdir())[0].read_bytes(),before)
+
     def test_partial_freeze_cannot_omit_original_auxiliary_ledger(self):
         STAGE.stage(self.source,self.sha,self.prefix)
         token="e"*32
