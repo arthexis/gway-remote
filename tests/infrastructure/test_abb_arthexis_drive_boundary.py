@@ -89,3 +89,18 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
         staged = (root / "scripts/stage-abb-deployments.py").read_text()
         for name in ("arthexis-drive.yml", "arthexis-drive.socket", "arthexis-drive@.service"):
             assert name in staged
+
+    def test_gateway_preserves_only_authenticated_drive_typed_results(self):
+        from gway_remote.mcp_gateway_federation import federated_tool_result
+        value = {"drive_id": "fixture", "sequence": 1}
+        result = {"structuredContent": value, "isError": False,
+                  "content": [{"type": "text", "text": json.dumps(value)}]}
+        self.assertEqual(federated_tool_result(result, provider="arthexis"), result)
+        self.assertNotEqual(federated_tool_result(result, provider="odoo"), result)
+        error = {"content": [{"type": "text", "text": "Authority unavailable."}],
+                 "isError": True}
+        self.assertEqual(federated_tool_result(error, provider="arthexis"), error)
+        for invalid in ({**result, "structuredContent": {}},
+                        {**result, "isError": True}, {"content": []}):
+            with self.assertRaises(ValueError):
+                federated_tool_result(invalid, provider="arthexis")
