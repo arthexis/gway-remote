@@ -30,6 +30,9 @@ jobs:
         run: python -m pip install 'webauthn==3.0.1'
       - name: Run subsystem tests with timings
         run: python -m pytest tests/${{ matrix.group }} -v --durations=0 --durations-min=0
+      - name: Exercise AgentOps provider and runtime contract
+        if: matrix.group == 'core'
+        run: python -m pytest tests/test_agentops_mcp_submit.py tests/test_mcp_agentops_runtime.py -v
       - name: Exercise root-level workspace inspect security suite
         if: matrix.group == 'core'
         run: python -m pytest tests/test_workspace_inspect_mcp.py tests/test_abb_deployment_policy.py -v
