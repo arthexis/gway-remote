@@ -1,0 +1,36 @@
+name: Recover prepared Watchtower transition
+on:
+  workflow_dispatch:
+    inputs:
+      target_revision:
+        description: Exact target SHA in the existing prepared journal
+        required: true
+        type: string
+      transition_token:
+        description: Exact owner token of that journal
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: gway-001-appliance-report
+  cancel-in-progress: false
+jobs:
+  recover:
+    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore only exact prepared transition over existing owner SSH
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target_revision }}
+          TOKEN: ${{ inputs.transition_token }}
+        run: |
+          set -euo pipefail
+          [[ "$(id -un)" == arthe && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$TARGET" =~ ^[0-9a-f]{40}$ && "$TOKEN" =~ ^[0-9a-f]{32}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=2 gelectriic.com "sh -s -- $GITHUB_SHA $TARGET $TOKEN" < scripts/watchtower-abort-partial.sh
