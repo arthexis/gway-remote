@@ -309,25 +309,56 @@ def gate_call(prefix, record, operation):
     return report
 
 
+def check_prepared(prefix, record, revision, token, unit_root):
+    if (record is None or record["token"] != token or record["target"] != revision
+            or record["phase"] != "prepared"
+            or current_revision(prefix) != record["previous"]
+            or record["selected"] != record["previous"]):
+        raise RuntimeError("not an untouched owned preparation")
+    for rev, digest in record["digests"].items():
+        if verify_release(prefix, rev) != digest:
+            raise RuntimeError("runtime manifest changed")
+    if snapshot_units(unit_root) != record["units"]:
+        raise RuntimeError("original unit snapshot changed")
+
+
+def discard_unfrozen_prepared(prefix, record, revision, token, unit_root):
+    check_prepared(prefix, record, revision, token, unit_root)
+    owner = gate_call(prefix, record, "owner")
+    if owner.get("frozen") is not False or owner.get("auxiliary") != record["auxiliary"]:
+        raise RuntimeError("prepared transition has acquired or changed fences")
+    (prefix / JOURNAL).unlink()
+    sync_directory(prefix)
+
+
 def abort_prepared(prefix, revision, token, unit_root):
     """Abort only an untouched preparation with no acquired fence."""
     with transition_lock(prefix):
+        discard_unfrozen_prepared(prefix, read_journal(prefix), revision, token, unit_root)
+
+
+def abort_partial(prefix, revision, token, unit_root, *, verified=False):
+    """Explicitly restore admission after a partial preparation, not activation.
+
+    The original runtime must still be selected with its exact unit bytes and
+    live process identity. Only the journal owner's gates may be thawed.
+    The existing helper checks ownership and readiness before thawing; no
+    reservation or receipt is released. Lost ACK leaves the journal retryable.
+    """
+    if not verified:
+        raise RuntimeError("explicit original service health verification required")
+    with transition_lock(prefix):
         record = read_journal(prefix)
-        if (record is None or record["token"] != token or record["target"] != revision
-                or record["phase"] != "prepared"
-                or current_revision(prefix) != record["previous"]
-                or record["selected"] != record["previous"]):
-            raise RuntimeError("not an untouched owned preparation")
-        for rev, digest in record["digests"].items():
-            if verify_release(prefix, rev) != digest:
-                raise RuntimeError("runtime manifest changed")
-        if snapshot_units(unit_root) != record["units"]:
-            raise RuntimeError("original unit snapshot changed")
+        check_prepared(prefix, record, revision, token, unit_root)
+        verify_processes(prefix, record["previous"], unit_root)
         owner = gate_call(prefix, record, "owner")
-        if owner.get("frozen") is not False or owner.get("auxiliary") != record["auxiliary"]:
-            raise RuntimeError("prepared transition has acquired or changed fences")
-        (prefix / JOURNAL).unlink()
-        sync_directory(prefix)
+        if owner.get("auxiliary") != record["auxiliary"] or type(owner.get("frozen")) is not bool:
+            raise RuntimeError("prepared transition ownership or membership changed")
+        if owner["frozen"]:
+            result = gate_call(prefix, record, "thaw")
+            if result.get("thawed") is not True or result.get("auxiliary") != record["auxiliary"]:
+                raise RuntimeError("partial thaw evidence incomplete")
+        discard_unfrozen_prepared(prefix, record, revision, token, unit_root)
 
 
 def gateway_generation(prefix, revision):
@@ -456,7 +487,20 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             owner=gate_call(prefix,record,"owner")
             if owner.get("auxiliary",[])!=record["auxiliary"]:
                 raise RuntimeError("auxiliary ledger membership changed")
-            report=gate_call(prefix,record,"freeze")
+            try:
+                report=gate_call(prefix,record,"freeze")
+            except GateCallError as exc:
+                # A known refusal can be cleanly discarded only if a fresh
+                # preparation acquired no surviving fence. Unknown outcomes,
+                # resumed transitions and conflicting owners stay journaled.
+                known = (str(exc) == "watchtower_gate freeze auxiliary_freeze_failed"
+                         or str(exc).startswith("watchtower_gate freeze drain_blocked "))
+                if operation=="begin" and known and unit_root is not None:
+                    try:
+                        discard_unfrozen_prepared(prefix,record,revision,token,unit_root)
+                    except (OSError, ValueError, RuntimeError):
+                        pass
+                raise
             if (report.get("legacy_rollback_ready") is not True
                     or report.get("auxiliary",[])!=record["auxiliary"]):
                 raise RuntimeError("gateway drain evidence incomplete")
@@ -751,7 +795,7 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
     parser.add_argument("--stage-only", action="store_true")
-    parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared"))
+    parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared","abort-partial"))
     parser.add_argument("--local-converge", action="store_true")
     parser.add_argument("--helper-revision")
     parser.add_argument("--previous")
@@ -775,6 +819,8 @@ def main():
             reconcile_prepared(args.prefix, args.revision, args.token, args.helper_revision)
         elif args.operation == "abort-prepared":
             abort_prepared(args.prefix, args.revision, args.token, UNIT_ROOT)
+        elif args.operation == "abort-partial":
+            abort_partial(args.prefix, args.revision, args.token, UNIT_ROOT, verified=args.verified)
         else:
             transition(args.prefix,args.operation,args.revision,args.token,
                        previous=args.previous,verified=args.verified,unit_root=UNIT_ROOT)
