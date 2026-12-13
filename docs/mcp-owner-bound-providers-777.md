@@ -39,3 +39,18 @@ stdio process its identity and scope via a minimal environment, never args.
 The SUDO_USER/SUDO_UID check distinguishes the normal fixed relay invocation,
 not hostile local operators; SSH authentication is the actual peer boundary.
 The same-account operator caveat remains. No new credential or key.
+
+## Arthexis Drive
+
+Source ID `arthexis` opts into the same principal-bound sender and receiver
+contract. This is routing support only; it does not install or advertise a
+source. The fixed Arthexis provider owns its typed declarations and maps the
+verified principal to a current active owner association. Missing identity,
+legacy transport and caller-supplied identity are rejected; mutating tools
+require execute scope. The installed manifest must be revision-pinned and
+point to the same canonical Arthexis database used by its Admin interface,
+not a second replica or a default empty database. Deploy compatible GWay
+receiver and gateway before installing the provider. No new scope, credential,
+fallback or authorization mechanism is introduced.
+
+Companion implementation: arthexis/arthexis#765.
