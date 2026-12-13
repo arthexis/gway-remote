@@ -52,8 +52,14 @@ def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False
             aux.transition_gate("status",token)
     elif operation=="owner":
         report=ledger.transition_owner_status(token)
-        aux_states=[aux.transition_gate("owner",token)["frozen"] for aux in auxiliaries.values()]
-        report["frozen"]=report["frozen"] or any(aux_states)
+        # Report bounded readiness before the stager creates a journal or
+        # acquires the primary fence. This is advisory; each freeze still
+        # checks ownership and readiness atomically under its own lock.
+        aux_states={name: auxiliaries[name].transition_gate("owner",token)
+                    for name in names}
+        report["frozen"]=report["frozen"] or any(s["frozen"] for s in aux_states.values())
+        report["auxiliary_not_ready"]=[name for name in names
+                                       if aux_states[name]["ready"] is not True]
     elif operation=="thaw":
         # Validate all ownership before releasing any gate.
         gateway=ledger.transition_owner_status(token)
