@@ -571,7 +571,7 @@ class FederatedProviders:
                                    invoke_principal=getattr(self.transport, "invoke_principal", None))
 
 
-def federated_tool_result(selected):
+def federated_tool_result(selected, *, provider=None):
     """Preserve bounded MCP images; keep all existing text provider output unchanged.
 
     The gateway historically wraps provider results as JSON text. Only a
@@ -580,6 +580,24 @@ def federated_tool_result(selected):
     """
     import base64
     import json
+
+    if provider == "arthexis":
+        # Authenticated route identity, never a caller argument.
+        if type(selected) is not dict or type(selected.get("isError")) is not bool:
+            raise ValueError("invalid_drive_result")
+        error = selected["isError"]
+        expected = {"content", "isError"} if error else {"content", "structuredContent", "isError"}
+        if set(selected) != expected or type(selected["content"]) is not list or len(selected["content"]) != 1:
+            raise ValueError("invalid_drive_result")
+        item = selected["content"][0]
+        if (type(item) is not dict or set(item) != {"type", "text"} or item["type"] != "text"
+                or type(item["text"]) is not str or len(item["text"].encode()) > 128 * 1024):
+            raise ValueError("invalid_drive_result")
+        if not error:
+            value = selected["structuredContent"]
+            if type(value) is not dict or json.loads(item["text"]) != value:
+                raise ValueError("invalid_drive_result")
+        return selected
 
     if (type(selected) is dict and type(selected.get("content")) is list
             and any(type(item) is dict and item.get("type") == "image"

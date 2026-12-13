@@ -59,3 +59,17 @@ installation, credential readiness or complete public ingress. No product
 deployment is implied by eligibility. Verify both live previews and rejection
 of an unrelated application after rollout. Do not start product deployment
 to prove eligibility.
+
+### Receiver-only compatibility updates
+
+When product declarations are already installed, use the same pinned
+owner route with `receiver-plan` and then `receiver-apply` instead of
+`plan` / `apply`. Pass the exact current GWay main, Arthexis main and
+existing Reports declaration pin (which may deliberately differ from
+Reports main). Both existing declaration pins must match. This mode
+uses the canonical guarded receiver installer and retains OCPP service
+fingerprints and the exact existing application declaration file. It
+does not publish new recipes or pins, or deploy either product. This
+avoids restaging a previously immutable application recipe just to update
+its receiver. Subsequent Arthexis main deployment stages its own new
+revision through the ordinary automatic workflow.

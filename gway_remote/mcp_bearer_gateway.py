@@ -1236,7 +1236,7 @@ class Handler(BaseHTTPRequestHandler):
                             outcome = "forwarded"
                 rejection_stage = "response"
                 from .mcp_gateway_federation import federated_tool_result
-                result = federated_tool_result(selected)
+                result = federated_tool_result(selected, provider=provider)
                 profile_outcome = (
                     "provider_error" if type(selected) is dict and selected.get("isError") is True else "ok")
                 body = json.dumps({"jsonrpc": "2.0", "id": payload.get("id"),
