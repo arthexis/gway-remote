@@ -439,6 +439,19 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual(ledger.get(key),before)
         self.assertTrue(ledger.claim_dispatch(key))
 
+    def test_busy_auxiliary_refuses_preparation_before_primary_freeze(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        token="e"*32
+        with patch.object(STAGE,"gate_call",return_value={
+                "frozen":False, "auxiliary":["coordination"],
+                "auxiliary_not_ready":["coordination"]}) as call:
+            with self.assertRaisesRegex(RuntimeError,"auxiliary preflight blocked: coordination"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+        self.assertEqual(call.call_count,1)
+        self.assertEqual(call.call_args.args[2],"owner")
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(STAGE.current_revision(self.prefix),self.sha)
+
     def test_partial_freeze_cannot_omit_original_auxiliary_ledger(self):
         STAGE.stage(self.source,self.sha,self.prefix)
         token="e"*32
