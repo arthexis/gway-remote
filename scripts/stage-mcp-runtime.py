@@ -354,24 +354,61 @@ def gate_call(prefix, record, operation):
     return report
 
 
+def validate_untouched_preparation(prefix, record, unit_root):
+    if (record is None or record["phase"] != "prepared"
+            or current_revision(prefix) != record["previous"]
+            or record["selected"] != record["previous"]):
+        raise RuntimeError("not an untouched owned preparation")
+    for rev, digest in record["digests"].items():
+        if verify_release(prefix, rev) != digest:
+            raise RuntimeError("runtime manifest changed")
+    if snapshot_units(unit_root) != record["units"]:
+        raise RuntimeError("original unit snapshot changed")
+    owner = gate_call(prefix, record, "owner")
+    if owner.get("frozen") is not False or owner.get("auxiliary") != record["auxiliary"]:
+        raise RuntimeError("prepared transition has acquired or changed fences")
+
+
 def abort_prepared(prefix, revision, token, unit_root):
     """Abort only an untouched preparation with no acquired fence."""
     with transition_lock(prefix):
         record = read_journal(prefix)
-        if (record is None or record["token"] != token or record["target"] != revision
-                or record["phase"] != "prepared"
-                or current_revision(prefix) != record["previous"]
-                or record["selected"] != record["previous"]):
+        if record is None or record["token"] != token or record["target"] != revision:
             raise RuntimeError("not an untouched owned preparation")
-        for rev, digest in record["digests"].items():
-            if verify_release(prefix, rev) != digest:
-                raise RuntimeError("runtime manifest changed")
-        if snapshot_units(unit_root) != record["units"]:
-            raise RuntimeError("original unit snapshot changed")
-        owner = gate_call(prefix, record, "owner")
-        if owner.get("frozen") is not False or owner.get("auxiliary") != record["auxiliary"]:
-            raise RuntimeError("prepared transition has acquired or changed fences")
+        validate_untouched_preparation(prefix, record, unit_root)
         (prefix / JOURNAL).unlink()
+        sync_directory(prefix)
+
+
+def supersede_prepared(prefix, revision, unit_root):
+    """Retain an untouched failed preparation before a different reviewed release."""
+    with transition_lock(prefix):
+        record = read_journal(prefix)
+        if record is None:
+            return
+        if revision in (record["previous"], record["target"]):
+            raise RuntimeError("superseding revision must differ from both recorded releases")
+        verify_release(prefix, revision)
+        validate_untouched_preparation(prefix, record, unit_root)
+        verify_processes(prefix, record["previous"], unit_root)
+        # Preserve original journal bytes. Linking first makes a crash
+        # before unlink safely retryable.
+        history = prefix / ".runtime-preparation-receipts"
+        history.mkdir(mode=0o700, exist_ok=True)
+        info = history.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o700):
+            raise PermissionError("unsafe preparation receipt directory")
+        journal = prefix / JOURNAL
+        archived = history / (hashlib.sha256(journal.read_bytes()).hexdigest() + ".json")
+        try:
+            os.link(journal, archived, follow_symlinks=False)
+        except FileExistsError:
+            if not os.path.samestat(archived.lstat(), journal.lstat()):
+                raise RuntimeError("preparation receipt identity mismatch")
+        sync_directory(history)
+        sync_directory(prefix)
+        journal.unlink()
         sync_directory(prefix)
 
 
@@ -796,7 +833,7 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
     parser.add_argument("--stage-only", action="store_true")
-    parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared"))
+    parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared","supersede-prepared"))
     parser.add_argument("--local-converge", action="store_true")
     parser.add_argument("--helper-revision")
     parser.add_argument("--previous")
@@ -811,6 +848,12 @@ def main():
             parser.error("local convergence requires the attested existing gway-001 service")
         stage(args.source, args.revision, args.prefix, stage_only=True)
         local_converge(args.prefix, args.revision)
+    elif args.operation == "supersede-prepared":
+        if (os.geteuid() != 0 or args.prefix != Path("/opt/gway-mcp")
+                or args.stage_only or args.token or args.previous or args.verified
+                or args.helper_revision):
+            parser.error("root and exact staged superseding release required")
+        supersede_prepared(args.prefix, args.revision, UNIT_ROOT)
     elif args.operation:
         if os.geteuid()!=0 or args.stage_only or args.token is None:
             parser.error("root, token and explicit transition operation required")

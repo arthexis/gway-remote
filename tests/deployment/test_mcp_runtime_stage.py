@@ -278,6 +278,47 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertIsNone(STAGE.read_journal(self.prefix))
         self.assertEqual(STAGE.current_revision(self.prefix), self.sha)
 
+    def test_supersede_prepared_archives_only_proven_untouched_preparation(self):
+        original = "a"*40
+        failed = "b"*40
+        replacement = "c"*40
+        self.prefix.mkdir()
+        (self.prefix / "current").symlink_to(Path("releases") / original)
+        unit_root = self.root / "units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root / name).write_text("[Service]\n")
+            (unit_root / name).chmod(0o644)
+        record = dict(token="d"*32, previous=original, target=failed,
+                      digests={original:"e"*64, failed:"e"*64}, phase="prepared",
+                      selected=original, units=STAGE.snapshot_units(unit_root), auxiliary=[])
+        STAGE.write_journal(self.prefix, record)
+        pending = self.prefix / STAGE.JOURNAL
+        before = pending.read_bytes()
+        with patch.object(STAGE, "verify_release", return_value="e"*64), \
+             patch.object(STAGE, "verify_processes") as processes, \
+             patch.object(STAGE, "gate_call", return_value={"frozen":False,"auxiliary":[]}) as gate:
+            with self.assertRaisesRegex(RuntimeError, "differ"):
+                STAGE.supersede_prepared(self.prefix, failed, unit_root)
+            gate.return_value = {"frozen":True,"auxiliary":[]}
+            with self.assertRaisesRegex(RuntimeError, "acquired"):
+                STAGE.supersede_prepared(self.prefix, replacement, unit_root)
+            self.assertEqual(pending.read_bytes(), before)
+            gate.return_value = {"frozen":False,"auxiliary":[]}
+            processes.side_effect = RuntimeError("process mismatch")
+            with self.assertRaisesRegex(RuntimeError, "process mismatch"):
+                STAGE.supersede_prepared(self.prefix, replacement, unit_root)
+            self.assertEqual(pending.read_bytes(), before)
+            processes.side_effect = None
+            STAGE.supersede_prepared(self.prefix, replacement, unit_root)
+            STAGE.supersede_prepared(self.prefix, replacement, unit_root)
+        self.assertFalse(pending.exists())
+        history = list((self.prefix / ".runtime-preparation-receipts").iterdir())
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0].read_bytes(), before)
+        self.assertEqual(history[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(STAGE.current_revision(self.prefix), original)
+
     def test_stage_only_retains_original_pointer(self):
         old=STAGE.stage(self.source,self.sha,self.prefix)
         (self.source/"gway_remote/mcp_http.py").write_text("print('new-runtime')\n")

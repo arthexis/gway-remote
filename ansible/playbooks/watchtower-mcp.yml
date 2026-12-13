@@ -62,6 +62,34 @@
         follow: false
       register: mcp_pending_transition
 
+    - name: Stage reviewed superseding release without activating it
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ mcp_source }}/scripts/stage-mcp-runtime.py",
+               --source, "{{ mcp_source }}", --revision, "{{ mcp_sha.stdout }}", --stage-only]
+      changed_when: false
+      when:
+        - mcp_supersede_untouched_preparation | default(false) | bool
+        - mcp_pending_transition.stat.exists | default(false)
+        - not (mcp_pending_transition.stat.islnk | default(false))
+
+    - name: Preserve only an untouched preparation before superseding it
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ mcp_source }}/scripts/stage-mcp-runtime.py",
+               --operation, supersede-prepared, --revision, "{{ mcp_sha.stdout }}"]
+      when:
+        - mcp_supersede_untouched_preparation | default(false) | bool
+        - mcp_pending_transition.stat.exists | default(false)
+        - not (mcp_pending_transition.stat.islnk | default(false))
+
+    - name: Recheck unfinished runtime transition after guarded recovery
+      become: true
+      ansible.builtin.stat:
+        path: /opt/gway-mcp/.runtime-transition.json
+        follow: false
+      register: mcp_pending_transition
+
     - name: Refuse new activation while recovery is required
       ansible.builtin.assert:
         that:
