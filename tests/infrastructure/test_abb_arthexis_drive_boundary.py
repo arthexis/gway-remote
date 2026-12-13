@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from gway_remote.mcp_federated_catalog import catalog_from_nodes, route_provider_call
 from gway_remote.mcp_owner_bound_wire import make_payload
 from gway_remote.mcp_source_registry import SourceRegistration
-from gway_remote.node_exec_contract import (ABB_DRIVE_SCOPES, abb_drive_registration,
+from gway_remote.node_exec_contract import (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_SCOPES, abb_drive_allowed, abb_drive_registration,
     abb_provider_catalog_allowed, validate_abb_relay_request)
 from gway_remote.node_exec_protocol import serve_one
 
@@ -45,6 +45,34 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
         assert not abb_provider_catalog_allowed(good)
         assert not catalog_from_nodes((), {NODE: {"node": NODE, "providers": [good]}})[0]
 
+
+    def test_financial_catalog_is_exact_and_rolling_compatible(self):
+        name = "arthexis_financial_evidence_review"
+        old = catalog()
+        assert abb_provider_catalog_allowed(old)
+        new = catalog()
+        tool = {"name": name, "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": True, "destructiveHint": False}}
+        new["tools"].append(tool)
+        assert len(ABB_ARTHEXIS_SCOPES) == 8 and abb_provider_catalog_allowed(new)
+        assert abb_drive_allowed("arthexis", name, "read")
+        assert not abb_drive_allowed("odoo", name, "read")
+        assert not abb_drive_allowed("arthexis", "arbitrary", "read")
+        tools, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [new]}})
+        assert len(tools) == 8
+        bound = Mock(return_value={"ok": True})
+        legacy = Mock()
+        assert route_provider_call(routes, "ocpp_abb_1_arthexis__" + name, {},
+                                   authorized_scope="read", invoke=legacy,
+                                   verified_principal="a"*24, invoke_principal=bound) == {"ok": True}
+        legacy.assert_not_called()
+        tool["annotations"]["readOnlyHint"] = False
+        assert not abb_provider_catalog_allowed(new)
+        tool["annotations"]["readOnlyHint"] = True
+        new["tools"].pop(0)
+        assert not abb_provider_catalog_allowed(new)
+        new["tools"].append(tool)
+        assert not abb_provider_catalog_allowed(new)
 
     def test_relay_denies_unlisted_and_legacy(self):
         args = {"provider": "arthexis", "tool": "arthexis_drive_prepare", "arguments": {}}
