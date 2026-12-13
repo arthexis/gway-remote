@@ -150,6 +150,9 @@ ARTHEXIS_ABB_DELIVERY_PATHS = frozenset({
     "docs/operations/arthexis-abb-auto.md",
     "deploy/abb/arthexis.yml",
     "deploy/abb/arthexis-activate.py",
+    "deploy/abb/arthexis-drive.yml",
+    "deploy/abb/arthexis-drive.socket",
+    "deploy/abb/arthexis-drive@.service",
     "tests/deployment/test_abb_deployment_recipes.py",
 })
 # Standalone mail process is installed separately, not by the backend deploy.

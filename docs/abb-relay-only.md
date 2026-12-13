@@ -167,3 +167,30 @@ manually repoint on a guessed digest or use generic node shell for this root
 action.
 
 No production authorization or rollout is implied by this document.
+
+### Arthexis Drive candidate (#1034)
+
+The canonical Arthexis Admin and SQLite database are on ocpp-abb-1.
+The exact seven Drive tools are an additional typed owner-bound exception,
+not a legacy provider_call or a general execute grant. Existing OCPP read
+and deployment scopes are unchanged. Both relay validation boundaries and
+the authenticated catalog filter admit only the fixed Arthexis source and
+its explicit tool scopes. Discovery still requires the existing ABB
+canonical provider discovery setting; no additional credential or scope.
+
+The ordinary application deployment stages the revision-pinned bridge,
+private Unix socket and bounded service only if the accepted application
+release includes the bridge. The private service runs as arthexis with
+the canonical database; the root-owned socket accepts the existing ubuntu
+relay UID. Neither a database permission change nor a second database is
+required. The existing web-service stop also drains socket units before
+schema migration. Pending activation and mismatched release pins fail
+closed. The manifest is published only after successful application
+activation. On interruption or rollback, do not retry an uncertain Drive
+write; reconcile its command receipt. A rollback may leave the provider
+offline until the exact accepted release is reconciled.
+
+No live installation or account association is made by this candidate.
+Coordinate GWay receiver/Watchtower compatibility before accepting the
+Arthexis source deployment; verify Admin/MCP parity with a real owner
+principal after activation.

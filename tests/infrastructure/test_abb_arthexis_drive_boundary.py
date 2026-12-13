@@ -1,0 +1,92 @@
+"""ABB admits exactly the private Drive source, no legacy or generic providers."""
+import json
+from unittest.mock import Mock, patch
+
+import pytest
+
+from gway_remote.mcp_federated_catalog import catalog_from_nodes, route_provider_call
+from gway_remote.mcp_owner_bound_wire import make_payload
+from gway_remote.mcp_source_registry import SourceRegistration
+from gway_remote.node_exec_contract import (ABB_DRIVE_SCOPES, abb_drive_registration,
+    abb_provider_catalog_allowed, validate_abb_relay_request)
+from gway_remote.node_exec_protocol import serve_one
+
+NODE = "ocpp-abb-1"
+REV = "b"*40
+EXE = f"/opt/arthexis/releases/{REV}/source/scripts/drive-provider-bridge.py"
+
+
+def registration(argv=(EXE,)):
+    return SourceRegistration("arthexis", REV, EXE, argv, "ubuntu", True)
+
+
+def catalog():
+    return {"provider": "arthexis", "node": NODE, "revision": REV, "status": "available",
+            "supports_provider_read": True, "tools": [
+                {"name": name, "inputSchema": {"type": "object"},
+                 "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False}}
+                for name, scope in ABB_DRIVE_SCOPES.items()]}
+
+
+def test_exact_catalog_and_manifest():
+    assert abb_drive_registration(registration())
+    assert not abb_drive_registration(registration((EXE, "--other")))
+    good = catalog()
+    assert abb_provider_catalog_allowed(good)
+    tools, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [good]}})
+    assert len(tools) == 7
+    name = "ocpp_abb_1_arthexis__arthexis_drive_prepare"
+    legacy, bound = Mock(), Mock(return_value={"ok": True})
+    assert route_provider_call(routes, name, {}, authorized_scope="execute", invoke=legacy,
+                               verified_principal="a"*24, invoke_principal=bound) == {"ok": True}
+    legacy.assert_not_called()
+    good["tools"][0]["annotations"]["readOnlyHint"] = False
+    assert not abb_provider_catalog_allowed(good)
+    assert not catalog_from_nodes((), {NODE: {"node": NODE, "providers": [good]}})[0]
+
+
+def test_relay_denies_unlisted_and_legacy():
+    args = {"provider": "arthexis", "tool": "arthexis_drive_prepare", "arguments": {}}
+    for op, provider, tool in (("provider_read", "arthexis", args["tool"]),
+                               ("provider_call", "arthexis", args["tool"]),
+                               ("provider_owner_read", "arthexis", args["tool"]),
+                               ("provider_owner_execute", "ocpp", "charger_list"),
+                               ("provider_owner_execute", "arthexis", "arbitrary")):
+        with pytest.raises(PermissionError):
+            validate_abb_relay_request({**args, "operation": op, "provider": provider, "tool": tool})
+    raw = make_payload(NODE, args, "execute", "a"*24, "c"*32)
+    validate_abb_relay_request(raw)
+    with patch("gway_remote.node_exec_protocol.require_account"), pytest.raises(PermissionError):
+        serve_one(json.dumps(raw).encode(), hostname=NODE)
+    with patch("gway_remote.node_exec_protocol.require_account"), \
+         patch("gway_remote.mcp_owner_bound_wire.reserve"), \
+         patch("gway_remote.mcp_installed_providers.discover_installed_providers",
+               return_value=(registration(), registration((EXE, "--other")))), \
+         patch("gway_remote.mcp_node_providers.provider_call", return_value={"ok": True}) as call:
+        assert serve_one(json.dumps(raw).encode(), hostname=NODE, trusted_relay=True)["result"] == {"ok": True}
+        assert call.call_args.args == ( (registration(),), )
+
+
+def test_deployment_keeps_database_private_and_drains_before_migration():
+    from pathlib import Path
+    import yaml
+    root = Path(__file__).resolve().parents[2]
+    socket_unit = (root / "deploy/abb/arthexis-drive.socket").read_text()
+    instance = (root / "deploy/abb/arthexis-drive@.service").read_text()
+    for unit in (socket_unit, instance):
+        assert "PartOf=arthexis.service" in unit
+        assert "BindsTo=arthexis.service" in unit
+        assert "After=arthexis.service" in unit
+        assert "ConditionPathExists=!/opt/arthexis/.activation-pending" in unit
+    assert "ListenStream=/run/arthexis-drive.sock" in socket_unit
+    assert "SocketMode=0660" in socket_unit
+    assert "User=arthexis" in instance
+    assert "ARTHEXIS_DATABASE_PATH=/var/lib/arthexis/db.sqlite3" in instance
+    assert "RestrictAddressFamilies=AF_UNIX" in instance
+    assert "drive_provider --private-socket" in instance
+    tasks = yaml.safe_load((root / "deploy/abb/arthexis.yml").read_text())[0]["tasks"]
+    names = [task.get("name", "") for task in tasks]
+    assert names.index("Execute guarded SQLite backup, migration and activation") < names.index("Reconcile Drive provider with the accepted release")
+    staged = (root / "scripts/stage-abb-deployments.py").read_text()
+    for name in ("arthexis-drive.yml", "arthexis-drive.socket", "arthexis-drive@.service"):
+        assert name in staged

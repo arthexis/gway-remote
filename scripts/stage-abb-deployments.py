@@ -109,7 +109,8 @@ def stage(pins, *, apply, preserve_reports=False):
         run("systemctl", "is-active", "--quiet", service + ".service")
     files = SOURCE / "deploy" / "abb"
     template = read_root_file(files / "deploy.sh.in")
-    assets = {name: read_root_file(files / name) for name in ("arthexis.yml", "arthexis-activate.py")}
+    assets = {name: read_root_file(files / name) for name in ("arthexis.yml", "arthexis-activate.py",
+                 "arthexis-drive.yml", "arthexis-drive.socket", "arthexis-drive@.service")}
     desired = (json.dumps({"schema": 1, "applications": pins}, sort_keys=True) + "\n").encode()
     if not apply:
         return {"status": "planned", "applications": pins}
