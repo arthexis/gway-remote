@@ -30,6 +30,7 @@ DEFAULT_LEDGER = Path("/var/lib/gway-mcp-exec/requests.sqlite3")
 MAX_RECORDS = 100000
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
 ACTIVE_STATES = frozenset({"reserved", "dispatching", "dispatched", "uncertain"})
+WATCHTOWER_PROFILE_LEDGER_VERSION = 2
 TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timed_out", "unknown"})
 ALL_STATES = ACTIVE_STATES | TERMINAL_STATES
 
@@ -203,7 +204,7 @@ class RequestLedger:
                 raise RuntimeError("gateway already frozen; recovery required")
             db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
 
-    def freeze_for_legacy_transition(self, token):
+    def freeze_for_legacy_transition(self, token, *, profile_aware=False):
         """Atomically deny unsafe rollback before changing any pointer."""
         validate_request_id(token)
         with self.connection() as db:
@@ -212,8 +213,8 @@ class RequestLedger:
             if owner is not None and owner["token"] != token:
                 raise TransitionOwnershipMismatch("gateway already frozen; explicit recovery required")
             db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
-            report = self._transition_status(db, token)
-            if not report["legacy_rollback_ready"]:
+            report = self._transition_status(db, token, profile_aware=profile_aware)
+            if not report["profile_rollback_ready" if profile_aware else "legacy_rollback_ready"]:
                 # No transition was started. Roll back the newly inserted gate.
                 raise LegacyTransitionBlocked(report)
             return report
@@ -227,14 +228,14 @@ class RequestLedger:
                 raise TransitionOwnershipMismatch("gateway freeze ownership mismatch")
             return {"frozen":row is not None}
 
-    def transition_status(self, token):
+    def transition_status(self, token, *, profile_aware=False):
         validate_request_id(token)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            return self._transition_status(db, token)
+            return self._transition_status(db, token, profile_aware=profile_aware)
 
     @staticmethod
-    def _transition_status(db, token):
+    def _transition_status(db, token, *, profile_aware=False):
         row = db.execute("SELECT token FROM request_admission_gate").fetchone()
         if row is None or row["token"] != token:
             raise TransitionOwnershipMismatch("gateway freeze ownership mismatch")
@@ -248,15 +249,27 @@ class RequestLedger:
         periodic = db.execute("SELECT count(*) FROM periodic_health_receipts "
                               "WHERE state IN ('uncertain','dispatched') AND slot >= ?",
                               (cutoff,)).fetchone()[0]
-        return {"dispatching":inflight,"profile_bindings":profiles,"periodic_inflight":periodic,
-                "legacy_rollback_ready":inflight==0 and profiles==0 and periodic==0}
+        report = {"dispatching":inflight,"profile_bindings":profiles,"periodic_inflight":periodic,
+                  "legacy_rollback_ready":inflight==0 and profiles==0 and periodic==0}
+        if profile_aware:
+            # Preserve the exact historical binding. Never allow a live,
+            # orphaned, malformed or temporarily dispatch-enabled binding.
+            unresolved = db.execute(
+                "SELECT count(*) FROM request_runtime_profile p LEFT JOIN requests r "
+                "ON p.request_id=r.request_id WHERE r.state IS NULL "
+                "OR r.state NOT IN ('succeeded','failed','cancelled','timed_out','unknown') "
+                "OR p.dispatch_allowed != 0 OR NOT "
+                "((p.profile='standard' AND p.seconds=300) OR "
+                "(p.profile='extended' AND p.seconds=900))").fetchone()[0]
+            report["profile_rollback_ready"] = inflight==0 and periodic==0 and unresolved==0
+        return report
 
     def thaw_admission(self, token, *, profile_aware=False):
         validate_request_id(token)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            report = self._transition_status(db, token)
-            if report["dispatching"] or report["periodic_inflight"] or (report["profile_bindings"] and not profile_aware):
+            report = self._transition_status(db, token, profile_aware=profile_aware)
+            if not report["profile_rollback_ready" if profile_aware else "legacy_rollback_ready"]:
                 raise RuntimeError("gateway transition evidence incomplete")
             db.execute("DELETE FROM request_admission_gate WHERE token=?", (token,))
 

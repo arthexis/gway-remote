@@ -73,6 +73,33 @@ class TransitionFences981(unittest.TestCase):
         with self.ledger.connection() as db:
             self.assertIsNone(db.execute("SELECT token FROM request_admission_gate").fetchone())
 
+    def test_profile_aware_transition_retains_history_and_rejects_live_binding(self):
+        from gway_remote.watchtower_exec_transport import LegacyTransitionBlocked
+        from gway_remote.watchtower_exec_update_gate import transition_all
+        key = "7"*32
+        self.reserve(key, "standard")
+        with self.assertRaises(LegacyTransitionBlocked):
+            transition_all(self.ledger, {}, "freeze", self.token, profile_aware=True)
+        self.ledger.claim_dispatch(key, profile="standard")
+        self.ledger.mark_dispatched(key, confirmed=False)
+        self.ledger.record_result_state(key, "succeeded", profile="standard")
+        with self.ledger.read_connection() as db:
+            before = [tuple(r) for r in db.execute("SELECT * FROM request_runtime_profile")]
+        receipt = self.ledger.get(key)
+        with self.assertRaises(LegacyTransitionBlocked):
+            self.ledger.freeze_for_legacy_transition(self.token)
+        report = transition_all(self.ledger, {}, "freeze", self.token, profile_aware=True)
+        self.assertTrue(report["profile_rollback_ready"])
+        self.assertFalse(report["legacy_rollback_ready"])
+        self.assertEqual(report["profile_bindings"], 1)
+        self.assertTrue(transition_all(self.ledger, {}, "status", self.token,
+                                       profile_aware=True)["profile_rollback_ready"])
+        transition_all(self.ledger, {}, "thaw", self.token, profile_aware=True)
+        self.assertEqual(self.ledger.get(key), receipt)
+        with self.ledger.read_connection() as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT * FROM request_runtime_profile")], before)
+
+
     def test_periodic_claims_and_auxiliary_reservations_share_transition(self):
         from gway_remote import agentops_coordination as c
         from gway_remote import periodic_execution_health as p
