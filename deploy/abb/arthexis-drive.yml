@@ -50,7 +50,7 @@
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         ]
-        raw = "".join(json.dumps(r) + "\\n" for r in requests)
+        raw = "".join(json.dumps(r) + chr(10) for r in requests)
         result = subprocess.run(
             ["/usr/sbin/runuser", "-u", "ubuntu", "--", "/usr/bin/env", "-i",
              "PATH=/usr/bin:/bin", bridge], input=raw, text=True,
