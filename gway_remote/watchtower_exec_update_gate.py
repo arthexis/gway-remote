@@ -35,19 +35,19 @@ class AuxiliaryFreezeError(ValueError):
     """An auxiliary freeze failed; previously acquired gates stay held."""
 
 
-def transition_all(ledger, auxiliaries, operation, token):
+def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False):
     names=sorted(auxiliaries)
     # Separate SQLite transactions: a partial acquisition deliberately
     # retains acquired gates, and same-token resume is idempotent.
     if operation=="freeze":
-        report=ledger.freeze_for_legacy_transition(token)
+        report=ledger.freeze_for_legacy_transition(token, profile_aware=profile_aware)
         for aux in auxiliaries.values():
             try:
                 aux.transition_gate("freeze",token)
             except Exception as exc:
                 raise AuxiliaryFreezeError("auxiliary freeze incomplete") from exc
     elif operation=="status":
-        report=ledger.transition_status(token)
+        report=ledger.transition_status(token, profile_aware=profile_aware)
         for aux in auxiliaries.values():
             aux.transition_gate("status",token)
     elif operation=="owner":
@@ -62,7 +62,7 @@ def transition_all(ledger, auxiliaries, operation, token):
         for aux in auxiliaries.values():
             aux.transition_gate("thaw",token)
         if gateway["frozen"]:
-            ledger.thaw_admission(token)
+            ledger.thaw_admission(token, profile_aware=profile_aware)
         report={"thawed":True}
     else:
         raise ValueError("invalid transition operation")
@@ -154,6 +154,7 @@ def main():
     parser.add_argument("operation", choices=("freeze", "status", "owner", "thaw", "reconcile-abandoned"))
     parser.add_argument("token")
     parser.add_argument("--cutoff")
+    parser.add_argument("--profile-aware", action="store_true")
     args = parser.parse_args()
     if args.operation == "reconcile-abandoned":
         print(json.dumps(run_operation(args), sort_keys=True))
@@ -203,7 +204,8 @@ def run_operation(args):
     else:
         if args.cutoff is not None:
             raise ValueError("cutoff is recovery-only")
-        result = transition_all(ledger,configured_auxiliary_ledgers(),args.operation,args.token)
+        result = transition_all(ledger,configured_auxiliary_ledgers(),args.operation,args.token,
+                                profile_aware=args.profile_aware)
     return result
 
 

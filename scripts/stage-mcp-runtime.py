@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage an exact Git revision as an isolated MCP runtime; never activate it."""
 import argparse
+import ast
 import base64
 from contextlib import contextmanager
 import fcntl
@@ -282,13 +283,57 @@ class GateCallError(RuntimeError):
     pass
 
 
+def profile_ledger_version(release):
+    """Verified immutable source declaration; bridge the exact reviewed v2 implementation."""
+    pkg = release / "gway_remote"
+    contract = pkg / "node_exec_contract.py"
+    transport = pkg / "watchtower_exec_transport.py"
+    auth = pkg / "watchtower_exec_auth.py"
+
+    def literal(path, name):
+        if not path.is_file():
+            return None
+        values = [ast.literal_eval(n.value) for n in ast.parse(path.read_text()).body
+                  if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name)
+                    and t.id == name for t in n.targets)]
+        return values[0] if len(values) == 1 else None
+
+    if literal(contract, "PROFILE_PROTOCOL_VERSION") != 2:
+        return None
+    if literal(transport, "WATCHTOWER_PROFILE_LEDGER_VERSION") == 2:
+        return 2
+    # Exact pre-declaration profile-aware implementation, introduced by #981.
+    # Both the dispatch and ledger implementation must match, not just the
+    # protocol constant shared by other components.
+    if (transport.is_file() and auth.is_file()
+            and hashlib.sha256(transport.read_bytes()).hexdigest() ==
+                "142027db8eba1e46fd23dc7888baecf1649317cc708625e206070f863ef1cf62"
+            and hashlib.sha256(auth.read_bytes()).hexdigest() ==
+                "9a5a458ea1f49619664270b8aa1c2e8a9b940d7793b0febaff2225390f645823"):
+        return 2
+    return None
+
+
+def profile_transition(prefix, record):
+    # Callers have verified the journal's immutable manifest digests.
+    return all(profile_ledger_version(prefix / "releases" / record[k]) == 2
+               for k in ("previous", "target") if k in record) and "previous" in record
+
+
+def transition_ready(prefix, record, report):
+    key = "profile_rollback_ready" if profile_transition(prefix, record) else "legacy_rollback_ready"
+    return report.get(key) is True
+
+
 def gate_call(prefix, record, operation):
     helper=prefix/"releases"/record["target"]
     try:
         result=subprocess.run(["/usr/bin/sudo","-n","-H","-u","gway-mcp-gateway",
             "/usr/bin/python3","-B","-I","-c",
             "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
-            str(helper),operation,record["token"]],
+            str(helper),operation,record["token"],
+            *(["--profile-aware"] if operation in ("freeze", "status", "thaw")
+               and profile_transition(prefix, record) else [])],
             cwd="/",capture_output=True,text=True,check=False,timeout=15)
     except subprocess.TimeoutExpired:
         raise GateCallError(f"watchtower_gate {operation} helper_timeout") from None
@@ -408,7 +453,7 @@ def reconcile_prepared(prefix, revision, token, helper_revision):
 
 def gate_ready(prefix,record):
     report=gate_call(prefix,record,"status")
-    return (report.get("legacy_rollback_ready") is True
+    return (transition_ready(prefix,record,report)
             and report.get("auxiliary",[])==record["auxiliary"])
 
 
@@ -457,7 +502,7 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             if owner.get("auxiliary",[])!=record["auxiliary"]:
                 raise RuntimeError("auxiliary ledger membership changed")
             report=gate_call(prefix,record,"freeze")
-            if (report.get("legacy_rollback_ready") is not True
+            if (not transition_ready(prefix,record,report)
                     or report.get("auxiliary",[])!=record["auxiliary"]):
                 raise RuntimeError("gateway drain evidence incomplete")
             record["phase"]="frozen"

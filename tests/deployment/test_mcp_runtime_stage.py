@@ -37,6 +37,31 @@ class MCPRuntimeStageTests(unittest.TestCase):
                         "user.email=test@example.invalid", "commit", "-qm", "fixture"], check=True)
         self.sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
 
+    def test_profile_mode_requires_both_immutable_release_declarations(self):
+        previous = "a" * 40
+        target = "b" * 40
+        for rev in (previous, target):
+            pkg = self.prefix / "releases" / rev / "gway_remote"
+            pkg.mkdir(parents=True)
+            (pkg / "node_exec_contract.py").write_text("PROFILE_PROTOCOL_VERSION = 2\n")
+            (pkg / "watchtower_exec_transport.py").write_text("WATCHTOWER_PROFILE_LEDGER_VERSION = 2\n")
+        record = {"previous": previous, "target": target, "token": "c"*32}
+        self.assertTrue(STAGE.profile_transition(self.prefix, record))
+        self.assertTrue(STAGE.transition_ready(self.prefix, record, {"profile_rollback_ready": True}))
+        self.assertFalse(STAGE.transition_ready(self.prefix, record, {"legacy_rollback_ready": True}))
+        with patch.object(STAGE.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, '{"profile_rollback_ready": true}', "")) as run:
+            STAGE.gate_call(self.prefix, record, "freeze")
+            self.assertIn("--profile-aware", run.call_args.args[0])
+        (self.prefix / "releases" / previous / "gway_remote" /
+            "watchtower_exec_transport.py").write_text("# legacy\n")
+        self.assertFalse(STAGE.profile_transition(self.prefix, record))
+        self.assertFalse(STAGE.transition_ready(self.prefix, record, {"profile_rollback_ready": True}))
+        with patch.object(STAGE.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, '{"legacy_rollback_ready": true}', "")) as run:
+            STAGE.gate_call(self.prefix, record, "freeze")
+            self.assertNotIn("--profile-aware", run.call_args.args[0])
+
     def test_gate_call_renders_only_validated_failure_reports(self):
         token = "a" * 32
         record = {"target": self.sha, "token": token}
