@@ -109,6 +109,10 @@ class TransitionFences981(unittest.TestCase):
         node="gway-001"
         row={"repo":"a"*64,"identity":"b"*64,"token":"c"*32,"state":"pending"}
         self.assertEqual(aux.resolve(node,row)["state"],"reserved")
+        owner=transition_all(self.ledger,{"coordination":aux},"owner",self.token)
+        self.assertEqual(owner["auxiliary_not_ready"], ["coordination"])
+        self.assertFalse(owner["frozen"])
+        self.assertFalse(self.ledger.transition_owner_status(self.token)["frozen"])
         from gway_remote.periodic_health_contract import current_slot
         slot=current_slot()
         self.assertTrue(p.claim(self.ledger,node,slot,"b"*64))
