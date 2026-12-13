@@ -354,7 +354,7 @@ def gate_call(prefix, record, operation):
     return report
 
 
-def validate_untouched_preparation(prefix, record, unit_root):
+def validate_prepared_original(prefix, record, unit_root):
     if (record is None or record["phase"] != "prepared"
             or current_revision(prefix) != record["previous"]
             or record["selected"] != record["previous"]):
@@ -364,8 +364,19 @@ def validate_untouched_preparation(prefix, record, unit_root):
             raise RuntimeError("runtime manifest changed")
     if snapshot_units(unit_root) != record["units"]:
         raise RuntimeError("original unit snapshot changed")
+
+
+def prepared_owner(prefix, record):
     owner = gate_call(prefix, record, "owner")
-    if owner.get("frozen") is not False or owner.get("auxiliary") != record["auxiliary"]:
+    if (type(owner.get("frozen")) is not bool
+            or owner.get("auxiliary") != record["auxiliary"]):
+        raise RuntimeError("prepared transition ownership or membership changed")
+    return owner
+
+
+def validate_untouched_preparation(prefix, record, unit_root):
+    validate_prepared_original(prefix, record, unit_root)
+    if prepared_owner(prefix, record)["frozen"]:
         raise RuntimeError("prepared transition has acquired or changed fences")
 
 
@@ -380,6 +391,51 @@ def abort_prepared(prefix, revision, token, unit_root):
         sync_directory(prefix)
 
 
+def archive_preparation(prefix):
+    """Retain the original journal bytes; safely retry after a lost acknowledgement."""
+    history = prefix / ".runtime-preparation-receipts"
+    history.mkdir(mode=0o700, exist_ok=True)
+    info = history.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise PermissionError("unsafe preparation receipt directory")
+    journal = prefix / JOURNAL
+    archived = history / (hashlib.sha256(journal.read_bytes()).hexdigest() + ".json")
+    try:
+        os.link(journal, archived, follow_symlinks=False)
+    except FileExistsError:
+        if not os.path.samestat(archived.lstat(), journal.lstat()):
+            raise RuntimeError("preparation receipt identity mismatch")
+    sync_directory(history)
+    sync_directory(prefix)
+    journal.unlink()
+    sync_directory(prefix)
+
+
+def recover_prepared_locked(prefix, record, unit_root):
+    """Compensate a failed acquisition, never an activation or uncertain switch."""
+    validate_prepared_original(prefix, record, unit_root)
+    verify_processes(prefix, record["previous"], unit_root)
+    if prepared_owner(prefix, record)["frozen"]:
+        result = gate_call(prefix, record, "thaw")
+        if result.get("thawed") is not True or result.get("auxiliary") != record["auxiliary"]:
+            raise RuntimeError("incomplete prepared thaw evidence")
+    # The helper validates exact ownership and readiness in its transactions.
+    # Do not archive if any fence remains or original runtime evidence changed.
+    validate_untouched_preparation(prefix, record, unit_root)
+    verify_processes(prefix, record["previous"], unit_root)
+    archive_preparation(prefix)
+
+
+def recover_prepared(prefix, revision, token, unit_root):
+    """Explicit recovery by the independent deployment operator; no new token."""
+    with transition_lock(prefix):
+        record = read_journal(prefix)
+        if record is None or record["token"] != token or record["target"] != revision:
+            raise RuntimeError("not an untouched owned preparation")
+        recover_prepared_locked(prefix, record, unit_root)
+
+
 def supersede_prepared(prefix, revision, unit_root):
     """Retain an untouched failed preparation before a different reviewed release."""
     with transition_lock(prefix):
@@ -391,25 +447,7 @@ def supersede_prepared(prefix, revision, unit_root):
         verify_release(prefix, revision)
         validate_untouched_preparation(prefix, record, unit_root)
         verify_processes(prefix, record["previous"], unit_root)
-        # Preserve original journal bytes. Linking first makes a crash
-        # before unlink safely retryable.
-        history = prefix / ".runtime-preparation-receipts"
-        history.mkdir(mode=0o700, exist_ok=True)
-        info = history.lstat()
-        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o700):
-            raise PermissionError("unsafe preparation receipt directory")
-        journal = prefix / JOURNAL
-        archived = history / (hashlib.sha256(journal.read_bytes()).hexdigest() + ".json")
-        try:
-            os.link(journal, archived, follow_symlinks=False)
-        except FileExistsError:
-            if not os.path.samestat(archived.lstat(), journal.lstat()):
-                raise RuntimeError("preparation receipt identity mismatch")
-        sync_directory(history)
-        sync_directory(prefix)
-        journal.unlink()
-        sync_directory(prefix)
+        archive_preparation(prefix)
 
 
 def gateway_generation(prefix, revision):
@@ -546,7 +584,21 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             owner=gate_call(prefix,record,"owner")
             if owner.get("auxiliary",[])!=record["auxiliary"]:
                 raise RuntimeError("auxiliary ledger membership changed")
-            report=gate_call(prefix,record,"freeze")
+            try:
+                report=gate_call(prefix,record,"freeze")
+            except GateCallError as exc:
+                # Only a confirmed helper rejection is safe to compensate here.
+                # Timeout, malformed output, lost response or unknown ownership
+                # may mean a helper is still active: retain the durable journal.
+                confirmed = (str(exc) == "watchtower_gate freeze auxiliary_freeze_failed"
+                             or str(exc).startswith("watchtower_gate freeze drain_blocked "))
+                if operation == "begin" and unit_root is not None and confirmed:
+                    try:
+                        recover_prepared_locked(prefix, record, unit_root)
+                    except Exception:
+                        raise GateCallError("watchtower_gate freeze preactivation_recovery_failed") from None
+                    raise GateCallError(str(exc) + " recovered") from None
+                raise
             if (not transition_ready(prefix,record,report)
                     or report.get("auxiliary",[])!=record["auxiliary"]):
                 raise RuntimeError("gateway drain evidence incomplete")
@@ -841,7 +893,7 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
     parser.add_argument("--stage-only", action="store_true")
-    parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared","supersede-prepared"))
+    parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared","supersede-prepared","recover-prepared"))
     parser.add_argument("--local-converge", action="store_true")
     parser.add_argument("--helper-revision")
     parser.add_argument("--previous")
@@ -869,6 +921,8 @@ def main():
             if not args.helper_revision or not SHA.fullmatch(args.helper_revision):
                 parser.error("exact separately reviewed helper revision required")
             reconcile_prepared(args.prefix, args.revision, args.token, args.helper_revision)
+        elif args.operation == "recover-prepared":
+            recover_prepared(args.prefix, args.revision, args.token, UNIT_ROOT)
         elif args.operation == "abort-prepared":
             abort_prepared(args.prefix, args.revision, args.token, UNIT_ROOT)
         else:
