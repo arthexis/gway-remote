@@ -253,6 +253,66 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertIsNone(STAGE.read_journal(self.prefix))
         self.assertEqual(STAGE.current_revision(self.prefix), self.sha)
 
+    def test_known_clean_freeze_refusal_discards_prepared_journal(self):
+        STAGE.stage(self.source, self.sha, self.prefix)
+        token = "a" * 32
+        unit_root = self.root / "units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root / name).write_text("[Service]\n")
+            (unit_root / name).chmod(0o644)
+        def call(prefix, record, op):
+            if op == "freeze":
+                raise STAGE.GateCallError("watchtower_gate freeze auxiliary_freeze_failed")
+            return {"frozen": False, "auxiliary": ["coordination"]}
+        with patch.object(STAGE, "gate_call", side_effect=call):
+            with self.assertRaisesRegex(STAGE.GateCallError, "auxiliary_freeze_failed"):
+                STAGE.transition(self.prefix, "begin", self.sha, token, previous=self.sha, unit_root=unit_root)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(STAGE.current_revision(self.prefix), self.sha)
+
+    def test_explicit_partial_abort_verifies_original_and_survives_lost_thaw_ack(self):
+        STAGE.stage(self.source, self.sha, self.prefix)
+        token = "a" * 32
+        unit_root = self.root / "units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root / name).write_text("[Service]\n")
+            (unit_root / name).chmod(0o644)
+        frozen = [False]
+        calls = []
+        def call(prefix, record, op):
+            calls.append(op)
+            if op == "freeze":
+                frozen[0] = True
+                raise STAGE.GateCallError("watchtower_gate freeze auxiliary_freeze_failed")
+            if op == "thaw":
+                frozen[0] = False
+                raise OSError("lost thaw ACK")
+            return {"frozen": frozen[0], "auxiliary": ["coordination"]}
+        with patch.object(STAGE, "gate_call", side_effect=call), patch.object(STAGE, "verify_processes") as verify:
+            with self.assertRaisesRegex(STAGE.GateCallError, "auxiliary_freeze_failed"):
+                STAGE.transition(self.prefix, "begin", self.sha, token, previous=self.sha, unit_root=unit_root)
+            self.assertTrue(frozen[0])
+            self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+            with self.assertRaisesRegex(RuntimeError, "health verification"):
+                STAGE.abort_partial(self.prefix, self.sha, token, unit_root)
+            with self.assertRaisesRegex(RuntimeError, "untouched owned"):
+                STAGE.abort_partial(self.prefix, self.sha, "b"*32, unit_root, verified=True)
+            verify.side_effect = RuntimeError("wrong active process")
+            with self.assertRaisesRegex(RuntimeError, "wrong active process"):
+                STAGE.abort_partial(self.prefix, self.sha, token, unit_root, verified=True)
+            self.assertNotIn("thaw", calls)
+            verify.side_effect = None
+            with self.assertRaisesRegex(OSError, "lost thaw ACK"):
+                STAGE.abort_partial(self.prefix, self.sha, token, unit_root, verified=True)
+            self.assertFalse(frozen[0])
+            self.assertIsNotNone(STAGE.read_journal(self.prefix))
+            STAGE.abort_partial(self.prefix, self.sha, token, unit_root, verified=True)
+        self.assertEqual(calls.count("thaw"), 1)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(STAGE.current_revision(self.prefix), self.sha)
+
     def test_stage_only_retains_original_pointer(self):
         old=STAGE.stage(self.source,self.sha,self.prefix)
         (self.source/"gway_remote/mcp_http.py").write_text("print('new-runtime')\n")
