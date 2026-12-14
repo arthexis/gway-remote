@@ -229,6 +229,49 @@ class Ledger:
                 "url": f"https://register.gelectriic.com/v1/bootstrap/{secret}" + ("?replace=true" if replace else ""),
                 "expires_at": invitation["expires_at"]}
 
+    def register_collector_continuation(self, device: str, *, minutes: int, public_url: str) -> dict:
+        """Issue a credential-only session bound to the existing committed peer."""
+        if device != "gway-003" or not 1 <= minutes <= 60 or public_url.rstrip("/") != "https://register.gelectriic.com":
+            raise ValueError("unsupported Collector continuation")
+        secret = secrets.token_urlsafe(32)
+        ident = secrets.token_hex(16)
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT i.id FROM devices d JOIN operations o ON o.id=d.operation_id "
+                "JOIN invitations i ON i.token_hash=o.token_hash "
+                "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
+                "WHERE d.device=? AND d.state='active' AND o.state='committed' "
+                "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
+                "AND h.state='active' AND h.valid_until>?", (device, _now())).fetchone()
+            if row is None:
+                raise ValueError("active attested enrollment required")
+            db.execute("UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
+                       "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
+            db.execute("INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at,profile) VALUES(?,?,?,?,?,?)",
+                       (ident, _digest(secret), row["id"], device, expires, "ocpp-satellite-collector-v1"))
+        return {"id": ident, "device": device, "expires_at": expires,
+                "url": "https://register.gelectriic.com/v1/bootstrap/" + secret}
+
+    def collector_session_identity(self, secret: str, device: str, public_key: str) -> str:
+        """Return the attested public host key only for a live, bound session."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT h.host_public_key FROM bootstrap_sessions s "
+                "JOIN invitations i ON i.id=s.invitation_id "
+                "JOIN devices d ON d.device=s.device "
+                "JOIN operations o ON o.id=d.operation_id AND o.token_hash=i.token_hash "
+                "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
+                "WHERE s.session_hash=? AND s.device=? AND d.public_key=? "
+                "AND s.profile IN ('ocpp-satellite-v2','ocpp-satellite-collector-v1') "
+                "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>? "
+                "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
+                "AND d.state='active' AND o.state='committed' AND h.state='active' AND h.valid_until>?",
+                (_digest(secret), device, public_key, _now(), _now())).fetchone()
+        if row is None or device != "gway-003":
+            raise EnrollmentRejected("Collector provisioning rejected")
+        return row["host_public_key"]
+
     def bootstrap_session(self, secret: str) -> dict:
         """Inspect a URL bearer without exposing an invitation or changing state."""
         if not isinstance(secret, str) or len(secret) > 128 or len(secret) < 32:
@@ -276,6 +319,8 @@ class Ledger:
                     raise EnrollmentRejected("bootstrap rejected")
             if row["consumed_at"]:
                 return False
+            if profile in ("ocpp-satellite-v2", "ocpp-satellite-collector-v1") and row["expires_at"] <= _now():
+                raise EnrollmentRejected("bootstrap rejected")
             connection.execute(
                 "UPDATE bootstrap_sessions SET consumed_at=? WHERE id=?", (_now(), row["id"]),
             )
@@ -338,7 +383,8 @@ class Ledger:
                     "SELECT * FROM bootstrap_sessions WHERE session_hash=?", (token_hash,),
                 ).fetchone()
                 if (session is None or session["device"] != device or session["revoked_at"]
-                        or session["consumed_at"] or session["expires_at"] <= now):
+                        or session["consumed_at"] or session["expires_at"] <= now
+                        or ("profile" in session.keys() and session["profile"] == "ocpp-satellite-collector-v1")):
                     raise EnrollmentRejected("enrollment rejected")
                 invitation = connection.execute(
                     "SELECT * FROM invitations WHERE id=?", (session["invitation_id"],),
