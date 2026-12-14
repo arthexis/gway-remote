@@ -26,7 +26,39 @@ ansible-playbook -i ansible/inventory/satellite-staging.yml \
 This uses the local connection and performs no installation. It is not proof
 of the real node's readiness.
 
-## On the new node only
+## Primary installation path: profiled bootstrap URL
+
+After the integration has passed CI, been reviewed and installed on Watchtower
+through its existing release process, use the privileged **local** Watchtower
+console to review registration history, then issue:
+
+```sh
+sudo gway-remote register status
+sudo gway-remote register gway-003 --profile ocpp-satellite --minutes 60
+```
+
+Run the printed one-time command directly on the 003 console as the intended
+non-root operator. Keep the URL private. The profile version is
+`ocpp-satellite-v1`, restricted to fresh gway-003 enrollment. It pins the exact
+previously reviewed #1055 composition at
+`d65a963865fb605e19a8777b5fd39225ebe8344c` and the two owner source revisions.
+It installs prerequisites, enrolls the tunnel and prepares the executor using
+the existing bootstrap, then fetches the pinned clean sources and runs the
+existing Ansible composition as the selected non-root operator. A normal
+local sudo password prompt is permitted; no sudoers policy is weakened.
+The URL is acknowledged only after local profile installation returns success.
+The acknowledgement is a client report, not independent operational evidence.
+
+Do not use repair or replacement URLs to select a profile. If installation
+fails after enrollment, preserve the tunnel, inspect the exact failure, and
+retry the same unexpired URL only if the state and source are safe. If the
+session has expired, review the existing registration and use the pinned
+local recovery procedure below; do not replace a peer or issue a second
+enrollment blindly. The bootstrap does not activate NetworkManager changes,
+grant execution or repository deployment authority, configure Collector
+credentials, prove replication, or certify physical reboot recovery.
+
+## Local recovery / separate commissioning steps
 
 1. Verify hostname, ARM64 OS, microSD persistence, power, and network connectivity.
    Review existing Ethernet DHCP profile and authorized Wi-Fi client profiles.
