@@ -11,22 +11,29 @@ import shlex
 # Immutable reviewed composition from #1055. A different recipe needs a
 # new profile version rather than silently changing an issued session.
 SATELLITE_PROFILE = "ocpp-satellite-v1"
+SATELLITE_PROFILE_V2 = "ocpp-satellite-v2"
+SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2)
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
+SATELLITE_REMOTE_V2 = "c53f7f2382e119da50c2eba52d02fd1730160e20"
 SATELLITE_CSMS = "ed787d8908a3cb4c95e514aa974fecb3999dba4d"
 SATELLITE_REPORTS = "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
 
 
-def satellite_install_script() -> str:
+def satellite_install_script(profile: str = SATELLITE_PROFILE) -> str:
     """Run the existing composition as the selected non-root operator."""
+    if profile not in SATELLITE_PROFILES:
+        raise ValueError("unsupported satellite profile")
+    remote = SATELLITE_REMOTE_V2 if profile == SATELLITE_PROFILE_V2 else SATELLITE_REMOTE
     return f'''set -eu
-umask 077
+umask 022
+export PYTHONDONTWRITEBYTECODE=1
 unset SUDO_USER SUDO_UID SUDO_GID SUDO_COMMAND
 [ "$(id -u)" != 0 ] && [ "$(hostname -s)" = gway-003 ] || exit 1
 # Respect normal local sudo policy; never install a new sudoers rule.
 if ! sudo -n true 2>/dev/null; then sudo -v </dev/tty; fi
 sudo -n true
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+work="$1"
+[ -d "$work" ] && [ "$(stat -c %u "$work")" = "$(id -u)" ] || exit 1
 checkout() {{
     git init -q "$work/$1"
     git -C "$work/$1" remote add origin "https://github.com/arthexis/$1.git"
@@ -34,20 +41,35 @@ checkout() {{
     git -C "$work/$1" checkout -q --detach FETCH_HEAD
     [ "$(git -C "$work/$1" rev-parse HEAD)" = "$2" ]
 }}
-checkout gway-remote {SATELLITE_REMOTE}
+checkout gway-remote {remote}
 checkout ocpp-csms {SATELLITE_CSMS}
 checkout ocpp-reports {SATELLITE_REPORTS}
 cd "$work/gway-remote"
-ansible-playbook -i ansible/inventory/satellite-staging.yml ansible/playbooks/provision-satellite.yml --limit gway-003 -e satellite_action=apply -e satellite_console_approved=true -e satellite_remote_revision={SATELLITE_REMOTE} -e "satellite_csms_checkout=$work/ocpp-csms" -e "satellite_reports_checkout=$work/ocpp-reports"
+ansible-playbook -i ansible/inventory/satellite-staging.yml ansible/playbooks/provision-satellite.yml --limit gway-003 -e satellite_action=apply -e satellite_console_approved=true -e satellite_remote_revision={remote} -e "satellite_csms_checkout=$work/ocpp-csms" -e "satellite_reports_checkout=$work/ocpp-reports"
 '''
 
+
+
+def satellite_workspace_script(profile: str) -> str:
+    """Root-owned parent; only its source child is owned by the operator.
+
+    No token file is placed here. The root parent cannot be renamed by the
+    operator, and rm does not follow symlinks or cross mount boundaries.
+    The caller owns cleanup in its EXIT trap.
+    """
+    return ('workspace="$(mktemp -d)"\\n'
+            'chmod 0711 "$workspace"\\n'
+            'install -d -m 0700 -o "$operator" "$workspace/source"\\n'
+            'runuser -u "$operator" -- /bin/sh -c '
+            + shlex.quote(satellite_install_script(profile))
+            + ' satellite-install "$workspace/source"\\n')
 
 
 def render_bootstrap_script(secret: str, device: str, server_key: str,
                             *, repair_host_identity: bool = False,
                             profile: str | None = None) -> bytes:
     """Return the established stage-one shell bytes, without side effects."""
-    if profile is not None and (profile != SATELLITE_PROFILE or device != "gway-003"
+    if profile is not None and (profile not in SATELLITE_PROFILES or device != "gway-003"
                                 or repair_host_identity):
         raise ValueError("unsupported bootstrap profile")
     profile_preflight = ""
@@ -60,9 +82,8 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
         operator_read = 'import runpy,sys; print(runpy.run_path(sys.argv[1])["read_executor_policy"]())'
         profile_install = ('operator="$(python3 -c ' + shlex.quote(operator_read)
                            + ' "$temp/client.py")"\n'
-                           + 'runuser -u "$operator" -- /bin/sh -c '
-                           + shlex.quote(satellite_install_script()) + "\n")
-        ack_profile = ',"profile":"ocpp-satellite-v1"'
+                           + satellite_workspace_script(profile))
+        ack_profile = ',"profile":"' + profile + '"'
     source = f"""#!/bin/sh
 set -eu
 umask 077
@@ -96,7 +117,18 @@ command -v apt-get >/dev/null || {{ echo 'unsupported distribution' >&2; exit 1;
 apt-get update -qq
 apt-get install -y -qq python3 curl wireguard-tools{' git ansible-core python3-venv openssh-server' if profile else ''}
 temp="$(mktemp -d)"
-trap 'rm -rf "$temp"' EXIT HUP INT TERM
+workspace=""
+cleanup() {{
+  rc=$?
+  trap - EXIT HUP INT TERM
+  if [ -n "$workspace" ]; then
+    rm -rf --one-file-system -- "$workspace" || {{ echo 'satellite workspace cleanup failed' >&2; [ "$rc" -ne 0 ] || rc=1; }}
+  fi
+  rm -rf -- "$temp" || {{ [ "$rc" -ne 0 ] || rc=1; }}
+  exit "$rc"
+}}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 curl -fsS --proto '=https' --max-redirs 0 'https://register.gelectriic.com/v1/bootstrap/{secret}/client.py' -o "$temp/client.py"
 printf '%s' '{secret}' > "$temp/session"
 python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''} "$@"
