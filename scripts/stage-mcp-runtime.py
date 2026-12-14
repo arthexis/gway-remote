@@ -228,7 +228,7 @@ def read_journal(prefix):
             or type(record["units"]) is not dict
             or set(record["units"]) not in (set(),set(UNIT_MODULES))
             or not all(isinstance(v,str) and len(v)<=44000 for v in record["units"].values())
-            or record["phase"] not in ("prepared","frozen","verified")
+            or record["phase"] not in ("prepared","frozen","verified","compatible")
             or record["selected"] not in (record["previous"],record["target"])):
         raise ValueError("invalid runtime transition journal")
     return record
@@ -281,6 +281,28 @@ def gate_failure_detail(stdout):
 
 class GateCallError(RuntimeError):
     pass
+
+
+def live_package_epoch(release):
+    """Only an explicit matching immutable ledger contract permits live replacement."""
+    marker = release / "gway_remote/__init__.py"
+    if not marker.is_file() or marker.is_symlink():
+        return None
+    values = [ast.literal_eval(node.value) for node in ast.parse(marker.read_text()).body
+              if isinstance(node, ast.Assign) and any(
+                  isinstance(t, ast.Name) and t.id == "LIVE_PACKAGE_COMPATIBILITY"
+                  for t in node.targets)]
+    if not values:
+        return None
+    if len(values) != 1 or type(values[0]) is not int or values[0] < 1:
+        raise ValueError("invalid live package compatibility epoch")
+    return values[0]
+
+
+def compatible_transition(prefix, record):
+    old = live_package_epoch(prefix / "releases" / record["previous"])
+    return old is not None and old == live_package_epoch(
+        prefix / "releases" / record["target"])
 
 
 def profile_ledger_version(release):
@@ -568,7 +590,11 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
                     or name not in ("coordination", "coordination_canary")
                     for name in not_ready)):
                 raise RuntimeError("invalid auxiliary preflight evidence")
-            if not_ready:
+            if compatible_transition(prefix, record):
+                # Keep the existing immutable release/rollback journal only.
+                # No execution or auxiliary coordination admission mutation.
+                record["phase"] = "compatible"
+            elif not_ready:
                 raise RuntimeError("auxiliary preflight blocked: " + ", ".join(sorted(set(not_ready))))
             write_journal(prefix,record)
         elif record is None or record["token"]!=token:
@@ -578,7 +604,14 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
         for rev,digest in record["digests"].items():
             if verify_release(prefix,rev)!=digest:
                 raise RuntimeError("runtime manifest changed")
+        live = record["phase"] == "compatible"
+        if live and not compatible_transition(prefix, record):
+            raise RuntimeError("live package compatibility changed")
         if operation in ("begin","resume"):
+            if live:
+                if revision != record["target"] or current != record["previous"]:
+                    raise RuntimeError("compatible preparation requires original pointer")
+                return record
             if record["phase"] not in ("prepared","frozen") or revision!=record["target"] or current!=record["previous"]:
                 raise RuntimeError("runtime freeze recovery requires original pointer")
             owner=gate_call(prefix,record,"owner")
@@ -606,9 +639,9 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             write_journal(prefix,record)
         elif operation in ("activate","rollback"):
             expected=record["target"] if operation=="activate" else record["previous"]
-            if record["phase"]!="frozen" or revision!=expected:
-                raise RuntimeError("runtime transition not frozen or wrong target")
-            if not gate_ready(prefix,record):
+            if (not live and record["phase"]!="frozen") or revision!=expected:
+                raise RuntimeError("runtime transition not prepared or wrong target")
+            if not live and not gate_ready(prefix,record):
                 raise RuntimeError("gateway drain evidence incomplete")
             if operation=="activate" and current!=revision:
                 pending=prefix/".previous-new"
@@ -637,6 +670,12 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
                     if any(unit_bytes(unit_root,n)!=(expected/n).read_bytes() for n in UNIT_MODULES):
                         raise RuntimeError("installed units differ from selected release")
                 verify_processes(prefix,revision,unit_root)
+            if live:
+                # There is no maintenance gate to release, including after a
+                # lost acknowledgement. Leave all existing fences untouched.
+                (prefix/JOURNAL).unlink()
+                sync_directory(prefix)
+                return record
             if record["phase"]=="frozen":
                 if not gate_ready(prefix,record):
                     raise RuntimeError("gateway drain evidence incomplete")
