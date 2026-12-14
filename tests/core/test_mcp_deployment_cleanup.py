@@ -393,3 +393,15 @@ class DeploymentCleanupTests(unittest.TestCase):
                               {"application": "sample", "state": "running"})
         self.assertFalse(broker.deployments_drained(self.tmp_path))
         self.assertEqual(path.read_bytes(), raw)
+
+    def test_legacy_dispatcher_scan_fails_closed(self):
+        from gway_remote import node_exec_update_gate as gate
+        for args in ("/usr/bin/python3 -m gway_remote.node_exec_protocol",
+                     "python3 -I -B -c import runpy; gway_remote.mcp_deployment_broker",
+                     "/bin/sh /tmp/checkout/broker-deploy.sh"):
+            with patch.object(gate.subprocess, "run", return_value=
+                              subprocess.CompletedProcess([], 0, args, "")):
+                self.assertFalse(gate.legacy_dispatchers_drained())
+        with patch.object(gate.subprocess, "run", return_value=
+                          subprocess.CompletedProcess([], 0, "python3 unrelated.py\n", "")):
+            self.assertTrue(gate.legacy_dispatchers_drained())

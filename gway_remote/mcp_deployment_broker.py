@@ -29,6 +29,7 @@ STATE_DIR = Path("/var/lib/gway-mcp-deploy")
 LOCK_NAME = ".managed-provider.lock"
 PENDING = "pending-cleanup.json"
 DEPLOYMENT_SECONDS = 1800
+PACKAGE_AT_IMPORT = Path(__file__).resolve().parent
 
 
 def _trusted(path, *, executable=False, directory=False):
@@ -233,7 +234,7 @@ def _require_current_package():
     # A delayed worker pinned to an immutable pre-transition release must
     # not start after the new release has thawed admission.
     active = Path("/opt/gway-remote/gway_remote").resolve(strict=True)
-    if Path(__file__).resolve().parent != active:
+    if PACKAGE_AT_IMPORT != active:
         raise PermissionError("deployment worker package superseded")
 
 

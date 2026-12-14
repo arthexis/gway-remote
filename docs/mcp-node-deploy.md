@@ -117,9 +117,21 @@ existing Watchtower request-admission freeze and owner-controlled local
 deployment routes, verify that no legacy dispatch or worker remains in
 flight, and hold that maintenance boundary through activation/verification.
 The local drain helper alone is not proof of legacy admission quiescence.
-The ordinary automatic backend pair does not currently coordinate that
-cross-host first-activation window; do not merge solely on green CI until
-the window is arranged. No new service, privilege or maintenance database
+The ordinary gway-001 backend pair now detects a pre-v3 installed gate,
+uses its existing host-key-pinned Watchtower operator connection to acquire
+the primary ledger's profile-aware freeze, and verifies ownership and
+drainage before local activation. It keeps the gate through verified local
+activation, then thaws with the same token and gateway revision before
+running the ordinary Watchtower phase. Failure or uncertain acknowledgement
+stops the pair without automatic thaw; the owner must reconcile the existing
+gateway gate and local installer journal. The node gate also checks the
+selected user's known legacy protocol/worker entrypoints. It does not prove
+absence of arbitrary escaped privileged processes. No auxiliary coordination
+gate is acquired. Owner-controlled local routes must remain quiesced.
+The separately operated ABB receiver must use the same existing Watchtower
+freeze around its first package transition; the gway-001 pair does not
+deploy that receiver. Do not run a direct legacy transition outside that
+maintenance boundary. No new service, privilege or maintenance database
 is introduced. Existing historical drainage findings in #1043 do not
 authorize a deployment or replace this transition-time check.
 
