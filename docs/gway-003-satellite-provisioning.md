@@ -40,14 +40,15 @@ sudo gway-remote register gway-003 --profile ocpp-satellite --minutes 60
 Run the printed one-time command directly on the 003 console as the intended
 non-root operator. Keep the URL private. The profile version is
 `ocpp-satellite-v2`, restricted to fresh gway-003 enrollment. It pins the
-corrected installer composition at `1827316cf9879a0344ecb18ed0425ae630aae4e4`
+corrected installer composition at `06ade69fe775d42e7a559279797d6b2a06dea8c8`
 and the original two owner source revisions. Previously issued v1 sessions
 retain the original recipe and must not be relabeled or reused for v2.
 It installs prerequisites, enrolls the tunnel and prepares the executor using
 the existing bootstrap, then fetches the pinned sources and runs the
-existing Ansible composition as the selected non-root operator. One preflight
-task validates each exact revision and clean Git working tree before any
-owner installer runs; successful output reports only the component name. A normal
+local shell composition as the selected non-root operator. Ansible performs
+only the read-only preflight. One task verifies each exact revision and clean
+Git working tree. The three canonical owner installers then run directly,
+with their native task output streamed to the console and no nested Ansible. A normal
 local sudo password prompt is permitted; no sudoers policy is weakened.
 The URL is acknowledged only after local profile installation returns success.
 The acknowledgement is a client report, not independent operational evidence.
@@ -73,9 +74,9 @@ checkout, not the earlier v1 source or its leftover temporary checkout.
 work="$(mktemp -d "$HOME/gway-003-recovery.XXXXXXXX")"
 git -C "$work" init
 git -C "$work" remote add origin https://github.com/arthexis/gway-remote.git
-git -C "$work" fetch --no-tags --depth=1 origin 288772b7bc5b9258070ada990060d2d7143774b1
+git -C "$work" fetch --no-tags --depth=1 origin 7be325b8d410f11dfe5f25afe1af2f39a7bf7afa
 git -C "$work" checkout --detach FETCH_HEAD
-test "$(git -C "$work" rev-parse HEAD)" = 288772b7bc5b9258070ada990060d2d7143774b1
+test "$(git -C "$work" rev-parse HEAD)" = 7be325b8d410f11dfe5f25afe1af2f39a7bf7afa
 sudo /usr/bin/python3 -B "$work/scripts/recover-satellite-profile.py"
 ```
 
@@ -104,25 +105,21 @@ for review rather than bypass the barrier.
    writes as a consequence of this profile.
 3. On the new node, as the intended non-root operator, obtain clean local
    checkouts of GWay Remote and the two pinned owner revisions listed in the
-   staging inventory. Review pins before applying. Make the Ansible source
-   revision the reviewed commit containing this profile. Create a private
-   variables file outside all repositories with the absolute checkout paths,
-   `satellite_csms_checkout`, `satellite_reports_checkout`, and
-   `satellite_remote_revision` (full reviewed GWay Remote commit).
-   Do not include passwords or tokens. Then run only after explicit operator
-   approval, while the charger is disconnected:
+   staging inventory. From the reviewed GWay Remote checkout, run the
+   shell composition only after explicit operator approval, while the
+   charger is disconnected:
 
 ```sh
-ansible-playbook -i ansible/inventory/satellite-staging.yml \
-  ansible/playbooks/provision-satellite.yml --limit gway-003 \
-  -e @/absolute/private/satellite-vars.yml \
-  -e '{"satellite_action":"apply","satellite_console_approved":true}'
+sh scripts/provision-satellite.sh --apply REVIEWED_GWAY_REMOTE_SHA \
+  /absolute/path/to/ocpp-csms /absolute/path/to/ocpp-reports
 ```
 
-The playbook calls each existing canonical owner installer, in order, with
-clean exact revisions and with DHCP serving, routed auto-activation and live
-private diagnostic probing disabled for CSMS. It neither publishes public
-services nor installs AgentOps. It does not declare a transaction across the
+Use the full reviewed GWay Remote commit in place of the placeholder. The
+script runs the read-only Ansible preflight, then invokes the canonical
+owner installers sequentially with their output attached to the console.
+DHCP serving, routed auto-activation and live private diagnostic probing
+remain disabled for CSMS. It neither publishes new public services nor
+installs AgentOps. It does not declare a transaction across the
 three installers: if interrupted, inspect each owner's existing recovery
 procedure before repeating. Repeat on the same reviewed pins to reconcile;
 installer invocation itself is not a measured changed=0 guarantee.
