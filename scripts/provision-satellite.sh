@@ -8,6 +8,8 @@ if [ "$#" -ne 4 ] || [ "$1" != --apply ]; then
 fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 revision=$2
+node=$(hostname -s)
+case "$node" in gway-003|gway-006) ;; *) echo 'Unsupported satellite' >&2; exit 2;; esac
 csms=$3
 reports=$4
 export PYTHONUNBUFFERED=1
@@ -18,7 +20,7 @@ vars=$(python3 -c 'import json,sys; print(json.dumps(dict(satellite_action="pref
 (
     cd "$root"
     ansible-playbook -i ansible/inventory/satellite-staging.yml \
-        ansible/playbooks/provision-satellite.yml --limit gway-003 -e "$vars"
+        ansible/playbooks/provision-satellite.yml --limit "$node" -e "$vars"
 )
 
 printf '\n=== GWay Remote ===\n'
