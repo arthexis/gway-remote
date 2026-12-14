@@ -95,45 +95,38 @@ manager availability; those operational gates remain separately authorized.
 
 ### Package replacement admission
 
-The typed broker shares the existing node executor's SQLite
-\`job_admission_gate\`. A new claim and its bounded launch acknowledgement are
-serialized with freeze through the existing writer transaction. Before
-entering the runner, the worker repeats that check and durably records its
-bound cleanup claim under the provider lock. A superseded immutable package
-cannot enter a new runner even after thaw. Existing request status and
-duplicate lookups remain available, with no replay.
+Ordinary compatible updates do not freeze admission. Each process resolves
+its package directory at import, and both generic executor workers and typed
+deployment workers start from that exact immutable release. Installed release
+directories are retained, so a queued launch, running worker or rollback does
+not depend on the mutable package pointer.
 
-Gate capability 3 extends both drain and thaw to require the existing
-manager/cgroup scan, provider lock, per-request locks, and independent pending
-cleanup reconciliation. It retains the existing runtime budgets; a busy
-deployment may exhaust the existing package drain deadline and leave the
-installer frozen for explicit recovery. Historical uncertain receipts are
-not rewritten merely to drain an inactive node.
+A matching positive `LIVE_PACKAGE_COMPATIBILITY` declaration in the two
+immutable releases is the reviewed contract for concurrent ledger readers and
+writers. Do not retain this value across an incompatible SQLite, receipt or
+authorization-contract change. Compatible replacement uses the existing
+installer lock, atomic pointer switch, import verification and rollback.
+Watchtower keeps its release/rollback journal without freezing execution or
+coordination ledgers. Existing explicit fences and unfinished journals must
+not be overwritten or cleared by an ordinary update.
 
-**First activation from a legacy broker:** the previously installed
-dispatcher does not honor this node freeze. Before replacing such a package
-(or reverting to a pre-v3 broker), independently quiesce its ingress with the
-existing Watchtower request-admission freeze and owner-controlled local
-deployment routes, verify that no legacy dispatch or worker remains in
-flight, and hold that maintenance boundary through activation/verification.
-The local drain helper alone is not proof of legacy admission quiescence.
-The ordinary gway-001 backend pair now detects a pre-v3 installed gate,
-uses its existing host-key-pinned Watchtower operator connection to acquire
-the primary ledger's profile-aware freeze, and verifies ownership and
-drainage before local activation. It keeps the gate through verified local
-activation, then thaws with the same token and gateway revision before
-running the ordinary Watchtower phase. Failure or uncertain acknowledgement
-stops the pair without automatic thaw; the owner must reconcile the existing
-gateway gate and local installer journal. The node gate also checks the
-selected user's known legacy protocol/worker entrypoints. It does not prove
-absence of arbitrary escaped privileged processes. No auxiliary coordination
-gate is acquired. Owner-controlled local routes must remain quiesced.
-The separately operated ABB receiver must use the same existing Watchtower
-freeze around its first package transition; the gway-001 pair does not
-deploy that receiver. Do not run a direct legacy transition outside that
-maintenance boundary. No new service, privilege or maintenance database
-is introduced. Existing historical drainage findings in #1043 do not
-authorize a deployment or replace this transition-time check.
+The typed broker still serializes its claim with the existing node admission
+gate when exceptional maintenance is in progress. It retains the provider
+lock, per-request lock, exact declaration and revision checks, durable staged
+outcome and independent cgroup cleanup evidence. A pending deployment cleanup
+prevents a conflicting deployment, not compatible package replacement.
+Historical receipts remain unchanged, and duplicate requests never replay.
+
+The first installation of a release declaring live compatibility, and
+unmarked or incompatible legacy transitions, retain the existing guarded
+maintenance path. The ordinary gway-001 backend pair refuses to automatically
+transition a pre-v3 broker: use the existing operator-owned maintenance
+boundary after independently quiescing legacy ingress and direct deployment
+routes. No cross-host freeze/thaw choreography is performed by the ordinary
+backend pair. A failed transition must be reconciled against the existing
+journal and its exact ownership; do not retry deployment or force thaw.
+The ABB receiver remains separately operated. No new service, privilege,
+maintenance database or timeout is introduced.
 
 ## Provider ownership and applicability (#724)
 
