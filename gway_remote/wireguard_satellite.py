@@ -410,6 +410,8 @@ def _bootstrap_failure_category(stage, exc):
         return "invitation"
     if stage == "executor":
         return "executor_provisioning"
+    if stage == "collector":
+        return "collector_provisioning"
     if stage == "tunnel":
         if isinstance(exc, (HTTPError, URLError)):
             return "enrollment_transport"
@@ -459,10 +461,14 @@ def provision_collector(device, token):
             or not isinstance(data["token"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", data["token"])):
         raise ValueError("invalid Collector response")
     path = Path("/etc/ocpp-reports/forwarder.toml")
-    parent = path.parent.lstat()
-    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
-        raise PermissionError("unsafe Reports configuration directory")
     gid = grp.getgrnam("ocpp").gr_gid
+    parent = path.parent.lstat()
+    # The existing Reports installer uses root:ocpp 2770. Trust only
+    # that exact owner group and refuse any world-writable directory.
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0
+            or parent.st_gid != gid or parent.st_mode & 0o007
+            or stat.S_IMODE(parent.st_mode) not in (0o2750, 0o2770, 0o750, 0o770)):
+        raise PermissionError("unsafe Reports configuration directory")
     doc = ("[forwarder]\nsource_id = " + json.dumps(device) + "\nendpoint = " +
            json.dumps(endpoint) + "\ntoken = " + json.dumps(data["token"]) + "\n").encode()
     if os.path.lexists(path):
