@@ -299,7 +299,8 @@ def live_package_epoch(package):
     return values[0]
 
 
-def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None):
+def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None,
+            maintenance_transition=False):
     _validate_root(root, expected_uid=expected_uid)
     archive = _archive(source)
     digest = hashlib.sha256(archive).hexdigest()
@@ -384,6 +385,8 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
             if gate.call("status")["frozen"]:
                 raise RuntimeError("executor admission frozen; recovery required")
         else:
+            if current.exists() and not maintenance_transition:
+                raise RuntimeError("incompatible package requires explicit maintenance transition")
             gate.begin(target / PACKAGE, current)
             frozen_transition = True
     legacy = root / LEGACY
@@ -430,6 +433,8 @@ def main():
     parser.add_argument("--source", type=Path)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--guard-executor", action="store_true")
+    parser.add_argument("--maintenance-transition", action="store_true",
+                        help="explicitly authorize an incompatible package transition")
     parser.add_argument("--recover-executor", metavar="EXPECTED_RELATIVE_RELEASE")
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -454,7 +459,7 @@ def main():
             if type(identity) is not dict or identity.get("phase") not in ("complete","rolled_back"):
                 raise RuntimeError("unfinished identity transition; explicit recovery required")
         policy = Path("/etc/gway-remote/executor-identity.json")
-        guarded = args.guard_executor or policy.exists() or policy.is_symlink() or (
+        guarded = args.guard_executor or args.maintenance_transition or policy.exists() or policy.is_symlink() or (
             args.root / GATE_JOURNAL).exists()
         if args.recover_executor is not None:
             if args.source is not None:
@@ -465,7 +470,8 @@ def main():
             if args.source is None:
                 parser.error("--source required for installation")
             gate = ExecutorGate(args.root) if guarded else None
-            print(json.dumps(install(args.source, args.root, gate=gate), sort_keys=True))
+            print(json.dumps(install(args.source, args.root, gate=gate,
+                                     maintenance_transition=args.maintenance_transition), sort_keys=True))
     finally:
         os.close(fd)
 

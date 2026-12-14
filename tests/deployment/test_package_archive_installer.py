@@ -238,10 +238,19 @@ class ArchiveInstallerTests(unittest.TestCase):
             self.assertTrue(ledger.rollback_ready()["ready"])
             original(package)
         gate.verify = verify
-        self.assertTrue(self.install(gate=gate)["changed"])
+        self.assertTrue(self.install(gate=gate, maintenance_transition=True)["changed"])
         self.assertFalse(gate.call("status")["frozen"])
         self.assertFalse(gate.journal.exists())
         self.assertEqual((self.root / "gway_remote/__main__.py").read_text(), "answer = 2\n")
+
+    def test_unmarked_update_requires_explicit_maintenance(self):
+        ledger, old, gate = self.guarded_fixture()
+        with self.assertRaisesRegex(RuntimeError, "explicit maintenance transition"):
+            self.install(gate=gate)
+        self.assertFalse(gate.journal.exists())
+        self.assertFalse(gate.call("status")["frozen"])
+        self.assertEqual(os.readlink(self.root / "gway_remote"),
+                         ".package-releases/" + old["sha256"] + "/gway_remote")
 
     def test_compatible_release_switch_and_rollback_preserve_active_jobs(self):
         from gway_remote import node_exec_worker as w
@@ -249,7 +258,7 @@ class ArchiveInstallerTests(unittest.TestCase):
         package = self.repo / "gway_remote"
         (package / "__init__.py").write_text("LIVE_PACKAGE_COMPATIBILITY = 1\n")
         self.commit()
-        first = self.install(gate=gate)
+        first = self.install(gate=gate, maintenance_transition=True)
         key = "8" * 32
         with ledger.connection() as db:
             db.execute("INSERT INTO jobs(id,node,command,status,created_at) VALUES (?,?,?,?,?)",
@@ -280,7 +289,7 @@ class ArchiveInstallerTests(unittest.TestCase):
         ledger, _, gate = self.guarded_fixture()
         (self.repo / "gway_remote/__init__.py").write_text("LIVE_PACKAGE_COMPATIBILITY = 1\n")
         self.commit()
-        first = self.install(gate=gate)
+        first = self.install(gate=gate, maintenance_transition=True)
         (self.repo / "gway_remote/__main__.py").write_text("answer = 3\n")
         self.commit()
         ledger.freeze_admission("c"*32)
@@ -295,7 +304,7 @@ class ArchiveInstallerTests(unittest.TestCase):
         helper = self.repo/"gway_remote/node_exec_update_gate.py"
         helper.write_text("GATE_CAPABILITY_VERSION = 2\nGATE_RUNTIME_BUDGETS = (60,300,900)\n")
         self.commit()
-        installed=self.install(gate=gate)
+        installed=self.install(gate=gate, maintenance_transition=True)
         live=self.root/".package-releases"/installed["sha256"]
         helper.write_text("fixture = True\n")
         self.commit()
@@ -305,12 +314,12 @@ class ArchiveInstallerTests(unittest.TestCase):
             self.assertEqual(downgrade.helper,live)
             original(package)
         downgrade.verify=verify
-        self.assertTrue(self.install(gate=downgrade)["changed"])
+        self.assertTrue(self.install(gate=downgrade, maintenance_transition=True)["changed"])
         self.assertFalse(downgrade.call("status")["frozen"])
 
     def test_explicit_downgrade_uses_retained_gate_aware_release(self):
         ledger, old, gate = self.guarded_fixture()
-        installed = self.install(gate=gate)
+        installed = self.install(gate=gate, maintenance_transition=True)
         from gway_remote import node_exec_worker as w
         key = "9"*32
         with ledger.connection() as db:
@@ -331,7 +340,7 @@ class ArchiveInstallerTests(unittest.TestCase):
             self.assertEqual(ledger.result(key),before)
             original(package)
         downgrade.verify = verify
-        self.assertEqual(self.install(gate=downgrade)["sha256"],old["sha256"])
+        self.assertEqual(self.install(gate=downgrade, maintenance_transition=True)["sha256"],old["sha256"])
         self.assertFalse(downgrade.call("status")["frozen"])
         self.assertFalse(downgrade.journal.exists())
         self.assertEqual(ledger.result(key),before)
@@ -346,7 +355,7 @@ class ArchiveInstallerTests(unittest.TestCase):
                 raise RuntimeError("candidate verification failed")
         gate.verify = verify
         with self.assertRaisesRegex(RuntimeError, "candidate verification failed"):
-            self.install(gate=gate)
+            self.install(gate=gate, maintenance_transition=True)
         self.assertEqual(os.readlink(self.root / "gway_remote"), previous)
         self.assertFalse(gate.call("status")["frozen"])
         self.assertFalse(gate.journal.exists())
@@ -359,7 +368,7 @@ class ArchiveInstallerTests(unittest.TestCase):
             raise RuntimeError("verification failed")
         gate.verify = failed
         with self.assertRaisesRegex(RuntimeError, "verification failed"):
-            self.install(gate=gate)
+            self.install(gate=gate, maintenance_transition=True)
         self.assertTrue(gate.journal.exists())
         self.assertTrue(gate.call("status")["frozen"])
         self.assertEqual(os.readlink(self.root / "gway_remote"), previous)
@@ -390,7 +399,7 @@ class ArchiveInstallerTests(unittest.TestCase):
         gate.verify = verify
         with patch.object(module.os, "replace", side_effect=replace):
             with self.assertRaisesRegex(OSError, "rollback pointer switch failed"):
-                self.install(gate=gate)
+                self.install(gate=gate, maintenance_transition=True)
         self.assertTrue(gate.journal.exists())
         self.assertTrue(gate.call("status")["frozen"])
         self.assertTrue((self.root / ".gway_remote.next").is_symlink())

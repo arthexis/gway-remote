@@ -166,6 +166,7 @@ def main():
     parser.add_argument("token")
     parser.add_argument("--cutoff")
     parser.add_argument("--profile-aware", action="store_true")
+    parser.add_argument("--primary-only", action="store_true")
     args = parser.parse_args()
     if args.operation == "reconcile-abandoned":
         print(json.dumps(run_operation(args), sort_keys=True))
@@ -203,6 +204,10 @@ def run_operation(args):
     if not DEFAULT_LEDGER.is_file() or DEFAULT_LEDGER.is_symlink():
         raise RuntimeError("existing gateway ledger required")
     ledger = RequestLedger()
+    if getattr(args, "primary_only", False):
+        if args.operation != "owner" or args.cutoff is not None:
+            raise ValueError("primary-only is an ownership inspection")
+        return {**ledger.transition_owner_status(args.token), "auxiliary": []}
     if args.operation == "reconcile-abandoned":
         from .node_exec_contract import validate_request_id
         from .watchtower_exec_service import load_service

@@ -35,9 +35,8 @@ class CompatibleRuntimeTests(unittest.TestCase):
                 def gate_call(root, record, operation):
                     calls.append(operation)
                     self.assertEqual(operation, "owner")
-                    # An active coordination lease is not an upgrade blocker.
-                    return {"frozen": False, "auxiliary": ["coordination"],
-                            "auxiliary_not_ready": ["coordination"]}
+                    self.assertEqual(record["phase"], "compatible")
+                    return {"frozen": False, "auxiliary": []}
 
                 with patch.object(stager, "verify_release", return_value="d"*64), \
                      patch.object(stager, "gate_call", side_effect=gate_call):
@@ -53,10 +52,49 @@ class CompatibleRuntimeTests(unittest.TestCase):
                 self.assertEqual(stager.current_revision(prefix), selected)
                 self.assertFalse((prefix / stager.JOURNAL).exists())
 
+    def test_primary_owner_does_not_open_auxiliary_ledgers(self):
+        from types import SimpleNamespace
+        from gway_remote import watchtower_exec_update_gate as gate
+        args = SimpleNamespace(operation="owner", token="c"*32, cutoff=None,
+                               primary_only=True)
+        with tempfile.TemporaryDirectory() as directory:
+            ledger_path = Path(directory) / "requests.sqlite3"
+            ledger_path.touch()
+            with patch.object(gate.os, "geteuid", return_value=1234), \
+                 patch.object(gate.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1234)), \
+                 patch.object(gate, "DEFAULT_LEDGER", ledger_path), \
+                 patch.object(gate, "RequestLedger") as ledger, \
+                 patch.object(gate, "configured_auxiliary_ledgers") as aux:
+                ledger.return_value.transition_owner_status.return_value = {"frozen": False}
+                self.assertEqual(gate.run_operation(args), {"frozen": False, "auxiliary": []})
+                aux.assert_not_called()
+                args.operation = "thaw"
+                with self.assertRaises(ValueError):
+                    gate.run_operation(args)
+                aux.assert_not_called()
+
     def test_package_search_path_uses_resolved_release(self):
         import gway_remote
         self.assertEqual(gway_remote.__path__, [str(PACKAGE_DIRECTORY)])
         self.assertEqual(PACKAGE_DIRECTORY, PACKAGE_DIRECTORY.resolve())
+
+    def test_incompatible_transition_rejected_without_touching_gate(self):
+        stager = load_stager()
+        old, new, token = "a"*40, "b"*40, "c"*32
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory)
+            for rev in (old, new):
+                package = prefix / "releases" / rev / "gway_remote"
+                package.mkdir(parents=True)
+                (package / "watchtower_exec_update_gate.py").write_text("# fixture\n")
+            (prefix / "current").symlink_to("releases/" + old)
+            with patch.object(stager, "verify_release", return_value="d"*64), \
+                 patch.object(stager, "gate_call") as gate:
+                with self.assertRaisesRegex(RuntimeError, "explicit maintenance transition"):
+                    stager.transition(prefix, "begin", new, token, previous=old)
+                gate.assert_not_called()
+            self.assertEqual(stager.current_revision(prefix), old)
+            self.assertFalse((prefix / stager.JOURNAL).exists())
 
     def test_missing_or_mismatched_epoch_not_compatible(self):
         stager = load_stager()

@@ -106,8 +106,8 @@ immutable releases is the reviewed contract for concurrent ledger readers and
 writers. Do not retain this value across an incompatible SQLite, receipt or
 authorization-contract change. Compatible replacement uses the existing
 installer lock, atomic pointer switch, import verification and rollback.
-Watchtower keeps its release/rollback journal without freezing execution or
-coordination ledgers. Existing explicit fences and unfinished journals must
+Watchtower keeps its release/rollback journal and checks primary gate ownership
+without opening or freezing the auxiliary coordination ledgers. Existing explicit fences and unfinished journals must
 not be overwritten or cleared by an ordinary update.
 
 The typed broker still serializes its claim with the existing node admission
@@ -118,8 +118,11 @@ prevents a conflicting deployment, not compatible package replacement.
 Historical receipts remain unchanged, and duplicate requests never replay.
 
 The first installation of a release declaring live compatibility, and
-unmarked or incompatible legacy transitions, retain the existing guarded
-maintenance path. The ordinary gway-001 backend pair refuses to automatically
+unmarked or incompatible legacy transitions, require explicit owner maintenance authorization (`--maintenance-transition`
+on the existing installer/stager, or `gway_remote_maintenance_transition=true` /
+`mcp_maintenance_transition=true` on the respective Ansible play). Ordinary
+updates refuse these transitions before acquiring a gate or switching the
+pointer. After that one-time adoption, matching epochs take the compatible path. The ordinary gway-001 backend pair refuses to automatically
 transition a pre-v3 broker: use the existing operator-owned maintenance
 boundary after independently quiescing legacy ingress and direct deployment
 routes. No cross-host freeze/thaw choreography is performed by the ordinary

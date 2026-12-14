@@ -355,7 +355,8 @@ def gate_call(prefix, record, operation):
             "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
             str(helper),operation,record["token"],
             *(["--profile-aware"] if operation in ("freeze", "status", "thaw")
-               and profile_transition(prefix, record) else [])],
+               and profile_transition(prefix, record) else []),
+            *(["--primary-only"] if operation == "owner" and record.get("phase") == "compatible" else [])],
             cwd="/",capture_output=True,text=True,check=False,timeout=15)
     except subprocess.TimeoutExpired:
         raise GateCallError(f"watchtower_gate {operation} helper_timeout") from None
@@ -562,7 +563,8 @@ def switch_pointer(prefix, revision):
     sync_directory(prefix)
 
 
-def transition(prefix, operation, revision, token, *, previous=None, verified=False, unit_root=None):
+def transition(prefix, operation, revision, token, *, previous=None, verified=False,
+               unit_root=None, maintenance_transition=False):
     prefix=Path(prefix)
     if not SHA.fullmatch(revision) or not TOKEN.fullmatch(token):
         raise ValueError("exact revision and token required")
@@ -580,6 +582,11 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             record={"token":token,"previous":previous,"target":revision,"digests":digests,
                     "phase":"prepared","selected":previous,
                     "units":snapshot_units(unit_root) if unit_root is not None else {}, "auxiliary":[]}
+            compatible = compatible_transition(prefix, record)
+            if not compatible and not maintenance_transition:
+                raise RuntimeError("incompatible runtime requires explicit maintenance transition")
+            if compatible:
+                record["phase"] = "compatible"
             owner=gate_call(prefix,record,"owner")
             if owner.get("frozen") is not False:
                 raise RuntimeError("unowned runtime fence; explicit recovery required")
@@ -590,11 +597,7 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
                     or name not in ("coordination", "coordination_canary")
                     for name in not_ready)):
                 raise RuntimeError("invalid auxiliary preflight evidence")
-            if compatible_transition(prefix, record):
-                # Keep the existing immutable release/rollback journal only.
-                # No execution or auxiliary coordination admission mutation.
-                record["phase"] = "compatible"
-            elif not_ready:
+            if not compatible and not_ready:
                 raise RuntimeError("auxiliary preflight blocked: " + ", ".join(sorted(set(not_ready))))
             write_journal(prefix,record)
         elif record is None or record["token"]!=token:
@@ -938,7 +941,11 @@ def main():
     parser.add_argument("--previous")
     parser.add_argument("--token")
     parser.add_argument("--verified",action="store_true")
+    parser.add_argument("--maintenance-transition", action="store_true",
+                        help="explicitly authorize an incompatible runtime transition")
     args = parser.parse_args()
+    if args.maintenance_transition and args.operation != "begin":
+        parser.error("maintenance authorization applies only to begin")
     if args.local_converge:
         import socket
         if (os.geteuid() != 0 or socket.gethostname() != "gway-001"
@@ -966,7 +973,8 @@ def main():
             abort_prepared(args.prefix, args.revision, args.token, UNIT_ROOT)
         else:
             transition(args.prefix,args.operation,args.revision,args.token,
-                       previous=args.previous,verified=args.verified,unit_root=UNIT_ROOT)
+                       previous=args.previous,verified=args.verified,unit_root=UNIT_ROOT,
+                       maintenance_transition=args.maintenance_transition)
     else:
         stage(args.source, args.revision, args.prefix, stage_only=args.stage_only)
 
