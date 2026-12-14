@@ -70,8 +70,14 @@ class SatellitePlanTests(unittest.TestCase):
 
     def test_component_source_validation_is_concise_and_fails_closed(self):
         # Execute the actual preflight task, never the owner installers.
-        import yaml
-        tasks = yaml.safe_load(PLAYBOOK.read_text())[0]["tasks"]
+        # Use Ansible's own interpreter: system Ansible can be installed
+        # separately from the project's Python test environment.
+        interpreter = Path(shutil.which("ansible-playbook")).read_text().splitlines()[0]
+        self.assertTrue(interpreter.startswith("#!"))
+        import shlex
+        argv = shlex.split(interpreter[2:])
+        parser = "import yaml,json,sys; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))"
+        tasks = json.loads(subprocess.check_output([*argv, "-c", parser, str(PLAYBOOK)], text=True))[0]["tasks"]
         apply = next(task for task in tasks if task["name"].startswith("Preflight only"))
         gate = next(task for task in apply["block"]
                     if task["name"] == "Verify clean component revisions")
