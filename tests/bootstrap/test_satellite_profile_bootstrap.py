@@ -105,6 +105,8 @@ class TestSatelliteProfileBootstrap(unittest.TestCase):
         self.assertIn('rm -rf --one-file-system -- "$workspace"', new_script)
         self.assertIn('workspace="$(mktemp -d)"', new_script)
         self.assertNotIn(SECRET, satellite_install_script(SATELLITE_PROFILE_V2))
+        self.assertNotIn('rev-parse HEAD', satellite_install_script(SATELLITE_PROFILE_V2))
+        self.assertIn('rev-parse HEAD', satellite_install_script(SATELLITE_PROFILE))
 
     def test_fresh_policy_readable_with_private_umask(self):
         from gway_remote import wireguard_satellite as client
