@@ -16,7 +16,7 @@ PLAYBOOK = ROOT / "ansible/playbooks/provision-satellite.yml"
 class SatelliteProfileTests(unittest.TestCase):
     def test_inventory_is_isolated_and_deny_by_default(self):
         group = json.loads(INVENTORY.read_text())["all"]["children"]["satellite_staging"]
-        self.assertEqual(list(group["hosts"]), ["gway-003"])
+        self.assertEqual(list(group["hosts"]), ["gway-003", "gway-006"])
         self.assertEqual(group["vars"]["ansible_connection"], "local")
         profile = group["vars"]["satellite_profile"]
         self.assertEqual(profile["collector_node"], "ocpp-abb-1")
@@ -42,7 +42,7 @@ class SatelliteProfileTests(unittest.TestCase):
 class SatellitePlanTests(unittest.TestCase):
     def run_play(self, *args):
         return subprocess.run(
-            ["ansible-playbook", "-i", str(INVENTORY), str(PLAYBOOK), *args],
+            ["ansible-playbook", "-i", str(INVENTORY), str(PLAYBOOK), "--limit", "gway-003", *args],
             cwd=ROOT, capture_output=True, text=True, timeout=90,
         )
 
@@ -151,6 +151,7 @@ class SatelliteStreamingTests(unittest.TestCase):
         shutil.copyfile(ROOT / "scripts/provision-satellite.sh", self.script)
         self.env = dict(os.environ, PATH=str(self.bin) + ":" + os.environ["PATH"],
                         RELEASE=str(self.root / "release"), FIXTURE_STAGE="")
+        self.write(self.bin / "hostname", "#!/bin/sh\necho gway-003\n")
         self.write(self.bin / "ansible-playbook", '''#!/bin/sh
 printf 'preflight %s\\n' "$*"
 [ "$FIXTURE_STAGE" != preflight ] || exit 3
