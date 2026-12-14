@@ -669,6 +669,29 @@ class LocalMCPStartupTests(unittest.TestCase):
         self.assertAlmostEqual(self.now, 0.05)
         self.opener.open.assert_called_once_with("http://127.0.0.1:8770/mcp", timeout=2)
 
+    def test_waits_for_command_line_before_first_exec_and_alias_pin(self):
+        self.cmdline.read_bytes.side_effect = [
+            b"", b"(systemd)\0", self.argv(self.alias), self.argv(self.expected),
+        ]
+        STAGE.verify_local(self.prefix, self.revision)
+        self.assertAlmostEqual(self.now, 0.15)
+        self.opener.open.assert_called_once()
+
+    def test_persistent_unrecognized_command_line_times_out(self):
+        self.cmdline.read_bytes.return_value = b"(systemd)\0"
+        with self.assertRaisesRegex(RuntimeError, "did not pin"):
+            STAGE.verify_local(self.prefix, self.revision)
+        self.assertAlmostEqual(self.now, 3.0)
+        self.opener.open.assert_not_called()
+
+    def test_wrong_owner_is_rejected_immediately_even_while_starting(self):
+        self.proc.stat.return_value.st_uid = 5678
+        self.cmdline.read_bytes.return_value = b""
+        with self.assertRaisesRegex(RuntimeError, "owner does not match"):
+            STAGE.verify_local(self.prefix, self.revision)
+        self.assertEqual(self.now, 0)
+        self.opener.open.assert_not_called()
+
     def test_pinned_launcher_needs_no_wait(self):
         self.cmdline.read_bytes.return_value = self.argv(self.expected)
         STAGE.verify_local(self.prefix, self.revision)
