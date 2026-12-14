@@ -14,7 +14,7 @@ SATELLITE_PROFILE = "ocpp-satellite-v1"
 SATELLITE_PROFILE_V2 = "ocpp-satellite-v2"
 SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2)
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
-SATELLITE_REMOTE_V2 = "199893577138f215c75f8c2c7d731bcea105b8d7"
+SATELLITE_REMOTE_V2 = "1827316cf9879a0344ecb18ed0425ae630aae4e4"
 SATELLITE_CSMS = "ed787d8908a3cb4c95e514aa974fecb3999dba4d"
 SATELLITE_REPORTS = "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
 
@@ -24,6 +24,9 @@ def satellite_install_script(profile: str = SATELLITE_PROFILE) -> str:
     if profile not in SATELLITE_PROFILES:
         raise ValueError("unsupported satellite profile")
     remote = SATELLITE_REMOTE_V2 if profile == SATELLITE_PROFILE_V2 else SATELLITE_REMOTE
+    # Legacy v1 keeps its existing checkout check; v2 verifies once in the
+    # canonical installation preflight, shared with manual commissioning.
+    verify_checkout = '\n    [ "$(git -C "$work/$1" rev-parse HEAD)" = "$2" ]' if profile == SATELLITE_PROFILE else ''
     return f'''set -eu
 umask 022
 export PYTHONDONTWRITEBYTECODE=1
@@ -38,8 +41,7 @@ checkout() {{
     git init -q "$work/$1"
     git -C "$work/$1" remote add origin "https://github.com/arthexis/$1.git"
     git -C "$work/$1" -c http.sslVerify=true fetch --no-tags --depth=1 origin "$2"
-    git -C "$work/$1" checkout -q --detach FETCH_HEAD
-    [ "$(git -C "$work/$1" rev-parse HEAD)" = "$2" ]
+    git -C "$work/$1" checkout -q --detach FETCH_HEAD{verify_checkout}
 }}
 checkout gway-remote {remote}
 checkout ocpp-csms {SATELLITE_CSMS}
