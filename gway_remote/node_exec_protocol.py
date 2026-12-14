@@ -15,7 +15,7 @@ import time
 from .node_exec_identity import require_account
 from .node_exec_internal_wire import COORDINATION_OPS, OWNER_FIELDS, OWNER_OPS
 from .node_exec_contract import (ABB_DEPLOYMENT_OPERATIONS, ABB_PROVIDER_READ_OPERATIONS, RELAY_ONLY_NODE,
-                                 abb_ocpp_catalog_allowed, abb_ocpp_registration,
+                                 abb_provider_catalog_allowed, abb_ocpp_registration, abb_drive_registration,
                                  validate_abb_relay_request, validate_command,
                                  validate_request_id, PROFILE_PROTOCOL_VERSION,
                                  experimental_runtime_seconds)
@@ -181,7 +181,10 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         from .mcp_node_providers import provider_call
         scope = validate(req, host)
         reserve(req)
-        result = provider_call(discover_installed_providers(), provider=req["provider"],
+        registrations = discover_installed_providers()
+        if host == RELAY_ONLY_NODE:
+            registrations = tuple(r for r in registrations if abb_drive_registration(r))
+        result = provider_call(registrations, provider=req["provider"],
                                tool=req["tool"], arguments=req["arguments"],
                                authorized_scope=scope, verified_principal=req["principal"])
         return {"node": host, "request_id": rid, "result": result}
@@ -192,9 +195,10 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         registrations = discover_installed_providers()
         registry_ms = (time.monotonic_ns() - registry_started) // 1_000_000
         if host == RELAY_ONLY_NODE:
-            # No other installed provider, mutable mode or arbitrary argv may
-            # acquire authority through this node's read-only extension.
-            registrations = tuple(r for r in registrations if abb_ocpp_registration(r))
+            # Only exact OCPP reads or fixed Drive discovery are admitted.
+            # Drive invocation exclusively uses the owner RPC branch above.
+            registrations = tuple(r for r in registrations if abb_ocpp_registration(r) or
+                                  (op == "provider_list" and abb_drive_registration(r)))
         if op == "provider_list":
             request, scope = {"operation": "provider_list"}, "read"
         elif op == "provider_select":
@@ -234,7 +238,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         else:
             result = dispatch_node_provider_request(registrations, request, **options)
         if host == RELAY_ONLY_NODE and op == "provider_list":
-            if not all(abb_ocpp_catalog_allowed(p) for p in result["providers"]):
+            if not all(abb_provider_catalog_allowed(p) for p in result["providers"]):
                 raise PermissionError("ABB provider catalog denied")
             for provider in result["providers"]:
                 # The generic discovery helper also advertises optimizations

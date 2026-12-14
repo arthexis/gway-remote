@@ -73,6 +73,65 @@ ABB_OCPP_READ_TOOLS = frozenset({"charger_list", "charger_status", "connector_li
                                  "transaction_list", "event_list"})
 
 
+# Exact typed Drive exception; no legacy provider_call or generic execute grant.
+ABB_DRIVE_SCOPES = {
+    "arthexis_drive_preview": "read", "arthexis_drive_context": "read",
+    "arthexis_drive_inspect": "read", "arthexis_drive_history": "read",
+    "arthexis_drive_prepare": "execute", "arthexis_drive_checkpoint": "execute",
+    "arthexis_drive_abandon": "execute",
+}
+
+
+# Keep the exact legacy catalog during the guarded receiver/gateway upgrade.
+ABB_ARTHEXIS_REVIEW_SCOPES = {**ABB_DRIVE_SCOPES, "arthexis_financial_evidence_review": "read"}
+ABB_ARTHEXIS_FINANCIAL_SCOPES = {**ABB_ARTHEXIS_REVIEW_SCOPES, "arthexis_financial_evidence_verify": "execute"}
+ABB_ARTHEXIS_DEPENDENCY_SCOPES = {
+    "arthexis_dependency_list": "read", "arthexis_dependency_inspect": "read",
+    "arthexis_dependency_impact": "read", "arthexis_dependency_cycles": "read",
+    "arthexis_dependency_affected": "read", "arthexis_dependency_extract": "read",
+    "arthexis_dependency_capture": "execute", "arthexis_dependency_incremental": "execute",
+}
+ABB_ARTHEXIS_SCOPES = {**ABB_ARTHEXIS_FINANCIAL_SCOPES, **ABB_ARTHEXIS_DEPENDENCY_SCOPES}
+ABB_ARTHEXIS_CATALOGS = (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_REVIEW_SCOPES,
+                         ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_SCOPES)
+
+
+def abb_drive_allowed(provider, tool, scope):
+    return (provider == "arthexis" and type(tool) is str
+            and tool in ABB_ARTHEXIS_SCOPES and scope in ("read", "execute")
+            and (scope == "execute" or ABB_ARTHEXIS_SCOPES[tool] == "read"))
+
+
+def abb_drive_registration(registration):
+    if registration.source_id != "arthexis" or not registration.enabled:
+        return False
+    executable = ("/opt/arthexis/releases/" + registration.revision
+                  + "/source/scripts/drive-provider-bridge.py")
+    return (registration.executable == executable
+            and registration.argv == (executable,) and registration.deployment is None)
+
+
+def abb_provider_catalog_allowed(provider):
+    if abb_ocpp_catalog_allowed(provider):
+        return True
+    if type(provider) is not dict or provider.get("provider") != "arthexis":
+        return False
+    tools = provider.get("tools")
+    if type(tools) is not list:
+        return False
+    if provider.get("status") == "unavailable":
+        return not tools
+    from .mcp_tool_scope import required_scope
+    return (provider.get("status") == "available"
+            and provider.get("supports_provider_read") is True
+            and len(tools) in tuple(map(len, ABB_ARTHEXIS_CATALOGS))
+            and all(type(t) is dict and type(t.get("name")) is str
+                    and ABB_ARTHEXIS_SCOPES.get(t["name"]) == required_scope(t)
+                    for t in tools)
+            and len({t["name"] for t in tools}) == len(tools)
+            and {t["name"] for t in tools} in tuple(map(set, ABB_ARTHEXIS_CATALOGS)))
+
+
 ABB_DEPLOYMENT_APPLICATIONS = frozenset({"arthexis", "ocpp_reports"})
 ABB_DEPLOYMENT_OPERATIONS = frozenset({"deployment_discovery", "deployment_preview",
                                        "deployment_status", "deployment_run"})
@@ -94,6 +153,11 @@ def validate_abb_relay_request(request):
     if (op == "provider_read" and request.get("provider") == "ocpp"
             and type(request.get("tool")) is str
             and request["tool"] in ABB_OCPP_READ_TOOLS
+            and type(request.get("arguments")) is dict):
+        return
+    if (op in ("provider_owner_read", "provider_owner_execute")
+            and abb_drive_allowed(request.get("provider"), request.get("tool"),
+                                  op.removeprefix("provider_owner_"))
             and type(request.get("arguments")) is dict):
         return
     raise PermissionError("relay-only node operation denied")

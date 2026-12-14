@@ -32,28 +32,39 @@ def configured_auxiliary_ledgers():
 
 
 class AuxiliaryFreezeError(ValueError):
-    """An auxiliary freeze failed; previously acquired gates stay held."""
+    """An auxiliary freeze failed; the root stager must reconcile ownership."""
 
 
-def transition_all(ledger, auxiliaries, operation, token):
+def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False):
     names=sorted(auxiliaries)
-    # Separate SQLite transactions: a partial acquisition deliberately
-    # retains acquired gates, and same-token resume is idempotent.
+    # Separate SQLite transactions: check all ownership first, then acquire
+    # auxiliary fences before the primary administrative execution fence.
+    # The root stager compensates a confirmed pre-activation rejection after
+    # verifying the original runtime and exact journal ownership.
     if operation=="freeze":
-        report=ledger.freeze_for_legacy_transition(token)
-        for aux in auxiliaries.values():
+        ledger.transition_owner_status(token)
+        for name in names:
+            auxiliaries[name].transition_gate("owner",token)
+        for name in names:
             try:
-                aux.transition_gate("freeze",token)
+                auxiliaries[name].transition_gate("freeze",token)
             except Exception as exc:
                 raise AuxiliaryFreezeError("auxiliary freeze incomplete") from exc
+        report=ledger.freeze_for_legacy_transition(token, profile_aware=profile_aware)
     elif operation=="status":
-        report=ledger.transition_status(token)
+        report=ledger.transition_status(token, profile_aware=profile_aware)
         for aux in auxiliaries.values():
             aux.transition_gate("status",token)
     elif operation=="owner":
         report=ledger.transition_owner_status(token)
-        aux_states=[aux.transition_gate("owner",token)["frozen"] for aux in auxiliaries.values()]
-        report["frozen"]=report["frozen"] or any(aux_states)
+        # Report bounded readiness before the stager creates a journal or
+        # acquires the primary fence. This is advisory; each freeze still
+        # checks ownership and readiness atomically under its own lock.
+        aux_states={name: auxiliaries[name].transition_gate("owner",token)
+                    for name in names}
+        report["frozen"]=report["frozen"] or any(s["frozen"] for s in aux_states.values())
+        report["auxiliary_not_ready"]=[name for name in names
+                                       if aux_states[name]["ready"] is not True]
     elif operation=="thaw":
         # Validate all ownership before releasing any gate.
         gateway=ledger.transition_owner_status(token)
@@ -62,7 +73,7 @@ def transition_all(ledger, auxiliaries, operation, token):
         for aux in auxiliaries.values():
             aux.transition_gate("thaw",token)
         if gateway["frozen"]:
-            ledger.thaw_admission(token)
+            ledger.thaw_admission(token, profile_aware=profile_aware)
         report={"thawed":True}
     else:
         raise ValueError("invalid transition operation")
@@ -154,6 +165,8 @@ def main():
     parser.add_argument("operation", choices=("freeze", "status", "owner", "thaw", "reconcile-abandoned"))
     parser.add_argument("token")
     parser.add_argument("--cutoff")
+    parser.add_argument("--profile-aware", action="store_true")
+    parser.add_argument("--primary-only", action="store_true")
     args = parser.parse_args()
     if args.operation == "reconcile-abandoned":
         print(json.dumps(run_operation(args), sort_keys=True))
@@ -191,6 +204,10 @@ def run_operation(args):
     if not DEFAULT_LEDGER.is_file() or DEFAULT_LEDGER.is_symlink():
         raise RuntimeError("existing gateway ledger required")
     ledger = RequestLedger()
+    if getattr(args, "primary_only", False):
+        if args.operation != "owner" or args.cutoff is not None:
+            raise ValueError("primary-only is an ownership inspection")
+        return {**ledger.transition_owner_status(args.token), "auxiliary": []}
     if args.operation == "reconcile-abandoned":
         from .node_exec_contract import validate_request_id
         from .watchtower_exec_service import load_service
@@ -203,7 +220,8 @@ def run_operation(args):
     else:
         if args.cutoff is not None:
             raise ValueError("cutoff is recovery-only")
-        result = transition_all(ledger,configured_auxiliary_ledgers(),args.operation,args.token)
+        result = transition_all(ledger,configured_auxiliary_ledgers(),args.operation,args.token,
+                                profile_aware=args.profile_aware)
     return result
 
 

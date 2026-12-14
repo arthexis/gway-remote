@@ -13,6 +13,7 @@ from pathlib import Path
 import pwd
 import signal
 import sqlite3
+from . import PACKAGE_DIRECTORY
 from .exec_sqlite_schema import ensure_schema
 import stat
 import subprocess
@@ -181,6 +182,17 @@ def _capture_cgroup(job_id):
     return groups[0], boot, namespace
 
 
+def _boot_changed(record):
+    """A verified, different kernel boot permits early unknown recovery."""
+    if not record["boot"]:
+        return False
+    try:
+        boot, _ = _cgroup_identity()
+        return bool(boot and boot != record["boot"])
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def _cleanup_evidence(job_id, record):
     """True only for an empty/removed bound cgroup, or a different kernel boot."""
     try:
@@ -324,19 +336,25 @@ class Jobs:
             # Limit systemd probes: each may cost up to five seconds and the
             # relay has a fifteen-second SSH deadline.
             candidates = db.execute(
-                "SELECT j.id,j.created_at,c.outcome,r.seconds AS runtime_seconds "
+                "SELECT j.id,j.status,j.created_at,c.outcome,c.boot,r.seconds AS runtime_seconds "
                 "FROM jobs j LEFT JOIN job_cleanup c ON c.id=j.id "
                 "LEFT JOIN job_runtime_profile r ON r.id=j.id "
                 "WHERE j.status IN ('queued','running') "
-                "ORDER BY (c.outcome IS NOT NULL) DESC,j.created_at,j.id LIMIT 2"
+                "ORDER BY (c.outcome IS NOT NULL) DESC,j.created_at,j.id LIMIT ?",
+                (MAX_ACTIVE_CEILING,)
             ).fetchall()
         changed = 0
+        attempted = 0
         for row in candidates:
-            if row["outcome"] is None and not _is_stale(row):
+            if (row["outcome"] is None and not _is_stale(row)
+                    and not (row["status"] == "running" and _boot_changed(row))):
                 continue
+            if attempted == 2:
+                break
             original = self.row(row["id"])["status"]
             if original not in ("queued", "running"):
                 continue
+            attempted += 1
             final = self.reconcile(row["id"])
             if final not in ("queued", "running"):
                 changed += 1
@@ -397,8 +415,8 @@ class Jobs:
         elif slot_for(node, job_id) is not None:
             raise PermissionError('request ID reserved for periodic probe')
         # Old queued/running rows without an actual systemd unit must not
-        # consume capacity forever. Reconcile only aged rows, before the
-        # admission transaction, so we never nest SQLite write locks.
+        # consume capacity forever. Reconcile aged or recoverable managed rows
+        # before the admission transaction, so we never nest SQLite write locks.
         if not is_periodic:
             self.reconcile_stale_capacity()
         else:
@@ -498,10 +516,11 @@ class Jobs:
                        (job_id, node, command, "queued", utcnow()))
             if experimental_profile is not None:
                 db.execute("INSERT INTO job_runtime_profile (id,seconds) VALUES (?,?)", (job_id, budget))
-        # The systemd user manager does not inherit the caller's Python import
-        # context. Use the Ansible-owned package tree, never a writable job dir.
+        # Pin the immutable release selected by this process, not the mutable
+        # installation pointer or the job's working directory.
+        bootstrap = ("import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
+                     "runpy.run_module('gway_remote.node_exec_worker',run_name='__main__')")
         argv = ["systemd-run", "--user", "--collect",
-                "--setenv=PYTHONPATH=/opt/gway-remote",
                 "--working-directory=" + ("/var/lib/gway-exec" if selected_user() == DEFAULT_USER else str(self.path.parent)),
                 "--unit=" + unit_name(job_id),
                 "--property=MemoryMax=" + str(DEFAULT_LIMITS["memory_max_bytes"]),
@@ -510,7 +529,8 @@ class Jobs:
                 "--property=KillMode=control-group",
                 "--property=TimeoutStopSec=" + str(SYSTEMD_STOP_GRACE_SECONDS) + "s",
                 "--property=Restart=no",
-                python, "-m", "gway_remote.node_exec_worker", "--database", str(self.path),
+                python, "-I", "-B", "-c", bootstrap, str(PACKAGE_DIRECTORY.parent),
+                "--database", str(self.path),
                 "--run", job_id]
         try:
             env = user_manager_env()
@@ -584,8 +604,14 @@ class Jobs:
     def finalize_cleanup(self, job_id, *, allow_unknown=False):
         """Publish a staged outcome only after independent kernel cleanup evidence."""
         record = self.cleanup_record(job_id)
-        if record is None or (record["outcome"] is None and not allow_unknown):
+        if record is None:
             return False
+        if record["outcome"] is None and not allow_unknown:
+            # A reboot can prove loss before the reserved runtime expires.
+            # Still require independently verified cleanup of this binding.
+            allow_unknown = _boot_changed(record)
+            if not allow_unknown:
+                return False
         if not _cleanup_evidence(job_id, record):
             return False
         with self.connection() as db:
@@ -746,8 +772,8 @@ class Jobs:
                     "cursor": None, "exit_code": None, "started_at": None, "finished_at": None,
                     "result_available": False, "reason": "result_expired"}
         # A worker killed before its terminal transaction must not appear to run
-        # indefinitely simply because there is spare capacity. Never reconcile a
-        # fresh reservation; only inspect units after the runtime + launch margin.
+        # indefinitely simply because there is spare capacity. Never probe a fresh
+        # reservation; managed cleanup may prove a reboot before the margin.
         if row["status"] in ("queued", "running"):
             stale = _is_stale(row)
             if stale:

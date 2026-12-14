@@ -3,12 +3,12 @@
 set -euo pipefail
 [[ $# == 4 && $(hostname -s) == gway-001 ]] || exit 2
 mode=$1; gway=$2; arthexis=$3; reports=$4
-case "$mode" in plan|apply) ;; *) exit 2 ;; esac
+case "$mode" in plan|apply|receiver-plan|receiver-apply) ;; *) exit 2 ;; esac
 for sha in "$gway" "$arthexis" "$reports"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 ocpp-abb-1 "bash -s -- '$mode' '$gway' '$arthexis' '$reports'" <<'ABB'
 set -euo pipefail
 [[ $(hostname -s) == ocpp-abb-1 && $(id -un) == ubuntu ]] || exit 2
-if [[ "$1" == apply ]]; then
+if [[ "$1" == apply || "$1" == receiver-apply ]]; then
   state="$HOME/.local/state"
   [[ -d "$state" && ! -L "$state" && ! -L "$state/ocpp-abb-1-deploy.lock" ]] || exit 2
   umask 077
@@ -20,7 +20,7 @@ set -euo pipefail
 umask 077
 [[ $(id -u) == 0 && $(hostname -s) == ocpp-abb-1 && $# == 4 ]] || exit 2
 mode=$1; gway=$2; arthexis=$3; reports=$4
-case "$mode" in plan|apply) ;; *) exit 2 ;; esac
+case "$mode" in plan|apply|receiver-plan|receiver-apply) ;; *) exit 2 ;; esac
 for sha in "$gway" "$arthexis" "$reports"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
 source=$(mktemp -d /root/gway-abb-eligibility.XXXXXXXX)
 trap 'rm -rf -- "$source"' EXIT
@@ -28,8 +28,19 @@ GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --single-branch --branch main 
 [[ $(git -C "$source" rev-parse HEAD) == "$gway" ]] || exit 4
 python3 -B "$source/scripts/verify-exec-relay-policy.py" --user ubuntu
 stage=(python3 -B "$source/scripts/stage-abb-deployments.py" --expected-gway-revision "$gway" --arthexis-revision "$arthexis" --reports-revision "$reports")
+if [[ "$mode" == receiver-* ]]; then
+  # Validate both installed declarations without refreshing either one.
+  python3 -B - "$arthexis" "$reports" <<'PINS'
+import json, sys
+from pathlib import Path
+p = Path("/etc/gway-remote/abb-deployments.json")
+expected = {"schema": 1, "applications": {"arthexis": sys.argv[1], "ocpp_reports": sys.argv[2]}}
+assert json.loads(p.read_text()) == expected, "existing application pins changed"
+PINS
+  stage+=(--preserve-reports)
+fi
 "${stage[@]}"
-[[ "$mode" == apply ]] || exit 0
+[[ "$mode" == apply || "$mode" == receiver-apply ]] || exit 0
 fingerprint() {
   for svc in ocpp-csms ocpp-csms-diagnose ocpp-reports-collector ocpp-reports-csms-reader ocpp-reports-ingest ocpp-reports-dashboard ocpp-reports-dashboard-admin ocpp-reports-dashboard-audi ocpp-reports-lcd-hook nginx; do
     systemctl is-active --quiet "$svc.service" || return 1
@@ -38,11 +49,19 @@ fingerprint() {
   readlink -f /opt/ocpp-reports/current
 }
 before=$(fingerprint)
+if [[ "$mode" == receiver-apply ]]; then
+  pins_before=$(sha256sum /etc/gway-remote/abb-deployments.json)
+fi
 # Canonical installer owns the durable admission gate, drain and package switch.
 # Never invoke from an ABB node_exec job: that job would be in its own drain.
 python3 -B "$source/scripts/install-package-archive.py" --source "$source" --root /opt/gway-remote --guard-executor
 python3 -B "$source/scripts/verify-exec-relay-policy.py" --user ubuntu
 [[ $(fingerprint) == "$before" ]] || { echo "Existing OCPP services changed; eligibility not published" >&2; exit 5; }
+if [[ "$mode" == receiver-apply ]]; then
+  [[ $(sha256sum /etc/gway-remote/abb-deployments.json) == "$pins_before" ]] || exit 5
+  echo ABB_RECEIVER_UPDATED_NO_APPLICATION_DECLARATION_CHANGE
+  exit 0
+fi
 "${stage[@]}" --apply
 [[ $(fingerprint) == "$before" ]] || { echo "OCPP fingerprint changed during eligibility publication" >&2; exit 5; }
 echo ABB_ELIGIBILITY_STAGED_NO_APPLICATION_DEPLOYMENT

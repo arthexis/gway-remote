@@ -272,3 +272,15 @@
         argv: [/usr/bin/python3, "{{ playbook_dir }}/arthexis-activate.py", "{{ arthexis_revision }}"]
       register: activation
       changed_when: "'activated' in activation.stdout"
+    - name: Check whether the accepted application release includes Drive
+      ansible.builtin.stat:
+        path: "{{ source }}/scripts/drive-provider-bridge.py"
+      register: drive_bridge
+    - name: Reconcile Drive provider with the accepted release
+      ansible.builtin.include_tasks: arthexis-drive.yml
+      when: drive_bridge.stat.exists
+    - name: Withdraw stale Drive manifest for a release without Drive
+      ansible.builtin.file:
+        path: /etc/gway-mcp-providers/arthexis.json
+        state: absent
+      when: not drive_bridge.stat.exists
