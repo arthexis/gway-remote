@@ -40,11 +40,11 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                 self.wfile.write(encoded)
 
         def _script(self, secret: str, device: str, server_key: str,
-                    *, repair_host_identity: bool = False) -> bytes:
+                    *, repair_host_identity: bool = False, profile: str | None = None) -> bytes:
             """HTTPS-distributed stage-one script; never includes an invitation token."""
             # URL bearer characters are restricted by the route regexp.
             return render_bootstrap_script(secret, device, server_key,
-                                           repair_host_identity=repair_host_identity)
+                                           repair_host_identity=repair_host_identity, profile=profile)
 
         def _send_artifact(self, data: bytes, media_type: str) -> None:
             self.send_response(200)
@@ -82,7 +82,8 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         ).stdout.strip()
                         self._send_artifact(
                             self._script(bootstrap_match.group(1), session["device"], key,
-                                         repair_host_identity=session["repair_host_identity"]),
+                                         repair_host_identity=session["repair_host_identity"],
+                                         profile=session.get("profile")),
                             "text/x-shellscript; charset=utf-8",
                         )
                 except (EnrollmentRejected, OSError, subprocess.CalledProcessError):
@@ -105,13 +106,19 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                     if not 0 < size <= 1024:
                         raise ValueError("bad request")
                     data = json.loads(self.rfile.read(size))
-                    if not isinstance(data, dict) or set(data) != {"device", "public_key"}:
+                    if not isinstance(data, dict) or set(data) not in ({"device", "public_key"}, {"device", "public_key", "profile"}):
                         raise ValueError("bad request")
                     device, public_key, _session = validate_enrollment(
                         {"device": data["device"], "public_key": data["public_key"],
                          "token": completion.group(1)}
                     )
-                    provisioner.ledger.complete_bootstrap(completion.group(1), device, public_key)
+                    if "profile" in data:
+                        if data["profile"] != "ocpp-satellite-v1":
+                            raise ValueError("bad profile")
+                        provisioner.ledger.complete_bootstrap(completion.group(1), device, public_key,
+                                                              profile=data["profile"])
+                    else:
+                        provisioner.ledger.complete_bootstrap(completion.group(1), device, public_key)
                 except (ValueError, TypeError, KeyError):
                     self._send(400, {"error": "invalid_request"})
                 except EnrollmentRejected:
