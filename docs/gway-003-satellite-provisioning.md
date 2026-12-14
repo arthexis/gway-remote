@@ -11,9 +11,9 @@ The explicit host allowlist must be reviewed before adding another satellite.
 
 Burn 64-bit Raspberry Pi OS with unique hostname `gway-003`, operator account,
 SSH host identity and approved network access. Do not clone another node's
-machine ID, WireGuard identity, SSH private keys or OCPP data. Check SSD
-visibility, mount strategy, free space and persistent filesystem selection
-locally; the playbook never partitions or formats disks. Set the timezone to
+machine ID, WireGuard identity, SSH private keys or OCPP data. The owner selected microSD as the intended production storage for 003.
+Verify the existing root and boot mounts, free space and persistence locally;
+no SSD is required and the playbook never partitions or formats disks. Set the timezone to
 America/Monterrey. Install Git, Ansible Core and Python >=3.11 with venv support.
 
 From a reviewed GWay Remote checkout on the workstation, preview the profile:
@@ -28,7 +28,7 @@ of the real node's readiness.
 
 ## On the new node only
 
-1. Verify hostname, ARM64 OS, SSD persistence, power, and network connectivity.
+1. Verify hostname, ARM64 OS, microSD persistence, power, and network connectivity.
    Review existing Ethernet DHCP profile and authorized Wi-Fi client profiles.
    Use the private UUID selection described in [uplink policy](nm-uplink-policy.md).
    Plan first; use the separate approved console trial, then confirm or roll
