@@ -90,7 +90,7 @@ class TestSatelliteProfileBootstrap(unittest.TestCase):
         self.assertNotIn(SATELLITE_REMOTE_V2, old_script)
         self.assertIn(SATELLITE_REMOTE_V2, new_script)
         self.assertNotIn(SATELLITE_REMOTE, new_script)
-        self.assertIn(',"profile":"ocpp-satellite-v2"', new_script)
+        self.assertIn('--profile ocpp-satellite-v2', new_script)
         self.assertEqual(self.ledger.bootstrap_session(old)["profile"], SATELLITE_PROFILE)
         issued = self.issue(profile=SATELLITE_PROFILE_V2)
         new = urlsplit(issued["url"]).path.rsplit("/", 1)[1]
@@ -99,7 +99,8 @@ class TestSatelliteProfileBootstrap(unittest.TestCase):
         self.ledger.advance(enrollment.operation_id, "committed")
         with self.assertRaises(EnrollmentRejected):
             self.ledger.complete_bootstrap(new, DEVICE, KEY, profile=SATELLITE_PROFILE)
-        self.assertTrue(self.ledger.complete_bootstrap(new, DEVICE, KEY, profile=SATELLITE_PROFILE_V2))
+        with self.assertRaises(EnrollmentRejected):
+            self.ledger.complete_bootstrap(new, DEVICE, KEY, profile=SATELLITE_PROFILE_V2)
         subprocess.run(["sh", "-n"], input=new_script, text=True, check=True)
         self.assertIn('install -d -m 0700 -o "$operator" "$workspace/source"', new_script)
         self.assertIn('rm -rf --one-file-system -- "$workspace"', new_script)
@@ -109,7 +110,7 @@ class TestSatelliteProfileBootstrap(unittest.TestCase):
         self.assertIn('checkout -q --detach "$2"', new_script)
         self.assertIn("sh scripts/provision-satellite.sh --apply", new_script)
         self.assertNotIn("ansible-playbook", satellite_install_script(SATELLITE_PROFILE_V2))
-        self.assertLess(new_script.index("scripts/provision-satellite.sh"), new_script.index("/complete"))
+        self.assertLess(new_script.index("scripts/provision-satellite.sh"), new_script.index('client.py" collector'))
         self.assertIn("ansible-playbook", satellite_install_script(SATELLITE_PROFILE))
         self.assertIn('rev-parse HEAD', satellite_install_script(SATELLITE_PROFILE))
 
