@@ -208,7 +208,7 @@ class Ledger:
         if repair_host_identity and replace:
             raise ValueError("replacement and host identity repair are mutually exclusive")
         if profile is not None:
-            if (profile != 'ocpp-satellite-v1' or device != 'gway-003'
+            if (profile not in ('ocpp-satellite-v1', 'ocpp-satellite-v2') or device != 'gway-003'
                     or repair_host_identity or replace):
                 raise ValueError('unsupported bootstrap profile or purpose')
         invitation = self.invite(
