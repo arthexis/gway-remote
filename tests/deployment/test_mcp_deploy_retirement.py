@@ -27,7 +27,9 @@ class LegacyDeployRetirementTests(unittest.TestCase):
         self.assertIn("gway_remote_exec_user: gway-exec", defaults)
         self.assertIn('gway_remote_executor_override: ""', defaults)
         self.assertNotIn("gway-001", defaults)
-        select = SELECT.read_text()
+        selection = SELECT.read_text()
+        self.assertIn("include_tasks: node-exec-selected-prerequisites.yml", selection)
+        select = SELECT.with_name("node-exec-selected-prerequisites.yml").read_text() + selection
         self.assertIn("gway_remote_exec_run_user == gway_remote_resolved_executor_user", select)
         self.assertIn("gway_remote_exec_run_user != 'root'", select)
         self.assertIn("gway_remote_exec_run_user != 'root'", select)

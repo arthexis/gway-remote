@@ -279,12 +279,16 @@ def persist_executor_user(user, *, policy=EXECUTOR_POLICY):
         raise PermissionError("root required")
     user = _existing_executor(user)
     path = Path(policy)
+    created_parent = False
     if not path.parent.exists():
         path.parent.mkdir(mode=0o755)
+        created_parent = True
     info = path.parent.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
             or info.st_mode & 0o022):
         raise PermissionError("unsafe executor policy directory")
+    if created_parent:
+        path.parent.chmod(0o755)
     value = (json.dumps({"user": user}, separators=(",", ":")) + "\n").encode()
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o644)
@@ -293,6 +297,9 @@ def persist_executor_user(user, *, policy=EXECUTOR_POLICY):
             raise PermissionError("identity changes require separate migration")
         return False
     with os.fdopen(fd, "wb") as stream:
+        # The policy is a non-secret account name, not a bearer. The executor
+        # must be able to read it even when the bootstrap uses umask 077.
+        os.fchmod(stream.fileno(), 0o644)
         stream.write(value)
         stream.flush()
         os.fsync(stream.fileno())
@@ -403,6 +410,8 @@ def _bootstrap_failure_category(stage, exc):
         return "invitation"
     if stage == "executor":
         return "executor_provisioning"
+    if stage == "collector":
+        return "collector_provisioning"
     if stage == "tunnel":
         if isinstance(exc, (HTTPError, URLError)):
             return "enrollment_transport"
@@ -410,6 +419,126 @@ def _bootstrap_failure_category(stage, exc):
             return "enrollment_or_service"
         return "tunnel_identity_or_config"
     return "bootstrap"
+
+
+def _collector_signature(device, token, public, *, completion=False):
+    import stat
+    key = Path("/etc/ssh/ssh_host_ed25519_key")
+    info = key.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise PermissionError("existing private host key required")
+    namespace = "gway-collector-bootstrap-v1"
+    message = (namespace + ("-complete" if completion else "") + "\n" + token + "\n" + device + "\n" + public + "\n").encode("ascii")
+    signed = subprocess.run(
+        ["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", namespace],
+        input=message, capture_output=True, check=True, timeout=10,
+    ).stdout.decode("ascii")
+    return signed
+
+
+def provision_collector(device, token, relay_checkout, revision):
+    """Converge the explicitly authorized relay and Reports, never enroll."""
+    import grp
+    import stat
+    if os.geteuid() != 0 or device not in ("gway-003", "gway-006") or _run("hostname", "-s") != device:
+        raise PermissionError("Collector provisioning requires the intended root console")
+    config = Path("/etc/wireguard/gway.conf")
+    info = config.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise PermissionError("unsafe existing tunnel")
+    _, public, existing = _identity(config)
+    if (existing is None or f"# GWAY Remote Device = {device}" not in existing.splitlines()
+            or _run("wg", "show", "gway", "public-key") != public):
+        raise ValueError("existing active tunnel required")
+    signed = _collector_signature(device, token, public)
+    body = json.dumps({"device": device, "public_key": public, "signature": signed}).encode()
+    request = Request("https://register.gelectriic.com/v1/bootstrap/" + token + "/collector",
+                      data=body, headers={"Content-Type": "application/json"}, method="POST")
+    with build_opener(NoRedirect()).open(request, timeout=20) as response:
+        if response.status != 200:
+            raise RuntimeError("Collector provisioning rejected")
+        raw = response.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("invalid Collector response")
+    data = json.loads(raw)
+    endpoint = "https://collector.gelectriic.com/api/replication"
+    if (not isinstance(data, dict) or set(data) != {"source_id", "endpoint", "token", "relay_public_key"}
+            or data["source_id"] != device or data["endpoint"] != endpoint
+            or not isinstance(data["token"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", data["token"])):
+        raise ValueError("invalid Collector response")
+    relay_key = _validate_ssh_host_public_key(data["relay_public_key"])
+    # The local selected operator already owns the normal sudo installation
+    # path. Reuse the reviewed role checkout as that operator, never expose
+    # the Collector credential to Ansible or change the executor identity.
+    operator = read_executor_policy()
+    if not operator or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise PermissionError("existing executor and reviewed relay source required")
+    checkout = Path(relay_checkout)
+    if not checkout.is_absolute() or not checkout.is_dir():
+        raise ValueError("missing reviewed relay checkout")
+    variables = json.dumps({"satellite_node": device, "gway_remote_exec_run_user": operator,
+                            "gway_exec_relay_public_key": relay_key})
+    actual = _run("runuser", "-u", operator, "--", "git", "-C", str(checkout), "rev-parse", "--verify", "HEAD")
+    if actual != revision:
+        raise ValueError("relay source revision mismatch")
+    subprocess.run(["runuser", "-u", operator, "--", "ansible-playbook", "-i", "localhost,",
+                    str(checkout / "ansible/playbooks/satellite-managed-relay.yml"),
+                    "-e", variables], cwd=str(checkout), check=True, timeout=180)
+    path = Path("/etc/ocpp-reports/forwarder.toml")
+    gid = grp.getgrnam("ocpp").gr_gid
+    parent = path.parent.lstat()
+    # The existing Reports installer uses root:ocpp 2770. Trust only
+    # that exact owner group and refuse any world-writable directory.
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0
+            or parent.st_gid != gid or parent.st_mode & 0o007
+            or stat.S_IMODE(parent.st_mode) not in (0o2750, 0o2770, 0o750, 0o770)):
+        raise PermissionError("unsafe Reports configuration directory")
+    doc = ("[forwarder]\nsource_id = " + json.dumps(device) + "\nendpoint = " +
+           json.dumps(endpoint) + "\ntoken = " + json.dumps(data["token"]) + "\n").encode()
+    if os.path.lexists(path):
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != gid
+                or stat.S_IMODE(info.st_mode) != 0o640 or path.read_bytes() != doc):
+            raise PermissionError("existing forwarder configuration differs; explicit review required")
+    else:
+        fd, temp = tempfile.mkstemp(prefix=".forwarder-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                os.fchown(handle.fileno(), 0, gid)
+                os.fchmod(handle.fileno(), 0o640)
+                handle.write(doc)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(temp, path)  # Never overwrite an existing credential.
+            directory = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            Path(temp).unlink(missing_ok=True)
+    # Existing canonical readiness command performs verified HTTPS and no writes.
+    subprocess.run(["runuser", "-u", "ocpp-reports", "--", "ocpp-reports",
+                    "forwarder", "check", "--remote", "--json"], check=True, timeout=30)
+    subprocess.run(["systemctl", "enable", "--now", "ocpp-reports-forwarder.service"], check=True, timeout=60)
+    subprocess.run(["systemctl", "is-active", "--quiet", "ocpp-reports-forwarder.service"], check=True)
+    print("Reports forwarder active; replication verification remains separate.")
+    # The signature is purpose-separated from credential retrieval. Only this
+    # completion, after relay convergence and readiness, can admit management.
+    return public
+
+
+def complete_managed_bootstrap(device, token, profile, public):
+    signed = _collector_signature(device, token, public, completion=True)
+    body = json.dumps({"device": device, "public_key": public, "profile": profile,
+                       "signature": signed}).encode()
+    request = Request("https://register.gelectriic.com/v1/bootstrap/" + token + "/complete",
+                      data=body, headers={"Content-Type": "application/json"}, method="POST")
+    with build_opener(NoRedirect()).open(request, timeout=60) as response:
+        if response.status != 200 or json.loads(response.read(1025)) != {"complete": True}:
+            raise RuntimeError("managed bootstrap completion rejected")
+    print("Restricted management transport verified; execution eligibility admitted.")
+
 
 
 def main(argv=None):
@@ -423,6 +552,12 @@ def main(argv=None):
     boot.add_argument("--repair", dest="repair_host_identity", action="store_true",
                       help="attest an existing matching tunnel without changing it")
     boot.add_argument("--executor-user", help="existing non-root user (only during initial provisioning)")
+    collector = sub.add_parser("collector")
+    collector.add_argument("--device", required=True)
+    collector.add_argument("--token-file", type=Path, required=True)
+    collector.add_argument("--relay-checkout", required=True)
+    collector.add_argument("--revision", required=True)
+    collector.add_argument("--profile", choices=("ocpp-satellite-v2", "ocpp-satellite-collector-v1"), required=True)
     status = sub.add_parser("status")
     status.add_argument("--config", type=Path, default=Path("/etc/wireguard/gway.conf"))
     args = parser.parse_args(argv)
@@ -438,6 +573,11 @@ def main(argv=None):
                 token = getpass.getpass("Watchtower invitation token: ")
             if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
                 raise ValueError("invalid invitation")
+            if args.action == "collector":
+                stage = "collector"
+                public = provision_collector(args.device, token, args.relay_checkout, args.revision)
+                complete_managed_bootstrap(args.device, token, args.profile, public)
+                return
             # A repair URL has its own server-side purpose and preserves the
             # existing tunnel. Do not gate it on executor account comparisons.
             # Fresh enrollment still resolves a safe non-root installer before

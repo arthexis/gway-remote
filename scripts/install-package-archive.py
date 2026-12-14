@@ -166,9 +166,22 @@ class ExecutorGate:
         self.helper = max(choices,key=lambda item:item[0])[1]
 
     def call(self, operation, *, timeout=15):
-        return json.loads(self._run(
-            self.helper, "from gway_remote.node_exec_update_gate import main;main()",
-            operation, self.token, timeout=timeout))
+        try:
+            return json.loads(self._run(
+                self.helper, "from gway_remote.node_exec_update_gate import main;main()",
+                operation, self.token, timeout=timeout))
+        except subprocess.CalledProcessError as exc:
+            # Never include argv (transaction token) or arbitrary helper stderr.
+            # Report only an allowlisted exception category and operation.
+            last = (exc.stderr or "").strip().splitlines()
+            kind = last[-1].split(":", 1)[0] if last else ""
+            if kind not in {"FileNotFoundError", "PermissionError", "ModuleNotFoundError",
+                            "ImportError", "RuntimeError", "ValueError",
+                            "sqlite3.OperationalError", "sqlite3.DatabaseError"}:
+                kind = "helper_error"
+            raise RuntimeError(f"executor package gate {operation}: {kind} (exit {exc.returncode})") from None
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"executor package gate {operation}: helper_timeout") from None
 
     @property
     def journal(self):
@@ -308,29 +321,37 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
     if releases.is_symlink():
         raise ValueError("release directory must not be a symlink")
     releases.mkdir(mode=0o755, exist_ok=True)
-    if releases.stat().st_uid != expected_uid or releases.stat().st_mode & 0o022:
-        raise PermissionError("unsafe release directory")
+    def ensure_traversable_directory(folder):
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_uid:
+            raise PermissionError("unsafe existing package release")
+        if info.st_mode & 0o022:
+            raise PermissionError("package release must not be group/world writable")
+        if stat.S_IMODE(info.st_mode) != 0o755:
+            folder.chmod(0o755)
+            return True
+        return False
+
+    # mkdir's requested mode is masked by the bootstrap's umask 077.
+    # Validate ownership and writability before repairing traversal.
+    root_repaired = ensure_traversable_directory(releases)
 
     def ensure_traversable_release(target):
-        # Both the release root and package directory must be traversable.
-        # umask 077 can also make explicitly requested mkdir(0755) private.
-        repaired = False
-        for folder in (target, target / PACKAGE):
-            info = folder.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_uid:
-                raise PermissionError("unsafe existing package release")
-            if info.st_mode & 0o022:
-                raise PermissionError("package release must not be group/world writable")
-            if stat.S_IMODE(info.st_mode) != 0o755:
-                folder.chmod(0o755)
-                repaired = True
+        repaired = ensure_traversable_directory(target)
+        package = target / PACKAGE
+        repaired = ensure_traversable_directory(package) or repaired
+        # All published package subdirectories must be traversable as well.
+        # Never follow symlinks or make writable directories trusted.
+        for folder, dirs, _ in os.walk(package, followlinks=False):
+            for name in dirs:
+                repaired = ensure_traversable_directory(Path(folder) / name) or repaired
         return repaired
 
     relative = f"{RELEASES}/{digest}/{PACKAGE}"
     current = root / PACKAGE
     if current.is_symlink() and os.readlink(current) == relative:
         target = releases / digest
-        repaired = ensure_traversable_release(target)
+        repaired = ensure_traversable_release(target) or root_repaired
         if not (root / relative / "__main__.py").is_file():
             raise ValueError("live release is missing its package")
         if gate is not None:

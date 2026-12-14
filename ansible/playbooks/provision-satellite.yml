@@ -1,7 +1,8 @@
 ---
 # Local console only. This is a composition of existing owner installers,
 # not an enrollment or deployment authorization mechanism.
-- name: Plan or provision a staged OCPP satellite
+# Owner installers run directly in scripts/provision-satellite.sh, not here.
+- name: Plan or preflight a staged OCPP satellite
   hosts: satellite_staging
   connection: local
   gather_facts: true
@@ -15,8 +16,8 @@
       ansible.builtin.assert:
         that:
           - ansible_play_hosts_all | length == 1
-          - inventory_hostname == 'gway-003'
-          - satellite_action in ['plan', 'apply']
+          - inventory_hostname in ['gway-003', 'gway-006']
+          - satellite_action in ['plan', 'preflight'] or (ansible_check_mode and satellite_action == 'apply')
           - satellite_profile.id == 'ocpp-satellite'
           - satellite_profile.version == 1
           - satellite_profile.architecture == 'aarch64'
@@ -28,6 +29,8 @@
           - satellite_profile.discover_wired_auto == false
           - satellite_profile.components | map(attribute='repository') | list == ['arthexis/ocpp-csms', 'arthexis/ocpp-reports']
           - satellite_profile.components | map(attribute='revision') | select('match', '^[0-9a-f]{40}$') | list | length == 2
+
+        fail_msg: Invalid satellite profile or action. For installation use scripts/provision-satellite.sh --apply.
 
     - name: Report profile without claiming enrollment or installation
       ansible.builtin.debug:
@@ -57,9 +60,9 @@
           vars:
             nm_uplink_action: plan
 
-    - name: Apply only after explicit local commissioning approval
+    - name: Preflight only after explicit local commissioning approval
       when:
-        - satellite_action == 'apply'
+        - satellite_action == 'preflight'
         - not ansible_check_mode
       block:
         - name: Require matching fresh-node identity and reviewed source locations
@@ -84,66 +87,26 @@
         - name: Require the wired interface before owner installers
           ansible.builtin.assert:
             that: satellite_eth0.stat.exists
-        - name: Read committed owner source revisions
-          ansible.builtin.command:
-            argv: [git, -C, "{{ item.path }}", rev-parse, --verify, HEAD]
+        - name: Verify clean component revisions
+          ansible.builtin.shell: |
+            set -eu
+            actual="$(git -C "$SOURCE" rev-parse --verify HEAD)"
+            if [ "$actual" != "$REVISION" ]; then
+              printf 'Revision mismatch: expected %s, found %s\n' "$REVISION" "$actual" >&2
+              exit 1
+            fi
+            dirty="$(git -C "$SOURCE" status --porcelain --untracked-files=all)"
+            if [ -n "$dirty" ]; then
+              printf 'Component checkout is dirty\n' >&2
+              exit 1
+            fi
+          environment:
+            SOURCE: "{{ item.path }}"
+            REVISION: "{{ item.revision }}"
           loop:
-            - {path: "{{ satellite_remote_checkout }}", revision: "{{ satellite_remote_revision }}"}
-            - {path: "{{ satellite_csms_checkout }}", revision: "{{ satellite_profile.components[0].revision }}"}
-            - {path: "{{ satellite_reports_checkout }}", revision: "{{ satellite_profile.components[1].revision }}"}
-          register: satellite_revisions
-          changed_when: false
-        - name: Require exact reviewed revisions
-          ansible.builtin.assert:
-            that: item.stdout | trim == item.item.revision
-          loop: "{{ satellite_revisions.results }}"
+            - {name: gway-remote, path: "{{ satellite_remote_checkout }}", revision: "{{ satellite_remote_revision }}"}
+            - {name: ocpp-csms, path: "{{ satellite_csms_checkout }}", revision: "{{ satellite_profile.components[0].revision }}"}
+            - {name: ocpp-reports, path: "{{ satellite_reports_checkout }}", revision: "{{ satellite_profile.components[1].revision }}"}
           loop_control:
-            label: "{{ item.item.path }}"
-        - name: Inspect source cleanliness before installing any component
-          ansible.builtin.command:
-            argv: [git, -C, "{{ item.item.path }}", status, --porcelain, --untracked-files=all]
-          loop: "{{ satellite_revisions.results }}"
-          loop_control:
-            label: "{{ item.item.path }}"
-          register: satellite_dirty
+            label: "{{ item.name }}"
           changed_when: false
-        - name: Refuse dirty sources
-          ansible.builtin.assert:
-            that: item.stdout | trim == ''
-          loop: "{{ satellite_dirty.results }}"
-          loop_control:
-            label: "{{ item.item.item.path }}"
-        - name: Converge GWay Remote using its existing local installer
-          ansible.builtin.command:
-            argv: [./deploy.sh]
-            chdir: "{{ satellite_remote_checkout }}"
-          environment:
-            GWAY_REMOTE_SKIP_MCP: '1'
-        - name: Converge CSMS without public exposure or live diagnostics probing
-          ansible.builtin.command:
-            argv:
-              - ./deploy.sh
-              - --no-private-diag-probe
-              - --
-              - -e
-              - '{"ocpp_discover_dhcp_enabled":false,"ocpp_discover_wired_auto":false,"ocpp_discover_direct_pair":[],"ocpp_discover_wired_scope":[],"ocpp_discover_duplicate_recovery":[]}'
-            chdir: "{{ satellite_csms_checkout }}"
-        - name: Converge Reports satellite using its existing role installer
-          ansible.builtin.command:
-            argv: [./deploy.sh, --satellite]
-            chdir: "{{ satellite_reports_checkout }}"
-          environment:
-            OCPP_REPORTS_NGINX_ENABLED: 'false'
-            OCPP_REPORTS_DIAGNOSTICS_NGINX_ENABLED: 'false'
-            OCPP_REPORTS_LOCAL_INGEST_ENABLED: 'false'
-        - name: Check local CSMS service after installation
-          ansible.builtin.command:
-            argv: [systemctl, is-active, ocpp-csms.service]
-          changed_when: false
-        - name: Check local Discover service after installation
-          ansible.builtin.command:
-            argv: [systemctl, is-active, ocpp-discover.service]
-          changed_when: false
-        - name: Report bounded local result
-          ansible.builtin.debug:
-            msg: Owner installers completed and local CSMS/Discover are active. Enrollment, uplink, forwarding and field acceptance require independent evidence.

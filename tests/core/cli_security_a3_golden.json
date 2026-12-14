@@ -36,7 +36,7 @@
   },
   "register --help": {
     "code": 0,
-    "stdout_sha256": "f458e3af782cbd7132954a2dc67af63717d21c33a0102f13e653cf3f6e31d53f",
+    "stdout_sha256": "9098e8b696d5b52afaa9516f12aef09a4e316e4bb50956a01d49ba493f80a52c",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "watchtower --help": {
@@ -82,7 +82,7 @@
   "register": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "cede82cbf7c39f1aaf35d66386d59ad508abdf10a3736185c2120e4c6ec3b963"
+    "stderr_sha256": "ab7dbd5d1516986cf3bcb42bb3f918cc0cfb1c58c43e4b7c66aa72d36435cfbc"
   },
   "bearer issue --days oops": {
     "code": 2,

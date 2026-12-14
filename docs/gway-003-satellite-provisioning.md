@@ -26,37 +26,98 @@ ansible-playbook -i ansible/inventory/satellite-staging.yml \
 This uses the local connection and performs no installation. It is not proof
 of the real node's readiness.
 
-## Primary installation path: profiled bootstrap URL
+## Primary installation path: managed bootstrap URL
 
-After the integration has passed CI, been reviewed and installed on Watchtower
-through its existing release process, use the privileged **local** Watchtower
-console to review registration history, then issue:
+After exact-head CI and ordinary Watchtower deployment, the root operator
+authorizes the named appliance and its separately authorized Collector source
+in one URL issuance. The Collector owner supplies the existing canonical
+forwarder TOML through private stdin; the enrollment owner stages it mode
+0600 without replacing a different credential or minting another token.
+
+For a new appliance (003 or 006), on Watchtower:
 
 ```sh
-sudo gway-remote register status
-sudo gway-remote register gway-003 --profile ocpp-satellite --minutes 60
+sudo gway-remote register gway-006 --profile ocpp-satellite --minutes 60 \
+  --collector-config-stdin < /root/authorized-forwarder.toml
 ```
 
-Run the printed one-time command directly on the 003 console as the intended
-non-root operator. Keep the URL private. The profile version is
-`ocpp-satellite-v1`, restricted to fresh gway-003 enrollment. It pins the exact
-previously reviewed #1055 composition at
-`d65a963865fb605e19a8777b5fd39225ebe8344c` and the two owner source revisions.
-It installs prerequisites, enrolls the tunnel and prepares the executor using
-the existing bootstrap, then fetches the pinned clean sources and runs the
-existing Ansible composition as the selected non-root operator. A normal
-local sudo password prompt is permitted; no sudoers policy is weakened.
-The URL is acknowledged only after local profile installation returns success.
-The acknowledgement is a client report, not independent operational evidence.
+Use the printed command only on the selected console, as its intended local
+operator. V2 pins the GWay Remote composition at
+`bc3cd572fd3b21fca1bebf369387b47ef63a6d14` and the existing CSMS and Reports revisions.
+The previous v1 recipe is unchanged; never relabel a v1 session. The local
+script enrolls and attests the host, runs the read-only preflight and direct
+owner installers with native console output, then proves possession of the
+enrolled SSH host key to retrieve the source-scoped credential and existing
+relay public key. It reuses the canonical restricted relay tasks with the
+persisted executor identity, installs protected forwarder configuration,
+verifies authenticated TLS readiness, and starts the forwarder.
 
-Do not use repair or replacement URLs to select a profile. If installation
-fails after enrollment, preserve the tunnel, inspect the exact failure, and
-retry the same unexpired URL only if the state and source are safe. If the
-session has expired, review the existing registration and use the pinned
-local recovery procedure below; do not replace a peer or issue a second
-enrollment blindly. The bootstrap does not activate NetworkManager changes,
-grant execution or repository deployment authority, configure Collector
-credentials, prove replication, or certify physical reboot recovery.
+Completion is separately signed. Watchtower derives a host pin from its
+existing attestation, probes the forced-command limits RPC as the real
+gateway account, and commits eligibility and the session receipt together.
+The existing gateway reads the updated root-owned transport configuration.
+A failed or expired session cannot admit execution. A prior explicit
+`exec revoke` remains a hold and is never cleared by a URL.
+Normal per-tool OAuth scopes, request ownership, bounded execution and
+repository allowlists remain authoritative; AgentOps is not installed or
+enabled. No new private key, general SSH account or grant command is needed.
+
+For the already enrolled and locally installed 003, use the continuation
+profile instead. It fetches only the pinned relay role source, preserves the
+existing WireGuard configuration and host key, and does not rerun owner
+installers. On the existing authorized 001 administrative session, the
+staged ABB handoff can be streamed over the two established strict SSH
+connections (do not print the token or capture the returned URL in logs):
+
+```sh
+set -o pipefail
+ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes ubuntu@ocpp-abb-1 \
+  'cat /home/ubuntu/gway-003-forwarder.toml' | \
+ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes gelectriic.com \
+  'sudo -n gway-remote register gway-003 --profile ocpp-satellite-collector --minutes 60 --collector-config-stdin'
+```
+
+This command is for a private operator terminal, not a logged remote tool
+receipt. On 003 execute the printed URL once. Confirm readiness, local
+forwarder service, Watchtower execution and independent replication before
+removing the temporary ABB handoff. A new source credential for 006 must be
+authorized by the Collector owner; do not reuse 003's token.
+
+The managed bootstrap never activates network changes, grants repository
+writes, or certifies charger routing, replication or physical reboot recovery.
+A successful signed completion is not a substitute for a real scoped MCP
+`node_exec hostname` / `id -un` and `node_result` acceptance.
+
+## Recover an already enrolled 003 (failed v1 component installation only)
+
+Use only when the owner installers did not finish. The physically recovered
+003 should use the managed continuation above, not repeat installation.
+After this repair is accepted by exact-head CI, run the following on 003 as
+the original enrolled operator, with the charger disconnected. Verify the
+Watchtower active peer and host identity separately before proceeding. Do
+not delete the WireGuard config, change executor identity, manually thaw a
+gate, remove a journal or grant remote execution. Use the reviewed recovery
+checkout, not the earlier v1 source or its leftover temporary checkout.
+
+```sh
+work="$(mktemp -d "$HOME/gway-003-recovery.XXXXXXXX")"
+git -C "$work" init
+git -C "$work" remote add origin https://github.com/arthexis/gway-remote.git
+git -C "$work" fetch --no-tags --depth=1 origin a83e5c6619288729a0d0a13dfbf944fb22cb80f4
+git -C "$work" checkout --detach FETCH_HEAD
+test "$(git -C "$work" rev-parse HEAD)" = a83e5c6619288729a0d0a13dfbf944fb22cb80f4
+sudo /usr/bin/python3 -B "$work/scripts/recover-satellite-profile.py"
+```
+
+The helper verifies the existing local tunnel and original root-controlled
+executor selection, runs the corrected pinned composition as that operator,
+and cleans only its own isolated workspace. It does not contact the enrollment
+API, acknowledge an old session, grant execution, or configure Collector
+credentials. Keep the original failed session as incomplete evidence; the
+Watchtower operator can revoke the exposed unused completion bearer by session
+ID without revoking its active peer. Verify installed services and the
+unchanged enrollment independently. A gate-journal conflict must stop recovery
+for review rather than bypass the barrier.
 
 ## Local recovery / separate commissioning steps
 
@@ -69,29 +130,26 @@ credentials, prove replication, or certify physical reboot recovery.
    `sudo gway-remote register gway-003`. Confirm whether any former registration
    exists before issuance; do not use replacement/repair implicitly. Execute
    the privately delivered command only on 003. Verify enrollment, host key,
-   tunnel and runtime separately. Do not grant execution or managed repository
-   writes as a consequence of this profile.
+   tunnel and runtime separately. For managed satellites use the managed URL
+   above; independent enrollment alone does not grant execution or repository
+   writes.
 3. On the new node, as the intended non-root operator, obtain clean local
    checkouts of GWay Remote and the two pinned owner revisions listed in the
-   staging inventory. Review pins before applying. Make the Ansible source
-   revision the reviewed commit containing this profile. Create a private
-   variables file outside all repositories with the absolute checkout paths,
-   `satellite_csms_checkout`, `satellite_reports_checkout`, and
-   `satellite_remote_revision` (full reviewed GWay Remote commit).
-   Do not include passwords or tokens. Then run only after explicit operator
-   approval, while the charger is disconnected:
+   staging inventory. From the reviewed GWay Remote checkout, run the
+   shell composition only after explicit operator approval, while the
+   charger is disconnected:
 
 ```sh
-ansible-playbook -i ansible/inventory/satellite-staging.yml \
-  ansible/playbooks/provision-satellite.yml --limit gway-003 \
-  -e @/absolute/private/satellite-vars.yml \
-  -e '{"satellite_action":"apply","satellite_console_approved":true}'
+sh scripts/provision-satellite.sh --apply REVIEWED_GWAY_REMOTE_SHA \
+  /absolute/path/to/ocpp-csms /absolute/path/to/ocpp-reports
 ```
 
-The playbook calls each existing canonical owner installer, in order, with
-clean exact revisions and with DHCP serving, routed auto-activation and live
-private diagnostic probing disabled for CSMS. It neither publishes public
-services nor installs AgentOps. It does not declare a transaction across the
+Use the full reviewed GWay Remote commit in place of the placeholder. The
+script runs the read-only Ansible preflight, then invokes the canonical
+owner installers sequentially with their output attached to the console.
+DHCP serving, routed auto-activation and live private diagnostic probing
+remain disabled for CSMS. It neither publishes new public services nor
+installs AgentOps. It does not declare a transaction across the
 three installers: if interrupted, inspect each owner's existing recovery
 procedure before repeating. Repeat on the same reviewed pins to reconcile;
 installer invocation itself is not a measured changed=0 guarantee.
