@@ -29,6 +29,9 @@
         "hosts": {
           "gway-003": {
             "satellite_site": "Audi San Pedro"
+          },
+          "gway-006": {
+            "satellite_site": "Audi Cumbres"
           }
         }
       }
