@@ -62,8 +62,8 @@ def register(subparsers, names):
         register_parser.add_argument("target", help="gway-NNN node, status, or revoke")
         register_parser.add_argument("session_id", nargs="?")
         register_parser.add_argument("--minutes", type=int, default=15)
-        register_parser.add_argument("--profile", choices=("ocpp-satellite",),
-                                     help="explicit reviewed gway-003 satellite profile v2")
+        register_parser.add_argument("--profile", choices=("ocpp-satellite", "ocpp-satellite-collector"),
+                                     help="gway-003 full satellite or credential-only continuation")
         register_parser.add_argument("--replace", action="store_true", help="issue a server-authorized replacement URL")
         register_parser.add_argument("--repair", dest="repair_host_identity", action="store_true",
                                      help="issue an explicit one-time attestation repair bootstrap")
@@ -172,11 +172,20 @@ def dispatch(args, parser):
             else:
                 if args.session_id or not DEVICE.fullmatch(args.target):
                     parser.error("register requires exactly one valid node identifier")
-                profile_options = {"profile": "ocpp-satellite-v2"} if args.profile else {}
-                url = ledger.register(args.target, minutes=args.minutes,
-                                      public_url=settings["public_url"],
-                                      repair_host_identity=args.repair_host_identity, replace=args.replace,
-                                      **profile_options)["url"]
+                if args.profile:
+                    if args.repair_host_identity or args.replace:
+                        raise ValueError("profile cannot repair or replace enrollment")
+                    from ..bootstrap_collector import load_staged_config
+                    load_staged_config(ledger, args.target)
+                if args.profile == "ocpp-satellite-collector":
+                    url = ledger.register_collector_continuation(
+                        args.target, minutes=args.minutes, public_url=settings["public_url"])["url"]
+                else:
+                    profile_options = {"profile": "ocpp-satellite-v2"} if args.profile else {}
+                    url = ledger.register(args.target, minutes=args.minutes,
+                                          public_url=settings["public_url"],
+                                          repair_host_identity=args.repair_host_identity, replace=args.replace,
+                                          **profile_options)["url"]
                 print(f"curl -fsSL '{url}' | sudo sh")
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
             parser.exit(1, "gway-remote: Watchtower registration unavailable: "
