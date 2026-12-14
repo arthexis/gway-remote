@@ -39,9 +39,10 @@ sudo gway-remote register gway-003 --profile ocpp-satellite --minutes 60
 
 Run the printed one-time command directly on the 003 console as the intended
 non-root operator. Keep the URL private. The profile version is
-`ocpp-satellite-v1`, restricted to fresh gway-003 enrollment. It pins the exact
-previously reviewed #1055 composition at
-`d65a963865fb605e19a8777b5fd39225ebe8344c` and the two owner source revisions.
+`ocpp-satellite-v2`, restricted to fresh gway-003 enrollment. It pins the
+corrected installer composition at `c53f7f2382e119da50c2eba52d02fd1730160e20`
+and the original two owner source revisions. Previously issued v1 sessions
+retain the original recipe and must not be relabeled or reused for v2.
 It installs prerequisites, enrolls the tunnel and prepares the executor using
 the existing bootstrap, then fetches the pinned clean sources and runs the
 existing Ansible composition as the selected non-root operator. A normal
@@ -50,13 +51,41 @@ The URL is acknowledged only after local profile installation returns success.
 The acknowledgement is a client report, not independent operational evidence.
 
 Do not use repair or replacement URLs to select a profile. If installation
-fails after enrollment, preserve the tunnel, inspect the exact failure, and
-retry the same unexpired URL only if the state and source are safe. If the
-session has expired, review the existing registration and use the pinned
-local recovery procedure below; do not replace a peer or issue a second
-enrollment blindly. The bootstrap does not activate NetworkManager changes,
+fails after enrollment, preserve the tunnel and inspect the exact failure.
+For the failed v1 installation on 003, do not reuse the exposed old URL.
+Use the console-only recovery below; do not replace the peer or issue a second
+enrollment. The bootstrap does not activate NetworkManager changes,
 grant execution or repository deployment authority, configure Collector
 credentials, prove replication, or certify physical reboot recovery.
+
+## Recover an already enrolled 003 (failed v1 installation)
+
+After this repair is accepted by exact-head CI, run the following on 003 as
+the original enrolled operator, with the charger disconnected. Verify the
+Watchtower active peer and host identity separately before proceeding. Do
+not delete the WireGuard config, change executor identity, manually thaw a
+gate, remove a journal or grant remote execution. Use the reviewed recovery
+checkout, not the earlier v1 source or its leftover temporary checkout.
+
+```sh
+work="$(mktemp -d "$HOME/gway-003-recovery.XXXXXXXX")"
+git -C "$work" init
+git -C "$work" remote add origin https://github.com/arthexis/gway-remote.git
+git -C "$work" fetch --no-tags --depth=1 origin 89d86874d62bacc510ed2e700a69d0a133ab60b4
+git -C "$work" checkout --detach FETCH_HEAD
+test "$(git -C "$work" rev-parse HEAD)" = 89d86874d62bacc510ed2e700a69d0a133ab60b4
+sudo /usr/bin/python3 -B "$work/scripts/recover-satellite-profile.py"
+```
+
+The helper verifies the existing local tunnel and original root-controlled
+executor selection, runs the corrected pinned composition as that operator,
+and cleans only its own isolated workspace. It does not contact the enrollment
+API, acknowledge an old session, grant execution, or configure Collector
+credentials. Keep the original failed session as incomplete evidence; the
+Watchtower operator can revoke the exposed unused completion bearer by session
+ID without revoking its active peer. Verify installed services and the
+unchanged enrollment independently. A gate-journal conflict must stop recovery
+for review rather than bypass the barrier.
 
 ## Local recovery / separate commissioning steps
 
