@@ -181,7 +181,6 @@ def dispatch(args, parser):
                         raise ValueError("profile cannot repair or replace enrollment")
                     from ..bootstrap_collector import load_staged_config, stage_config
                     if args.collector_config_stdin:
-                        import sys
                         stage_config(ledger, args.target, sys.stdin.buffer.read(4097))
                     load_staged_config(ledger, args.target)
                 if args.profile == "ocpp-satellite-collector":
