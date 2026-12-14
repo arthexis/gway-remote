@@ -1,5 +1,8 @@
 """Hermetic checks for the opt-in #1055 bootstrap composition."""
 from pathlib import Path
+import os
+from types import SimpleNamespace
+from unittest.mock import patch
 import sqlite3
 import subprocess
 import tempfile
@@ -8,7 +11,7 @@ from urllib.parse import urlsplit
 
 from gway_remote.bootstrap_script import (
     SATELLITE_PROFILE, SATELLITE_REMOTE, SATELLITE_CSMS, SATELLITE_REPORTS,
-    render_bootstrap_script, satellite_install_script,
+    SATELLITE_PROFILE_V2, SATELLITE_REMOTE_V2, render_bootstrap_script, satellite_install_script,
 )
 from gway_remote.watchtower_enrollment_ledger import Ledger, EnrollmentRejected
 
@@ -77,6 +80,49 @@ class TestSatelliteProfileBootstrap(unittest.TestCase):
             conn.execute("ALTER TABLE bootstrap_sessions DROP COLUMN profile")
         migrated = Ledger(self.path, network="10.90.0.0/24", gateway="10.90.0.1")
         self.assertIsNone(migrated.bootstrap_session(secret).get("profile"))
+
+    def test_v2_session_is_distinct_and_cannot_relabel_v1(self):
+        issued = self.issue(profile=SATELLITE_PROFILE)
+        old = urlsplit(issued["url"]).path.rsplit("/", 1)[1]
+        old_script = render_bootstrap_script(SECRET, DEVICE, KEY, profile=SATELLITE_PROFILE).decode()
+        new_script = render_bootstrap_script(SECRET, DEVICE, KEY, profile=SATELLITE_PROFILE_V2).decode()
+        self.assertIn(SATELLITE_REMOTE, old_script)
+        self.assertNotIn(SATELLITE_REMOTE_V2, old_script)
+        self.assertIn(SATELLITE_REMOTE_V2, new_script)
+        self.assertNotIn(SATELLITE_REMOTE, new_script)
+        self.assertIn(',"profile":"ocpp-satellite-v2"', new_script)
+        self.assertEqual(self.ledger.bootstrap_session(old)["profile"], SATELLITE_PROFILE)
+        issued = self.issue(profile=SATELLITE_PROFILE_V2)
+        new = urlsplit(issued["url"]).path.rsplit("/", 1)[1]
+        self.assertEqual(self.ledger.bootstrap_session(new)["profile"], SATELLITE_PROFILE_V2)
+        enrollment = self.ledger.reserve(device=DEVICE, public_key=KEY, token=new, occupied=[])
+        self.ledger.advance(enrollment.operation_id, "committed")
+        with self.assertRaises(EnrollmentRejected):
+            self.ledger.complete_bootstrap(new, DEVICE, KEY, profile=SATELLITE_PROFILE)
+        self.assertTrue(self.ledger.complete_bootstrap(new, DEVICE, KEY, profile=SATELLITE_PROFILE_V2))
+        subprocess.run(["sh", "-n"], input=new_script, text=True, check=True)
+        self.assertIn('install -d -m 0700 -o "$operator" "$workspace/source"', new_script)
+        self.assertIn('rm -rf --one-file-system -- "$workspace"', new_script)
+        self.assertIn('workspace="$(mktemp -d)"', new_script)
+        self.assertNotIn(SECRET, satellite_install_script(SATELLITE_PROFILE_V2))
+
+    def test_fresh_policy_readable_with_private_umask(self):
+        from gway_remote import wireguard_satellite as client
+        path = Path(self.temp.name) / "policy" / "executor-identity.json"
+        lstat = Path.lstat
+        def root_owned(value):
+            info = lstat(value)
+            return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
+        old = os.umask(0o077)
+        try:
+            with patch.object(client.os, "geteuid", return_value=0), \\
+                 patch.object(client, "_existing_executor", return_value="operator"), \\
+                 patch.object(Path, "lstat", root_owned):
+                self.assertTrue(client.persist_executor_user("operator", policy=path))
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        finally:
+            os.umask(old)
 
     def test_render_is_explicit_and_shell_valid(self):
         plain = render_bootstrap_script(SECRET, DEVICE, KEY).decode()
