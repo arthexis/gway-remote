@@ -65,6 +65,24 @@
       - exec_selected_bus.stat.pw_name == gway_remote_exec_run_user
     fail_msg: Selected executor user bus is unavailable; do not change the live relay identity.
 
+- name: Inspect selected private operator storage without following links
+  ansible.builtin.stat:
+    path: "/var/lib/gway-remote-exec-{{ gway_remote_exec_run_user }}"
+    follow: false
+  register: exec_selected_storage
+  when: gway_remote_exec_run_user != (gway_remote_exec_user | default('gway-exec'))
+
+- name: Refuse foreign or unsafe pre-existing selected storage
+  ansible.builtin.assert:
+    that:
+      - exec_selected_storage.stat.isdir | default(false)
+      - not (exec_selected_storage.stat.islnk | default(false))
+      - exec_selected_storage.stat.pw_name == gway_remote_exec_run_user
+      - exec_selected_storage.stat.mode == '0700'
+  when:
+    - gway_remote_exec_run_user != (gway_remote_exec_user | default('gway-exec'))
+    - exec_selected_storage.stat.exists | default(false)
+
 - name: Prepare separate private operator job storage without modifying legacy ledger
   ansible.builtin.file:
     path: "/var/lib/gway-remote-exec-{{ gway_remote_exec_run_user }}"
