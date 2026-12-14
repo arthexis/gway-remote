@@ -640,7 +640,7 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
         elif operation in ("activate","rollback"):
             expected=record["target"] if operation=="activate" else record["previous"]
             if (not live and record["phase"]!="frozen") or revision!=expected:
-                raise RuntimeError("runtime transition not prepared or wrong target")
+                raise RuntimeError("runtime transition not frozen or compatible, or wrong target")
             if not live and not gate_ready(prefix,record):
                 raise RuntimeError("gateway drain evidence incomplete")
             if operation=="activate" and current!=revision:
