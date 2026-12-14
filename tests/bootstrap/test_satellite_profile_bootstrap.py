@@ -115,8 +115,8 @@ class TestSatelliteProfileBootstrap(unittest.TestCase):
             return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
         old = os.umask(0o077)
         try:
-            with patch.object(client.os, "geteuid", return_value=0), \\
-                 patch.object(client, "_existing_executor", return_value="operator"), \\
+            with patch.object(client.os, "geteuid", return_value=0), \
+                 patch.object(client, "_existing_executor", return_value="operator"), \
                  patch.object(Path, "lstat", root_owned):
                 self.assertTrue(client.persist_executor_user("operator", policy=path))
             self.assertEqual(path.parent.stat().st_mode & 0o777, 0o755)
