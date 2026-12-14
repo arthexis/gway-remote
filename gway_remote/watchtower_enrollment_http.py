@@ -97,6 +97,30 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
         do_HEAD = do_GET
 
         def do_POST(self) -> None:
+            collector = re.fullmatch(
+                r"/v1/bootstrap/([A-Za-z0-9_-]{32,128})/collector", self.path,
+            )
+            if collector:
+                if read_only_stage or provisioner is None:
+                    self._send(404, {"error": "not_found"})
+                    return
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < size <= 4096:
+                        raise ValueError("invalid request")
+                    data = json.loads(self.rfile.read(size))
+                    if not isinstance(data, dict) or set(data) != {"device", "public_key", "signature"}:
+                        raise ValueError("invalid request")
+                    device, public_key, secret = validate_enrollment(
+                        {"device": data["device"], "public_key": data["public_key"],
+                         "token": collector.group(1)})
+                    from .bootstrap_collector import authorized_config
+                    config = authorized_config(provisioner.ledger, secret, device, public_key, data["signature"])
+                except (EnrollmentRejected, ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+                    self._send(403, {"error": "collector_provisioning_rejected"})
+                else:
+                    self._send(200, config)
+                return
             completion = re.fullmatch(
                 r"/v1/bootstrap/([A-Za-z0-9_-]{32,128})/complete", self.path,
             )
@@ -113,7 +137,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                          "token": completion.group(1)}
                     )
                     if "profile" in data:
-                        if data["profile"] not in ("ocpp-satellite-v1", "ocpp-satellite-v2"):
+                        if data["profile"] not in ("ocpp-satellite-v1", "ocpp-satellite-v2", "ocpp-satellite-collector-v1"):
                             raise ValueError("bad profile")
                         provisioner.ledger.complete_bootstrap(completion.group(1), device, public_key,
                                                               profile=data["profile"])
