@@ -31,6 +31,7 @@ class NodeExecRobustness981(unittest.TestCase):
         self.stack.enter_context(patch.object(worker, "user_manager_env", return_value={}))
         self.stack.enter_context(patch.object(worker, "command_environment", return_value=os.environ.copy()))
         self.stack.enter_context(patch.object(worker, "configured_max_active", return_value=3))
+        self.stack.enter_context(patch.object(worker, "_cgroup_identity", return_value=("boot", "namespace")))
         self.jobs = worker.Jobs(self.path, max_active=3)
         self.launch = Mock(return_value=types.SimpleNamespace(stdout=""))
         self.counter = 10000
@@ -316,6 +317,105 @@ with patch.object(w, 'require_account'), patch.object(w, 'Jobs', return_value=j)
         with patch.object(worker, "_cleanup_evidence", return_value=True):
             self.assertEqual(self.jobs.result(key)["status"], "unknown")
             self.assertIsNone(self.jobs.cleanup_record(key))
+
+    def interrupted_managed(self, profile=None, *, boot="boot", group=None):
+        key = self.submit() if profile is None else self.submit_profile(profile)
+        with self.jobs.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            worker._permit_profile_transition(db, key, True)
+            db.execute("UPDATE jobs SET status='running',started_at=? WHERE id=?",
+                       (worker.utcnow(), key))
+            db.execute("INSERT INTO job_cleanup (id,cgroup,boot,namespace) VALUES (?,?,?,?)",
+                       (key, group or "/synthetic/" + worker.unit_name(key), boot, "namespace"))
+            worker._permit_profile_transition(db, key, False)
+        return key
+
+    def test_verified_reboot_reconciles_fresh_managed_profiles(self):
+        for profile, budget in ((None, 60), ("standard", 300), ("extended", 900)):
+            with self.subTest(budget=budget):
+                key = self.interrupted_managed(profile)
+                self.assertFalse(worker._is_stale(self.jobs.row(key)))
+                with patch.object(worker, "_cgroup_identity", return_value=("new-boot", "new-namespace")):
+                    receipt = self.jobs.result(key)
+                    self.assertEqual((receipt["status"], receipt["exit_code"], receipt["stdout"]),
+                                     ("unknown", None, ""))
+                    self.assertIsNotNone(receipt["finished_at"])
+                    self.assertIsNone(self.jobs.cleanup_record(key))
+                    self.assertEqual(self.jobs.reconcile(key, execute=Mock()), "unknown")
+                    self.assertEqual(self.jobs.result(key), receipt)
+                    duplicate = Mock()
+                    self.jobs.submit("gway-001", "true", request_id=key,
+                                     experimental_profile=profile, execute=duplicate)
+                    duplicate.assert_not_called()
+
+    def test_fresh_unknown_requires_verified_reboot_and_bound_cleanup(self):
+        key = self.interrupted_managed("extended")
+        root = self.path.parent / "fake-cgroup"
+        # Even a removed cgroup on the same boot must wait for the deadline.
+        with patch.object(worker, "CGROUP_ROOT", root):
+            for identity in (("boot", "namespace"), ("boot", "other"), ("", "namespace")):
+                with self.subTest(identity=identity), patch.object(worker, "_cgroup_identity", return_value=identity):
+                    self.assertEqual(self.jobs.result(key)["status"], "running")
+                    self.assertEqual(self.jobs.reconcile(key, execute=Mock()), "running")
+            with patch.object(worker, "_cgroup_identity", side_effect=OSError("unavailable")):
+                self.assertEqual(self.jobs.result(key)["status"], "running")
+        self.assertIsNotNone(self.jobs.cleanup_record(key))
+        missing = self.interrupted_managed(boot="")
+        invalid = self.interrupted_managed(group="/unbound")
+        with patch.object(worker, "_cgroup_identity", return_value=("new-boot", "namespace")):
+            for job in (missing, invalid):
+                self.assertEqual(self.jobs.result(job)["status"], "running")
+                self.assertIsNotNone(self.jobs.cleanup_record(job))
+
+    def test_reboot_reclaims_capacity_without_touching_fresh_queued_jobs(self):
+        queued = [self.submit_profile("extended"), self.submit_profile("standard")]
+        key = self.interrupted_managed("extended")
+        self.assertFalse(worker._is_stale(self.jobs.row(key)))
+        with patch.object(worker, "_cgroup_identity", return_value=("new-boot", "namespace")):
+            admitted = self.submit()
+        self.assertEqual(self.jobs.row(key)["status"], "unknown")
+        self.assertIsNone(self.jobs.cleanup_record(key))
+        self.assertEqual([self.jobs.row(job)["status"] for job in queued + [admitted]],
+                         ["queued", "queued", "queued"])
+
+    def test_reboot_concurrent_stage_wins_over_unknown(self):
+        key = self.interrupted_managed("extended")
+        evidence = worker._cleanup_evidence
+
+        def stage(job_id, record):
+            self.assertTrue(evidence(job_id, record))
+            worker._save_outcome(self.jobs, job_id, "succeeded", 0, b"retained", False, managed=True)
+            return True
+
+        with patch.object(worker, "_cgroup_identity", return_value=("new-boot", "namespace")), \
+                patch.object(worker, "_cleanup_evidence", side_effect=stage):
+            result = self.jobs.result(key)
+        self.assertEqual((result["status"], result["exit_code"], result["stdout"]),
+                         ("succeeded", 0, "retained"))
+        self.assertIsNone(self.jobs.cleanup_record(key))
+        self.assertEqual(result, self.jobs.result(key))
+
+    def test_reboot_concurrent_unknown_finalizers_publish_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        key = self.interrupted_managed("extended")
+        barrier = threading.Barrier(4)
+        evidence = worker._cleanup_evidence
+
+        def concurrent_evidence(job_id, record):
+            confirmed = evidence(job_id, record)
+            barrier.wait(timeout=5)
+            return confirmed
+
+        with patch.object(worker, "_cgroup_identity", return_value=("new-boot", "namespace")), \
+                patch.object(worker, "_cleanup_evidence", side_effect=concurrent_evidence):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                published = list(pool.map(lambda _: self.jobs.finalize_cleanup(key), range(4)))
+        self.assertEqual(sum(published), 1)
+        receipt = self.jobs.result(key)
+        self.assertEqual((receipt["status"], receipt["exit_code"]), ("unknown", None))
+        self.assertEqual(receipt, self.jobs.result(key))
+        self.assertIsNone(self.jobs.cleanup_record(key))
 
     def test_real_crash_in_each_managed_commit_phase(self):
         # Kill the separate process inside the real SQLite transaction, or
