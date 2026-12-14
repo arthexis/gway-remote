@@ -1207,6 +1207,23 @@ class Handler(BaseHTTPRequestHandler):
                             options["verified_principal"] = verify_admission(
                                 self.server.registry, token, scope)
                         provider = routes[name][1]
+                        from .financial_receipt import TOOL as financial_tool
+                        if routes[name][1:3] == ("arthexis", financial_tool):
+                            if not has_exec or scope != "execute" or self.server.execution is None:
+                                return self.reject(401, scope="gway:execute")
+                            from .financial_receipt import verify as verify_financial_receipt
+                            principal = options["verified_principal"]
+                            def read_financial_receipt(request_id):
+                                def read_result(rid):
+                                    if self.server.bridge_transport is not None:
+                                        return self._bridge_node_tool("node_result", {"request_id": rid}, token)
+                                    return self.server.execution.result(principal=principal, request_id=rid)
+                                try:
+                                    return verify_financial_receipt(execution=self.server.execution,
+                                        principal=principal, request_id=request_id, result_reader=read_result)
+                                except (ValueError, TypeError, KeyError, IndexError, ArithmeticError, OSError):
+                                    raise PermissionError("financial_receipt_unverified") from None
+                            options["financial_receipt_reader"] = read_financial_receipt
                     rejection_stage = "forwarding"
                     from .agentops_invocation_trace import ingress
                     with ingress(provider, registry=self.server.registry,

@@ -82,10 +82,15 @@ ABB_DRIVE_SCOPES = {
 }
 
 
+# Keep the exact legacy catalog during the guarded receiver/gateway upgrade.
+ABB_ARTHEXIS_REVIEW_SCOPES = {**ABB_DRIVE_SCOPES, "arthexis_financial_evidence_review": "read"}
+ABB_ARTHEXIS_SCOPES = {**ABB_ARTHEXIS_REVIEW_SCOPES, "arthexis_financial_evidence_verify": "execute"}
+
+
 def abb_drive_allowed(provider, tool, scope):
     return (provider == "arthexis" and type(tool) is str
-            and tool in ABB_DRIVE_SCOPES and scope in ("read", "execute")
-            and (scope == "execute" or ABB_DRIVE_SCOPES[tool] == "read"))
+            and tool in ABB_ARTHEXIS_SCOPES and scope in ("read", "execute")
+            and (scope == "execute" or ABB_ARTHEXIS_SCOPES[tool] == "read"))
 
 
 def abb_drive_registration(registration):
@@ -110,11 +115,12 @@ def abb_provider_catalog_allowed(provider):
     from .mcp_tool_scope import required_scope
     return (provider.get("status") == "available"
             and provider.get("supports_provider_read") is True
-            and len(tools) == len(ABB_DRIVE_SCOPES)
+            and len(tools) in (len(ABB_DRIVE_SCOPES), len(ABB_ARTHEXIS_REVIEW_SCOPES), len(ABB_ARTHEXIS_SCOPES))
             and all(type(t) is dict and type(t.get("name")) is str
-                    and ABB_DRIVE_SCOPES.get(t["name"]) == required_scope(t)
+                    and ABB_ARTHEXIS_SCOPES.get(t["name"]) == required_scope(t)
                     for t in tools)
-            and {t["name"] for t in tools} == set(ABB_DRIVE_SCOPES))
+            and len({t["name"] for t in tools}) == len(tools)
+            and {t["name"] for t in tools} in (set(ABB_DRIVE_SCOPES), set(ABB_ARTHEXIS_REVIEW_SCOPES), set(ABB_ARTHEXIS_SCOPES)))
 
 
 ABB_DEPLOYMENT_APPLICATIONS = frozenset({"arthexis", "ocpp_reports"})
