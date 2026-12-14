@@ -52,6 +52,47 @@ application release is installed. The integration does not implement a general
 rollback of application releases; its Ansible executor identity cutover has a
 separate verified atomic SSH/sudoers/identity compensation path.
 
+## Managed deployment cleanup (#1043)
+
+The existing typed deployment broker launches its exact pinned worker in a
+transient unit under the configured non-root systemd user manager. The runner's
+existing 1800-second deadline is unchanged; the unit has the existing stop
+grace and runtime margin. Generic node_exec retains its ordinary 60-second
+budget. Do not use generic node_exec or the retired local unmanaged broker
+run command to install providers.
+
+Before invoking the declaration, the worker durably binds the request,
+declaration digest, kernel boot, cgroup and mount namespace under the provider
+lock. Runner exit or timeout is only a staged outcome. The next status poll
+or deployment admission reconciles that exact binding using the same independent
+kernel cleanup check as node_exec. Only verified empty/removed cgroup (or a
+verified changed boot) allows terminal publication and removal of the durable
+provider fence. Missing or ambiguous evidence retains the fence. A timed-out
+runner remains running with cleanup_pending and runner_timeout until that
+proof exists; the terminal outcome is failed with no invented exit code.
+A crash without a staged outcome remains uncertain even after verified cleanup.
+A different request cannot invoke a runner while cleanup is pending; the same
+ID never replays. An unresolved legacy running aggregate without a kernel
+binding requires operator review and is not automatically retired.
+
+This proves cleanup only for the bound unit under the trusted recipe contract,
+not arbitrary privileged work deliberately moved outside its cgroup. The
+existing user manager cannot necessarily signal sudo/Ansible descendants
+(confirmed by gway-001 incident requests a2162026121402120000000000000044
+and a2202026121400040000000000000012). A surviving privileged process
+therefore blocks further broker deployments rather than releasing the fence.
+No new sudo grant, privileged helper, daemon, or claim of guaranteed privileged
+termination is introduced. Provider recipes remain responsible for service
+activation and application rollback; runtime health never substitutes for
+cleanup proof or retroactively changes a timeout to success.
+
+Rollout requires independently draining legacy deployment workers and checking
+the existing selected user's systemd manager and cgroup-v2 identity on each
+eligible node (including the ABB deployment-only receiver). If unavailable,
+stop rather than fall back to detached or privileged execution. This PR's
+disposable fixtures do not certify a live privileged termination or ABB
+manager availability; those operational gates remain separately authorized.
+
 ## Provider ownership and applicability (#724)
 
 The gway-001 audit identifies three currently authorized broker applications:

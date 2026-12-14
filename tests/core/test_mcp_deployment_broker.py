@@ -1,5 +1,6 @@
 """Offline bounded deployment broker tests: no deployment subprocesses."""
 import os
+import uuid
 import fcntl
 from pathlib import Path
 import tempfile
@@ -19,6 +20,21 @@ class Result:
 
 
 class BrokerTests(unittest.TestCase):
+    def run_managed(self, application, *, state_dir, resolve, invoke):
+        broker._private_state(state_dir)
+        declaration = resolve(application)
+        rid = uuid.uuid4().hex
+        digest = broker._declaration_digest(declaration)
+        broker._write_receipt(broker._request_path(rid, state_dir), {
+            "application": application, "request_id": rid, "revision": declaration["revision"],
+            "declaration_sha256": digest, "state": "running", "started_at": "fixture"})
+        with patch.object(broker, "_capture_cgroup", return_value=("/fixture", "boot", "ns")), \
+                patch.object(broker, "_cleanup_evidence", return_value=True):
+            broker.run(application, request_id=rid, state_dir=state_dir, resolve=resolve,
+                       invoke=invoke, expected_revision=declaration["revision"],
+                       expected_declaration_sha256=digest)
+            return broker.request_status(application, rid, state_dir=state_dir, resolve=resolve)
+
     def test_preview_does_not_execute(self):
         self.assertEqual(broker.preview("agentops", resolve=lambda _: DECL)["status"], "declared")
 
@@ -30,8 +46,8 @@ class BrokerTests(unittest.TestCase):
                 calls.append((args, kwargs))
                 return Result()
             with patch.object(broker, "_eligible", return_value=DECL):
-                first = broker.run("agentops", state_dir=state, resolve=lambda _: DECL, invoke=invoke)
-                second = broker.run("agentops", state_dir=state, resolve=lambda _: DECL, invoke=invoke)
+                first = self.run_managed("agentops", state_dir=state, resolve=lambda _: DECL, invoke=invoke)
+                second = self.run_managed("agentops", state_dir=state, resolve=lambda _: DECL, invoke=invoke)
             self.assertEqual(first["state"], "succeeded")
             self.assertEqual(second["state"], "succeeded")
             self.assertEqual(len(calls), 2)
@@ -40,7 +56,7 @@ class BrokerTests(unittest.TestCase):
     def test_failed_runner_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(broker, "_eligible", return_value=DECL):
-                receipt = broker.run("agentops", state_dir=Path(directory),
+                receipt = self.run_managed("agentops", state_dir=Path(directory),
                                      resolve=lambda _: DECL,
                                      invoke=lambda *a, **k: type("Failure", (), {"returncode": 12})())
             self.assertEqual(receipt["state"], "failed")
@@ -71,8 +87,8 @@ class BrokerTests(unittest.TestCase):
                 calls.append(True)
                 return Result()
             with patch.object(broker, "_eligible", return_value=DECL):
-                broker.run("agentops", state_dir=Path(directory), resolve=lambda _: DECL, invoke=invoke)
-                broker.run("agentops", state_dir=Path(directory), resolve=lambda _: DECL, invoke=invoke)
+                self.run_managed("agentops", state_dir=Path(directory), resolve=lambda _: DECL, invoke=invoke)
+                self.run_managed("agentops", state_dir=Path(directory), resolve=lambda _: DECL, invoke=invoke)
             self.assertEqual(len(calls), 2)
 
     def test_concurrent_run_fails_closed_without_invoking_provider(self):
@@ -84,7 +100,7 @@ class BrokerTests(unittest.TestCase):
                 fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 with patch.object(broker, "_eligible", return_value=DECL):
                     with self.assertRaises(BlockingIOError):
-                        broker.run("agentops", state_dir=state, resolve=lambda _: DECL,
+                        self.run_managed("agentops", state_dir=state, resolve=lambda _: DECL,
                                    invoke=lambda *a, **k: self.fail("must not execute"))
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
@@ -95,7 +111,7 @@ class BrokerTests(unittest.TestCase):
             try:
                 with patch.object(broker, "_eligible", return_value=DECL):
                     with self.assertRaises(PermissionError):
-                        broker.run("agentops", state_dir=state, resolve=lambda _: DECL,
+                        self.run_managed("agentops", state_dir=state, resolve=lambda _: DECL,
                                    invoke=lambda *a, **k: self.fail("must not execute"))
             finally:
                 state.chmod(0o700)
@@ -154,7 +170,7 @@ class BrokerTests(unittest.TestCase):
             (state / ".managed-provider.lock").symlink_to("/etc/passwd")
             with patch.object(broker, "_eligible", return_value=DECL):
                 with self.assertRaises(PermissionError):
-                    broker.run("agentops", state_dir=state, resolve=lambda _: DECL,
+                    self.run_managed("agentops", state_dir=state, resolve=lambda _: DECL,
                                invoke=lambda *a, **k: Result())
 
 
