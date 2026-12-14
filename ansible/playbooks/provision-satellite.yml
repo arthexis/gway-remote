@@ -84,35 +84,29 @@
         - name: Require the wired interface before owner installers
           ansible.builtin.assert:
             that: satellite_eth0.stat.exists
-        - name: Read committed owner source revisions
-          ansible.builtin.command:
-            argv: [git, -C, "{{ item.path }}", rev-parse, --verify, HEAD]
+        - name: Verify clean component revisions
+          ansible.builtin.shell: |
+            set -eu
+            actual="$(git -C "$SOURCE" rev-parse --verify HEAD)"
+            if [ "$actual" != "$REVISION" ]; then
+              printf 'Revision mismatch: expected %s, found %s\n' "$REVISION" "$actual" >&2
+              exit 1
+            fi
+            dirty="$(git -C "$SOURCE" status --porcelain --untracked-files=all)"
+            if [ -n "$dirty" ]; then
+              printf 'Component checkout is dirty\n' >&2
+              exit 1
+            fi
+          environment:
+            SOURCE: "{{ item.path }}"
+            REVISION: "{{ item.revision }}"
           loop:
-            - {path: "{{ satellite_remote_checkout }}", revision: "{{ satellite_remote_revision }}"}
-            - {path: "{{ satellite_csms_checkout }}", revision: "{{ satellite_profile.components[0].revision }}"}
-            - {path: "{{ satellite_reports_checkout }}", revision: "{{ satellite_profile.components[1].revision }}"}
-          register: satellite_revisions
+            - {name: gway-remote, path: "{{ satellite_remote_checkout }}", revision: "{{ satellite_remote_revision }}"}
+            - {name: ocpp-csms, path: "{{ satellite_csms_checkout }}", revision: "{{ satellite_profile.components[0].revision }}"}
+            - {name: ocpp-reports, path: "{{ satellite_reports_checkout }}", revision: "{{ satellite_profile.components[1].revision }}"}
+          loop_control:
+            label: "{{ item.name }}"
           changed_when: false
-        - name: Require exact reviewed revisions
-          ansible.builtin.assert:
-            that: item.stdout | trim == item.item.revision
-          loop: "{{ satellite_revisions.results }}"
-          loop_control:
-            label: "{{ item.item.path }}"
-        - name: Inspect source cleanliness before installing any component
-          ansible.builtin.command:
-            argv: [git, -C, "{{ item.item.path }}", status, --porcelain, --untracked-files=all]
-          loop: "{{ satellite_revisions.results }}"
-          loop_control:
-            label: "{{ item.item.path }}"
-          register: satellite_dirty
-          changed_when: false
-        - name: Refuse dirty sources
-          ansible.builtin.assert:
-            that: item.stdout | trim == ''
-          loop: "{{ satellite_dirty.results }}"
-          loop_control:
-            label: "{{ item.item.item.path }}"
         - name: Converge GWay Remote using its existing local installer
           ansible.builtin.command:
             argv: [./deploy.sh]
