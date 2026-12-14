@@ -12,6 +12,7 @@ import shlex
 # new profile version rather than silently changing an issued session.
 SATELLITE_PROFILE = "ocpp-satellite-v1"
 SATELLITE_PROFILE_V2 = "ocpp-satellite-v2"
+COLLECTOR_CONTINUATION = "ocpp-satellite-collector-v1"
 SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2)
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
 SATELLITE_REMOTE_V2 = "06ade69fe775d42e7a559279797d6b2a06dea8c8"
@@ -76,21 +77,34 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
                             *, repair_host_identity: bool = False,
                             profile: str | None = None) -> bytes:
     """Return the established stage-one shell bytes, without side effects."""
-    if profile is not None and (profile not in SATELLITE_PROFILES or device != "gway-003"
+    if profile is not None and (profile not in (*SATELLITE_PROFILES, COLLECTOR_CONTINUATION) or device != "gway-003"
                                 or repair_host_identity):
         raise ValueError("unsupported bootstrap profile")
     profile_preflight = ""
     profile_install = ""
     ack_profile = ""
+    continuation = profile == COLLECTOR_CONTINUATION
+    collector_install = ""
     if profile:
         profile_preflight = """[ "$(uname -m)" = aarch64 ] && [ -e /sys/class/net/eth0 ] || { echo 'unsupported satellite hardware' >&2; exit 1; }
 """
-        # The selected executor policy was persisted by the standalone client.
-        operator_read = 'import runpy,sys; print(runpy.run_path(sys.argv[1])["read_executor_policy"]())'
-        profile_install = ('operator="$(python3 -c ' + shlex.quote(operator_read)
-                           + ' "$temp/client.py")"\n'
-                           + satellite_workspace_script(profile))
         ack_profile = ',"profile":"' + profile + '"'
+        if not continuation:
+            operator_read = 'import runpy,sys; print(runpy.run_path(sys.argv[1])["read_executor_policy"]())'
+            profile_install = ('operator="$(python3 -c ' + shlex.quote(operator_read)
+                               + ' "$temp/client.py")"\n'
+                               + satellite_workspace_script(profile))
+        if profile in (SATELLITE_PROFILE_V2, COLLECTOR_CONTINUATION):
+            collector_install = f'python3 "$temp/client.py" collector --device \'{device}\' --token-file "$temp/session"\n'
+    if continuation:
+        stage_one = ""
+        dependencies = ""
+    else:
+        stage_one = f"""python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''} "$@"
+"""
+        dependencies = """export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq python3 curl wireguard-tools""" + (' git ansible-core python3-venv openssh-server' if profile else '') + '\n'
     source = f"""#!/bin/sh
 set -eu
 umask 077
@@ -115,15 +129,16 @@ if [ "{'1' if repair_host_identity else '0'}" = "1" ] && [ "$#" -ne 0 ]; then
   echo 'host identity repair does not accept executor override' >&2
   exit 2
 fi
+if [ "{'1' if continuation else '0'}" = "1" ] && [ "$#" -ne 0 ]; then
+  echo 'Collector continuation does not accept executor override' >&2
+  exit 2
+fi
 if [ "$#" -eq 0 ] && [ -z "${{SUDO_USER:-}}" ] && [ "{'1' if repair_host_identity else '0'}" != "1" ]; then
   echo 'bootstrap requires sudo origin or --executor-user' >&2
   exit 2
 fi
 command -v apt-get >/dev/null || {{ echo 'unsupported distribution' >&2; exit 1; }}
-{profile_preflight}export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq python3 curl wireguard-tools{' git ansible-core python3-venv openssh-server' if profile else ''}
-temp="$(mktemp -d)"
+{profile_preflight}{dependencies}temp="$(mktemp -d)"
 workspace=""
 cleanup() {{
   rc=$?
@@ -138,8 +153,7 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 curl -fsS --proto '=https' --max-redirs 0 'https://register.gelectriic.com/v1/bootstrap/{secret}/client.py' -o "$temp/client.py"
 printf '%s' '{secret}' > "$temp/session"
-python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''} "$@"
-{profile_install}pub="$(wg show gway public-key)"
+{stage_one}{profile_install}{collector_install}pub="$(wg show gway public-key)"
 printf '{{"device":"%s","public_key":"%s"{ack_profile}}}' '{device}' "$pub" > "$temp/ack.json"
 curl -fsS --proto '=https' --max-redirs 0 -X POST -H 'Content-Type: application/json' --data-binary @"$temp/ack.json" 'https://register.gelectriic.com/v1/bootstrap/{secret}/complete' >/dev/null
 """
