@@ -35,6 +35,10 @@ def load_staged_config(ledger, device):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
             raise PermissionError("unsafe credential file")
         raw = stream.read(4097)
+    return parse_config(raw)
+
+
+def parse_config(raw):
     # Python 3.10 Watchtower: accept the exact canonical simple TOML emitted
     # by the Collector owner's handoff, not arbitrary TOML or secret fields.
     if len(raw) > 4096:
@@ -46,6 +50,37 @@ def load_staged_config(ledger, device):
     if not match:
         raise ValueError("invalid staged Collector configuration")
     return {"source_id": SOURCE, "endpoint": ENDPOINT, "token": match.group(1)}
+
+
+def stage_config(ledger, device, raw):
+    """Privileged operator import via stdin. Never overwrite or mint a token."""
+    if os.geteuid() != 0 or device != SOURCE:
+        raise PermissionError("Collector staging requires enrollment owner")
+    parse_config(raw)
+    parent = ledger.path.parent
+    info = parent.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise PermissionError("unsafe credential directory")
+    path = parent / (device + "-forwarder.toml")
+    if os.path.lexists(path):
+        if load_staged_config(ledger, device) != parse_config(raw):
+            raise PermissionError("different credential already staged")
+        return
+    fd, name = tempfile.mkstemp(prefix=".collector-stage-", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(name, path)
+        directory = os.open(parent, os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
 def signed_message(secret, device, public_key):
