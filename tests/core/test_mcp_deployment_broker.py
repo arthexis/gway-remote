@@ -20,6 +20,17 @@ class Result:
 
 
 class BrokerTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ledger = broker.Jobs(Path(tmp.name) / "jobs.sqlite3")
+        gate = patch.object(broker, "Jobs", return_value=ledger)
+        gate.start()
+        self.addCleanup(gate.stop)
+        active = patch.object(broker, "_require_current_package")
+        active.start()
+        self.addCleanup(active.stop)
+
     def run_managed(self, application, *, state_dir, resolve, invoke):
         broker._private_state(state_dir)
         declaration = resolve(application)

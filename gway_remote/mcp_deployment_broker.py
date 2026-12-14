@@ -5,6 +5,7 @@ Watchtower must never supply
 runner paths, arbitrary arguments, or environment variables.
 """
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -20,7 +21,7 @@ from datetime import datetime, timezone, timedelta
 
 from .mcp_deployment_resolver import resolve_deployment
 from .node_exec_worker import (_capture_cgroup, _cleanup_evidence, unit_name,
-                               user_manager_env)
+                               user_manager_env, Jobs)
 from .node_exec_contract import (SYSTEMD_RUNTIME_MARGIN_SECONDS,
                                  SYSTEMD_STOP_GRACE_SECONDS, LAUNCH_ACK_SECONDS)
 
@@ -217,8 +218,63 @@ def _reconcile_pending(state_dir):
         os.close(fd)
 
 
+@contextmanager
+def _admission(jobs=None):
+    """Serialize provider admission with the existing executor freeze."""
+    jobs = Jobs() if jobs is None else jobs
+    with jobs.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
+            raise PermissionError("executor admission frozen")
+        yield
+
+
+def _require_current_package():
+    # A delayed worker pinned to an immutable pre-transition release must
+    # not start after the new release has thawed admission.
+    active = Path("/opt/gway-remote/gway_remote").resolve(strict=True)
+    if Path(__file__).resolve().parent != active:
+        raise PermissionError("deployment worker package superseded")
+
+
+def deployments_drained(state_dir=STATE_DIR):
+    """Use existing provider/worker locks and independent cleanup evidence."""
+    if not os.path.lexists(state_dir):
+        return True
+    _private_state(state_dir)
+    try:
+        fd = _provider_lock(state_dir)
+    except BlockingIOError:
+        return False
+    try:
+        if not _finalize_pending(state_dir):
+            return False
+        for path in state_dir.glob("status-*.json"):
+            _trusted(path)
+            if json.loads(path.read_text()).get("state") not in {
+                    "succeeded", "failed", "uncertain"}:
+                return False
+        for path in state_dir.glob(".request-lock-*"):
+            _trusted(path)
+            lock = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(lock)
+                if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                    raise PermissionError("unsafe worker lock")
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+            finally:
+                os.close(lock)
+        return True
+    finally:
+        os.close(fd)
+
+
 def run(application, *, request_id=None, state_dir=STATE_DIR, resolve=resolve_deployment,
-        invoke=subprocess.run, expected_revision=None, expected_declaration_sha256=None):
+        invoke=subprocess.run, expected_revision=None, expected_declaration_sha256=None,
+        jobs=None):
     """Run only inside the typed request's managed unit; stage, never attest cleanup."""
     if request_id is None:
         raise PermissionError("typed deployment request required")
@@ -244,11 +300,13 @@ def run(application, *, request_id=None, state_dir=STATE_DIR, resolve=resolve_de
             "revision": expected_revision, "declaration_sha256": expected_declaration_sha256,
             "state": "running"}.items()):
             raise PermissionError("deployment worker receipt mismatch")
-        binding = dict(zip(("cgroup", "boot", "namespace"),
-                           _capture_cgroup(_cleanup_id(request_id)), strict=True))
-        pending = {**receipt, "binding": binding}
-        _write_receipt(state_dir / PENDING, pending)
-        _write_receipt(_receipt_path(application, state_dir), receipt)
+        with _admission(jobs):
+            _require_current_package()
+            binding = dict(zip(("cgroup", "boot", "namespace"),
+                               _capture_cgroup(_cleanup_id(request_id)), strict=True))
+            pending = {**receipt, "binding": binding}
+            _write_receipt(state_dir / PENDING, pending)
+            _write_receipt(_receipt_path(application, state_dir), receipt)
         try:
             result = invoke([declaration["runner"]], cwd=declaration["checkout"],
                             env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": pwd.getpwuid(os.geteuid()).pw_dir},
@@ -398,7 +456,7 @@ def _uncertain_launch(path, receipt):
 
 
 def accept(application, request_id, *, expected_revision, state_dir=STATE_DIR,
-           resolve=resolve_deployment, spawn=None):
+           resolve=resolve_deployment, spawn=None, jobs=None):
     """Durably claim a request before launching a managed, unprivileged worker.
 
     No retry of an existing ID ever starts another process. An interrupted
@@ -413,55 +471,68 @@ def accept(application, request_id, *, expected_revision, state_dir=STATE_DIR,
     path = _request_path(request_id, state_dir)
     if path.is_symlink():
         raise PermissionError("symlink request receipt denied")
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    except FileExistsError:
+    if path.exists():
         try:
-            existing = request_status(application, request_id, state_dir=state_dir,
-                                      resolve=resolve)
+            existing = request_status(application, request_id, state_dir=state_dir, resolve=resolve)
         except ValueError:
-            # Another process may still be fsyncing its initial receipt.
-            # Never interpret an incomplete durable claim as permission to retry.
-            return {"application": application, "request_id": request_id,
-                    "state": "uncertain"}
+            return {"application": application, "request_id": request_id, "state": "uncertain"}
         if (existing.get("state") == "uncertain" and "revision" not in existing):
             return existing
-        if (existing["revision"] != declaration["revision"] or
-                existing.get("declaration_sha256") != _declaration_digest(declaration)):
+        if (existing.get("revision") != declaration["revision"]
+                or existing.get("declaration_sha256") != _declaration_digest(declaration)):
             raise PermissionError("request bound to another deployment revision")
         return existing
-    receipt = {"application": application, "request_id": request_id,
-               "revision": declaration["revision"],
-               "declaration_sha256": _declaration_digest(declaration),
-               "state": "accepted",
-               "started_at": datetime.now(timezone.utc).isoformat()}
-    try:
-        with os.fdopen(fd, "w") as stream:
-            json.dump(receipt, stream, sort_keys=True)
-            stream.flush()
-            os.fsync(stream.fileno())
-        dirfd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY)
+    with _admission(jobs):
+        _require_current_package()
         try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
-    except BaseException:
-        # Fail closed: the claimed ID is never automatically dispatched again.
-        raise
-    try:
-        (spawn or _launch_worker)(_worker_argv(application, request_id),
-              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-              stderr=subprocess.DEVNULL, close_fds=True,
-              start_new_session=True,
-              env={"PATH": "/usr/local/bin:/usr/bin:/bin",
-                   "HOME": pwd.getpwuid(os.geteuid()).pw_dir})
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        return _uncertain_launch(path, receipt)
-    return receipt
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            try:
+                existing = request_status(application, request_id, state_dir=state_dir,
+                                          resolve=resolve, worker_claim=True)
+            except ValueError:
+                # Another process may still be fsyncing its initial receipt.
+                # Never interpret an incomplete durable claim as permission to retry.
+                return {"application": application, "request_id": request_id,
+                        "state": "uncertain"}
+            if (existing.get("state") == "uncertain" and "revision" not in existing):
+                return existing
+            if (existing["revision"] != declaration["revision"] or
+                    existing.get("declaration_sha256") != _declaration_digest(declaration)):
+                raise PermissionError("request bound to another deployment revision")
+            return existing
+        receipt = {"application": application, "request_id": request_id,
+                   "revision": declaration["revision"],
+                   "declaration_sha256": _declaration_digest(declaration),
+                   "state": "accepted",
+                   "started_at": datetime.now(timezone.utc).isoformat()}
+        try:
+            with os.fdopen(fd, "w") as stream:
+                json.dump(receipt, stream, sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
+            dirfd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dirfd)
+            finally:
+                os.close(dirfd)
+        except BaseException:
+            # Fail closed: the claimed ID is never automatically dispatched again.
+            raise
+        try:
+            (spawn or _launch_worker)(_worker_argv(application, request_id),
+                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL, close_fds=True,
+                  start_new_session=True,
+                  env={"PATH": "/usr/local/bin:/usr/bin:/bin",
+                       "HOME": pwd.getpwuid(os.geteuid()).pw_dir})
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return _uncertain_launch(path, receipt)
+        return receipt
 
 
 def worker(application, request_id, *, state_dir=STATE_DIR,
-           resolve=resolve_deployment):
+           resolve=resolve_deployment, jobs=None):
     """Managed worker; never re-launches another request."""
     _private_state(state_dir)
     lock_path = state_dir / (".request-lock-" + _request_path(request_id, state_dir).stem)
@@ -485,7 +556,7 @@ def worker(application, request_id, *, state_dir=STATE_DIR,
         try:
             result = run(application, request_id=request_id, state_dir=state_dir, resolve=resolve,
                          expected_revision=receipt["revision"],
-                         expected_declaration_sha256=receipt["declaration_sha256"])
+                         expected_declaration_sha256=receipt["declaration_sha256"], jobs=jobs)
             if result.get("cleanup_pending"):
                 return result
             receipt["state"] = result["state"]

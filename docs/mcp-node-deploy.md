@@ -93,6 +93,36 @@ stop rather than fall back to detached or privileged execution. This PR's
 disposable fixtures do not certify a live privileged termination or ABB
 manager availability; those operational gates remain separately authorized.
 
+### Package replacement admission
+
+The typed broker shares the existing node executor's SQLite
+\`job_admission_gate\`. A new claim and its bounded launch acknowledgement are
+serialized with freeze through the existing writer transaction. Before
+entering the runner, the worker repeats that check and durably records its
+bound cleanup claim under the provider lock. A superseded immutable package
+cannot enter a new runner even after thaw. Existing request status and
+duplicate lookups remain available, with no replay.
+
+Gate capability 3 extends both drain and thaw to require the existing
+manager/cgroup scan, provider lock, per-request locks, and independent pending
+cleanup reconciliation. It retains the existing runtime budgets; a busy
+deployment may exhaust the existing package drain deadline and leave the
+installer frozen for explicit recovery. Historical uncertain receipts are
+not rewritten merely to drain an inactive node.
+
+**First activation from a legacy broker:** the previously installed
+dispatcher does not honor this node freeze. Before replacing such a package
+(or reverting to a pre-v3 broker), independently quiesce its ingress with the
+existing Watchtower request-admission freeze and owner-controlled local
+deployment routes, verify that no legacy dispatch or worker remains in
+flight, and hold that maintenance boundary through activation/verification.
+The local drain helper alone is not proof of legacy admission quiescence.
+The ordinary automatic backend pair does not currently coordinate that
+cross-host first-activation window; do not merge solely on green CI until
+the window is arranged. No new service, privilege or maintenance database
+is introduced. Existing historical drainage findings in #1043 do not
+authorize a deployment or replace this transition-time check.
+
 ## Provider ownership and applicability (#724)
 
 The gway-001 audit identifies three currently authorized broker applications:

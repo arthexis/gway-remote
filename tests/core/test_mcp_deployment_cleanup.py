@@ -5,6 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from gway_remote import mcp_deployment_broker as broker
 
@@ -43,6 +45,15 @@ def execute(rid, deployment, invoke):
 
 class DeploymentCleanupTests(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ledger = broker.Jobs(Path(tmp.name) / "jobs.sqlite3")
+        gate = patch.object(broker, "Jobs", return_value=ledger)
+        gate.start()
+        self.addCleanup(gate.stop)
+        active = patch.object(broker, "_require_current_package")
+        active.start()
+        self.addCleanup(active.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp_path = Path(tmp.name)
@@ -166,13 +177,26 @@ class DeploymentCleanupTests(unittest.TestCase):
         tmp_path = self.tmp_path
         declaration, opts = deployment
         rid = "7"*32
-        def lost(*a, **k):
-            execute(rid, deployment, lambda *a, **k: subprocess.CompletedProcess([], 0))
-            raise subprocess.TimeoutExpired(a, 10)
-        with patch.object(broker, "_cleanup_evidence", return_value=False):
+        # Model a real asynchronous systemd child. It can claim its receipt
+        # while the parent holds the SQLite writer lock, but cannot enter the
+        # runner until the parent returns and releases admission.
+        path = broker._request_path(rid, opts["state_dir"])
+        with ThreadPoolExecutor(max_workers=1) as pool, \
+             patch.object(broker, "_cleanup_evidence", return_value=False):
+            children = []
+            def lost(*a, **k):
+                children.append(pool.submit(execute, rid, deployment,
+                    lambda *a, **k: subprocess.CompletedProcess([], 0)))
+                deadline = time.monotonic() + 2
+                while json.loads(path.read_text())["state"] != "running":
+                    if time.monotonic() >= deadline:
+                        self.fail("child did not claim")
+                    time.sleep(.01)
+                raise subprocess.TimeoutExpired(a, 10)
             result = broker.accept("sample", rid, expected_revision=declaration["revision"],
                                    spawn=lost, **opts)
-            assert result["state"] == "running"
+            assert result["state"] in {"running", "uncertain"}
+            assert children[0].result(timeout=5)["cleanup_pending"]
             assert observed(rid, deployment)["cleanup_pending"]
         with patch.object(broker, "_cleanup_evidence", return_value=True):
             assert observed(rid, deployment)["state"] == "succeeded"
@@ -238,3 +262,134 @@ class DeploymentCleanupTests(unittest.TestCase):
             assert observed(rid, deployment)["state"] == "succeeded"
             assert path.read_bytes() == before
             assert not (opts["state_dir"] / broker.PENDING).exists()
+
+    def test_frozen_executor_blocks_new_typed_claim_and_runner(self):
+        ledger = broker.Jobs()
+        token = "f"*32
+        rid, next_id = "b"*32, "c"*32
+        accept(rid, self.deployment)
+        declaration, opts = self.deployment
+        ledger.freeze_admission(token)
+        with self.assertRaisesRegex(PermissionError, "admission frozen"):
+            broker.accept("sample", next_id, expected_revision=declaration["revision"],
+                          spawn=lambda *a, **k: self.fail("spawned during freeze"), **opts)
+        self.assertFalse(broker._request_path(next_id, opts["state_dir"]).exists())
+        self.assertEqual(accept(rid, self.deployment)["state"], "accepted")
+        result = execute(rid, self.deployment, lambda *a, **k: self.fail("ran during freeze"))
+        self.assertEqual(result["state"], "failed")
+        self.assertFalse((opts["state_dir"]/broker.PENDING).exists())
+        self.assertTrue(broker.deployments_drained(opts["state_dir"]))
+        ledger.thaw_admission(token)
+        self.assertEqual(accept(next_id, self.deployment)["state"], "accepted")
+
+    def test_freeze_serializes_with_claim_and_launch_ack(self):
+        import threading
+        ledger = broker.Jobs()
+        declaration, opts = self.deployment
+        token, rid = "e"*32, "d"*32
+        started, release, frozen = (threading.Event() for _ in range(3))
+        def launch(*a, **k):
+            started.set()
+            if not release.wait(2):
+                self.fail("fixture release missing")
+        def freeze():
+            ledger.freeze_admission(token)
+            frozen.set()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            accepted = pool.submit(broker.accept, "sample", rid,
+                expected_revision=declaration["revision"], spawn=launch, **opts)
+            self.assertTrue(started.wait(2))
+            freezing = pool.submit(freeze)
+            try:
+                self.assertFalse(frozen.wait(.1))
+            finally:
+                release.set()
+            self.assertEqual(accepted.result(timeout=5)["state"], "accepted")
+            freezing.result(timeout=5)
+        self.assertTrue(frozen.is_set())
+        self.assertEqual(execute(rid, self.deployment,
+            lambda *a, **k: self.fail("late runner entered during freeze"))["state"], "failed")
+
+    def test_superseded_package_rejected_after_thaw(self):
+        rid = "e"*32
+        accept(rid, self.deployment)
+        with patch.object(broker, "_require_current_package",
+                          side_effect=PermissionError("deployment worker package superseded")):
+            result = execute(rid, self.deployment,
+                             lambda *a, **k: self.fail("stale package runner"))
+        self.assertEqual(result["state"], "failed")
+        self.assertFalse((self.tmp_path/broker.PENDING).exists())
+
+    def test_package_drain_keeps_pending_cleanup_and_worker_lock(self):
+        import fcntl, os
+        rid = "f"*32
+        accept(rid, self.deployment)
+        with patch.object(broker, "_cleanup_evidence", return_value=False):
+            execute(rid, self.deployment, lambda *a, **k: subprocess.CompletedProcess([], 0))
+            self.assertFalse(broker.deployments_drained(self.tmp_path))
+        with patch.object(broker, "_cleanup_evidence", return_value=True):
+            self.assertTrue(broker.deployments_drained(self.tmp_path))
+        path = self.tmp_path/(".request-lock-request-"+rid)
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertFalse(broker.deployments_drained(self.tmp_path))
+        finally:
+            os.close(fd)
+        self.assertTrue(broker.deployments_drained(self.tmp_path))
+
+    def test_installer_gate_requires_broker_drain_on_both_boundaries(self):
+        import io
+        from contextlib import redirect_stdout
+        from gway_remote import node_exec_update_gate as gate
+        ledger = broker.Jobs()
+        token = "9"*32
+        rid = "8"*32
+        accept(rid, self.deployment)
+        with patch.object(broker, "_cleanup_evidence", return_value=False):
+            execute(rid, self.deployment, lambda *a, **k: subprocess.CompletedProcess([], 0))
+        ledger.freeze_admission(token)
+        with patch.object(gate.w, "Jobs", return_value=ledger), \
+             patch.object(gate.w, "require_account"), \
+             patch.object(gate, "units_drained", return_value=True), \
+             patch.object(gate, "deployments_drained", side_effect=lambda:
+                          broker.deployments_drained(self.tmp_path)), \
+             patch.object(broker, "_cleanup_evidence", return_value=False):
+            out = io.StringIO()
+            with patch("sys.argv", ["gate", "drain", token]), redirect_stdout(out):
+                gate.main()
+            self.assertFalse(json.loads(out.getvalue())["ready"])
+            with patch("sys.argv", ["gate", "thaw", token]):
+                with self.assertRaisesRegex(RuntimeError, "not drained"):
+                    gate.main()
+        with ledger.connection() as db:
+            self.assertIsNotNone(db.execute("SELECT token FROM job_admission_gate").fetchone())
+        with patch.object(gate.w, "Jobs", return_value=ledger), \
+             patch.object(gate.w, "require_account"), \
+             patch.object(gate, "units_drained", return_value=True), \
+             patch.object(gate, "deployments_drained", side_effect=lambda:
+                          broker.deployments_drained(self.tmp_path)), \
+             patch.object(broker, "_cleanup_evidence", return_value=True):
+            out = io.StringIO()
+            with patch("sys.argv", ["gate", "drain", token]), redirect_stdout(out):
+                gate.main()
+            self.assertTrue(json.loads(out.getvalue())["ready"])
+            with patch("sys.argv", ["gate", "thaw", token]), redirect_stdout(io.StringIO()):
+                gate.main()
+        with ledger.connection() as db:
+            self.assertIsNone(db.execute("SELECT token FROM job_admission_gate").fetchone())
+
+    def test_legacy_history_remains_unchanged(self):
+        rid = "3"*32
+        path = broker._request_path(rid, self.tmp_path)
+        broker._write_receipt(path, {"application": "sample", "request_id": rid,
+            "state": "accepted", "started_at": "2026-11-25T14:42:08+00:00",
+            "revision": "a"*40, "declaration_sha256": "b"*64})
+        raw = path.read_bytes()
+        self.assertTrue(broker.deployments_drained(self.tmp_path))
+        self.assertEqual(path.read_bytes(), raw)
+        # A running aggregate without a kernel binding cannot be retired.
+        broker._write_receipt(self.tmp_path/"status-sample.json",
+                              {"application": "sample", "state": "running"})
+        self.assertFalse(broker.deployments_drained(self.tmp_path))
+        self.assertEqual(path.read_bytes(), raw)
