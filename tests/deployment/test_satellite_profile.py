@@ -1,9 +1,11 @@
 """Staged satellite composition: no live nodes or owner installers in CI."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,16 +60,19 @@ class SatellitePlanTests(unittest.TestCase):
                 self.assertNotRegex(plan.stdout, r"changed: \[gway-003\]")
 
     def test_unapproved_apply_fails_before_installers(self):
-        result = self.run_play("-e", "satellite_action=apply")
+        old_apply = self.run_play("-e", "satellite_action=apply")
+        self.assertNotEqual(old_apply.returncode, 0, old_apply.stdout + old_apply.stderr)
+        self.assertIn("scripts/provision-satellite.sh --apply", old_apply.stdout)
+        result = self.run_play("-e", "satellite_action=preflight")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Require matching fresh-node identity", result.stdout)
-        self.assertNotIn("Converge GWay Remote", result.stdout)
+        self.assertNotIn("Verify clean component revisions", result.stdout)
 
     def test_component_source_validation_is_concise_and_fails_closed(self):
         # Execute the actual preflight task, never the owner installers.
         import yaml
         tasks = yaml.safe_load(PLAYBOOK.read_text())[0]["tasks"]
-        apply = next(task for task in tasks if task["name"].startswith("Apply only"))
+        apply = next(task for task in tasks if task["name"].startswith("Preflight only"))
         gate = next(task for task in apply["block"]
                     if task["name"] == "Verify clean component revisions")
         self.assertNotIn("register", gate)
@@ -121,6 +126,117 @@ class SatellitePlanTests(unittest.TestCase):
         result = self.run_play("-e", "satellite_action=register")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Validate isolated profile", result.stdout)
+
+
+class SatelliteStreamingTests(unittest.TestCase):
+    """Exercise the actual shell composition using harmless owner fixtures."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.remote = self.root / "remote"
+        self.csms = self.root / "CSMS checkout"
+        self.reports = self.root / "Reports checkout"
+        self.bin = self.root / "bin"
+        for directory in (self.remote / "scripts", self.csms, self.reports, self.bin):
+            directory.mkdir(parents=True)
+        self.script = self.remote / "scripts/provision-satellite.sh"
+        shutil.copyfile(ROOT / "scripts/provision-satellite.sh", self.script)
+        self.env = dict(os.environ, PATH=str(self.bin) + ":" + os.environ["PATH"],
+                        RELEASE=str(self.root / "release"), FIXTURE_STAGE="")
+        self.write(self.bin / "ansible-playbook", '''#!/bin/sh
+printf 'preflight %s\\n' "$*"
+[ "$FIXTURE_STAGE" != preflight ] || exit 3
+''')
+        self.write(self.remote / "deploy.sh", '''#!/bin/sh
+set -eu
+[ "$GWAY_REMOTE_SKIP_MCP" = 1 ]
+echo 'remote task'
+''')
+        self.write(self.csms / "deploy.sh", '''#!/bin/sh
+set -eu
+printf 'CSMS task %s\\n' "$*"
+[ "$FIXTURE_STAGE" != csms ] || exit 4
+if [ "$FIXTURE_STAGE" = stream ]; then
+    n=0
+    while [ ! -f "$RELEASE" ]; do
+        n=$((n + 1))
+        [ "$n" -lt 200 ] || exit 5
+        sleep .1
+    done
+fi
+echo 'CSMS finished'
+''')
+        self.write(self.reports / "deploy.sh", '''#!/bin/sh
+set -eu
+[ "$OCPP_REPORTS_NGINX_ENABLED" = false ]
+[ "$OCPP_REPORTS_DIAGNOSTICS_NGINX_ENABLED" = false ]
+[ "$OCPP_REPORTS_LOCAL_INGEST_ENABLED" = false ]
+[ "$1" = --satellite ]
+echo 'reports task'
+''')
+        self.write(self.bin / "systemctl", '''#!/bin/sh
+printf 'service %s\\n' "$*"
+''')
+        self.command = ["sh", str(self.script), "--apply", "a" * 40,
+                        str(self.csms), str(self.reports)]
+
+    def write(self, path, source):
+        path.write_text(source)
+        path.chmod(0o755)
+
+    def test_owner_output_visible_before_installer_exits(self):
+        self.env["FIXTURE_STAGE"] = "stream"
+        log = self.root / "console.log"
+        with log.open("wb") as out:
+            proc = subprocess.Popen(self.command, env=self.env, stdout=out,
+                                    stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and proc.poll() is None:
+                    if "CSMS task" in log.read_text():
+                        break
+                    time.sleep(.05)
+                self.assertIn("CSMS task", log.read_text())
+                self.assertIsNone(proc.poll())
+                self.assertNotIn("reports task", log.read_text())
+                self.assertNotIn("CSMS finished", log.read_text())
+                (self.root / "release").touch()
+                self.assertEqual(proc.wait(timeout=10), 0, log.read_text())
+            finally:
+                (self.root / "release").touch()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        output = log.read_text()
+        self.assertIn("preflight", output)
+        self.assertIn('"satellite_console_approved": true', output)
+        self.assertIn(str(self.csms), output)
+        self.assertIn("--no-private-diag-probe", output)
+        self.assertIn('"ocpp_discover_dhcp_enabled":false', output)
+        self.assertIn('"ocpp_discover_wired_auto":false', output)
+        self.assertLess(output.index("remote task"), output.index("CSMS task"))
+        self.assertLess(output.index("CSMS finished"), output.index("reports task"))
+        self.assertIn("service is-active ocpp-csms.service", output)
+        self.assertIn("service is-active ocpp-discover.service", output)
+
+    def test_failed_stage_stops_following_installers(self):
+        for stage, code, forbidden in (("preflight", 3, "remote task"),
+                                      ("csms", 4, "reports task")):
+            with self.subTest(stage=stage):
+                env = dict(self.env, FIXTURE_STAGE=stage)
+                result = subprocess.run(self.command, env=env, capture_output=True,
+                                        text=True, timeout=15)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertNotIn(forbidden, result.stdout)
+                self.assertNotIn("service is-active", result.stdout)
+
+    def test_no_install_without_explicit_apply(self):
+        result = subprocess.run(self.command[:2], env=self.env, capture_output=True,
+                                text=True, timeout=15)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("preflight", result.stdout)
 
 
 if __name__ == "__main__":
