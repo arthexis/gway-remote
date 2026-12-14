@@ -758,16 +758,17 @@ def verify_local(prefix, revision, *, legacy=False):
         argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
         if (start_time() != start or current_revision(prefix) != revision):
             raise RuntimeError("local MCP process changed during verification")
-        if (proc.stat().st_uid != owner or len(argv) != 4
-                or argv[:2] != [b"/usr/bin/python3", b"-I"] or argv[3] != b"mcp_http"):
-            raise RuntimeError("local MCP process revision not proven")
-        # Legacy rollback can use the old immutable launcher through current.
-        if argv[2] == expected or (legacy and argv[2] == alias):
-            break
-        if argv[2] != alias:
-            raise RuntimeError("local MCP process revision not proven")
-        # Type=simple reports started before the launcher can exec its pinned path.
-        # Wait only for this exact alias; never accept it on forward activation.
+        if proc.stat().st_uid != owner:
+            raise RuntimeError("local MCP process owner does not match the service")
+        if len(argv) == 4 and argv[:2] == [b"/usr/bin/python3", b"-I"] and argv[3] == b"mcp_http":
+            # Legacy rollback can use the old immutable launcher through current.
+            if argv[2] == expected or (legacy and argv[2] == alias):
+                break
+            if argv[2] != alias:
+                raise RuntimeError("local MCP process revision not proven: unexpected launcher")
+        # Type=simple may expose the same PID before its first exec, as well as
+        # the current alias before it pins the immutable path. Neither is proof.
+        # Only retry within this deadline while process identity and selection agree.
         remaining = deadline - time.monotonic()
         if remaining > 0:
             time.sleep(min(0.05, remaining))
