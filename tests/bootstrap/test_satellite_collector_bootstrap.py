@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from gway_remote.bootstrap_collector import authorized_config, signed_message
+from gway_remote.bootstrap_collector import authorized_config, signed_message, verify_host_proof, parse_config
 from gway_remote.bootstrap_script import (
     COLLECTOR_CONTINUATION, SATELLITE_PROFILE, SATELLITE_PROFILE_V2,
     render_bootstrap_script,
@@ -44,10 +44,10 @@ class CollectorBootstrapTests(unittest.TestCase):
         self.ledger.advance(operation.operation_id, "committed")
         return bearer
 
-    def sign(self, secret, *, device=DEVICE, public_key=KEY):
+    def sign(self, secret, *, device=DEVICE, public_key=KEY, completion=False):
         return subprocess.run(
             ["ssh-keygen", "-Y", "sign", "-f", str(self.key), "-n", "gway-collector-bootstrap-v1"],
-            input=signed_message(secret, device, public_key), check=True, capture_output=True,
+            input=signed_message(secret, device, public_key, completion=completion), check=True, capture_output=True,
         ).stdout.decode("ascii")
 
     def test_fresh_delivery_requires_committed_attested_peer_and_real_signature(self):
@@ -58,7 +58,14 @@ class CollectorBootstrapTests(unittest.TestCase):
             load.assert_not_called()
             self.assertEqual(authorized_config(self.ledger, secret, DEVICE, KEY, self.sign(secret)), FAKE_CONFIG)
             self.assertEqual(authorized_config(self.ledger, secret, DEVICE, KEY, self.sign(secret)), FAKE_CONFIG)
-            self.assertTrue(self.ledger.complete_bootstrap(secret, DEVICE, KEY, profile=SATELLITE_PROFILE_V2))
+            with self.assertRaises(EnrollmentRejected):
+                self.ledger.complete_bootstrap(secret, DEVICE, KEY, profile=SATELLITE_PROFILE_V2)
+            with self.assertRaises(EnrollmentRejected):
+                verify_host_proof(self.ledger, secret, DEVICE, KEY, self.sign(secret), completion=True)
+            host = verify_host_proof(self.ledger, secret, DEVICE, KEY, self.sign(secret, completion=True), completion=True)
+            self.assertTrue(self.ledger.complete_bootstrap(secret, DEVICE, KEY, profile=SATELLITE_PROFILE_V2, managed_host_key=host))
+            with sqlite3.connect(self.ledger.path) as db:
+                self.assertEqual(db.execute("SELECT enabled,host_public_key FROM execution_eligibility WHERE device=?", (DEVICE,)).fetchone(), (1, self.public))
             with self.assertRaises(EnrollmentRejected):
                 authorized_config(self.ledger, secret, DEVICE, KEY, self.sign(secret))
 
@@ -80,7 +87,7 @@ class CollectorBootstrapTests(unittest.TestCase):
             with self.assertRaises(EnrollmentRejected):
                 authorized_config(self.ledger, secret, DEVICE, KEY, self.sign(old))
             self.assertEqual(authorized_config(self.ledger, secret, DEVICE, KEY, self.sign(secret)), FAKE_CONFIG)
-        self.assertTrue(self.ledger.complete_bootstrap(secret, DEVICE, KEY, profile=COLLECTOR_CONTINUATION))
+        self.assertTrue(self.ledger.complete_bootstrap(secret, DEVICE, KEY, profile=COLLECTOR_CONTINUATION, managed_host_key=self.public))
         self.assertEqual(before, evidence())
 
     def test_expired_revoked_or_wrong_peer_cannot_fetch(self):
@@ -110,9 +117,39 @@ class CollectorBootstrapTests(unittest.TestCase):
             self.assertNotIn(FAKE_CONFIG["token"], script)
         self.assertNotIn("client.py\" collector", old)
         self.assertLess(full.index("scripts/provision-satellite.sh"), full.index("client.py\" collector"))
-        self.assertLess(full.index("client.py\" collector"), full.index("/complete"))
+        self.assertNotIn("/complete", full)
         self.assertIn("client.py\" collector", resume)
         self.assertNotIn("client.py\" bootstrap", resume)
         self.assertNotIn("apt-get install", resume)
         self.assertNotIn("provision-satellite.sh", resume)
-        self.assertLess(resume.index("client.py\" collector"), resume.index("/complete"))
+        self.assertNotIn("/complete", resume)
+
+    def test_revocation_hold_cannot_be_cleared_by_continuation(self):
+        self.enroll(SATELLITE_PROFILE)
+        from gway_remote.watchtower_exec_eligibility import set_eligibility
+        with patch("gway_remote.watchtower_exec_eligibility.os.geteuid", return_value=0):
+            set_eligibility(DEVICE, False, ledger=self.ledger.path)
+        secret = self.bearer(self.ledger.register_collector_continuation(DEVICE, minutes=15, public_url=ORIGIN))
+        with self.assertRaises(EnrollmentRejected):
+            self.ledger.complete_bootstrap(secret, DEVICE, KEY, profile=COLLECTOR_CONTINUATION, managed_host_key=self.public)
+        with sqlite3.connect(self.ledger.path) as db:
+            self.assertEqual(db.execute("SELECT enabled FROM execution_eligibility WHERE device=?", (DEVICE,)).fetchone(), (0,))
+
+    def test_future_006_is_explicit_and_credential_bound(self):
+        device = "gway-006"
+        secret = self.bearer(self.ledger.register(device, public_url=ORIGIN, profile=SATELLITE_PROFILE_V2))
+        enrollment = self.ledger.reserve(device=device, public_key=KEY, token=secret,
+                                         occupied=[], ssh_host_key=self.public)
+        self.ledger.advance(enrollment.operation_id, "committed")
+        proof = self.sign(secret, device=device, completion=True)
+        host = verify_host_proof(self.ledger, secret, device, KEY, proof, completion=True)
+        self.assertTrue(self.ledger.complete_bootstrap(secret, device, KEY, profile=SATELLITE_PROFILE_V2, managed_host_key=host))
+        script = render_bootstrap_script("a" * 43, device, KEY, profile=SATELLITE_PROFILE_V2).decode()
+        self.assertIn("= gway-006", script)
+        subprocess.run(["sh", "-n"], input=script, text=True, check=True)
+        raw = ('[forwarder]\nsource_id = "gway-006"\nendpoint = "https://collector.gelectriic.com/api/replication"\ntoken = "' + "a" * 48 + '"\n').encode()
+        self.assertEqual(parse_config(raw, device)["source_id"], device)
+        with self.assertRaises(ValueError):
+            parse_config(raw, DEVICE)
+        with self.assertRaises(ValueError):
+            self.ledger.register("gway-004", public_url=ORIGIN, profile=SATELLITE_PROFILE_V2)
