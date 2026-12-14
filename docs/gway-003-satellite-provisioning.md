@@ -40,7 +40,7 @@ sudo gway-remote register gway-003 --profile ocpp-satellite --minutes 60
 Run the printed one-time command directly on the 003 console as the intended
 non-root operator. Keep the URL private. The profile version is
 `ocpp-satellite-v2`, restricted to fresh gway-003 enrollment. It pins the
-corrected installer composition at `c53f7f2382e119da50c2eba52d02fd1730160e20`
+corrected installer composition at `199893577138f215c75f8c2c7d731bcea105b8d7`
 and the original two owner source revisions. Previously issued v1 sessions
 retain the original recipe and must not be relabeled or reused for v2.
 It installs prerequisites, enrolls the tunnel and prepares the executor using
@@ -71,9 +71,9 @@ checkout, not the earlier v1 source or its leftover temporary checkout.
 work="$(mktemp -d "$HOME/gway-003-recovery.XXXXXXXX")"
 git -C "$work" init
 git -C "$work" remote add origin https://github.com/arthexis/gway-remote.git
-git -C "$work" fetch --no-tags --depth=1 origin 89d86874d62bacc510ed2e700a69d0a133ab60b4
+git -C "$work" fetch --no-tags --depth=1 origin 7ea6b80156629d0dd6e5c89e398beb0240a46334
 git -C "$work" checkout --detach FETCH_HEAD
-test "$(git -C "$work" rev-parse HEAD)" = 89d86874d62bacc510ed2e700a69d0a133ab60b4
+test "$(git -C "$work" rev-parse HEAD)" = 7ea6b80156629d0dd6e5c89e398beb0240a46334
 sudo /usr/bin/python3 -B "$work/scripts/recover-satellite-profile.py"
 ```
 
