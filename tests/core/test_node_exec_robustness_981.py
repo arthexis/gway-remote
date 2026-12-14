@@ -336,6 +336,10 @@ with patch.object(w, 'require_account'), patch.object(w, 'Jobs', return_value=j)
                 key = self.interrupted_managed(profile)
                 self.assertFalse(worker._is_stale(self.jobs.row(key)))
                 with patch.object(worker, "_cgroup_identity", return_value=("new-boot", "new-namespace")):
+                    if profile == "standard":
+                        probe = Mock()
+                        self.assertEqual(self.jobs.reconcile(key, execute=probe), "unknown")
+                        probe.assert_not_called()
                     receipt = self.jobs.result(key)
                     self.assertEqual((receipt["status"], receipt["exit_code"], receipt["stdout"]),
                                      ("unknown", None, ""))
@@ -368,15 +372,20 @@ with patch.object(w, 'require_account'), patch.object(w, 'Jobs', return_value=j)
                 self.assertIsNotNone(self.jobs.cleanup_record(job))
 
     def test_reboot_reclaims_capacity_without_touching_fresh_queued_jobs(self):
-        queued = [self.submit_profile("extended"), self.submit_profile("standard")]
+        # Keep the ordinary-job reservation and single extended profile intact.
+        self.jobs = worker.Jobs(self.path, max_active=4)
+        queued = [self.submit(), self.submit()]
         key = self.interrupted_managed("extended")
+        queued.append(self.submit())
         self.assertFalse(worker._is_stale(self.jobs.row(key)))
+        with self.assertRaisesRegex(RuntimeError, "executor busy"):
+            self.submit()
         with patch.object(worker, "_cgroup_identity", return_value=("new-boot", "namespace")):
             admitted = self.submit()
         self.assertEqual(self.jobs.row(key)["status"], "unknown")
         self.assertIsNone(self.jobs.cleanup_record(key))
         self.assertEqual([self.jobs.row(job)["status"] for job in queued + [admitted]],
-                         ["queued", "queued", "queued"])
+                         ["queued"] * 4)
 
     def test_reboot_concurrent_stage_wins_over_unknown(self):
         key = self.interrupted_managed("extended")
