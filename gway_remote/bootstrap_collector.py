@@ -5,7 +5,6 @@ Collector mutation, remote execution grant or secret in SQLite/logs.
 """
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import re
@@ -15,14 +14,14 @@ import tempfile
 
 from .watchtower_enrollment_ledger import EnrollmentRejected
 
-SOURCE = "gway-003"
+SOURCES = frozenset(("gway-003", "gway-006"))
 ENDPOINT = "https://collector.gelectriic.com/api/replication"
 NAMESPACE = "gway-collector-bootstrap-v1"
 
 
 def load_staged_config(ledger, device):
     """Read only the explicitly staged, root-private source credential."""
-    if device != SOURCE:
+    if device not in SOURCES:
         raise EnrollmentRejected("Collector provisioning rejected")
     parent = ledger.path.parent
     info = parent.lstat()
@@ -35,35 +34,35 @@ def load_staged_config(ledger, device):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
             raise PermissionError("unsafe credential file")
         raw = stream.read(4097)
-    return parse_config(raw)
+    return parse_config(raw, device)
 
 
-def parse_config(raw):
+def parse_config(raw, device):
     # Python 3.10 Watchtower: accept the exact canonical simple TOML emitted
     # by the Collector owner's handoff, not arbitrary TOML or secret fields.
-    if len(raw) > 4096:
+    if device not in SOURCES or len(raw) > 4096:
         raise ValueError("invalid staged Collector configuration")
     match = re.fullmatch(
-        r'\[forwarder\]\nsource_id = "gway-003"\nendpoint = "https://collector\.gelectriic\.com/api/replication"\ntoken = "([A-Za-z0-9_-]{32,128})"\n',
+        r'\[forwarder\]\nsource_id = "(gway-003|gway-006)"\nendpoint = "https://collector\.gelectriic\.com/api/replication"\ntoken = "([A-Za-z0-9_-]{32,128})"\n',
         raw.decode("ascii"),
     )
-    if not match:
+    if not match or match.group(1) != device:
         raise ValueError("invalid staged Collector configuration")
-    return {"source_id": SOURCE, "endpoint": ENDPOINT, "token": match.group(1)}
+    return {"source_id": device, "endpoint": ENDPOINT, "token": match.group(2)}
 
 
 def stage_config(ledger, device, raw):
     """Privileged operator import via stdin. Never overwrite or mint a token."""
-    if os.geteuid() != 0 or device != SOURCE:
+    if os.geteuid() != 0 or device not in SOURCES:
         raise PermissionError("Collector staging requires enrollment owner")
-    parse_config(raw)
+    parse_config(raw, device)
     parent = ledger.path.parent
     info = parent.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
         raise PermissionError("unsafe credential directory")
     path = parent / (device + "-forwarder.toml")
     if os.path.lexists(path):
-        if load_staged_config(ledger, device) != parse_config(raw):
+        if load_staged_config(ledger, device) != parse_config(raw, device):
             raise PermissionError("different credential already staged")
         return
     fd, name = tempfile.mkstemp(prefix=".collector-stage-", dir=parent)
@@ -83,11 +82,11 @@ def stage_config(ledger, device, raw):
         Path(name).unlink(missing_ok=True)
 
 
-def signed_message(secret, device, public_key):
-    return (NAMESPACE + "\n" + secret + "\n" + device + "\n" + public_key + "\n").encode("ascii")
+def signed_message(secret, device, public_key, *, completion=False):
+    return (NAMESPACE + ("-complete" if completion else "") + "\n" + secret + "\n" + device + "\n" + public_key + "\n").encode("ascii")
 
 
-def authorized_config(ledger, secret, device, public_key, signature):
+def verify_host_proof(ledger, secret, device, public_key, signature, *, completion=False):
     host_key = ledger.collector_session_identity(secret, device, public_key)
     if not isinstance(signature, str) or not 1 <= len(signature) <= 2048:
         raise EnrollmentRejected("Collector provisioning rejected")
@@ -101,7 +100,7 @@ def authorized_config(ledger, secret, device, public_key, signature):
         verified = subprocess.run(
             ["ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", device,
              "-n", NAMESPACE, "-s", str(proof)],
-            input=signed_message(secret, device, public_key),
+            input=signed_message(secret, device, public_key, completion=completion),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
         )
         if verified.returncode != 0:
@@ -109,4 +108,9 @@ def authorized_config(ledger, secret, device, public_key, signature):
     # Recheck session and current attestation after external verification.
     if ledger.collector_session_identity(secret, device, public_key) != host_key:
         raise EnrollmentRejected("Collector provisioning rejected")
+    return host_key
+
+
+def authorized_config(ledger, secret, device, public_key, signature):
+    verify_host_proof(ledger, secret, device, public_key, signature)
     return load_staged_config(ledger, device)
