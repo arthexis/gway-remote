@@ -419,6 +419,82 @@ def _bootstrap_failure_category(stage, exc):
     return "bootstrap"
 
 
+def provision_collector(device, token):
+    """Install only the explicitly authorized Reports configuration, never enroll."""
+    import grp
+    import stat
+    if os.geteuid() != 0 or device != "gway-003" or _run("hostname", "-s") != device:
+        raise PermissionError("Collector provisioning requires the intended root console")
+    config = Path("/etc/wireguard/gway.conf")
+    info = config.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise PermissionError("unsafe existing tunnel")
+    _, public, existing = _identity(config)
+    if (existing is None or f"# GWAY Remote Device = {device}" not in existing.splitlines()
+            or _run("wg", "show", "gway", "public-key") != public):
+        raise ValueError("existing active tunnel required")
+    key = Path("/etc/ssh/ssh_host_ed25519_key")
+    info = key.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise PermissionError("existing private host key required")
+    namespace = "gway-collector-bootstrap-v1"
+    message = (namespace + "\n" + token + "\n" + device + "\n" + public + "\n").encode("ascii")
+    signed = subprocess.run(
+        ["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", namespace],
+        input=message, capture_output=True, check=True, timeout=10,
+    ).stdout.decode("ascii")
+    body = json.dumps({"device": device, "public_key": public, "signature": signed}).encode()
+    request = Request("https://register.gelectriic.com/v1/bootstrap/" + token + "/collector",
+                      data=body, headers={"Content-Type": "application/json"}, method="POST")
+    with build_opener(NoRedirect()).open(request, timeout=20) as response:
+        if response.status != 200:
+            raise RuntimeError("Collector provisioning rejected")
+        raw = response.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("invalid Collector response")
+    data = json.loads(raw)
+    endpoint = "https://collector.gelectriic.com/api/replication"
+    if (not isinstance(data, dict) or set(data) != {"source_id", "endpoint", "token"}
+            or data["source_id"] != device or data["endpoint"] != endpoint
+            or not isinstance(data["token"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", data["token"])):
+        raise ValueError("invalid Collector response")
+    path = Path("/etc/ocpp-reports/forwarder.toml")
+    parent = path.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
+        raise PermissionError("unsafe Reports configuration directory")
+    gid = grp.getgrnam("ocpp").gr_gid
+    doc = ("[forwarder]\nsource_id = " + json.dumps(device) + "\nendpoint = " +
+           json.dumps(endpoint) + "\ntoken = " + json.dumps(data["token"]) + "\n").encode()
+    if os.path.lexists(path):
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != gid
+                or stat.S_IMODE(info.st_mode) != 0o640 or path.read_bytes() != doc):
+            raise PermissionError("existing forwarder configuration differs; explicit review required")
+    else:
+        fd, temp = tempfile.mkstemp(prefix=".forwarder-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                os.fchown(handle.fileno(), 0, gid)
+                os.fchmod(handle.fileno(), 0o640)
+                handle.write(doc)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(temp, path)  # Never overwrite an existing credential.
+            directory = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            Path(temp).unlink(missing_ok=True)
+    # Existing canonical readiness command performs verified HTTPS and no writes.
+    subprocess.run(["runuser", "-u", "ocpp-reports", "--", "ocpp-reports",
+                    "forwarder", "check", "--remote", "--json"], check=True, timeout=30)
+    subprocess.run(["systemctl", "enable", "--now", "ocpp-reports-forwarder.service"], check=True, timeout=60)
+    subprocess.run(["systemctl", "is-active", "--quiet", "ocpp-reports-forwarder.service"], check=True)
+    print("Reports forwarder active; replication verification remains separate.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Standalone GWAY Remote WireGuard satellite client")
     sub = parser.add_subparsers(dest="action", required=True)
@@ -430,6 +506,9 @@ def main(argv=None):
     boot.add_argument("--repair", dest="repair_host_identity", action="store_true",
                       help="attest an existing matching tunnel without changing it")
     boot.add_argument("--executor-user", help="existing non-root user (only during initial provisioning)")
+    collector = sub.add_parser("collector")
+    collector.add_argument("--device", required=True)
+    collector.add_argument("--token-file", type=Path, required=True)
     status = sub.add_parser("status")
     status.add_argument("--config", type=Path, default=Path("/etc/wireguard/gway.conf"))
     args = parser.parse_args(argv)
@@ -445,6 +524,10 @@ def main(argv=None):
                 token = getpass.getpass("Watchtower invitation token: ")
             if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
                 raise ValueError("invalid invitation")
+            if args.action == "collector":
+                stage = "collector"
+                provision_collector(args.device, token)
+                return
             # A repair URL has its own server-side purpose and preserves the
             # existing tunnel. Do not gate it on executor account comparisons.
             # Fresh enrollment still resolves a safe non-root installer before
