@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,6 +62,60 @@ class SatellitePlanTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Require matching fresh-node identity", result.stdout)
         self.assertNotIn("Converge GWay Remote", result.stdout)
+
+    def test_component_source_validation_is_concise_and_fails_closed(self):
+        # Execute the actual preflight task, never the owner installers.
+        import yaml
+        tasks = yaml.safe_load(PLAYBOOK.read_text())[0]["tasks"]
+        apply = next(task for task in tasks if task["name"].startswith("Apply only"))
+        gate = next(task for task in apply["block"]
+                    if task["name"] == "Verify clean component revisions")
+        self.assertNotIn("register", gate)
+        self.assertEqual(gate["loop_control"]["label"], "{{ item.name }}")
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "source"
+            source.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
+            git("init", "-q")
+            (source / "tracked").write_text("clean")
+            git("add", "tracked")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "fixture")
+            revision = git("rev-parse", "HEAD")
+            play = Path(folder) / "preflight.json"
+            variables = {
+                "satellite_remote_checkout": str(source),
+                "satellite_remote_revision": revision,
+                "satellite_csms_checkout": str(source),
+                "satellite_reports_checkout": str(source),
+                "satellite_profile": {"components": [{"revision": revision}, {"revision": revision}]},
+            }
+            def run_gate():
+                play.write_text(json.dumps([{"hosts": "localhost", "connection": "local",
+                                            "gather_facts": False, "vars": variables,
+                                            "tasks": [gate]}]))
+                return subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)],
+                                      capture_output=True, text=True, timeout=45)
+
+            clean = run_gate()
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            for name in ("gway-remote", "ocpp-csms", "ocpp-reports"):
+                self.assertIn("(item=" + name + ")", clean.stdout)
+            self.assertNotIn('"invocation"', clean.stdout)
+            self.assertRegex(clean.stdout, r"changed=0\s")
+            variables["satellite_remote_revision"] = "0" * 40
+            wrong = run_gate()
+            self.assertNotEqual(wrong.returncode, 0)
+            self.assertIn("Revision mismatch", wrong.stdout + wrong.stderr)
+            variables["satellite_remote_revision"] = revision
+            for name in ("untracked", "tracked"):
+                (source / name).write_text("dirty")
+                dirty = run_gate()
+                self.assertNotEqual(dirty.returncode, 0)
+                self.assertIn("Component checkout is dirty", dirty.stdout + dirty.stderr)
+                if name == "untracked":
+                    (source / name).unlink()
 
     def test_unsupported_action_fails(self):
         result = self.run_play("-e", "satellite_action=register")
