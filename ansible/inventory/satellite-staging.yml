@@ -1,0 +1,37 @@
+{
+  "all": {
+    "children": {
+      "satellite_staging": {
+        "vars": {
+          "ansible_connection": "local",
+          "satellite_profile": {
+            "id": "ocpp-satellite",
+            "version": 1,
+            "architecture": "aarch64",
+            "collector_node": "ocpp-abb-1",
+            "components": [
+              {
+                "repository": "arthexis/ocpp-csms",
+                "revision": "ed787d8908a3cb4c95e514aa974fecb3999dba4d"
+              },
+              {
+                "repository": "arthexis/ocpp-reports",
+                "revision": "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
+              }
+            ],
+            "reports_role": "satellite",
+            "agentops": false,
+            "remote_managed_repositories": [],
+            "discover_dhcp": false,
+            "discover_wired_auto": false
+          }
+        },
+        "hosts": {
+          "gway-003": {
+            "satellite_site": "Audi San Pedro"
+          }
+        }
+      }
+    }
+  }
+}
