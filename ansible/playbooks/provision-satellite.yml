@@ -30,7 +30,7 @@
           - satellite_profile.components | map(attribute='repository') | list == ['arthexis/ocpp-csms', 'arthexis/ocpp-reports']
           - satellite_profile.components | map(attribute='revision') | select('match', '^[0-9a-f]{40}$') | list | length == 2
 
-      fail_msg: Invalid satellite profile or action. For installation use scripts/provision-satellite.sh --apply.
+        fail_msg: Invalid satellite profile or action. For installation use scripts/provision-satellite.sh --apply.
 
     - name: Report profile without claiming enrollment or installation
       ansible.builtin.debug:
