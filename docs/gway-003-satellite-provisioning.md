@@ -40,12 +40,14 @@ sudo gway-remote register gway-003 --profile ocpp-satellite --minutes 60
 Run the printed one-time command directly on the 003 console as the intended
 non-root operator. Keep the URL private. The profile version is
 `ocpp-satellite-v2`, restricted to fresh gway-003 enrollment. It pins the
-corrected installer composition at `199893577138f215c75f8c2c7d731bcea105b8d7`
+corrected installer composition at `1827316cf9879a0344ecb18ed0425ae630aae4e4`
 and the original two owner source revisions. Previously issued v1 sessions
 retain the original recipe and must not be relabeled or reused for v2.
 It installs prerequisites, enrolls the tunnel and prepares the executor using
-the existing bootstrap, then fetches the pinned clean sources and runs the
-existing Ansible composition as the selected non-root operator. A normal
+the existing bootstrap, then fetches the pinned sources and runs the
+existing Ansible composition as the selected non-root operator. One preflight
+task validates each exact revision and clean Git working tree before any
+owner installer runs; successful output reports only the component name. A normal
 local sudo password prompt is permitted; no sudoers policy is weakened.
 The URL is acknowledged only after local profile installation returns success.
 The acknowledgement is a client report, not independent operational evidence.
@@ -71,9 +73,9 @@ checkout, not the earlier v1 source or its leftover temporary checkout.
 work="$(mktemp -d "$HOME/gway-003-recovery.XXXXXXXX")"
 git -C "$work" init
 git -C "$work" remote add origin https://github.com/arthexis/gway-remote.git
-git -C "$work" fetch --no-tags --depth=1 origin 7ea6b80156629d0dd6e5c89e398beb0240a46334
+git -C "$work" fetch --no-tags --depth=1 origin 288772b7bc5b9258070ada990060d2d7143774b1
 git -C "$work" checkout --detach FETCH_HEAD
-test "$(git -C "$work" rev-parse HEAD)" = 7ea6b80156629d0dd6e5c89e398beb0240a46334
+test "$(git -C "$work" rev-parse HEAD)" = 288772b7bc5b9258070ada990060d2d7143774b1
 sudo /usr/bin/python3 -B "$work/scripts/recover-satellite-profile.py"
 ```
 
