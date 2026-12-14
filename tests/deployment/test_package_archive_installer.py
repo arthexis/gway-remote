@@ -243,6 +243,53 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertFalse(gate.journal.exists())
         self.assertEqual((self.root / "gway_remote/__main__.py").read_text(), "answer = 2\n")
 
+    def test_compatible_release_switch_and_rollback_preserve_active_jobs(self):
+        from gway_remote import node_exec_worker as w
+        ledger, _, gate = self.guarded_fixture()
+        package = self.repo / "gway_remote"
+        (package / "__init__.py").write_text("LIVE_PACKAGE_COMPATIBILITY = 1\n")
+        self.commit()
+        first = self.install(gate=gate)
+        key = "8" * 32
+        with ledger.connection() as db:
+            db.execute("INSERT INTO jobs(id,node,command,status,created_at) VALUES (?,?,?,?,?)",
+                       (key, "gway-001", "true", "queued", w.utcnow()))
+        before = dict(ledger.row(key))
+        (package / "__main__.py").write_text("answer = 3\n")
+        self.commit()
+        # No freeze, drain, thaw or journal on either compatible switch.
+        for reverse in (False, True):
+            if reverse:
+                subprocess.run(["git", "-C", str(self.repo), "checkout", "--detach", "HEAD^"],
+                               capture_output=True, check=True)
+            ordinary = self.guarded_gate(ledger)
+            original = ordinary.call
+            def call(operation, **kwargs):
+                self.assertEqual(operation, "status")
+                return original(operation, **kwargs)
+            ordinary.call = call
+            result = self.install(gate=ordinary)
+            self.assertTrue(result["changed"])
+            self.assertFalse(ordinary.journal.exists())
+            self.assertEqual(dict(ledger.row(key)), before)
+            self.assertFalse(original("status")["frozen"])
+        self.assertEqual(result["sha256"], first["sha256"])
+        self.assertTrue((self.root / ".package-releases" / first["sha256"]).is_dir())
+
+    def test_compatible_update_does_not_clear_existing_freeze(self):
+        ledger, _, gate = self.guarded_fixture()
+        (self.repo / "gway_remote/__init__.py").write_text("LIVE_PACKAGE_COMPATIBILITY = 1\n")
+        self.commit()
+        first = self.install(gate=gate)
+        (self.repo / "gway_remote/__main__.py").write_text("answer = 3\n")
+        self.commit()
+        ledger.freeze_admission("c"*32)
+        with self.assertRaisesRegex(RuntimeError, "admission frozen"):
+            self.install(gate=self.guarded_gate(ledger))
+        self.assertEqual(os.readlink(self.root / "gway_remote"),
+                         ".package-releases/" + first["sha256"] + "/gway_remote")
+        self.assertTrue(gate.call("status")["frozen"])
+
     def test_gate_helper_prefers_installed_capability_over_older_target(self):
         ledger, old, gate = self.guarded_fixture()
         helper = self.repo/"gway_remote/node_exec_update_gate.py"
