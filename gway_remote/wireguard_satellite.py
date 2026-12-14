@@ -421,11 +421,26 @@ def _bootstrap_failure_category(stage, exc):
     return "bootstrap"
 
 
-def provision_collector(device, token):
-    """Install only the explicitly authorized Reports configuration, never enroll."""
+def _collector_signature(device, token, public, *, completion=False):
+    import stat
+    key = Path("/etc/ssh/ssh_host_ed25519_key")
+    info = key.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise PermissionError("existing private host key required")
+    namespace = "gway-collector-bootstrap-v1"
+    message = (namespace + ("-complete" if completion else "") + "\n" + token + "\n" + device + "\n" + public + "\n").encode("ascii")
+    signed = subprocess.run(
+        ["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", namespace],
+        input=message, capture_output=True, check=True, timeout=10,
+    ).stdout.decode("ascii")
+    return signed
+
+
+def provision_collector(device, token, relay_checkout, revision):
+    """Converge the explicitly authorized relay and Reports, never enroll."""
     import grp
     import stat
-    if os.geteuid() != 0 or device != "gway-003" or _run("hostname", "-s") != device:
+    if os.geteuid() != 0 or device not in ("gway-003", "gway-006") or _run("hostname", "-s") != device:
         raise PermissionError("Collector provisioning requires the intended root console")
     config = Path("/etc/wireguard/gway.conf")
     info = config.lstat()
@@ -435,16 +450,7 @@ def provision_collector(device, token):
     if (existing is None or f"# GWAY Remote Device = {device}" not in existing.splitlines()
             or _run("wg", "show", "gway", "public-key") != public):
         raise ValueError("existing active tunnel required")
-    key = Path("/etc/ssh/ssh_host_ed25519_key")
-    info = key.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
-        raise PermissionError("existing private host key required")
-    namespace = "gway-collector-bootstrap-v1"
-    message = (namespace + "\n" + token + "\n" + device + "\n" + public + "\n").encode("ascii")
-    signed = subprocess.run(
-        ["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", namespace],
-        input=message, capture_output=True, check=True, timeout=10,
-    ).stdout.decode("ascii")
+    signed = _collector_signature(device, token, public)
     body = json.dumps({"device": device, "public_key": public, "signature": signed}).encode()
     request = Request("https://register.gelectriic.com/v1/bootstrap/" + token + "/collector",
                       data=body, headers={"Content-Type": "application/json"}, method="POST")
@@ -456,10 +462,28 @@ def provision_collector(device, token):
         raise ValueError("invalid Collector response")
     data = json.loads(raw)
     endpoint = "https://collector.gelectriic.com/api/replication"
-    if (not isinstance(data, dict) or set(data) != {"source_id", "endpoint", "token"}
+    if (not isinstance(data, dict) or set(data) != {"source_id", "endpoint", "token", "relay_public_key"}
             or data["source_id"] != device or data["endpoint"] != endpoint
             or not isinstance(data["token"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", data["token"])):
         raise ValueError("invalid Collector response")
+    relay_key = _validate_ssh_host_public_key(data["relay_public_key"])
+    # The local selected operator already owns the normal sudo installation
+    # path. Reuse the reviewed role checkout as that operator, never expose
+    # the Collector credential to Ansible or change the executor identity.
+    operator = read_executor_policy()
+    if not operator or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise PermissionError("existing executor and reviewed relay source required")
+    checkout = Path(relay_checkout)
+    if not checkout.is_absolute() or not checkout.is_dir():
+        raise ValueError("missing reviewed relay checkout")
+    variables = json.dumps({"satellite_node": device, "gway_remote_exec_run_user": operator,
+                            "gway_exec_relay_public_key": relay_key})
+    actual = _run("runuser", "-u", operator, "--", "git", "-C", str(checkout), "rev-parse", "--verify", "HEAD")
+    if actual != revision:
+        raise ValueError("relay source revision mismatch")
+    subprocess.run(["runuser", "-u", operator, "--", "ansible-playbook", "-i", "localhost,",
+                    str(checkout / "ansible/playbooks/satellite-managed-relay.yml"),
+                    "-e", variables], cwd=str(checkout), check=True, timeout=180)
     path = Path("/etc/ocpp-reports/forwarder.toml")
     gid = grp.getgrnam("ocpp").gr_gid
     parent = path.parent.lstat()
@@ -499,6 +523,22 @@ def provision_collector(device, token):
     subprocess.run(["systemctl", "enable", "--now", "ocpp-reports-forwarder.service"], check=True, timeout=60)
     subprocess.run(["systemctl", "is-active", "--quiet", "ocpp-reports-forwarder.service"], check=True)
     print("Reports forwarder active; replication verification remains separate.")
+    # The signature is purpose-separated from credential retrieval. Only this
+    # completion, after relay convergence and readiness, can admit management.
+    return public
+
+
+def complete_managed_bootstrap(device, token, profile, public):
+    signed = _collector_signature(device, token, public, completion=True)
+    body = json.dumps({"device": device, "public_key": public, "profile": profile,
+                       "signature": signed}).encode()
+    request = Request("https://register.gelectriic.com/v1/bootstrap/" + token + "/complete",
+                      data=body, headers={"Content-Type": "application/json"}, method="POST")
+    with build_opener(NoRedirect()).open(request, timeout=60) as response:
+        if response.status != 200 or json.loads(response.read(1025)) != {"complete": True}:
+            raise RuntimeError("managed bootstrap completion rejected")
+    print("Restricted management transport verified; execution eligibility admitted.")
+
 
 
 def main(argv=None):
@@ -515,6 +555,9 @@ def main(argv=None):
     collector = sub.add_parser("collector")
     collector.add_argument("--device", required=True)
     collector.add_argument("--token-file", type=Path, required=True)
+    collector.add_argument("--relay-checkout", required=True)
+    collector.add_argument("--revision", required=True)
+    collector.add_argument("--profile", choices=("ocpp-satellite-v2", "ocpp-satellite-collector-v1"), required=True)
     status = sub.add_parser("status")
     status.add_argument("--config", type=Path, default=Path("/etc/wireguard/gway.conf"))
     args = parser.parse_args(argv)
@@ -532,7 +575,8 @@ def main(argv=None):
                 raise ValueError("invalid invitation")
             if args.action == "collector":
                 stage = "collector"
-                provision_collector(args.device, token)
+                public = provision_collector(args.device, token, args.relay_checkout, args.revision)
+                complete_managed_bootstrap(args.device, token, args.profile, public)
                 return
             # A repair URL has its own server-side purpose and preserves the
             # existing tunnel. Do not gate it on executor account comparisons.
