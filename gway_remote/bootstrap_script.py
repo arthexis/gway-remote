@@ -14,7 +14,7 @@ SATELLITE_PROFILE = "ocpp-satellite-v1"
 SATELLITE_PROFILE_V2 = "ocpp-satellite-v2"
 SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2)
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
-SATELLITE_REMOTE_V2 = "1827316cf9879a0344ecb18ed0425ae630aae4e4"
+SATELLITE_REMOTE_V2 = "06ade69fe775d42e7a559279797d6b2a06dea8c8"
 SATELLITE_CSMS = "ed787d8908a3cb4c95e514aa974fecb3999dba4d"
 SATELLITE_REPORTS = "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
 
@@ -27,6 +27,11 @@ def satellite_install_script(profile: str = SATELLITE_PROFILE) -> str:
     # Legacy v1 keeps its existing checkout check; v2 verifies once in the
     # canonical installation preflight, shared with manual commissioning.
     verify_checkout = '\n    [ "$(git -C "$work/$1" rev-parse HEAD)" = "$2" ]' if profile == SATELLITE_PROFILE else ''
+    checkout_ref = "FETCH_HEAD" if profile == SATELLITE_PROFILE else '"$2"'
+    if profile == SATELLITE_PROFILE:
+        install_command = f'''ansible-playbook -i ansible/inventory/satellite-staging.yml ansible/playbooks/provision-satellite.yml --limit gway-003 -e satellite_action=apply -e satellite_console_approved=true -e satellite_remote_revision={remote} -e "satellite_csms_checkout=$work/ocpp-csms" -e "satellite_reports_checkout=$work/ocpp-reports"'''
+    else:
+        install_command = f'sh scripts/provision-satellite.sh --apply {remote} "$work/ocpp-csms" "$work/ocpp-reports"'
     return f'''set -eu
 umask 022
 export PYTHONDONTWRITEBYTECODE=1
@@ -41,13 +46,13 @@ checkout() {{
     git init -q "$work/$1"
     git -C "$work/$1" remote add origin "https://github.com/arthexis/$1.git"
     git -C "$work/$1" -c http.sslVerify=true fetch --no-tags --depth=1 origin "$2"
-    git -C "$work/$1" checkout -q --detach FETCH_HEAD{verify_checkout}
+    git -C "$work/$1" checkout -q --detach {checkout_ref}{verify_checkout}
 }}
 checkout gway-remote {remote}
 checkout ocpp-csms {SATELLITE_CSMS}
 checkout ocpp-reports {SATELLITE_REPORTS}
 cd "$work/gway-remote"
-ansible-playbook -i ansible/inventory/satellite-staging.yml ansible/playbooks/provision-satellite.yml --limit gway-003 -e satellite_action=apply -e satellite_console_approved=true -e satellite_remote_revision={remote} -e "satellite_csms_checkout=$work/ocpp-csms" -e "satellite_reports_checkout=$work/ocpp-reports"
+{install_command}
 '''
 
 
