@@ -113,7 +113,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                          "token": completion.group(1)}
                     )
                     if "profile" in data:
-                        if data["profile"] != "ocpp-satellite-v1":
+                        if data["profile"] not in ("ocpp-satellite-v1", "ocpp-satellite-v2"):
                             raise ValueError("bad profile")
                         provisioner.ledger.complete_bootstrap(completion.group(1), device, public_key,
                                                               profile=data["profile"])
