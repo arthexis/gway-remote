@@ -142,6 +142,8 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         if data["profile"] not in ("ocpp-satellite-v1", "ocpp-satellite-v2", "ocpp-satellite-collector-v1"):
                             raise ValueError("bad profile")
                         if data["profile"] in ("ocpp-satellite-v2", "ocpp-satellite-collector-v1"):
+                            if provisioner.ledger.bootstrap_session(_session).get("profile") != data["profile"]:
+                                raise EnrollmentRejected("managed bootstrap profile mismatch")
                             from .bootstrap_collector import verify_host_proof
                             from .managed_satellite import prepare_transport
                             host_key = verify_host_proof(provisioner.ledger, _session, device, public_key,
