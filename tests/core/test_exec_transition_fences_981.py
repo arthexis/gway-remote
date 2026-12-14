@@ -384,5 +384,33 @@ class TransitionFences981(unittest.TestCase):
 
 
 
+class TypedDeploymentFreezeTest(unittest.TestCase):
+    def test_typed_reservation_and_dispatch_fenced_without_rewriting_receipts(self):
+        import sqlite3
+        from datetime import datetime, timedelta, timezone
+        from gway_remote.watchtower_exec_transport import RequestLedger
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.chmod(0o700)
+            ledger = RequestLedger(root/"requests.sqlite3")
+            def reserve(rid):
+                return ledger.reserve_deployment(request_id=rid, node="gway-001",
+                    application="agentops", revision="a"*40, principal="fixture",
+                    host_key_sha256="b"*64,
+                    expires_at=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat())
+            rid, other, token = "c"*32, "d"*32, "e"*32
+            before = reserve(rid)
+            self.assertTrue(ledger.freeze_for_legacy_transition(token, profile_aware=True)["profile_rollback_ready"])
+            with self.assertRaises(sqlite3.IntegrityError):
+                reserve(other)
+            with self.assertRaises(sqlite3.IntegrityError):
+                ledger.claim_dispatch(rid)
+            self.assertEqual(ledger.get(rid), before)
+            self.assertEqual(reserve(rid), before)
+            ledger.thaw_admission(token, profile_aware=True)
+            self.assertEqual(ledger.get(rid), before)
+            self.assertTrue(ledger.claim_dispatch(rid))
+
 if __name__=="__main__":
     unittest.main()

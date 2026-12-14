@@ -52,6 +52,89 @@ application release is installed. The integration does not implement a general
 rollback of application releases; its Ansible executor identity cutover has a
 separate verified atomic SSH/sudoers/identity compensation path.
 
+## Managed deployment cleanup (#1043)
+
+The existing typed deployment broker launches its exact pinned worker in a
+transient unit under the configured non-root systemd user manager. The runner's
+existing 1800-second deadline is unchanged; the unit has the existing stop
+grace and runtime margin. Generic node_exec retains its ordinary 60-second
+budget. Do not use generic node_exec or the retired local unmanaged broker
+run command to install providers.
+
+Before invoking the declaration, the worker durably binds the request,
+declaration digest, kernel boot, cgroup and mount namespace under the provider
+lock. Runner exit or timeout is only a staged outcome. The next status poll
+or deployment admission reconciles that exact binding using the same independent
+kernel cleanup check as node_exec. Only verified empty/removed cgroup (or a
+verified changed boot) allows terminal publication and removal of the durable
+provider fence. Missing or ambiguous evidence retains the fence. A timed-out
+runner remains running with cleanup_pending and runner_timeout until that
+proof exists; the terminal outcome is failed with no invented exit code.
+A crash without a staged outcome remains uncertain even after verified cleanup.
+A different request cannot invoke a runner while cleanup is pending; the same
+ID never replays. An unresolved legacy running aggregate without a kernel
+binding requires operator review and is not automatically retired.
+
+This proves cleanup only for the bound unit under the trusted recipe contract,
+not arbitrary privileged work deliberately moved outside its cgroup. The
+existing user manager cannot necessarily signal sudo/Ansible descendants
+(confirmed by gway-001 incident requests a2162026121402120000000000000044
+and a2202026121400040000000000000012). A surviving privileged process
+therefore blocks further broker deployments rather than releasing the fence.
+No new sudo grant, privileged helper, daemon, or claim of guaranteed privileged
+termination is introduced. Provider recipes remain responsible for service
+activation and application rollback; runtime health never substitutes for
+cleanup proof or retroactively changes a timeout to success.
+
+Rollout requires independently draining legacy deployment workers and checking
+the existing selected user's systemd manager and cgroup-v2 identity on each
+eligible node (including the ABB deployment-only receiver). If unavailable,
+stop rather than fall back to detached or privileged execution. This PR's
+disposable fixtures do not certify a live privileged termination or ABB
+manager availability; those operational gates remain separately authorized.
+
+### Package replacement admission
+
+The typed broker shares the existing node executor's SQLite
+\`job_admission_gate\`. A new claim and its bounded launch acknowledgement are
+serialized with freeze through the existing writer transaction. Before
+entering the runner, the worker repeats that check and durably records its
+bound cleanup claim under the provider lock. A superseded immutable package
+cannot enter a new runner even after thaw. Existing request status and
+duplicate lookups remain available, with no replay.
+
+Gate capability 3 extends both drain and thaw to require the existing
+manager/cgroup scan, provider lock, per-request locks, and independent pending
+cleanup reconciliation. It retains the existing runtime budgets; a busy
+deployment may exhaust the existing package drain deadline and leave the
+installer frozen for explicit recovery. Historical uncertain receipts are
+not rewritten merely to drain an inactive node.
+
+**First activation from a legacy broker:** the previously installed
+dispatcher does not honor this node freeze. Before replacing such a package
+(or reverting to a pre-v3 broker), independently quiesce its ingress with the
+existing Watchtower request-admission freeze and owner-controlled local
+deployment routes, verify that no legacy dispatch or worker remains in
+flight, and hold that maintenance boundary through activation/verification.
+The local drain helper alone is not proof of legacy admission quiescence.
+The ordinary gway-001 backend pair now detects a pre-v3 installed gate,
+uses its existing host-key-pinned Watchtower operator connection to acquire
+the primary ledger's profile-aware freeze, and verifies ownership and
+drainage before local activation. It keeps the gate through verified local
+activation, then thaws with the same token and gateway revision before
+running the ordinary Watchtower phase. Failure or uncertain acknowledgement
+stops the pair without automatic thaw; the owner must reconcile the existing
+gateway gate and local installer journal. The node gate also checks the
+selected user's known legacy protocol/worker entrypoints. It does not prove
+absence of arbitrary escaped privileged processes. No auxiliary coordination
+gate is acquired. Owner-controlled local routes must remain quiesced.
+The separately operated ABB receiver must use the same existing Watchtower
+freeze around its first package transition; the gway-001 pair does not
+deploy that receiver. Do not run a direct legacy transition outside that
+maintenance boundary. No new service, privilege or maintenance database
+is introduced. Existing historical drainage findings in #1043 do not
+authorize a deployment or replace this transition-time check.
+
 ## Provider ownership and applicability (#724)
 
 The gway-001 audit identifies three currently authorized broker applications:

@@ -15,7 +15,7 @@ Unlisted or external executors remain gaps, not implicit permissions.
 | simulator_schedule | `.github/workflows/ocpp-simulator-deploy.yml` | schedule → installer script → Simulator deploy.sh | GitHub queue `ocpp-simulator-gway-001-auto-install`; external installer flock not attested |
 | github_dispatch | `gway_remote/deploy_dispatch.py` | POST workflow_dispatch | downstream workflow only |
 | provider_broker | `gway_remote/mcp_deployment_broker.py` | declaration runner `subprocess.run` | `flock(.managed-provider.lock)` |
-| provider_worker | `gway_remote/mcp_deployment_broker.py` | worker invokes provider broker | per-request flock + provider flock |
+| provider_worker | `gway_remote/mcp_deployment_broker.py` | worker invokes provider broker | per-request flock + provider flock + bound cleanup evidence |
 | node_exec_worker | `gway_remote/node_exec_worker.py` | `subprocess.Popen` of allowed command | durable request ledger, not a shared fleet fence |
 | watchtower_manual_ledger | `gway_remote/manual_deploy_broker.py` | manual deployment reservation (not execution) | separate SQLite ledger |
 | agentops_federated | **EXTERNAL** `arthexis/gway-agent-ops` | AgentOps submit/executor | unverified here; no local source attestation |

@@ -13,7 +13,7 @@ from . import node_exec_worker as w
 
 # Literal manifest read by the archive installer without executing target code.
 # Higher revisions must retain all earlier guarantees.
-GATE_CAPABILITY_VERSION = 2
+GATE_CAPABILITY_VERSION = 3
 GATE_RUNTIME_BUDGETS = (60, 300, 900)
 
 
@@ -53,6 +53,28 @@ def units_drained():
     return True
 
 
+def legacy_dispatchers_drained():
+    """Legacy detached processes lack a managed-unit binding.
+
+    Check the known broker/protocol entrypoints as the selected executor;
+    do not expose command lines or infer termination from a receipt alone.
+    This is meaningful only while ingress is independently frozen.
+    """
+    p = subprocess.run(["ps", "-u", str(os.geteuid()), "-o", "args="],
+                       capture_output=True, text=True, check=True, timeout=5)
+    for line in p.stdout.splitlines():
+        if ("gway_remote.node_exec_protocol" in line
+                or "gway_remote.mcp_deployment_broker" in line
+                or "broker-deploy.sh" in line):
+            return False
+    return True
+
+
+def deployments_drained():
+    from .mcp_deployment_broker import deployments_drained as drain
+    return drain() and legacy_dispatchers_drained()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("freeze", "drain", "thaw", "status"))
@@ -73,11 +95,11 @@ def main():
         budget = jobs.drain_budget()
         report = jobs.drain_step(args.token)
         report["budget_seconds"] = budget
-        report["ready"] = report["ready"] and units_drained()
+        report["ready"] = report["ready"] and units_drained() and deployments_drained()
         print(json.dumps(report))
         return
     elif args.operation == "thaw":
-        if not units_drained():
+        if not units_drained() or not deployments_drained():
             raise RuntimeError("executor units not drained")
         jobs.thaw_admission(args.token)
     print(json.dumps({"ok": True}))

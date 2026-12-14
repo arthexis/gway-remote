@@ -97,3 +97,71 @@ print("fixture-stderr-" + phase, file=sys.stderr)
         for extra in ("gway_remote/mcp_bridge_transport.py", "ansible/playbooks/watchtower-mcp.yml",
                       "scripts/watchtower-auto-deploy.sh", "unknown.md"):
             self.assertFalse(pair.orchestration_only([pair.WORKFLOW, extra]))
+
+    def test_first_activation_orders_freeze_local_verify_thaw(self):
+        calls = []
+        revision = "a"*40
+        def gateway(op, token, rev="-"):
+            calls.append((op, rev))
+            self.assertEqual(len(token), 32)
+            return {"revision": revision}
+        def run(phase):
+            calls.append(phase)
+            return 0
+        self.assertEqual(pair.guarded_first_activation(run, True, gateway=gateway,
+                                                       active_version=lambda: 3),
+                         {"local": 0, "watchtower": 0, "verify": 0})
+        self.assertEqual(calls, [("freeze", "-"), ("status", revision), "local",
+                                 ("status", revision), ("thaw", revision),
+                                 "watchtower", "verify"])
+
+    def test_first_activation_never_thaws_or_continues_on_failure(self):
+        for failure in ("freeze", "status", "local", "version", "thaw"):
+            with self.subTest(failure=failure):
+                calls = []
+                def gateway(op, token, rev="-"):
+                    calls.append(op)
+                    if op == failure:
+                        raise RuntimeError("fixture")
+                    return {"revision": "a"*40}
+                def run(phase):
+                    calls.append(phase)
+                    return 3 if phase == failure else 0
+                with redirect_stdout(StringIO()):
+                    result = pair.guarded_first_activation(
+                        run, True, gateway=gateway,
+                        active_version=lambda: 2 if failure == "version" else 3)
+                self.assertTrue(any(result.values()))
+                self.assertNotIn("watchtower", calls)
+                self.assertNotIn("verify", calls)
+                if failure != "thaw":
+                    self.assertNotIn("thaw", calls)
+                if failure in ("freeze", "status"):
+                    self.assertNotIn("local", calls)
+
+    def test_gateway_gate_rejects_unowned_or_incomplete_response(self):
+        import subprocess
+        import json
+        token, rev = "b"*32, "a"*40
+        for response in ({"revision": rev, "profile_rollback_ready": False},
+                         {"revision": "c"*40, "profile_rollback_ready": True}):
+            with patch.object(pair.subprocess, "run", return_value=
+                              subprocess.CompletedProcess([], 0, json.dumps(response), "")):
+                with self.assertRaises(RuntimeError):
+                    pair.gateway_gate("status", token, rev)
+        with patch.object(pair.subprocess, "run") as invoke:
+            with self.assertRaises(ValueError):
+                pair.gateway_gate("freeze", "invalid")
+            invoke.assert_not_called()
+
+    def test_literal_gate_capability(self):
+        with TemporaryDirectory() as tmp:
+            gate = Path(tmp)/"gate.py"
+            self.assertEqual(pair.gate_version(gate), 0)
+            gate.write_text("fixture = True\n")
+            self.assertEqual(pair.gate_version(gate), 1)
+            gate.write_text("GATE_CAPABILITY_VERSION = 3\n")
+            self.assertEqual(pair.gate_version(gate), 3)
+            gate.write_text("GATE_CAPABILITY_VERSION = 3\nGATE_CAPABILITY_VERSION = 2\n")
+            with self.assertRaises(ValueError):
+                pair.gate_version(gate)
