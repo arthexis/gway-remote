@@ -1,0 +1,52 @@
+---
+# Converge only the existing restricted transport, never reinstall components.
+- name: Provision managed satellite restricted relay
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  become: true
+  vars:
+    gway_remote_install_root: /opt/gway-remote
+  tasks:
+    - name: Verify target and preserved executor identity
+      ansible.builtin.assert:
+        that:
+          - ansible_hostname in ['gway-003', 'gway-006']
+          - ansible_hostname == satellite_node
+          - ansible_facts.architecture == 'aarch64'
+          - gway_remote_exec_run_user is match('^[a-z_][a-z0-9_-]*$')
+          - gway_remote_exec_run_user not in ['root', 'gway-relay']
+    - name: Verify installed executor policy and worker as selected account
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/sudo
+          - -n
+          - -H
+          - -u
+          - "{{ gway_remote_exec_run_user }}"
+          - /usr/bin/env
+          - "PYTHONPATH={{ gway_remote_install_root }}"
+          - /usr/bin/python3
+          - -c
+          - "from gway_remote.node_exec_worker import require_account; require_account()"
+      changed_when: false
+    - name: Verify any existing relay key before convergence
+      ansible.builtin.stat:
+        path: /var/lib/gway-relay/.ssh/authorized_keys
+        follow: false
+      register: satellite_relay_key
+    - name: Refuse unsafe existing relay key
+      ansible.builtin.assert:
+        that:
+          - not satellite_relay_key.stat.exists or (satellite_relay_key.stat.isreg and not satellite_relay_key.stat.islnk and satellite_relay_key.stat.uid == 0 and satellite_relay_key.stat.mode == '0644')
+    - name: Check existing restricted public key without replacing it
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - "import sys,pathlib; expected='restrict,no-agent-forwarding,no-port-forwarding,no-pty,no-user-rc,no-X11-forwarding '+sys.argv[1]; assert pathlib.Path('/var/lib/gway-relay/.ssh/authorized_keys').read_text().strip()==expected"
+          - "{{ gway_exec_relay_public_key }}"
+      changed_when: false
+      when: satellite_relay_key.stat.exists
+    - name: Reuse the canonical restricted relay tasks
+      ansible.builtin.include_tasks: ../roles/gway_remote/tasks/node-exec-relay.yml
