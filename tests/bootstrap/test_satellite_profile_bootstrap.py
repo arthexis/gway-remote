@@ -39,7 +39,14 @@ class TestSatelliteProfileBootstrap(unittest.TestCase):
         issued = self.issue(profile=SATELLITE_PROFILE)
         secret = urlsplit(issued["url"]).path.rsplit("/", 1)[1]
         self.assertEqual(self.ledger.bootstrap_session(secret)["profile"], SATELLITE_PROFILE)
+        # A matching active device alone is not sufficient for a profile ACK.
         self.activate_fixture()
+        with self.assertRaises(EnrollmentRejected):
+            self.ledger.complete_bootstrap(secret, DEVICE, KEY, profile=SATELLITE_PROFILE)
+        with self.ledger._transaction() as conn:
+            conn.execute("DELETE FROM devices WHERE device=?", (DEVICE,))
+        enrollment = self.ledger.reserve(device=DEVICE, public_key=KEY, token=secret, occupied=[])
+        self.ledger.advance(enrollment.operation_id, "committed")
         with self.assertRaises(EnrollmentRejected):
             self.ledger.complete_bootstrap(secret, DEVICE, KEY)
         self.assertTrue(self.ledger.complete_bootstrap(secret, DEVICE, KEY, profile=SATELLITE_PROFILE))
