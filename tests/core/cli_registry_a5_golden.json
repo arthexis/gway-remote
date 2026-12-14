@@ -116,7 +116,7 @@
   },
   "register --help": {
     "code": 0,
-    "stdout_sha256": "f458e3af782cbd7132954a2dc67af63717d21c33a0102f13e653cf3f6e31d53f",
+    "stdout_sha256": "f0ec06106b5c76be09fb6d72616dc6d0ac0df6910c1a10b123d87cc02275516d",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "watchtower --help": {
