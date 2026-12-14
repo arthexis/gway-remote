@@ -62,6 +62,8 @@ def register(subparsers, names):
         register_parser.add_argument("target", help="gway-NNN node, status, or revoke")
         register_parser.add_argument("session_id", nargs="?")
         register_parser.add_argument("--minutes", type=int, default=15)
+        register_parser.add_argument("--profile", choices=("ocpp-satellite",),
+                                     help="explicit reviewed gway-003 satellite profile v1")
         register_parser.add_argument("--replace", action="store_true", help="issue a server-authorized replacement URL")
         register_parser.add_argument("--repair", dest="repair_host_identity", action="store_true",
                                      help="issue an explicit one-time attestation repair bootstrap")
@@ -160,19 +162,21 @@ def dispatch(args, parser):
             ledger = Ledger(Path(settings["ledger"]), network=settings["network"],
                             gateway=settings["gateway"])
             if args.target == "status":
-                if args.session_id or args.repair_host_identity or args.replace:
+                if args.session_id or args.repair_host_identity or args.replace or args.profile:
                     parser.error("register status takes no session ID")
                 print(json.dumps(ledger.bootstrap_status(), sort_keys=True))
             elif args.target == "revoke":
-                if not args.session_id or args.repair_host_identity or args.replace:
+                if not args.session_id or args.repair_host_identity or args.replace or args.profile:
                     parser.error("register revoke requires a session ID")
                 print(json.dumps({"revoked": ledger.revoke_bootstrap(args.session_id)}, sort_keys=True))
             else:
                 if args.session_id or not DEVICE.fullmatch(args.target):
                     parser.error("register requires exactly one valid node identifier")
+                profile_options = {"profile": "ocpp-satellite-v1"} if args.profile else {}
                 url = ledger.register(args.target, minutes=args.minutes,
                                       public_url=settings["public_url"],
-                                      repair_host_identity=args.repair_host_identity, replace=args.replace)["url"]
+                                      repair_host_identity=args.repair_host_identity, replace=args.replace,
+                                      **profile_options)["url"]
                 print(f"curl -fsSL '{url}' | sudo sh")
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
             parser.exit(1, "gway-remote: Watchtower registration unavailable: "
