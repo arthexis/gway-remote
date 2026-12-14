@@ -57,12 +57,12 @@ def satellite_workspace_script(profile: str) -> str:
     operator, and rm does not follow symlinks or cross mount boundaries.
     The caller owns cleanup in its EXIT trap.
     """
-    return ('workspace="$(mktemp -d)"\\n'
-            'chmod 0711 "$workspace"\\n'
-            'install -d -m 0700 -o "$operator" "$workspace/source"\\n'
+    return ('workspace="$(mktemp -d)"\n'
+            'chmod 0711 "$workspace"\n'
+            'install -d -m 0700 -o "$operator" "$workspace/source"\n'
             'runuser -u "$operator" -- /bin/sh -c '
             + shlex.quote(satellite_install_script(profile))
-            + ' satellite-install "$workspace/source"\\n')
+            + ' satellite-install "$workspace/source"\n')
 
 
 def render_bootstrap_script(secret: str, device: str, server_key: str,
