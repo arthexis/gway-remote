@@ -46,6 +46,60 @@ class ArchiveInstallerTests(unittest.TestCase):
         return module.install(self.repo, self.root,
                               expected_uid=self.uid, **kwargs)
 
+    def test_guarded_fresh_install_under_private_umask(self):
+        from gway_remote import node_exec_worker as w
+        package = self.repo / "gway_remote"
+        (package / "node_exec_update_gate.py").write_text("fixture = True\n")
+        (package / "nested").mkdir()
+        (package / "nested" / "__init__.py").write_text("")
+        self.commit()
+        state = self.base / "selected-ledger"
+        state.mkdir(mode=0o700)
+        ledger = w.Jobs(state / "jobs.sqlite3", max_active=3)
+        gate = self.guarded_gate(ledger)
+        original = gate.call
+        def call(operation, **kwargs):
+            # The helper runs as a distinct UID on the appliance; every
+            # published ancestor must be traversable even under umask 077.
+            for directory in (self.root / ".package-releases", gate.helper,
+                              gate.helper / "gway_remote",
+                              gate.helper / "gway_remote/nested"):
+                self.assertEqual(directory.stat().st_mode & 0o777, 0o755)
+            return original(operation, **kwargs)
+        gate.call = call
+        old = os.umask(0o077)
+        try:
+            self.assertTrue(self.install(gate=gate)["changed"])
+            self.assertFalse(self.install(gate=gate)["changed"])
+        finally:
+            os.umask(old)
+        self.assertFalse(gate.journal.exists())
+        self.assertFalse(original("status")["frozen"])
+
+    def test_gate_failure_does_not_disclose_transaction_token_or_stderr(self):
+        gate = object.__new__(module.ExecutorGate)
+        gate.helper = self.root
+        gate.token = "secret-token"
+        with patch.object(gate, "_run", side_effect=subprocess.CalledProcessError(
+                1, ["secret-token"], stderr="Traceback\nPermissionError: secret-path")):
+            with self.assertRaisesRegex(RuntimeError, "gate status: PermissionError") as exc:
+                gate.call("status")
+        self.assertNotIn("secret", str(exc.exception))
+        self.assertTrue(exc.exception.__suppress_context__)
+
+    def test_bound_executor_prerequisites_precede_guard_without_cutover(self):
+        tasks = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        prep = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        self.assertLess(tasks.index("Prepare already selected executor before guarded package activation"),
+                        tasks.index("Install committed application package"))
+        self.assertIn("gway_preinstall_identity.stat.exists", tasks)
+        self.assertIn("node-exec-selected-prerequisites.yml", tasks)
+        self.assertIn("Start selected executor user manager", prep)
+        self.assertIn("/var/lib/gway-remote-exec-", prep)
+        self.assertIn("Refuse foreign or unsafe pre-existing selected storage", prep)
+        self.assertNotIn("sudoers", prep)
+        self.assertNotIn("executor-identity.json", prep)
+
     def test_first_install_and_repeat_are_idempotent(self):
         initial = self.install()
         self.assertTrue(initial["changed"])
@@ -83,7 +137,7 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertIn("changed_when: false", task)
 
     def test_executor_selection_uses_configured_roles_not_hostname(self):
-        tasks = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-select.yml").read_text()
+        tasks = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
         selection = tasks.split("- name: Look up selected existing executor account", 1)[0]
         self.assertIn("gway_remote_exec_run_user == gway_remote_resolved_executor_user", selection)
         self.assertIn("gway_remote_exec_run_user != 'root'", selection)
@@ -462,7 +516,7 @@ class ArchiveInstallerTests(unittest.TestCase):
     def test_role_uses_one_archive_install_and_preserves_cli_gate(self):
         tasks = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
         self.assertIn("scripts/install-package-archive.py", tasks)
-        self.assertIn("changed_when: (gway_remote_source.stdout | from_json).changed | bool", tasks)
+        self.assertIn("changed_when: gway_remote_source.rc == 0 and ((gway_remote_source.stdout | from_json).changed | bool)", tasks)
         self.assertNotIn('src: "{{ playbook_dir }}/../gway_remote/"', tasks)
         self.assertIn("gway_remote_source.changed or gway_remote_installer.changed", tasks)
 
