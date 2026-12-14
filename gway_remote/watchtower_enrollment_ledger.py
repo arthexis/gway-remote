@@ -164,7 +164,8 @@ class Ledger:
                 connection.execute("COMMIT")
 
     def invite(self, device: str, *, minutes: int = 15,
-               purpose: str = "enroll", replace: bool = False, supersede_pending: bool = False) -> dict:
+               purpose: str = "enroll", replace: bool = False, supersede_pending: bool = False,
+               fresh_only: bool = False) -> dict:
         if not isinstance(device, str) or not DEVICE.fullmatch(device):
             raise ValueError("invalid Watchtower device")
         if not 1 <= minutes <= 60:
@@ -175,6 +176,8 @@ class Ledger:
         ident = secrets.token_hex(16)
         expires = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
         with self._transaction() as connection:
+            if fresh_only and connection.execute("SELECT 1 FROM devices WHERE device=?", (device,)).fetchone():
+                raise ValueError("profile bootstrap requires a fresh device; review existing registration")
             if supersede_pending:
                 # Reissuing a bootstrap URL invalidates the previous unused URL and
                 # invitation atomically; an enrolled device is never modified.
@@ -208,13 +211,10 @@ class Ledger:
             if (profile != 'ocpp-satellite-v1' or device != 'gway-003'
                     or repair_host_identity or replace):
                 raise ValueError('unsupported bootstrap profile or purpose')
-            with self._connect() as connection:
-                if connection.execute('SELECT 1 FROM devices WHERE device=?', (device,)).fetchone():
-                    raise ValueError('profile bootstrap requires a fresh device; review existing registration')
         invitation = self.invite(
             device, minutes=minutes,
             purpose="host_identity_repair" if repair_host_identity else "enroll", replace=replace,
-            supersede_pending=True,
+            supersede_pending=True, **({"fresh_only": True} if profile else {}),
         )
         secret = secrets.token_urlsafe(32)
         session_id = secrets.token_hex(16)
@@ -245,7 +245,8 @@ class Ledger:
             raise EnrollmentRejected("bootstrap rejected")
         return {"id": row["id"], "device": row["device"], "expires_at": row["expires_at"],
                 "repair_host_identity": row["purpose"] == "host_identity_repair",
-                "replace": bool(row["replace_authorized"]), "profile": row["profile"]}
+                "replace": bool(row["replace_authorized"]),
+                **({"profile": row["profile"]} if "profile" in row.keys() and row["profile"] else {})}
 
     def complete_bootstrap(self, secret: str, device: str, public_key: str, *,
                            profile: str | None = None) -> bool:
@@ -263,6 +264,16 @@ class Ledger:
             ).fetchone()
             if peer is None:
                 raise EnrollmentRejected("bootstrap rejected")
+            if profile is not None:
+                binding = connection.execute(
+                    "SELECT 1 FROM devices d JOIN operations o ON o.id=d.operation_id "
+                    "JOIN invitations i ON i.token_hash=o.token_hash "
+                    "WHERE d.device=? AND i.id=? AND o.state='committed' "
+                    "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL",
+                    (device, row["invitation_id"]),
+                ).fetchone()
+                if binding is None:
+                    raise EnrollmentRejected("bootstrap rejected")
             if row["consumed_at"]:
                 return False
             connection.execute(
@@ -292,7 +303,7 @@ class Ledger:
                 "SELECT id,device,expires_at,consumed_at,revoked_at,profile FROM bootstrap_sessions "
                 "ORDER BY expires_at DESC LIMIT 100"
             )
-            return [dict(row) for row in rows]
+            return [{k: row[k] for k in row.keys() if k != "profile" or row[k] is not None} for row in rows]
 
     def revoke(self, invitation_id: str) -> bool:
         with self._transaction() as connection:
