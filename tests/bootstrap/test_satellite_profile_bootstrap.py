@@ -106,6 +106,11 @@ class TestSatelliteProfileBootstrap(unittest.TestCase):
         self.assertIn('workspace="$(mktemp -d)"', new_script)
         self.assertNotIn(SECRET, satellite_install_script(SATELLITE_PROFILE_V2))
         self.assertNotIn('rev-parse HEAD', satellite_install_script(SATELLITE_PROFILE_V2))
+        self.assertIn('checkout -q --detach "$2"', new_script)
+        self.assertIn("sh scripts/provision-satellite.sh --apply", new_script)
+        self.assertNotIn("ansible-playbook", satellite_install_script(SATELLITE_PROFILE_V2))
+        self.assertLess(new_script.index("scripts/provision-satellite.sh"), new_script.index("/complete"))
+        self.assertIn("ansible-playbook", satellite_install_script(SATELLITE_PROFILE))
         self.assertIn('rev-parse HEAD', satellite_install_script(SATELLITE_PROFILE))
 
     def test_fresh_policy_readable_with_private_umask(self):
