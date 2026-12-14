@@ -54,7 +54,9 @@ class ExecutorPreparationTests(unittest.TestCase):
 
     def test_worker_imports_from_root_owned_install_tree(self):
         worker = WORKER.read_text()
-        self.assertIn("--setenv=PYTHONPATH=/opt/gway-remote", worker)
+        self.assertNotIn("--setenv=PYTHONPATH=/opt/gway-remote", worker)
+        self.assertIn('python, "-I", "-B", "-c", bootstrap, str(PACKAGE_DIRECTORY.parent)', worker)
+        self.assertIn("runpy.run_module('gway_remote.node_exec_worker'", worker)
         # The default account retains its established directory, while the
         # explicitly configured operator uses separate private job storage.
         self.assertIn('"--working-directory=" +', worker)

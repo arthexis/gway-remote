@@ -129,7 +129,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 self.assertTrue(frozen[0])
             return {"legacy_rollback_ready":True}
         with patch.object(STAGE,"gate_call",side_effect=call):
-            STAGE.transition(self.prefix,"begin",revision,token,previous=old)
+            STAGE.transition(self.prefix,"begin",revision,token,previous=old,maintenance_transition=True)
             STAGE.transition(self.prefix,"activate",revision,token)
             STAGE.transition(self.prefix,"finish",revision,token,verified=True)
         self.assertFalse(frozen[0])
@@ -155,7 +155,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 frozen[0]=False
             return {"legacy_rollback_ready":True}
         with patch.object(STAGE,"gate_call",side_effect=call):
-            STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root)
+            STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root,maintenance_transition=True)
             for name in originals:
                 (unit_root/name).write_bytes(b"changed")
             STAGE.transition(self.prefix,"rollback",self.sha,token,unit_root=unit_root)
@@ -267,7 +267,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
             return {"frozen": False, "auxiliary": []}
         with patch.object(STAGE, "gate_call", side_effect=call):
             with self.assertRaisesRegex(RuntimeError, "blocked"):
-                STAGE.transition(self.prefix, "begin", self.sha, token, previous=self.sha, unit_root=unit_root)
+                STAGE.transition(self.prefix, "begin", self.sha, token, previous=self.sha, unit_root=unit_root,maintenance_transition=True)
             with self.assertRaisesRegex(RuntimeError, "untouched owned"):
                 STAGE.abort_prepared(self.prefix, self.sha, "b" * 32, unit_root)
             with patch.object(STAGE, "gate_call", return_value={"frozen": True, "auxiliary": []}):
@@ -355,7 +355,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 self.assertTrue(frozen[0])
             return {"legacy_rollback_ready":True}
         with patch.object(STAGE,"gate_call",side_effect=call):
-            STAGE.transition(self.prefix,"begin",revision,token,previous=self.sha)
+            STAGE.transition(self.prefix,"begin",revision,token,previous=self.sha,maintenance_transition=True)
             self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"frozen")
             with self.assertRaisesRegex(RuntimeError,"ownership mismatch"):
                 STAGE.transition(self.prefix,"activate",revision,"c"*32)
@@ -426,7 +426,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
             return result
         with patch.object(STAGE,"gate_call",side_effect=lost):
             with self.assertRaisesRegex(OSError,"lost freeze"):
-                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,maintenance_transition=True)
         self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"prepared")
         self.assertTrue(ledger.transition_owner_status(token)["frozen"])
         with self.assertRaisesRegex(sqlite3.IntegrityError,"dispatch closed"):
@@ -446,7 +446,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 "frozen":False, "auxiliary":["coordination"],
                 "auxiliary_not_ready":["coordination"]}) as call:
             with self.assertRaisesRegex(RuntimeError,"auxiliary preflight blocked: coordination"):
-                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,maintenance_transition=True)
         self.assertEqual(call.call_count,1)
         self.assertEqual(call.call_args.args[2],"owner")
         self.assertIsNone(STAGE.read_journal(self.prefix))
@@ -478,7 +478,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
         with patch.object(STAGE,"gate_call",side_effect=call), \
              patch.object(STAGE,"verify_processes") as verify:
             with self.assertRaisesRegex(STAGE.GateCallError,"auxiliary_freeze_failed recovered"):
-                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root)
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root,maintenance_transition=True)
             self.assertEqual(verify.call_count,2)
         self.assertFalse(frozen[0])
         self.assertIsNone(STAGE.read_journal(self.prefix))
@@ -501,7 +501,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 owner,owner,STAGE.GateCallError("watchtower_gate freeze helper_timeout")]) as call, \
              patch.object(STAGE,"verify_processes") as verify:
             with self.assertRaisesRegex(STAGE.GateCallError,"helper_timeout"):
-                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root)
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root,maintenance_transition=True)
             self.assertEqual(call.call_count,3)
             verify.assert_not_called()
         pending=self.prefix/STAGE.JOURNAL
@@ -544,7 +544,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
             self.fail(op)
         with patch.object(STAGE,"gate_call",side_effect=call):
             with self.assertRaisesRegex(OSError,"lost auxiliary freeze"):
-                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,maintenance_transition=True)
             self.assertEqual(STAGE.read_journal(self.prefix)["auxiliary"],names)
             names.clear()
             with self.assertRaisesRegex(RuntimeError,"membership changed"):

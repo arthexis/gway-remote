@@ -13,6 +13,7 @@ from pathlib import Path
 import pwd
 import signal
 import sqlite3
+from . import PACKAGE_DIRECTORY
 from .exec_sqlite_schema import ensure_schema
 import stat
 import subprocess
@@ -515,10 +516,11 @@ class Jobs:
                        (job_id, node, command, "queued", utcnow()))
             if experimental_profile is not None:
                 db.execute("INSERT INTO job_runtime_profile (id,seconds) VALUES (?,?)", (job_id, budget))
-        # The systemd user manager does not inherit the caller's Python import
-        # context. Use the Ansible-owned package tree, never a writable job dir.
+        # Pin the immutable release selected by this process, not the mutable
+        # installation pointer or the job's working directory.
+        bootstrap = ("import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
+                     "runpy.run_module('gway_remote.node_exec_worker',run_name='__main__')")
         argv = ["systemd-run", "--user", "--collect",
-                "--setenv=PYTHONPATH=/opt/gway-remote",
                 "--working-directory=" + ("/var/lib/gway-exec" if selected_user() == DEFAULT_USER else str(self.path.parent)),
                 "--unit=" + unit_name(job_id),
                 "--property=MemoryMax=" + str(DEFAULT_LIMITS["memory_max_bytes"]),
@@ -527,7 +529,8 @@ class Jobs:
                 "--property=KillMode=control-group",
                 "--property=TimeoutStopSec=" + str(SYSTEMD_STOP_GRACE_SECONDS) + "s",
                 "--property=Restart=no",
-                python, "-m", "gway_remote.node_exec_worker", "--database", str(self.path),
+                python, "-I", "-B", "-c", bootstrap, str(PACKAGE_DIRECTORY.parent),
+                "--database", str(self.path),
                 "--run", job_id]
         try:
             env = user_manager_env()

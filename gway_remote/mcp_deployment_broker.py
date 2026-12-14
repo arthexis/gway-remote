@@ -5,6 +5,7 @@ Watchtower must never supply
 runner paths, arbitrary arguments, or environment variables.
 """
 import argparse
+import ast
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -19,6 +20,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone, timedelta
 
+from . import PACKAGE_DIRECTORY, LIVE_PACKAGE_COMPATIBILITY
 from .mcp_deployment_resolver import resolve_deployment
 from .node_exec_worker import (_capture_cgroup, _cleanup_evidence, unit_name,
                                user_manager_env, Jobs)
@@ -29,7 +31,7 @@ STATE_DIR = Path("/var/lib/gway-mcp-deploy")
 LOCK_NAME = ".managed-provider.lock"
 PENDING = "pending-cleanup.json"
 DEPLOYMENT_SECONDS = 1800
-PACKAGE_AT_IMPORT = Path(__file__).resolve().parent
+PACKAGE_AT_IMPORT = PACKAGE_DIRECTORY
 
 
 def _trusted(path, *, executable=False, directory=False):
@@ -231,10 +233,18 @@ def _admission(jobs=None):
 
 
 def _require_current_package():
-    # A delayed worker pinned to an immutable pre-transition release must
-    # not start after the new release has thawed admission.
+    # An older immutable worker may continue across a compatible pointer
+    # switch, but never enter an incompatible ledger epoch after thaw.
     active = Path("/opt/gway-remote/gway_remote").resolve(strict=True)
-    if PACKAGE_AT_IMPORT != active:
+    if PACKAGE_AT_IMPORT == active:
+        return
+    tree = ast.parse((active / "__init__.py").read_text())
+    epochs = [ast.literal_eval(node.value) for node in tree.body
+              if isinstance(node, ast.Assign) and any(
+                  isinstance(t, ast.Name) and t.id == "LIVE_PACKAGE_COMPATIBILITY"
+                  for t in node.targets)]
+    if (len(epochs) != 1 or type(epochs[0]) is not int
+            or epochs[0] != LIVE_PACKAGE_COMPATIBILITY):
         raise PermissionError("deployment worker package superseded")
 
 
@@ -414,7 +424,7 @@ def request_status(application, request_id, *, state_dir=STATE_DIR,
 def _worker_argv(application, request_id):
     # The protocol may be imported via a root-owned package-release symlink.
     # Pin the already loaded release, not current, cwd, or inherited PYTHONPATH.
-    package_root = Path(__file__).resolve().parents[1]
+    package_root = PACKAGE_AT_IMPORT.parent
     bootstrap = ("import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
                  "runpy.run_module('gway_remote.mcp_deployment_broker',run_name='__main__')")
     return [sys.executable, "-I", "-B", "-c", bootstrap, str(package_root),

@@ -71,6 +71,16 @@ class NodeExecRobustness981(unittest.TestCase):
                 worker.main()
             execute.assert_not_called()
 
+    def test_managed_worker_launch_pins_imported_release(self):
+        key = self.submit()
+        argv = self.launch.call_args.args[0]
+        self.assertNotIn("--setenv=PYTHONPATH=/opt/gway-remote", argv)
+        index = argv.index("-c")
+        self.assertEqual(argv[index-2:index], ["-I", "-B"])
+        self.assertEqual(argv[index+2], str(worker.PACKAGE_DIRECTORY.parent))
+        self.assertIn("gway_remote.node_exec_worker", argv[index+1])
+        self.assertEqual(argv[-2:], ["--run", key])
+
     def test_eof_does_not_end_running_child(self):
         command = "exec " + shlex.join([sys.executable, "-c",
             "import os,time;os.close(1);os.close(2);time.sleep(2.5)"])
