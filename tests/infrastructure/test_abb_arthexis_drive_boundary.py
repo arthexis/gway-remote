@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 from gway_remote.mcp_federated_catalog import catalog_from_nodes, route_provider_call
 from gway_remote.mcp_owner_bound_wire import make_payload
 from gway_remote.mcp_source_registry import SourceRegistration
-from gway_remote.node_exec_contract import (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_SCOPES, abb_drive_allowed, abb_drive_registration,
+from gway_remote.node_exec_contract import (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_DEPENDENCY_SCOPES, abb_drive_allowed, abb_drive_registration,
     abb_provider_catalog_allowed, validate_abb_relay_request)
 from gway_remote.node_exec_protocol import serve_one
 
@@ -54,7 +54,7 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
         tool = {"name": name, "inputSchema": {"type": "object"},
                 "annotations": {"readOnlyHint": True, "destructiveHint": False}}
         new["tools"].append(tool)
-        assert len(ABB_ARTHEXIS_SCOPES) == 9 and abb_provider_catalog_allowed(new)
+        assert len(ABB_ARTHEXIS_FINANCIAL_SCOPES) == 9 and abb_provider_catalog_allowed(new)
         assert abb_drive_allowed("arthexis", name, "read")
         assert not abb_drive_allowed("odoo", name, "read")
         assert not abb_drive_allowed("arthexis", "arbitrary", "read")
@@ -81,6 +81,32 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
         assert not abb_provider_catalog_allowed(new)
         new["tools"].append(tool)
         assert not abb_provider_catalog_allowed(new)
+
+    def test_dependency_catalog_and_scope(self):
+        full = catalog()
+        for name, scope in ABB_ARTHEXIS_SCOPES.items():
+            if name not in ABB_DRIVE_SCOPES:
+                full["tools"].append({"name": name, "inputSchema": {"type": "object"},
+                    "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False}})
+        assert len(full["tools"]) == 17 and abb_provider_catalog_allowed(full)
+        tools, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [full]}})
+        assert len(tools) == 17
+        for name, scope in ABB_ARTHEXIS_DEPENDENCY_SCOPES.items():
+            assert abb_drive_allowed("arthexis", name, "execute")
+            assert abb_drive_allowed("arthexis", name, "read") == (scope == "read")
+            validate_abb_relay_request({"operation": "provider_owner_" + scope,
+                "provider": "arthexis", "tool": name, "arguments": {}})
+            if scope == "execute":
+                with self.assertRaises(PermissionError):
+                    validate_abb_relay_request({"operation": "provider_owner_read",
+                        "provider": "arthexis", "tool": name, "arguments": {}})
+        capture = next(t for t in full["tools"] if t["name"] == "arthexis_dependency_capture")
+        capture["annotations"]["readOnlyHint"] = True
+        assert not abb_provider_catalog_allowed(full)
+        capture["annotations"]["readOnlyHint"] = False
+        assert not abb_provider_catalog_allowed({**full, "tools": full["tools"][:-1]})
+        assert not abb_provider_catalog_allowed({**full, "tools": full["tools"] + [capture]})
+        assert not abb_drive_allowed("arthexis", "arthexis_dependency_delete", "execute")
 
     def test_relay_denies_unlisted_and_legacy(self):
         args = {"provider": "arthexis", "tool": "arthexis_drive_prepare", "arguments": {}}

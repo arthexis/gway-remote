@@ -84,7 +84,16 @@ ABB_DRIVE_SCOPES = {
 
 # Keep the exact legacy catalog during the guarded receiver/gateway upgrade.
 ABB_ARTHEXIS_REVIEW_SCOPES = {**ABB_DRIVE_SCOPES, "arthexis_financial_evidence_review": "read"}
-ABB_ARTHEXIS_SCOPES = {**ABB_ARTHEXIS_REVIEW_SCOPES, "arthexis_financial_evidence_verify": "execute"}
+ABB_ARTHEXIS_FINANCIAL_SCOPES = {**ABB_ARTHEXIS_REVIEW_SCOPES, "arthexis_financial_evidence_verify": "execute"}
+ABB_ARTHEXIS_DEPENDENCY_SCOPES = {
+    "arthexis_dependency_list": "read", "arthexis_dependency_inspect": "read",
+    "arthexis_dependency_impact": "read", "arthexis_dependency_cycles": "read",
+    "arthexis_dependency_affected": "read", "arthexis_dependency_extract": "read",
+    "arthexis_dependency_capture": "execute", "arthexis_dependency_incremental": "execute",
+}
+ABB_ARTHEXIS_SCOPES = {**ABB_ARTHEXIS_FINANCIAL_SCOPES, **ABB_ARTHEXIS_DEPENDENCY_SCOPES}
+ABB_ARTHEXIS_CATALOGS = (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_REVIEW_SCOPES,
+                         ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_SCOPES)
 
 
 def abb_drive_allowed(provider, tool, scope):
@@ -115,12 +124,12 @@ def abb_provider_catalog_allowed(provider):
     from .mcp_tool_scope import required_scope
     return (provider.get("status") == "available"
             and provider.get("supports_provider_read") is True
-            and len(tools) in (len(ABB_DRIVE_SCOPES), len(ABB_ARTHEXIS_REVIEW_SCOPES), len(ABB_ARTHEXIS_SCOPES))
+            and len(tools) in tuple(map(len, ABB_ARTHEXIS_CATALOGS))
             and all(type(t) is dict and type(t.get("name")) is str
                     and ABB_ARTHEXIS_SCOPES.get(t["name"]) == required_scope(t)
                     for t in tools)
             and len({t["name"] for t in tools}) == len(tools)
-            and {t["name"] for t in tools} in (set(ABB_DRIVE_SCOPES), set(ABB_ARTHEXIS_REVIEW_SCOPES), set(ABB_ARTHEXIS_SCOPES)))
+            and {t["name"] for t in tools} in tuple(map(set, ABB_ARTHEXIS_CATALOGS)))
 
 
 ABB_DEPLOYMENT_APPLICATIONS = frozenset({"arthexis", "ocpp_reports"})
