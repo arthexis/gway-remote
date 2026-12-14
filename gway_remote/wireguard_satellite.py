@@ -279,12 +279,16 @@ def persist_executor_user(user, *, policy=EXECUTOR_POLICY):
         raise PermissionError("root required")
     user = _existing_executor(user)
     path = Path(policy)
+    created_parent = False
     if not path.parent.exists():
         path.parent.mkdir(mode=0o755)
+        created_parent = True
     info = path.parent.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
             or info.st_mode & 0o022):
         raise PermissionError("unsafe executor policy directory")
+    if created_parent:
+        path.parent.chmod(0o755)
     value = (json.dumps({"user": user}, separators=(",", ":")) + "\n").encode()
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o644)
@@ -293,6 +297,9 @@ def persist_executor_user(user, *, policy=EXECUTOR_POLICY):
             raise PermissionError("identity changes require separate migration")
         return False
     with os.fdopen(fd, "wb") as stream:
+        # The policy is a non-secret account name, not a bearer. The executor
+        # must be able to read it even when the bootstrap uses umask 077.
+        os.fchmod(stream.fileno(), 0o644)
         stream.write(value)
         stream.flush()
         os.fsync(stream.fileno())
