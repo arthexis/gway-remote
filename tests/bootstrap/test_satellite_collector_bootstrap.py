@@ -153,3 +153,71 @@ class CollectorBootstrapTests(unittest.TestCase):
             parse_config(raw, DEVICE)
         with self.assertRaises(ValueError):
             self.ledger.register("gway-004", public_url=ORIGIN, profile=SATELLITE_PROFILE_V2)
+
+    def test_transport_is_pinned_before_admission_and_preserves_other_entries(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gway_remote import managed_satellite as managed
+
+        self.enroll(SATELLITE_PROFILE)
+        secret = self.bearer(self.ledger.register_collector_continuation(DEVICE, minutes=15, public_url=ORIGIN))
+        cfg_dir = self.path / "etc"
+        cfg_dir.mkdir(mode=0o700)
+        config = cfg_dir / "execute.json"
+        ssh_dir = self.path / "ssh"
+        ssh_dir.mkdir(mode=0o700)
+        identity = ssh_dir / "relay_identity"
+        known = ssh_dir / "known_hosts"
+        identity.write_text("fixture private identity")
+        known.write_text("existing pinned host\n")
+        for item in (identity, known):
+            item.chmod(0o600)
+        source = {"node": "gway-001", "address": "10.90.0.2",
+                  "ssh_host_alias": "gway-001", "known_hosts": str(known),
+                  "identity_file": str(identity), "host_key_sha256": "0" * 64,
+                  "remote_user": "gway-relay"}
+        original = json.dumps({"enabled": True, "nodes": [source]}).encode()
+        config.write_bytes(original)
+        config.chmod(0o640)
+        lstat = Path.lstat
+        fstat = os.fstat
+
+        def root_info(info):
+            return SimpleNamespace(st_uid=0, st_gid=info.st_gid, st_mode=info.st_mode,
+                                   st_nlink=info.st_nlink, st_size=info.st_size)
+
+        def fixture_lstat(path):
+            info = lstat(path)
+            return root_info(info) if path in (cfg_dir, config) else info
+
+        def write(path, raw, info, *, create=False):
+            with path.open("xb" if create else "wb") as stream:
+                stream.write(raw)
+            path.chmod(info.st_mode & 0o777)
+
+        probe = Mock(side_effect=OSError("fixture relay unreachable"))
+        with patch.object(managed.os, "geteuid", return_value=0), \
+             patch.object(Path, "lstat", fixture_lstat), \
+             patch.object(managed.os, "fstat", side_effect=lambda fd: root_info(fstat(fd))), \
+             patch.object(managed, "_atomic_write", side_effect=write), \
+             patch.object(managed, "export_public_key"):
+            with self.assertRaises(OSError):
+                managed.prepare_transport(self.ledger, secret, DEVICE, KEY, self.public,
+                                          config=config, probe=probe)
+            self.assertEqual(config.read_bytes(), original)
+            probe.side_effect = None
+            entry = managed.prepare_transport(self.ledger, secret, DEVICE, KEY, self.public,
+                                              config=config, probe=probe)
+            self.assertEqual(json.loads(config.read_text())["nodes"], [source, entry])
+            self.assertEqual(entry["node"], DEVICE)
+            self.assertEqual(Path(entry["known_hosts"]).read_text(), DEVICE + " " + self.public + "\n")
+            self.assertEqual(known.read_text(), "existing pinned host\n")
+            self.assertEqual(identity.read_text(), "fixture private identity")
+            with sqlite3.connect(self.ledger.path) as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='execution_eligibility'").fetchone())
+            second = managed.prepare_transport(self.ledger, secret, DEVICE, KEY, self.public,
+                                               config=config, probe=probe)
+            self.assertEqual(entry, second)
+            self.assertEqual(json.loads(config.read_text())["nodes"], [source, entry])
+        self.assertTrue(self.ledger.complete_bootstrap(secret, DEVICE, KEY, profile=COLLECTOR_CONTINUATION,
+                                                       managed_host_key=self.public))
