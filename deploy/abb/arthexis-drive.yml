@@ -64,8 +64,11 @@
         legacy = {"arthexis_drive_" + name: value for name, value in expected.items()}
         review = {**legacy, "arthexis_financial_evidence_review": True}
         current = {**review, "arthexis_financial_evidence_verify": False}
+        dependency = {"arthexis_dependency_" + name: name not in ("capture", "incremental")
+                      for name in ("list", "capture", "incremental", "inspect", "impact",
+                                   "cycles", "affected", "extract")}
         actual = {t["name"]: t["annotations"]["readOnlyHint"] for t in tools}
-        assert len(actual) == len(tools) and actual in (legacy, review, current)
+        assert len(actual) == len(tools) and actual in (legacy, review, current, {**current, **dependency})
       - "{{ source }}/scripts/drive-provider-bridge.py"
   changed_when: false
 - name: Publish exact owner-bound provider manifest atomically
