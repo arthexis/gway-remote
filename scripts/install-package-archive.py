@@ -282,6 +282,23 @@ class ExecutorGate:
             self._sync_root()
 
 
+def live_package_epoch(package):
+    """Inspect an immutable release's literal compatibility declaration."""
+    marker = package / "__init__.py"
+    if not marker.is_file() or marker.is_symlink():
+        return None
+    tree = ast.parse(marker.read_text(encoding="utf-8"))
+    values = [ast.literal_eval(node.value) for node in tree.body
+              if isinstance(node, ast.Assign) and any(
+                  isinstance(t, ast.Name) and t.id == "LIVE_PACKAGE_COMPATIBILITY"
+                  for t in node.targets)]
+    if not values:
+        return None
+    if len(values) != 1 or type(values[0]) is not int or values[0] < 1:
+        raise ValueError("invalid live package compatibility epoch")
+    return values[0]
+
+
 def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None):
     _validate_root(root, expected_uid=expected_uid)
     archive = _archive(source)
@@ -353,8 +370,22 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
     if pending.exists() or pending.is_symlink():
         raise ValueError("stale pending symlink; refusing to overwrite")
     previous = os.readlink(current) if current.is_symlink() else None
+    frozen_transition = False
     if gate is not None:
-        gate.begin(target / PACKAGE, current)
+        if gate.journal.exists() or gate.journal.is_symlink():
+            raise RuntimeError("unfinished executor package transaction; explicit recovery required")
+        old_epoch = live_package_epoch(current.resolve()) if current.is_symlink() else None
+        new_epoch = live_package_epoch(target / PACKAGE)
+        if old_epoch is not None and old_epoch == new_epoch:
+            # Compatible writers share the existing SQLite transactions;
+            # running workers retain their immutable package directories.
+            # Do not acquire a freeze, drain jobs or create a gate journal.
+            gate.bind(target / PACKAGE, current)
+            if gate.call("status")["frozen"]:
+                raise RuntimeError("executor admission frozen; recovery required")
+        else:
+            gate.begin(target / PACKAGE, current)
+            frozen_transition = True
     legacy = root / LEGACY
     moved_legacy = False
     switched = False
@@ -384,10 +415,13 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
             current.unlink()
         if gate is not None and current.exists():
             gate.verify(current)
-            gate.thaw()
+            if frozen_transition:
+                gate.thaw()
         raise
-    if gate is not None:
+    if frozen_transition:
         gate.thaw()
+    elif gate is not None:
+        gate._sync_root()
     return {"changed": True, "sha256": digest}
 
 
