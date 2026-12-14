@@ -54,12 +54,20 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
         tool = {"name": name, "inputSchema": {"type": "object"},
                 "annotations": {"readOnlyHint": True, "destructiveHint": False}}
         new["tools"].append(tool)
-        assert len(ABB_ARTHEXIS_SCOPES) == 8 and abb_provider_catalog_allowed(new)
+        assert len(ABB_ARTHEXIS_SCOPES) == 9 and abb_provider_catalog_allowed(new)
         assert abb_drive_allowed("arthexis", name, "read")
         assert not abb_drive_allowed("odoo", name, "read")
         assert not abb_drive_allowed("arthexis", "arbitrary", "read")
         tools, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [new]}})
         assert len(tools) == 8
+        verified = {"name": "arthexis_financial_evidence_verify", "inputSchema": {"type": "object"},
+                    "annotations": {"readOnlyHint": False, "destructiveHint": False}}
+        full = {**new, "tools": [*new["tools"], verified]}
+        assert abb_provider_catalog_allowed(full)
+        assert abb_drive_allowed("arthexis", verified["name"], "execute")
+        assert not abb_drive_allowed("arthexis", verified["name"], "read")
+        verified["annotations"]["readOnlyHint"] = True
+        assert not abb_provider_catalog_allowed(full)
         bound = Mock(return_value={"ok": True})
         legacy = Mock()
         assert route_provider_call(routes, "ocpp_abb_1_arthexis__" + name, {},

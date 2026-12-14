@@ -460,7 +460,7 @@ class FederatedProviders:
             return False
         return True
 
-    def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
+    def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None, financial_receipt_reader=None):
         """Dispatch a route already authenticated and classified by the gateway.
 
         The HTTP gateway may pass the exact routes snapshot used for public OAuth
@@ -469,6 +469,16 @@ class FederatedProviders:
         """
         if routes is None:
             _, routes = self.discover()
+        from .financial_receipt import TOOL as financial_tool
+        if name in routes and routes[name][1:3] == ("arthexis", financial_tool):
+            from .mcp_node_routing import selected_route
+            route, downstream = selected_route(routes[name], name, arguments)
+            if (route[:4] != ("ocpp-abb-1", "arthexis", financial_tool, "execute")
+                    or authorized_scope != "execute" or not callable(financial_receipt_reader)
+                    or set(downstream) != {"source_request_id"}):
+                raise PermissionError("financial_receipt_admission_denied")
+            document = financial_receipt_reader(downstream["source_request_id"])
+            arguments = {**arguments, "document_json": document}
         invoke = self.transport.invoke
         channel = self.agentops_status_channel
         from .mcp_https_read_contract import (RECURRING_GET, REPO_CONTEXT_CHECKS, SCHEDULED_GET,
