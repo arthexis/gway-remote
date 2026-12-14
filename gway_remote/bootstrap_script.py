@@ -15,16 +15,18 @@ SATELLITE_PROFILE_V2 = "ocpp-satellite-v2"
 COLLECTOR_CONTINUATION = "ocpp-satellite-collector-v1"
 SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2)
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
-SATELLITE_REMOTE_V2 = "80ca7e5dd9d27b8540f5882317c4bbdfaa8c53ea"
+SATELLITE_REMOTE_V2 = "bc3cd572fd3b21fca1bebf369387b47ef63a6d14"
 SATELLITE_CSMS = "ed787d8908a3cb4c95e514aa974fecb3999dba4d"
 SATELLITE_REPORTS = "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
 
 
-def satellite_install_script(profile: str = SATELLITE_PROFILE) -> str:
+def satellite_install_script(profile: str = SATELLITE_PROFILE, device: str = 'gway-003') -> str:
     """Run the existing composition as the selected non-root operator."""
-    if profile not in SATELLITE_PROFILES:
+    if (profile not in (*SATELLITE_PROFILES, COLLECTOR_CONTINUATION)
+            or device not in ("gway-003", "gway-006")
+            or (profile == SATELLITE_PROFILE and device != "gway-003")):
         raise ValueError("unsupported satellite profile")
-    remote = SATELLITE_REMOTE_V2 if profile == SATELLITE_PROFILE_V2 else SATELLITE_REMOTE
+    remote = SATELLITE_REMOTE if profile == SATELLITE_PROFILE else SATELLITE_REMOTE_V2
     # Legacy v1 keeps its existing checkout check; v2 verifies once in the
     # canonical installation preflight, shared with manual commissioning.
     verify_checkout = '\n    [ "$(git -C "$work/$1" rev-parse HEAD)" = "$2" ]' if profile == SATELLITE_PROFILE else ''
@@ -33,11 +35,19 @@ def satellite_install_script(profile: str = SATELLITE_PROFILE) -> str:
         install_command = f'''ansible-playbook -i ansible/inventory/satellite-staging.yml ansible/playbooks/provision-satellite.yml --limit gway-003 -e satellite_action=apply -e satellite_console_approved=true -e satellite_remote_revision={remote} -e "satellite_csms_checkout=$work/ocpp-csms" -e "satellite_reports_checkout=$work/ocpp-reports"'''
     else:
         install_command = f'sh scripts/provision-satellite.sh --apply {remote} "$work/ocpp-csms" "$work/ocpp-reports"'
+    if profile == COLLECTOR_CONTINUATION:
+        owner_install = ""
+    else:
+        owner_install = f'''checkout ocpp-csms {SATELLITE_CSMS}
+checkout ocpp-reports {SATELLITE_REPORTS}
+cd "$work/gway-remote"
+{install_command}
+'''
     return f'''set -eu
 umask 022
 export PYTHONDONTWRITEBYTECODE=1
 unset SUDO_USER SUDO_UID SUDO_GID SUDO_COMMAND
-[ "$(id -u)" != 0 ] && [ "$(hostname -s)" = gway-003 ] || exit 1
+[ "$(id -u)" != 0 ] && [ "$(hostname -s)" = {device} ] || exit 1
 # Respect normal local sudo policy; never install a new sudoers rule.
 if ! sudo -n true 2>/dev/null; then sudo -v </dev/tty; fi
 sudo -n true
@@ -50,15 +60,11 @@ checkout() {{
     git -C "$work/$1" checkout -q --detach {checkout_ref}{verify_checkout}
 }}
 checkout gway-remote {remote}
-checkout ocpp-csms {SATELLITE_CSMS}
-checkout ocpp-reports {SATELLITE_REPORTS}
-cd "$work/gway-remote"
-{install_command}
-'''
+{owner_install}'''
 
 
 
-def satellite_workspace_script(profile: str) -> str:
+def satellite_workspace_script(profile: str, device: str = 'gway-003') -> str:
     """Root-owned parent; only its source child is owned by the operator.
 
     No token file is placed here. The root parent cannot be renamed by the
@@ -69,7 +75,7 @@ def satellite_workspace_script(profile: str) -> str:
             'chmod 0711 "$workspace"\n'
             'install -d -m 0700 -o "$operator" "$workspace/source"\n'
             'runuser -u "$operator" -- /bin/sh -c '
-            + shlex.quote(satellite_install_script(profile))
+            + shlex.quote(satellite_install_script(profile, device))
             + ' satellite-install "$workspace/source"\n')
 
 
@@ -77,7 +83,8 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
                             *, repair_host_identity: bool = False,
                             profile: str | None = None) -> bytes:
     """Return the established stage-one shell bytes, without side effects."""
-    if profile is not None and (profile not in (*SATELLITE_PROFILES, COLLECTOR_CONTINUATION) or device != "gway-003"
+    if profile is not None and (profile not in (*SATELLITE_PROFILES, COLLECTOR_CONTINUATION) or device not in ("gway-003", "gway-006")
+                                or (profile == SATELLITE_PROFILE and device != "gway-003")
                                 or repair_host_identity):
         raise ValueError("unsupported bootstrap profile")
     profile_preflight = ""
@@ -89,13 +96,14 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
         profile_preflight = """[ "$(uname -m)" = aarch64 ] && [ -e /sys/class/net/eth0 ] || { echo 'unsupported satellite hardware' >&2; exit 1; }
 """
         ack_profile = ',"profile":"' + profile + '"'
-        if not continuation:
-            operator_read = 'import runpy,sys; print(runpy.run_path(sys.argv[1])["read_executor_policy"]())'
-            profile_install = ('operator="$(python3 -c ' + shlex.quote(operator_read)
-                               + ' "$temp/client.py")"\n'
-                               + satellite_workspace_script(profile))
+        operator_read = 'import runpy,sys; print(runpy.run_path(sys.argv[1])["read_executor_policy"]())'
+        profile_install = ('operator="$(python3 -c ' + shlex.quote(operator_read)
+                           + ' "$temp/client.py")"\n'
+                           + satellite_workspace_script(profile, device))
         if profile in (SATELLITE_PROFILE_V2, COLLECTOR_CONTINUATION):
-            collector_install = f'python3 "$temp/client.py" collector --device \'{device}\' --token-file "$temp/session"\n'
+            collector_install = (f'python3 "$temp/client.py" collector --device \'{device}\' '
+                                 f'--token-file "$temp/session" --relay-checkout "$workspace/source/gway-remote" '
+                                 f'--revision {SATELLITE_REMOTE_V2} --profile {profile}\n')
     if continuation:
         stage_one = ""
         dependencies = ""
@@ -153,7 +161,9 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 curl -fsS --proto '=https' --max-redirs 0 'https://register.gelectriic.com/v1/bootstrap/{secret}/client.py' -o "$temp/client.py"
 printf '%s' '{secret}' > "$temp/session"
-{stage_one}{profile_install}{collector_install}pub="$(wg show gway public-key)"
+{stage_one}{profile_install}{collector_install}"""
+    if profile not in (SATELLITE_PROFILE_V2, COLLECTOR_CONTINUATION):
+        source += f"""pub="$(wg show gway public-key)"
 printf '{{"device":"%s","public_key":"%s"{ack_profile}}}' '{device}' "$pub" > "$temp/ack.json"
 curl -fsS --proto '=https' --max-redirs 0 -X POST -H 'Content-Type: application/json' --data-binary @"$temp/ack.json" 'https://register.gelectriic.com/v1/bootstrap/{secret}/complete' >/dev/null
 """
