@@ -55,7 +55,7 @@ def _candidate(row, ledger):
     require(set(stages)==set(data) and stages == list(order[:len(stages)]) and data.get("allocated") == asdict(c),
             "ledger_stage_invalid")
     if isinstance(c, RepositoryCandidate):
-        require(set(stages) <= {"allocated", "built", "signed"}, "external_candidate_stage_not_admitted")
+        require(set(stages) <= {"allocated", "built", "signed", "installed"}, "external_candidate_stage_not_admitted")
         if "built" in stages:
             from .android_rc_external import validate_built_evidence
             validate_built_evidence(payload, identifier, data["built"])
@@ -64,6 +64,16 @@ def _candidate(row, ledger):
             row = ledger.db.execute("SELECT run_id,inputs FROM dispatch_intent WHERE candidate_id=? AND stage='signed'", (identifier,)).fetchone()
             require(row is not None and row[0] == data["signed"]["run_id"], "external_signing_intent_mismatch")
             validate_signed_evidence(c, data["built"], data["signed"], json.loads(row[1]))
+        if "installed" in stages:
+            from .android_rc_external import validate_external_install
+            row = ledger.db.execute("SELECT run_id,inputs FROM dispatch_intent WHERE candidate_id=? AND stage='installed'", (identifier,)).fetchone()
+            require(row is not None and row[0] == data["installed"]["install_run_id"], "external_install_intent_mismatch")
+            validate_external_install(ledger, c, data["installed"], json.loads(row[1]))
+            health = ledger.read_upgrade_health(identifier)
+            if health is not None:
+                require(health == ledger._upgrade_health_evidence(c, run_id=health["run_id"],
+                        post_authenticated=health["authenticated_after"]), "upgrade_health_evidence_mismatch")
+
     if "review_ready" in stages:
         r=data["review_ready"]; signed=data["signed"]
         after_lab = r.get("scope") == LAB_REVIEW_SCOPE
@@ -238,9 +248,11 @@ def _observe_release(ledger_path, api, clock, started, reads):
             # global reservation visible, but never compare its SHA to old main.
             result["candidate_state"] = "reserved" if published else "reserved_publication_unverified"
             result["active_candidate"] = {**newest, "next_stage":
+                "accepted" if "installed" in newest["recorded_stages"] else
                 "installed" if "signed" in newest["recorded_stages"] else
                 "signed" if "built" in newest["recorded_stages"] else "built"}
-            blockers.append("external_upgrade_bridge_not_admitted" if "signed" in newest["recorded_stages"]
+            blockers.append("external_publication_bridge_not_admitted" if "installed" in newest["recorded_stages"]
+                            else "external_upgrade_bridge_not_admitted" if "signed" in newest["recorded_stages"]
                             else "external_candidate_signer_not_admitted")
             if any(run is None for _, run in ledger["runs"]):
                 blockers.append("dispatch_reconciliation_required")

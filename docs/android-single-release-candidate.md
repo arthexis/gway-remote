@@ -479,3 +479,41 @@ the exact public Android Compose artifact 16933264054 (run 49655790370)
 and verified repository, run, size/digest and archive shape. No signing
 environment, secret or new grant was used. The temporary probe is removed
 from the delivery branch; its immutable run is retained.
+
+### Origin-aware physical upgrade and transitional updater (#1067 P3)
+
+The same physical lab workflow accepts the fixed extracted source repository.
+It uses the existing private ledger, bound USB session and exact signed
+backend revision. External candidates cannot use install-lab-only, reset,
+alternate devices, downgraded versions or unverified authentication. The
+installed predecessor must match its historical signed/install receipt.
+The coordinator reserves the outer install request in coordinator_run;
+the hardware workflow reserves its inner installed intent before ADB.
+Only an in-place install -r is permitted; a missing receipt or uncertain
+dispatch is never replayed. The physical receipt retains source repository,
+numeric repository ID, signing run and predecessor candidate. The separate
+upgrade_health receipt requires fresh authenticated responses before and
+after and an unchanged canary path. No health receipt means blocked,
+even if the APK was physically installed. Successful upgrade is not
+publication or full module acceptance.
+
+The transitional stable updater is mirrored byte-for-byte into both
+application trees during extraction. The existing legacy release URL and
+package remain; the only additional trusted origin is the fixed public
+arthexis/gway-android repository. Until its first stable release, HTTP 404
+means no extracted update. Both manifests require exact stable tag/version,
+unique uploaded APK, digest and canonical asset URL; the extracted manifest
+also requires Source-Repository and Source-Commit. Equal version with
+different bytes fails closed. Otherwise the highest newer version wins.
+Bounded HTTPS redirects allow only known GitHub asset hosts, and downloaded
+APK package, actual increasing version and installed signer must match.
+Canary updates remain disabled. No change to stored credentials, Firebase
+configuration or application preferences. The legacy stable release must
+remain discoverable throughout cutover.
+
+Classification-only reconciliation 49660899656 succeeded for previous
+reviewed head 15fb2e0ed2f0103b88e771e90f92eebf49a55a6b; accept job skipped.
+Native status was No Android changes at that head. Repeated historical
+pull_request_target startup_failure runs had no jobs, no check annotations,
+and their root cause remains unverified. The new bridge app changes require
+their own native CI; never reuse the old classification as their acceptance.

@@ -182,16 +182,18 @@ class CandidateLedger:
                 return False
             state = self.read(candidate_id)
             if state.get("allocated", {}).get("schema") == 2:
-                require(stage in ("built", "signed"), "external_candidate_stage_not_admitted")
-                from gway_remote.android_rc_external import validate_built_evidence, validate_signed_evidence
+                require(stage in ("built", "signed", "installed"), "external_candidate_stage_not_admitted")
+                from gway_remote.android_rc_external import validate_built_evidence, validate_signed_evidence, validate_external_install
                 bound = self.db.execute("SELECT run_id,inputs FROM dispatch_intent WHERE candidate_id=? AND stage=?",
                                         (candidate_id, stage)).fetchone()
-                require(bound is not None and bound[0] == evidence.get("run_id"), "external_dispatch_intent_mismatch")
+                require(bound is not None and bound[0] == evidence.get("install_run_id" if stage == "installed" else "run_id"), "external_dispatch_intent_mismatch")
                 if stage == "built":
                     validate_built_evidence(state["allocated"], candidate_id, evidence)
-                else:
+                elif stage == "signed":
                     validate_signed_evidence(RepositoryCandidate(**state["allocated"]),
                                              state.get("built", {}), evidence, json.loads(bound[1]))
+                else:
+                    validate_external_install(self, RepositoryCandidate(**state["allocated"]), evidence, json.loads(bound[1]))
             if stage == "review_ready":
                 scope = evidence.get("scope")
                 after_lab = scope == LAB_REVIEW_SCOPE
@@ -327,7 +329,8 @@ class CandidateLedger:
                               (current["from_version"],)).fetchone()
         if row is None:
             return None
-        previous = Candidate(**json.loads(row[1]))
+        manifest = json.loads(row[1])
+        previous = (RepositoryCandidate if manifest.get("schema") == 2 else Candidate)(**manifest)
         require(previous.candidate_id == row[0], "previous_candidate_mismatch")
         prior = self.read_upgrade_health(previous.candidate_id)
         if prior is None:
@@ -351,11 +354,13 @@ class CandidateLedger:
         try:
             allocated = self.read(candidate_id).get("allocated", {})
             if allocated.get("schema") == 2:
-                from gway_remote.android_rc_external import build_inputs, signing_inputs
+                from gway_remote.android_rc_external import build_inputs, signing_inputs, install_inputs
                 c = RepositoryCandidate(**allocated)
                 require((stage == "built" and inputs == build_inputs(c))
                         or (stage == "signed" and inputs == signing_inputs(c,
-                            self.read(candidate_id).get("built", {}), inputs.get("workflow_sha"))),
+                            self.read(candidate_id).get("built", {}), inputs.get("workflow_sha")))
+                        or (stage == "installed" and inputs == install_inputs(c,
+                            self.read(candidate_id).get("signed", {}), inputs.get("workflow_sha"))),
                         "external_candidate_dispatch_not_admitted")
             require(stage != "installed" or "review_ready" not in self.read(candidate_id),
                     "owner_review_lane_conflict")
@@ -807,7 +812,14 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
     inspect = inspect or installed_evidence
     device = device or Device()
     require((hostname or socket.gethostname()).split(".")[0] == "gway-001", "wrong_device")
-    if revision_ci_run is not None or backend_run is not None:
+    external = type(candidate) is RepositoryCandidate
+    if external:
+        from gway_remote.android_rc_external import (validate_external_install_revision,
+            upgrade_bridge_plan, install_inputs, ExternalGate, SigningBackend)
+        require(not allow_unverified_auth and fresh_check is not None
+                and revision_ci_run is None and backend_run is None, "external_install_requires_fresh_auth")
+        published_floor = validate_external_install_revision(ledger, candidate, gate, workflow_sha)
+    elif revision_ci_run is not None or backend_run is not None:
         require(not allow_unverified_auth, "compatible_install_requires_auth")
         compatible_revision(candidate, workflow_sha, gate, revision_ci_run=revision_ci_run, backend_run=backend_run)
     else:
@@ -831,7 +843,8 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
             and signed.get("certificate_sha256") == expected_certificate, "signed_evidence_mismatch")
     artifact = SignedArtifact(candidate,expected_digest,expected_certificate,
                               expected_artifact_id,signed.get("run_id"))
-    validate_signing_revision(candidate,signed.get("workflow_sha"),gate)
+    if not external:
+        validate_signing_revision(candidate,signed.get("workflow_sha"),gate)
     sign_run = gate.api(f"actions/runs/{artifact.signing_run_id}")
     require(sign_run.get("conclusion") == "success" and sign_run.get("run_attempt") == 1
             and sign_run.get("path") == ".github/workflows/android-release-candidate-sign.yml"
@@ -845,6 +858,15 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
             and (meta.get("workflow_run") or {}).get("id") == artifact.signing_run_id
             and (meta.get("workflow_run") or {}).get("head_sha") == signed["workflow_sha"],
             "signed_artifact_unavailable")
+    if external:
+        require(all(r.get("repository", {}).get("id") == SigningBackend.REPOSITORY_ID
+                    and r.get("head_repository", {}).get("id") == SigningBackend.REPOSITORY_ID
+                    for r in (run, sign_run)) and meta.get("id") == artifact.artifact_id
+                and (meta.get("workflow_run") or {}).get("repository_id") == SigningBackend.REPOSITORY_ID
+                and (meta.get("workflow_run") or {}).get("head_repository_id") == SigningBackend.REPOSITORY_ID
+                and sign_run.get("status") == "completed"
+                and run.get("display_title") == f"Android RC {('preflight' if preflight_only else 'install')} version {candidate.version_code} artifact {expected_artifact_id} from {candidate.repository}",
+                "external_physical_origin_unverified")
     apk = _private_artifact_dir(artifact_dir) / f"{candidate.candidate_id}.apk"
     import os
     require(apk.is_file() and not apk.is_symlink() and apk.stat().st_uid == os.getuid()
@@ -874,6 +896,15 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
                "credential_before":authenticated,
                "authenticated_acceptance":"pending",
                "installation_without_verified_auth":not authenticated and allow_unverified_auth is True}
+    if external:
+        require(ledger.db.execute("SELECT MAX(version) FROM candidate").fetchone()[0] == candidate.version_code,
+                "external_candidate_superseded")
+        prior = state.get("installed")
+        baseline = upgrade_bridge_plan(ledger, candidate,
+            installed={**(prior["installed_before"] if prior else before), "device": "gway-001"},
+            published_version=published_floor)
+        receipt.update(source_repository=candidate.repository, source_repository_id=candidate.repository_id,
+                       signing_run_id=artifact.signing_run_id, baseline_candidate_id=baseline["baseline_candidate_id"])
     if preflight_only:
         return {**receipt,"status":"ready" if authenticated or allow_unverified_auth is True else "blocked",
                 "reason":None if authenticated or allow_unverified_auth is True else "credential_missing_or_unverified"}
@@ -897,10 +928,18 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
     # Persist the install intent BEFORE ADB. Unknown outcomes are never replayed.
     inputs = {"workflow_sha":workflow_sha,"artifact_id":artifact.artifact_id,
               "apk_sha256":artifact.apk_sha256}
+    if external:
+        inputs = install_inputs(candidate, signed, workflow_sha)
+        require(inspect(usb.PRODUCTION, call=call) == before, "upgrade_baseline_changed")
     new, recorded_run = ledger.claim_dispatch(candidate.candidate_id,"installed",inputs)
     require(new and recorded_run is None, "install_uncertain_reconcile_before_retry")
     ledger.bind_dispatch(candidate.candidate_id,"installed",install_run_id)
     require(gate.api("branches/main")["commit"]["sha"] == workflow_sha, "candidate_superseded")
+    if external:
+        require(ExternalGate(gate).api("branches/main")["commit"]["sha"] == candidate.source_sha,
+                "external_candidate_superseded")
+        require(ledger.db.execute("SELECT MAX(version) FROM candidate").fetchone()[0] == candidate.version_code,
+                "external_candidate_superseded")
     require(usb.authorized_usb(call) == serial, "usb_identity_changed")
     result = call(["/usr/bin/adb","-s",serial,"install","-r",str(apk)],100)
     require(usb.adb_install_succeeded(result), "stable_install_unconfirmed_no_reset")
@@ -1025,9 +1064,14 @@ def main(argv=None):
     candidate = (RepositoryCandidate if external else Candidate)(args.sha, args.tree, args.version, f"0.2.{args.version}")
     if external:
         from gway_remote.android_rc_external import ExternalGate, canonical_ledger, reviewed_source
-        require(args.action in ("allocate", "status"), "external_candidate_requires_origin_adapter")
-        canonical_ledger(args.ledger)
-        gate = ExternalGate(gate)
+        require(args.action in ("allocate", "status", "lab-install"), "external_candidate_requires_origin_adapter")
+        if args.action != "lab-install":
+            canonical_ledger(args.ledger)
+            gate = ExternalGate(gate)
+        else:
+            from gway_remote.android_rc_external import canonical_lab_ledger
+            canonical_lab_ledger(args.ledger)
+            require(not args.allow_unverified_auth, "external_install_requires_fresh_auth")
         if args.action == "allocate":
             require(gate.api("variables/ANDROID_RC_EXTERNAL_BUILD_ENABLED").get("value") == "true",
                     "external_build_disabled")
@@ -1065,7 +1109,7 @@ def main(argv=None):
                 device = Device()
                 serial = device.serial()
                 initial = device.screen_state(serial)
-                automatic = not args.preflight_only and not args.allow_unverified_auth
+                automatic = external or (not args.preflight_only and not args.allow_unverified_auth)
                 try:
                     with budget(seconds=390):
                         result = install_stable_candidate(ledger,candidate,artifact_dir=args.artifact_dir,

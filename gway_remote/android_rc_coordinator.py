@@ -803,20 +803,22 @@ def main():
     mode.add_argument("--external-build-only", action="store_true",
                       help="Use the same ledger for a repository-bound unsigned build; no signing")
     mode.add_argument("--external-sign", action="store_true", help="Explicitly advance an already built v2 candidate with existing exact signing pins")
+    mode.add_argument("--external-install", action="store_true", help="Explicitly advance an already signed v2 candidate through the existing lab installer")
     p.add_argument("--external-adopt-build-run", type=int,
                    help="Reconcile an existing external build intent by exact run ID; never redispatch")
     args=p.parse_args()
     require(args.external_adopt_build_run is None or (args.external_build_only and args.execute),
             "external_adoption_requires_execution")
-    if args.external_build_only or args.external_sign:
-        from gway_remote.android_rc_external import canonical_ledger, ExternalGate, advance_unsigned, advance_signed
+    if args.external_build_only or args.external_sign or args.external_install:
+        from gway_remote.android_rc_external import canonical_ledger, ExternalGate, advance_unsigned, advance_signed, advance_install
         canonical_ledger(args.ledger)
         require(not any(v is not None for v in (args.recover_build_request, args.retry_install, args.retry_acceptance,
-            args.backend_run, args.ci_run, args.compose_run, args.revision_ci_run, args.install_run, args.acceptance_run))
+            args.backend_run, args.ci_run, args.compose_run, args.revision_ci_run, args.acceptance_run))
+            and (args.external_install or args.install_run is None)
             and not args.require_review_ready, "external_build_options_invalid")
         c=RepositoryCandidate(args.sha,args.tree,args.version,f"0.2.{args.version}")
         if args.execute:
-            require(args.external_sign or args.revision==args.sha, "external_delivery_revision_mismatch")
+            require(args.external_sign or args.external_install or args.revision==args.sha, "external_delivery_revision_mismatch")
             fd=os.open(args.ledger.parent/"coordinator.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
             try:
                 st=os.fstat(fd)
@@ -824,7 +826,9 @@ def main():
                 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 ledger=CandidateLedger(args.ledger)
                 try:
-                    if args.external_sign:
+                    if args.external_install:
+                        result=advance_install(ledger,c,gate,args.artifact_dir,revision=args.revision,adopt=args.install_run)
+                    elif args.external_sign:
                         result=advance_signed(ledger,c,gate,args.artifact_dir,revision=args.revision)
                     else:
                         result=advance_unsigned(ledger,c,ExternalGate(gate),adopt_run=args.external_adopt_build_run)

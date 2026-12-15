@@ -274,7 +274,7 @@ class ExternalTests(unittest.TestCase):
                 self.assertTrue(self.ledger.record(self.c.candidate_id,"signed",evidence))
                 self.assertFalse(self.ledger.record(self.c.candidate_id,"signed",evidence))
                 self.assertEqual(advance_signed(self.ledger,self.c,Mock(),self.path,revision=revision)["status"],
-                                 "external_signed_install_not_admitted")
+                                 "external_signed_install_pending")
                 with self.assertRaises(ValueError):
                     self.ledger.record(self.c.candidate_id,"signed",{**evidence,"artifact_id":45})
                 with self.assertRaises(ValueError):
@@ -317,3 +317,87 @@ class ExternalTests(unittest.TestCase):
                 upgrade_bridge_plan(self.ledger,self.c,installed={**installed,**change},published_version=816)
         with self.assertRaises(ValueError):
             upgrade_bridge_plan(self.ledger,self.c,installed=installed,published_version=820)
+
+    def test_origin_aware_physical_install(self):
+        from types import SimpleNamespace
+        from gway_remote.android_release_candidate import install_stable_candidate
+        from gway_remote.android_canary_install import CANARY
+        from gway_remote.android_release_status import _candidate
+        cert="e"*64; old_digest="d"*64
+        before=dict(package=self.c.package,version_code=819,apk_sha256=old_digest,certificate_sha256=cert)
+        self.ledger.record(self.legacy.candidate_id,"built",{"run_id":10})
+        self.ledger.record(self.legacy.candidate_id,"signed",{"apk_sha256":old_digest,"certificate_sha256":cert})
+        self.ledger.record(self.legacy.candidate_id,"installed",dict(device="gway-001",status="installed",
+            apk_sha256=old_digest,certificate_sha256=cert,installed_after=before))
+        built,revision=self.signed_fixture()
+        self.ledger.bind_dispatch(self.c.candidate_id,"signed",41)
+        apk=self.path/f"{self.c.candidate_id}.apk"
+        apk.write_bytes(b"x"*12000); apk.chmod(0o600)
+        digest=hashlib.sha256(apk.read_bytes()).hexdigest()
+        signed=dict(repository=self.c.repository,repository_id=self.c.repository_id,
+            candidate_id=self.c.candidate_id,run_id=41,artifact_id=44,apk_sha256=digest,
+            certificate_sha256=cert,workflow_sha=revision,unsigned_artifact_id=34,
+            unsigned_sha256=built["unsigned_sha256"],build_run_id=31,signing_repository_id=1412159708)
+        self.ledger.record(self.c.candidate_id,"signed",signed)
+        after=dict(before,version_code=820,apk_sha256=digest)
+        origin=dict(id=1412159708,full_name="arthexis/gway-remote")
+        run=dict(id=51,path=".github/workflows/android-release-candidate-install.yml",
+            event="workflow_dispatch",head_branch="main",head_sha=revision,status="in_progress",
+            run_attempt=1,actor={"login":"arthexis"},triggering_actor={"login":"arthexis"},
+            repository=origin,head_repository=origin,
+            display_title="Android RC preflight version 820 artifact 44 from arthexis/gway-android")
+        sign=dict(run,id=41,path=".github/workflows/android-release-candidate-sign.yml",status="completed",conclusion="success")
+        meta=dict(id=44,name="signed-release-candidate-41",expired=False,
+            workflow_run=dict(id=41,head_sha=revision,repository_id=1412159708,head_repository_id=1412159708))
+        gate=Mock(OWNER="arthexis")
+        gate.api.side_effect=lambda p: {"actions/runs/51":run,"actions/runs/41":sign,
+            "actions/artifacts/44":meta,"branches/main":{"commit":{"sha":revision}}}[p]
+        gate.gh.return_value=json.dumps({"commit":{"sha":self.c.source_sha}})
+        device=Mock();device.screen_state.return_value={"screen_on":True,"locked":False}
+        inspect=Mock(return_value=before)
+        commands=[]
+        def call(argv,timeout):
+            commands.append(argv)
+            if argv[3:7]==["shell","pm","path",CANARY]:
+                return SimpleNamespace(returncode=0,stdout="package:/data/app/canary/base.apk",stderr="")
+            self.assertEqual(argv,["/usr/bin/adb","-s","LAB","install","-r",str(apk)])
+            inspect.return_value=after
+            return SimpleNamespace(returncode=0,stdout="Success",stderr="")
+        kwargs=dict(artifact_dir=self.path,workflow_sha=revision,install_run_id=51,
+            expected_digest=digest,expected_certificate=cert,expected_artifact_id=44,
+            gate=gate,call=call,device=device,inspect=inspect,hostname="gway-001")
+        with patch("gway_remote.android_rc_external.validate_external_install_revision",return_value=816), \
+             patch("gway_remote.android_canary_install.authorized_usb",return_value="LAB"), \
+             patch("gway_remote.android_canary_certificate.certificate_sha256",return_value=cert):
+            ready=install_stable_candidate(self.ledger,self.c,preflight_only=True,fresh_check=Mock(return_value=True),**kwargs)
+            self.assertEqual(ready["status"],"ready")
+            self.assertEqual(commands,[])
+            run["display_title"]="Android RC install version 820 artifact 44 from arthexis/gway-android"
+            with self.assertRaisesRegex(ValueError,"credential_missing_or_unverified"):
+                install_stable_candidate(self.ledger,self.c,fresh_check=Mock(return_value=False),**kwargs)
+            self.assertEqual(commands,[])
+            check=Mock(side_effect=[True,True])
+            receipt=install_stable_candidate(self.ledger,self.c,fresh_check=check,**kwargs)
+            self.assertEqual(check.call_count,2)
+            self.assertEqual(receipt["source_repository"],self.c.repository)
+            self.assertTrue(receipt["upgrade_health"]["authenticated_after"])
+            self.assertEqual(sum(x[3:5]==["install","-r"] for x in commands),1)
+            self.assertEqual(install_stable_candidate(self.ledger,self.c,fresh_check=Mock(return_value=True),**kwargs),receipt)
+            self.assertEqual(sum(x[3:5]==["install","-r"] for x in commands),1)
+            row=(self.c.candidate_id,820,json.dumps(asdict(self.c)))
+            self.assertIn("installed",_candidate(row,self.ledger)[1])
+            from gway_remote.android_rc_external import advance_install
+            from gway_remote.android_rc_coordinator import local_artifact
+            with patch("gway_remote.android_rc_coordinator.workflow_step",return_value=(51,None)) as step:
+                result=advance_install(self.ledger,self.c,gate,self.path,revision=revision)
+                self.assertEqual(result["status"],"external_authenticated_upgrade_verified")
+                self.assertFalse(result["publication_admission"])
+                self.assertEqual(step.call_args.kwargs["adopt"],51)
+                self.ledger.db.execute("DELETE FROM upgrade_health WHERE candidate_id=?",(self.c.candidate_id,))
+                self.ledger.db.commit()
+                with self.assertRaisesRegex(ValueError,"upgrade_health_unverified_reconcile"):
+                    advance_install(self.ledger,self.c,gate,self.path,revision=revision)
+            self.assertEqual(sum(x[3:5]==["install","-r"] for x in commands),1)
+
+            with self.assertRaises(ValueError):
+                self.ledger.record(self.c.candidate_id,"accepted",{"fake":True})
