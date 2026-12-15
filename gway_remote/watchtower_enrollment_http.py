@@ -11,7 +11,7 @@ import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .bootstrap_script import render_bootstrap_script
+from .bootstrap_script import MANAGED_PROFILES, SATELLITE_PROFILE, render_bootstrap_script
 from .watchtower_enrollment_ledger import EnrollmentRejected
 from .watchtower_enrollment_provisioner import Provisioner
 from .wireguard_enrollment_contract import (
@@ -139,9 +139,9 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                          "token": completion.group(1)}
                     )
                     if "profile" in data:
-                        if data["profile"] not in ("ocpp-satellite-v1", "ocpp-satellite-v2", "ocpp-satellite-collector-v1"):
+                        if data["profile"] not in (SATELLITE_PROFILE, *MANAGED_PROFILES):
                             raise ValueError("bad profile")
-                        if data["profile"] in ("ocpp-satellite-v2", "ocpp-satellite-collector-v1"):
+                        if data["profile"] in MANAGED_PROFILES:
                             if provisioner.ledger.bootstrap_session(_session).get("profile") != data["profile"]:
                                 raise EnrollmentRejected("managed bootstrap profile mismatch")
                             from .bootstrap_collector import verify_host_proof
