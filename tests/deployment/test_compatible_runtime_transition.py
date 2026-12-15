@@ -73,10 +73,75 @@ class CompatibleRuntimeTests(unittest.TestCase):
                     gate.run_operation(args)
                 aux.assert_not_called()
 
+    def test_profile_aware_primary_gate_never_opens_auxiliary_ledgers(self):
+        from types import SimpleNamespace
+        from gway_remote import watchtower_exec_update_gate as gate
+        args = SimpleNamespace(operation="freeze", token="c"*32, cutoff=None,
+                               primary_only=True, profile_aware=True)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "requests.sqlite3"
+            path.touch()
+            with patch.object(gate.os, "geteuid", return_value=1234), \
+                 patch.object(gate.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1234)), \
+                 patch.object(gate, "DEFAULT_LEDGER", path), \
+                 patch.object(gate, "RequestLedger") as ledger, \
+                 patch.object(gate, "configured_auxiliary_ledgers") as aux:
+                primary = ledger.return_value
+                primary.freeze_for_legacy_transition.return_value = {"profile_rollback_ready": True}
+                primary.transition_status.return_value = {"profile_rollback_ready": True}
+                primary.transition_owner_status.return_value = {"frozen": True}
+                for operation in ("freeze", "status", "thaw"):
+                    args.operation = operation
+                    self.assertEqual(gate.run_operation(args)["auxiliary"], [])
+                primary.freeze_for_legacy_transition.assert_called_once_with(args.token, profile_aware=True)
+                primary.thaw_admission.assert_called_once_with(args.token, profile_aware=True)
+                aux.assert_not_called()
+
     def test_package_search_path_uses_resolved_release(self):
         import gway_remote
         self.assertEqual(gway_remote.__path__, [str(PACKAGE_DIRECTORY)])
         self.assertEqual(PACKAGE_DIRECTORY, PACKAGE_DIRECTORY.resolve())
+
+    def test_forward_memory_transition_uses_owned_primary_only_journal(self):
+        stager = load_stager()
+        old, new, token = "a"*40, "b"*40, "c"*32
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory)
+            for rev, epoch, version in ((old, 1, 2), (new, 2, 3)):
+                package = prefix / "releases" / rev / "gway_remote"
+                package.mkdir(parents=True)
+                (package / "__init__.py").write_text(f"LIVE_PACKAGE_COMPATIBILITY = {epoch}\n")
+                (package / "node_exec_contract.py").write_text("PROFILE_PROTOCOL_VERSION = 2\n")
+                (package / "watchtower_exec_transport.py").write_text(f"WATCHTOWER_PROFILE_LEDGER_VERSION = {version}\n")
+                (package / "watchtower_exec_update_gate.py").write_text("# fixture\n")
+            (prefix / "current").symlink_to("releases/" + old)
+            calls = []
+            frozen = False
+
+            def gate_call(root, record, operation):
+                nonlocal frozen
+                calls.append(operation)
+                self.assertTrue(stager.memory_admission_transition(root, record))
+                self.assertEqual(record["auxiliary"], [])
+                if operation == "owner":
+                    return {"frozen": frozen, "auxiliary": []}
+                if operation == "freeze":
+                    frozen = True
+                if operation == "thaw":
+                    frozen = False
+                return {"profile_rollback_ready": True, "auxiliary": []}
+
+            with patch.object(stager, "verify_release", return_value="d"*64), \
+                 patch.object(stager, "gate_call", side_effect=gate_call):
+                record = stager.transition(prefix, "begin", new, token, previous=old)
+                self.assertEqual(record["phase"], "frozen")
+                stager.transition(prefix, "activate", new, token)
+                stager.transition(prefix, "finish", new, token, verified=True)
+            self.assertIn("freeze", calls)
+            self.assertIn("thaw", calls)
+            self.assertFalse(frozen)
+            self.assertFalse((prefix / stager.JOURNAL).exists())
+            self.assertEqual(stager.current_revision(prefix), new)
 
     def test_incompatible_transition_rejected_without_touching_gate(self):
         stager = load_stager()

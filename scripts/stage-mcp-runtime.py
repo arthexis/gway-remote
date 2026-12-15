@@ -322,8 +322,9 @@ def profile_ledger_version(release):
 
     if literal(contract, "PROFILE_PROTOCOL_VERSION") != 2:
         return None
-    if literal(transport, "WATCHTOWER_PROFILE_LEDGER_VERSION") == 2:
-        return 2
+    version = literal(transport, "WATCHTOWER_PROFILE_LEDGER_VERSION")
+    if type(version) is int and version in (2, 3):
+        return version
     # Exact pre-declaration profile-aware implementation, introduced by #981.
     # Both the dispatch and ledger implementation must match, not just the
     # protocol constant shared by other components.
@@ -338,8 +339,20 @@ def profile_ledger_version(release):
 
 def profile_transition(prefix, record):
     # Callers have verified the journal's immutable manifest digests.
-    return all(profile_ledger_version(prefix / "releases" / record[k]) == 2
-               for k in ("previous", "target") if k in record) and "previous" in record
+    if "previous" not in record:
+        return False
+    old, new = (profile_ledger_version(prefix / "releases" / record[k])
+                for k in ("previous", "target"))
+    return old in (2, 3) and new in (2, 3) and new >= old
+
+
+def memory_admission_transition(prefix, record):
+    """Only the reviewed forward memory-policy adoption; not live-compatible."""
+    if "previous" not in record:
+        return False
+    old, new = (prefix / "releases" / record[k] for k in ("previous", "target"))
+    return (live_package_epoch(old) == 1 and live_package_epoch(new) == 2
+            and profile_ledger_version(old) == 2 and profile_ledger_version(new) == 3)
 
 
 def transition_ready(prefix, record, report):
@@ -356,7 +369,8 @@ def gate_call(prefix, record, operation):
             str(helper),operation,record["token"],
             *(["--profile-aware"] if operation in ("freeze", "status", "thaw")
                and profile_transition(prefix, record) else []),
-            *(["--primary-only"] if operation == "owner" and record.get("phase") == "compatible" else [])],
+            *(["--primary-only"] if (operation == "owner" and record.get("phase") == "compatible")
+               or (memory_admission_transition(prefix, record) and not record.get("auxiliary")) else [])],
             cwd="/",capture_output=True,text=True,check=False,timeout=15)
     except subprocess.TimeoutExpired:
         raise GateCallError(f"watchtower_gate {operation} helper_timeout") from None
@@ -582,8 +596,11 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             record={"token":token,"previous":previous,"target":revision,"digests":digests,
                     "phase":"prepared","selected":previous,
                     "units":snapshot_units(unit_root) if unit_root is not None else {}, "auxiliary":[]}
+            if (profile_ledger_version(prefix / "releases" / previous) == 3
+                    and profile_ledger_version(prefix / "releases" / revision) != 3):
+                raise RuntimeError("memory-aware gateway downgrade refused")
             compatible = compatible_transition(prefix, record)
-            if not compatible and not maintenance_transition:
+            if not compatible and not maintenance_transition and not memory_admission_transition(prefix, record):
                 raise RuntimeError("incompatible runtime requires explicit maintenance transition")
             if compatible:
                 record["phase"] = "compatible"

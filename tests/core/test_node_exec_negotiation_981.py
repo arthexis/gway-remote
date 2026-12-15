@@ -13,7 +13,7 @@ from gway_remote import node_exec_protocol as protocol, node_exec_worker as w
 from gway_remote import node_exec_profile_policy as policy
 from gway_remote.watchtower_exec_auth import AuthorizedExecution
 from gway_remote.watchtower_exec_transport import RequestLedger, DormantRelay
-from gway_remote.node_exec_contract import EXPERIMENTAL_RUNTIME_PROFILES
+from gway_remote.node_exec_contract import EXPERIMENTAL_RUNTIME_PROFILES, DEFAULT_MEMORY_BYTES
 from gway_remote.node_exec_profile_policy import allowed_profiles as real_policy
 
 
@@ -22,7 +22,7 @@ class NegotiatedProfiles981(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name)
-        self.jobs = w.Jobs(self.path / "jobs.sqlite3", max_active=3)
+        self.jobs = w.Jobs(self.path / "jobs.sqlite3", max_active=4)
         self.ledger = RequestLedger(self.path / "requests.sqlite3")
         self.principal = "a" * 24
         self.node = SimpleNamespace(node="gway-001", host_key_sha256="b"*64)
@@ -42,7 +42,8 @@ class NegotiatedProfiles981(unittest.TestCase):
         stack.enter_context(patch.object(w,"require_account"))
         stack.enter_context(patch.object(w,"selected_user",return_value="synthetic"))
         stack.enter_context(patch.object(w,"user_manager_env",return_value={}))
-        stack.enter_context(patch.object(w,"configured_max_active",return_value=3))
+        stack.enter_context(patch.object(w,"configured_max_active",return_value=4))
+        stack.enter_context(patch.object(w,"profile_memory_capacity",return_value=2**31))
         stack.enter_context(patch.object(protocol,"require_account"))
         stack.enter_context(patch.object(policy,"allowed_profiles",side_effect=lambda n:self.gateway_policy))
         original = self.jobs.submit
@@ -62,6 +63,8 @@ class NegotiatedProfiles981(unittest.TestCase):
             raise OSError("lost acknowledgement")
         if self.mode == "wrong" and payload["operation"] == "result_profile":
             return {**reply,"runtime_seconds":60}
+        if self.mode == "wrong-memory" and payload["operation"] == "result_profile":
+            return {**reply,"memory_max_bytes":DEFAULT_MEMORY_BYTES}
         return reply
 
     def start(self,key,profile):
@@ -85,7 +88,11 @@ class NegotiatedProfiles981(unittest.TestCase):
         self.assertEqual(result["status"],"dispatched")
         self.assertEqual(result["runtime_seconds"],900)
         self.assertEqual([x["operation"] for x in self.calls],["runtime_profiles","submit_profile"])
-        self.assertEqual(self.ledger.profile_binding(key),{"profile":"extended","seconds":900})
+        self.assertEqual(result["profile_version"], 3)
+        self.assertEqual(result["memory_max_bytes"], 2**30)
+        self.assertEqual(self.ledger.profile_binding(key),{"profile":"extended","seconds":900,"memory_max_bytes":2**30})
+        self.assertEqual(self.jobs.runtime_memory_binding(key), 2**30)
+        self.assertIn("--property=MemoryMax=1073741824", self.launch.call_args.args[0])
         self.assertEqual(self.jobs.runtime_profile_binding(key),900)
         self.assertIn("--property=RuntimeMaxSec=910",self.launch.call_args.args[0])
         self.assertEqual(self.launch.call_count,1)
@@ -123,6 +130,140 @@ class NegotiatedProfiles981(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.ledger.get(key)
 
+    def test_memory_capability_required_before_reservation(self):
+        original = self.transport.invoke.side_effect
+        for index, changes in enumerate((
+                {"memory_profile_version": None},
+                {"profile_memory_bytes": {"standard": DEFAULT_MEMORY_BYTES}},
+                {"memory_capacity_bytes": 512 * 2**20},
+                {"slot_capacity":3},
+                {"profile_slot_costs":{"default":1,"standard":1,"extended":1}})):
+            with self.subTest(changes=changes):
+                self.transport.invoke.side_effect = lambda payload, **kw: {**original(payload, **kw), **changes}
+                key = ("%032x" % (100 + index))
+                with self.assertRaises(PermissionError):
+                    self.start(key, "standard")
+                with self.assertRaises(ValueError):
+                    self.ledger.get(key)
+        self.launch.assert_not_called()
+
+    def test_aggregate_memory_and_reserved_ordinary_slot(self):
+        with patch.object(w, "profile_memory_capacity", return_value=1280 * 2**20):
+            self.assertEqual(self.start("1"*32, "extended")["status"], "dispatched")
+            result = self.start("2"*32, "standard")
+            self.assertEqual((result["status"], result["reason"]), ("failed", "capacity_or_admission"))
+            self.jobs.submit(self.node.node, "true", request_id="3"*32)
+            self.assertIn("--property=MemoryMax=134217728", self.launch.call_args.args[0])
+            self.finish("1"*32)
+            self.assertEqual(self.start("4"*32, "standard")["status"], "dispatched")
+            self.assertIn("--property=MemoryMax=536870912", self.launch.call_args.args[0])
+
+    def test_concurrent_memory_reservations_are_atomic(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def submit(key):
+            try:
+                self.jobs.submit(self.node.node, "true", request_id=key,
+                                 experimental_profile="standard", memory_max_bytes=512*2**20)
+            except w.ExecutorBusy:
+                return False
+            return True
+        with patch.object(w, "profile_memory_capacity", return_value=896*2**20):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                accepted = list(pool.map(submit, ("1"*32, "2"*32)))
+            self.assertEqual(sorted(accepted), [False, True])
+            self.jobs.submit(self.node.node, "true", request_id="3"*32)
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_four_weighted_slots_and_release(self):
+        self.assertEqual(self.start("1"*32,"standard")["status"],"dispatched")
+        self.assertEqual(self.start("2"*32,"standard")["status"],"dispatched")
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),4)
+        with self.assertRaises(w.ExecutorBusy):
+            self.jobs.submit(self.node.node,"true",request_id="3"*32)
+        self.finish("1"*32)
+        self.finish("2"*32)
+        self.assertEqual(self.start("4"*32,"extended")["status"],"dispatched")
+        self.jobs.submit(self.node.node,"true",request_id="5"*32)
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),4)
+        self.assertEqual(self.start("6"*32,"standard")["status"],"failed")
+        self.finish("4"*32)
+        self.assertEqual(self.start("7"*32,"standard")["status"],"dispatched")
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),3)
+
+    def test_default_and_mixed_weighted_pool(self):
+        for index in range(1,5):
+            self.jobs.submit(self.node.node,"true",request_id=str(index)*32)
+        with self.assertRaises(w.ExecutorBusy):
+            self.jobs.submit(self.node.node,"true",request_id="5"*32)
+        self.finish("1"*32)
+        self.finish("2"*32)
+        self.assertEqual(self.start("6"*32,"standard")["status"],"dispatched")
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),4)
+        self.assertEqual(self.start("7"*32,"extended")["status"],"failed")
+
+    def test_concurrent_weighted_slot_reservation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def submit(key):
+            try:
+                self.jobs.submit(self.node.node,"true",request_id=key,
+                                 experimental_profile="standard",memory_max_bytes=512*2**20)
+            except RuntimeError as exc:
+                self.assertEqual(str(exc),"experimental runtime capacity exhausted")
+                return False
+            return True
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            accepted=list(pool.map(submit,("1"*32,"2"*32,"3"*32)))
+        self.assertEqual(sorted(accepted),[False,True,True])
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),4)
+
+    def test_version_three_rejects_forged_memory_and_legacy_receipt(self):
+        payload = {"operation":"submit_profile", "node":self.node.node, "request_id":"1"*32,
+                   "command":"true", "profile":"standard", "runtime_seconds":300, "profile_version":3}
+        for memory in (None, True, DEFAULT_MEMORY_BYTES, 2**30, -1):
+            with self.subTest(memory=memory), self.assertRaises(ValueError):
+                self.invoke({**payload, "memory_max_bytes":memory})
+        with self.assertRaises(ValueError):
+            self.invoke(payload)
+        with self.assertRaises(ValueError):
+            self.invoke({**payload, "profile_version":2, "memory_max_bytes":512*2**20})
+        self.launch.assert_not_called()
+        self.start("1"*32, "standard")
+        with self.assertRaises(PermissionError):
+            self.invoke({"operation":"result_profile", "node":self.node.node,
+                         "request_id":"1"*32, "cursor":0, "profile_version":2, "runtime_seconds":300})
+        with self.jobs.connection() as db:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "memory immutable"):
+                db.execute("UPDATE job_runtime_profile SET memory_max_bytes=? WHERE id=?",
+                           (DEFAULT_MEMORY_BYTES, "1"*32))
+        with self.ledger.connection() as db:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "memory immutable"):
+                db.execute("UPDATE request_runtime_profile SET memory_max_bytes=? WHERE request_id=?",
+                           (DEFAULT_MEMORY_BYTES, "1"*32))
+
+    def test_legacy_profile_receipt_recovered_without_renegotiation(self):
+        from datetime import datetime, timedelta, timezone
+        key = "5"*32
+        self.ledger.reserve(request_id=key, node=self.node.node, command="true",
+                            principal=self.principal, host_key_sha256=self.node.host_key_sha256,
+                            expires_at=(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat(),
+                            profile="standard")
+        self.relay.dispatch(key)
+        self.assertIn("--property=MemoryMax=134217728", self.launch.call_args.args[0])
+        self.finish(key)
+        self.gateway_policy = self.node_policy = {}
+        before = len(self.calls)
+        self.assertEqual(self.start(key, "standard")["profile_version"], 2)
+        self.assertEqual(len(self.calls), before)
+        receipt = self.auth.result(principal=self.principal, request_id=key)
+        self.assertEqual(receipt["status"], "succeeded")
+        self.assertNotIn("memory_max_bytes", receipt)
+        self.assertEqual(receipt["profile_version"], 2)
+
     def test_uncertain_dispatch_restart_and_correlated_recovery(self):
         key="5"*32
         self.mode="lost"
@@ -139,13 +280,16 @@ class NegotiatedProfiles981(unittest.TestCase):
         self.mode="wrong"
         self.assertFalse(auth.result(principal=self.principal,request_id=key)["result_available"])
         self.assertEqual(ledger.get(key)["state"],"uncertain")
+        self.mode="wrong-memory"
+        self.assertFalse(auth.result(principal=self.principal,request_id=key)["result_available"])
+        self.assertEqual(ledger.get(key)["state"],"uncertain")
         self.mode=None
         self.assertEqual(auth.result(principal=self.principal,request_id=key)["status"],"succeeded")
         self.assertEqual(ledger.get(key)["state"],"succeeded")
 
     def test_atomic_capacity_and_legacy_sql_fences(self):
         self.start("6"*32,"extended")
-        self.start("7"*32,"standard")
+        self.assertEqual(self.start("7"*32,"standard")["status"],"failed")
         with self.assertRaisesRegex(RuntimeError,"capacity"):
             self.jobs.submit(self.node.node,"true",request_id="8"*32,
                              experimental_profile="extended")
@@ -215,7 +359,7 @@ class NegotiatedProfiles981(unittest.TestCase):
             self.skipTest("openssl unavailable for ephemeral TLS fixture")
         cert=self.path/"cert.pem"
         key=self.path/"key.pem"
-        subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes",
+        subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:P-256","-nodes",
             "-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1",
             "-keyout",str(key),"-out",str(cert)],capture_output=True,check=True,timeout=5)
         registry=Mock()
@@ -242,7 +386,7 @@ class NegotiatedProfiles981(unittest.TestCase):
                     gt=threading.Thread(target=gateway.serve_forever,daemon=True)
                     gt.start()
                     try:
-                        def call(name,args,token="synthetic-execute"):
+                        def call(name,args,token="synthetic-execute",method="tools/call"):
                             conn=http.client.HTTPSConnection("127.0.0.1",gateway.server_port,
                                                             context=trust,timeout=5)
                             headers={"Content-Type":"application/json",
@@ -252,7 +396,7 @@ class NegotiatedProfiles981(unittest.TestCase):
                                 headers["Authorization"]="Bearer "+token
                             try:
                                 conn.request("POST","/mcp",json.dumps({"jsonrpc":"2.0","id":1,
-                                    "method":"tools/call","params":{"name":name,"arguments":args}}),headers)
+                                    "method":method,"params":{"name":name,"arguments":args} if method=="tools/call" else {}}),headers)
                                 response=conn.getresponse()
                                 raw=response.read()
                                 return response.status,json.loads(raw) if raw else None
@@ -263,6 +407,16 @@ class NegotiatedProfiles981(unittest.TestCase):
                             self.assertEqual(status,200)
                             self.assertFalse(body["result"].get("isError"),body)
                             return json.loads(body["result"]["content"][0]["text"])
+                        # Test actual authenticated discovery, not only the schema constant.
+                        status,body=call(None,None,method="tools/list")
+                        self.assertEqual(status,200)
+                        tool=next(t for t in body["result"]["tools"] if t["name"]=="node_exec")
+                        schema=tool["inputSchema"]
+                        self.assertEqual(schema["properties"]["profile"]["enum"],["standard","extended"])
+                        self.assertEqual(set(schema["required"]),{"node","command","request_id"})
+                        self.assertFalse(schema["additionalProperties"])
+                        self.assertEqual(tool["securitySchemes"][0]["scopes"],["gway:execute"])
+                        self.launch.assert_not_called()
                         args={"node":self.node.node,"command":"true","request_id":"2"*32,"profile":"extended"}
                         self.assertEqual(call("node_exec",args,token=None)[0],401)
                         status,body=call("node_exec",args,token="synthetic-read")

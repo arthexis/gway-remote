@@ -132,9 +132,9 @@ class DurableRequestTests(unittest.TestCase):
                 self.submit(jobs, rid)
         self.assertFalse(self.launches)
 
-    def test_auto_concurrency_reserves_one_core(self):
+    def test_auto_slot_capacity_is_bounded_by_four_and_cpu_count(self):
         absent = self.root / "absent.json"
-        for cpu, expected in ((None, 1), (1, 1), (2, 1), (4, 3), (8, 7), (16, 8)):
+        for cpu, expected in ((None, 1), (1, 1), (2, 2), (4, 4), (8, 4), (16, 4)):
             with self.subTest(cpu=cpu), patch(
                 "gway_remote.node_exec_worker.os.cpu_count", return_value=cpu
             ):
@@ -157,7 +157,7 @@ class DurableRequestTests(unittest.TestCase):
             self.assertEqual(configured_max_active(policy), 5)
             policy.write_text('{"max_active": "auto"}\n')
             with patch("gway_remote.node_exec_worker.os.cpu_count", return_value=4):
-                self.assertEqual(configured_max_active(policy), 3)
+                self.assertEqual(configured_max_active(policy), 4)
             for bad in (0, 9, True, 1.5, "four"):
                 policy.write_text(json.dumps({"max_active": bad}))
                 with self.subTest(bad=bad), self.assertRaises(ValueError):

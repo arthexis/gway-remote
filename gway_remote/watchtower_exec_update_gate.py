@@ -14,6 +14,11 @@ from .watchtower_exec_transport import (DEFAULT_LEDGER, LegacyTransitionBlocked,
                                         RequestLedger, TransitionOwnershipMismatch)
 
 
+# Literal capability marker: inspected in both sealed releases, never imported
+# from an unselected runtime. Version 1 retains the legacy-only gate.
+PROFILE_TRANSITION_CAPABILITY = 2
+
+
 def configured_auxiliary_ledgers():
     from . import agentops_coordination as c
     result={}
@@ -70,6 +75,11 @@ def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False
         gateway=ledger.transition_owner_status(token)
         for aux in auxiliaries.values():
             aux.transition_gate("owner",token)
+        if gateway["frozen"]:
+            status = ledger.transition_status(token, profile_aware=profile_aware)
+            key = "profile_rollback_ready" if profile_aware else "legacy_rollback_ready"
+            if not status[key]:
+                raise RuntimeError("gateway transition evidence incomplete")
         for aux in auxiliaries.values():
             aux.transition_gate("thaw",token)
         if gateway["frozen"]:
@@ -81,14 +91,15 @@ def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False
 
 
 def reconcile_abandoned(execution, cutoff):
-    """Operator recovery for legacy claims abandoned by a proven prior
+    """Operator recovery for abandoned claims abandoned by a proven prior
     gateway process generation. No submit, cancel, receipt deletion or
     credential substitution. The root caller establishes the cutoff.
     """
     from collections import Counter
     from concurrent.futures import ThreadPoolExecutor
     from datetime import datetime, timezone, timedelta
-    from .watchtower_exec_transport import pinned_transport, TERMINAL_STATES
+    from .watchtower_exec_transport import pinned_transport, TERMINAL_STATES, DormantRelay
+    from .node_exec_contract import DEFAULT_MEMORY_BYTES, experimental_runtime_seconds, profile_wire_fields, validate_profile_memory
 
     def timestamp(value):
         result = datetime.fromisoformat(value)
@@ -103,11 +114,10 @@ def reconcile_abandoned(execution, cutoff):
     with ledger.connection() as db:
         if db.execute("SELECT 1 FROM request_admission_gate").fetchone():
             raise RuntimeError("cannot reconcile while gateway admission is fenced")
-        if db.execute("SELECT 1 FROM request_runtime_profile").fetchone():
-            raise RuntimeError("legacy recovery cannot classify profiled claims")
         rows = [dict(r) for r in db.execute(
-            "SELECT request_id,node,host_key_sha256,updated_at,expires_at,command "
-            "FROM requests WHERE state='dispatching' ORDER BY request_id LIMIT 65")]
+            "SELECT r.*,p.profile,p.seconds,p.dispatch_allowed,p.memory_max_bytes FROM requests r "
+            "LEFT JOIN request_runtime_profile p ON p.request_id=r.request_id "
+            "WHERE r.state='dispatching' ORDER BY r.request_id LIMIT 65")]
     if len(rows) > 64:
         raise RuntimeError("too many abandoned claims for bounded recovery")
     eligible = [r for r in rows if timestamp(r["updated_at"]) < boundary
@@ -124,12 +134,26 @@ def reconcile_abandoned(execution, cutoff):
             transport = pinned_transport(execution.relay.transport, row["node"])
             if transport.node.host_key_sha256 != row["host_key_sha256"]:
                 return "uncertain"
-            reply = transport.invoke({"operation": "result", "node": row["node"],
-                                      "request_id": row["request_id"], "cursor": 0})
+            payload = {"operation": "result", "node": row["node"],
+                       "request_id": row["request_id"], "cursor": 0}
+            if row["profile"] is not None:
+                if (row["dispatch_allowed"] != 0 or
+                        experimental_runtime_seconds(row["profile"]) != row["seconds"]):
+                    return "uncertain"
+                memory = validate_profile_memory(row["seconds"], row["memory_max_bytes"])
+                binding = {"profile": row["profile"], "seconds": row["seconds"]}
+                if memory != DEFAULT_MEMORY_BYTES:
+                    binding["memory_max_bytes"] = memory
+                payload.update(operation="result_profile", **profile_wire_fields(binding))
+            reply = transport.invoke(payload)
+            if row["profile"] is not None and not DormantRelay._profile_reply(reply, row, binding):
+                return "uncertain"
             if (type(reply) is not dict or reply.get("node") != row["node"]
                     or reply.get("request_id") != row["request_id"]):
                 return "uncertain"
             state = reply.get("status")
+            if state == "unknown" and row["profile"] is not None:
+                return "uncertain"
             if state in TERMINAL_STATES:
                 return state
             if state in ("queued", "running"):
@@ -144,18 +168,28 @@ def reconcile_abandoned(execution, cutoff):
     counts = Counter()
     with ledger.connection() as db:
         db.execute("BEGIN IMMEDIATE")
-        if (db.execute("SELECT 1 FROM request_admission_gate").fetchone()
-                or db.execute("SELECT 1 FROM request_runtime_profile").fetchone()):
+        if db.execute("SELECT 1 FROM request_admission_gate").fetchone():
             raise RuntimeError("ledger transition changed during recovery")
         for row, state in zip(eligible, observations):
-            changed = db.execute(
-                "UPDATE requests SET state=?,updated_at=? WHERE request_id=? "
-                "AND state='dispatching' AND node=? AND host_key_sha256=? "
-                "AND updated_at=? AND expires_at=? AND command=?",
-                (state, datetime.now(timezone.utc).isoformat(), row["request_id"],
-                 row["node"], row["host_key_sha256"], row["updated_at"],
-                 row["expires_at"], row["command"])).rowcount
-            counts[state if changed else "concurrently_reconciled"] += 1
+            current = db.execute(
+                "SELECT r.*,p.profile,p.seconds,p.dispatch_allowed,p.memory_max_bytes FROM requests r "
+                "LEFT JOIN request_runtime_profile p ON p.request_id=r.request_id "
+                "WHERE r.request_id=?", (row["request_id"],)).fetchone()
+            if current is None or dict(current) != row:
+                counts["concurrently_reconciled"] += 1
+                continue
+            profiled = row["profile"] is not None
+            # Full binding CAS under writer lock. Permit the terminal
+            # receipt transition only inside this SQLite transaction.
+            if profiled and state in TERMINAL_STATES:
+                db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?",
+                           (row["request_id"],))
+            db.execute("UPDATE requests SET state=?,updated_at=? WHERE request_id=?",
+                       (state, datetime.now(timezone.utc).isoformat(), row["request_id"]))
+            if profiled and state in TERMINAL_STATES:
+                db.execute("UPDATE request_runtime_profile SET dispatch_allowed=0 WHERE request_id=?",
+                           (row["request_id"],))
+            counts[state] += 1
         remaining = db.execute("SELECT count(*) FROM requests WHERE state='dispatching'").fetchone()[0]
     return {"reconciled": dict(counts), "remaining_dispatching": remaining}
 
@@ -205,13 +239,22 @@ def run_operation(args):
         raise RuntimeError("existing gateway ledger required")
     ledger = RequestLedger()
     if getattr(args, "primary_only", False):
-        if args.operation != "owner" or args.cutoff is not None:
-            raise ValueError("primary-only is an ownership inspection")
-        return {**ledger.transition_owner_status(args.token), "auxiliary": []}
+        if args.cutoff is not None:
+            raise ValueError("primary-only transition cannot reconcile claims")
+        if args.operation == "owner":
+            return {**ledger.transition_owner_status(args.token), "auxiliary": []}
+        if not getattr(args, "profile_aware", False) or args.operation not in ("freeze", "status", "thaw"):
+            raise ValueError("primary-only requires a profile-aware transition")
+        # Only the root stager selects this lane for the exact forward
+        # memory ledger adoption. The existing primary ownership and drain
+        # checks remain authoritative; unrelated coordination is untouched.
+        return transition_all(ledger, {}, args.operation, args.token, profile_aware=True)
     if args.operation == "reconcile-abandoned":
         from .node_exec_contract import validate_request_id
         from .watchtower_exec_service import load_service
         validate_request_id(args.token)
+        if args.profile_aware:
+            raise ValueError("recovery derives profile bindings from the ledger")
         if args.cutoff is None:
             raise ValueError("proven gateway generation cutoff required")
         if transition_all(ledger, configured_auxiliary_ledgers(), "owner", args.token)["frozen"]:

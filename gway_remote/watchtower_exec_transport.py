@@ -23,14 +23,15 @@ import subprocess
 import time
 
 from .node_exec_contract import (validate_command, RELAY_ONLY_NODE, validate_abb_relay_request,
-    PROFILE_PROTOCOL_VERSION, PROFILE_RPC_SECONDS, experimental_runtime_seconds)
+    PROFILE_PROTOCOL_VERSION, PROFILE_RPC_SECONDS, experimental_runtime_seconds,
+    DEFAULT_MEMORY_BYTES, MEMORY_PROFILE_VERSION, profile_wire_fields, validate_profile_memory)
 from .node_exec_worker import validate_request_id
 
 DEFAULT_LEDGER = Path("/var/lib/gway-mcp-exec/requests.sqlite3")
 MAX_RECORDS = 100000
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
 ACTIVE_STATES = frozenset({"reserved", "dispatching", "dispatched", "uncertain"})
-WATCHTOWER_PROFILE_LEDGER_VERSION = 2
+WATCHTOWER_PROFILE_LEDGER_VERSION = 3
 TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timed_out", "unknown"})
 ALL_STATES = ACTIVE_STATES | TERMINAL_STATES
 
@@ -63,10 +64,18 @@ def _parse_expiry(value):
     return value
 
 
-def _digest(node, command, principal, host_key, profile=None):
+def _digest(node, command, principal, host_key, profile=None, memory_max_bytes=None):
     binding = [node, command, principal, host_key]
     if profile is not None:
-        binding.extend([PROFILE_PROTOCOL_VERSION, profile, experimental_runtime_seconds(profile)])
+        seconds = experimental_runtime_seconds(profile)
+        memory = DEFAULT_MEMORY_BYTES if memory_max_bytes is None else memory_max_bytes
+        validate_profile_memory(seconds, memory)
+        if memory == DEFAULT_MEMORY_BYTES:
+            binding.extend([PROFILE_PROTOCOL_VERSION, profile, seconds])
+        else:
+            binding.extend([MEMORY_PROFILE_VERSION, profile, seconds, memory])
+    elif memory_max_bytes is not None:
+        raise ValueError("memory budget requires profile")
     data = json.dumps(binding,
                       ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(data).hexdigest()
@@ -118,6 +127,11 @@ def _migrate_schema(db):
         seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
         dispatch_allowed INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_allowed IN (0,1))
     )""")
+    if "memory_max_bytes" not in {row[1] for row in db.execute("PRAGMA table_info(request_runtime_profile)")}:
+        db.execute("ALTER TABLE request_runtime_profile ADD COLUMN memory_max_bytes INTEGER NOT NULL DEFAULT 134217728 CHECK(memory_max_bytes=134217728 OR (seconds=300 AND memory_max_bytes=536870912) OR (seconds=900 AND memory_max_bytes=1073741824))")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_memory_immutable
+        BEFORE UPDATE OF memory_max_bytes ON request_runtime_profile
+        BEGIN SELECT RAISE(ABORT, 'runtime memory immutable'); END""")
     db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_rejection (
         request_id TEXT PRIMARY KEY,
         reason TEXT NOT NULL CHECK(reason='capacity_or_admission')
@@ -172,7 +186,7 @@ class RequestLedger:
             os.umask(old_mask)
         db.row_factory = sqlite3.Row
         try:
-            ensure_schema(db, "gateway_requests", 5, _migrate_schema)
+            ensure_schema(db, "gateway_requests", 6, _migrate_schema)
             with db:
                 yield db
         finally:
@@ -274,7 +288,7 @@ class RequestLedger:
             db.execute("DELETE FROM request_admission_gate WHERE token=?", (token,))
 
     def reserve(self, *, request_id, node, command, principal,
-                host_key_sha256, expires_at, profile=None):
+                host_key_sha256, expires_at, profile=None, memory_max_bytes=None):
         validate_request_id(request_id)
         validate_command(node, command)
         if profile is not None:
@@ -286,7 +300,7 @@ class RequestLedger:
             raise ValueError("invalid principal")
         if type(host_key_sha256) is not str or not HEX_SHA256.fullmatch(host_key_sha256):
             raise ValueError("invalid pinned host identity")
-        identity_digest = _digest(node, command, principal, host_key_sha256, profile)
+        identity_digest = _digest(node, command, principal, host_key_sha256, profile, memory_max_bytes)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='health_probe_requests'").fetchone() and db.execute('SELECT 1 FROM health_probe_requests WHERE request_id=?',(request_id,)).fetchone():
@@ -311,8 +325,8 @@ class RequestLedger:
                 (request_id,node,principal,host_key_sha256,identity_digest,
                  command,expires_at,"reserved",now,now))
             if profile is not None:
-                db.execute("INSERT INTO request_runtime_profile (request_id,profile,seconds) VALUES (?,?,?)",
-                           (request_id, profile, experimental_runtime_seconds(profile)))
+                db.execute("INSERT INTO request_runtime_profile (request_id,profile,seconds,memory_max_bytes) VALUES (?,?,?,?)",
+                           (request_id, profile, experimental_runtime_seconds(profile), DEFAULT_MEMORY_BYTES if memory_max_bytes is None else memory_max_bytes))
             return dict(db.execute("SELECT * FROM requests WHERE request_id=?",
                                    (request_id,)).fetchone())
 
@@ -363,9 +377,14 @@ class RequestLedger:
     def profile_binding(self, request_id):
         validate_request_id(request_id)
         with self.connection() as db:
-            row = db.execute("SELECT profile,seconds FROM request_runtime_profile WHERE request_id=?",
+            row = db.execute("SELECT profile,seconds,memory_max_bytes FROM request_runtime_profile WHERE request_id=?",
                              (request_id,)).fetchone()
-        return dict(row) if row is not None else None
+        if row is None:
+            return None
+        binding = dict(row)
+        if binding["memory_max_bytes"] == DEFAULT_MEMORY_BYTES:
+            del binding["memory_max_bytes"]
+        return binding
 
     def record_profile_rejection(self, request_id, profile):
         """A correlated node rejection proves that this submission did not admit."""
@@ -599,6 +618,8 @@ class SSHTransport:
             validate(payload, self.node.node)
         actual_fields = set(payload)
         expected_fields = fields[payload["operation"]]
+        if payload["operation"] in ("submit_profile", "result_profile", "cancel_profile") and payload.get("profile_version") == MEMORY_PROFILE_VERSION:
+            expected_fields = expected_fields | {"memory_max_bytes"}
         # Scoped legacy SSH messages are not accepted.
         if actual_fields != expected_fields:
             raise ValueError("unexpected transport arguments")
@@ -741,7 +762,7 @@ class DormantRelay:
                    "request_id":request_id,"command":row["command"]}
         if binding:
             payload.update(operation="submit_profile", profile=profile,
-                           runtime_seconds=binding["seconds"], profile_version=PROFILE_PROTOCOL_VERSION)
+                           **profile_wire_fields(binding))
         try:
             if binding and deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("profile dispatch deadline exhausted")
@@ -775,10 +796,9 @@ class DormantRelay:
     def _profile_reply(data, row, binding):
         return (type(data) is dict and data.get("request_id") == row["request_id"]
                 and data.get("node") == row["node"]
-                and type(data.get("profile_version")) is int
-                and data["profile_version"] == PROFILE_PROTOCOL_VERSION
-                and type(data.get("runtime_seconds")) is int
-                and data["runtime_seconds"] == binding["seconds"])
+                and all(type(data.get(key)) is int and data[key] == value
+                        for key, value in profile_wire_fields(binding).items())
+                and ("memory_max_bytes" in data) == ("memory_max_bytes" in binding))
 
     def _rejection_receipt(self, row, binding):
         if not binding:
@@ -788,8 +808,7 @@ class DormantRelay:
             return None
         return {"node":row["node"], "request_id":row["request_id"],
                 "status":"failed", "reason":reason, "result_available":False,
-                "profile_version":PROFILE_PROTOCOL_VERSION,
-                "runtime_seconds":binding["seconds"]}
+                **profile_wire_fields(binding)}
 
     def result(self, request_id, cursor=0):
         row = self._authorized_row(request_id)
@@ -807,8 +826,7 @@ class DormantRelay:
             return rejection
         payload = {"operation":"result","node":row["node"],"request_id":request_id,"cursor":cursor}
         if binding:
-            payload.update(operation="result_profile", runtime_seconds=binding["seconds"],
-                           profile_version=PROFILE_PROTOCOL_VERSION)
+            payload.update(operation="result_profile", **profile_wire_fields(binding))
         try:
             data = self.transport.invoke(payload)
             if binding and not self._profile_reply(data, row, binding):
@@ -837,8 +855,7 @@ class DormantRelay:
             return rejection
         payload = {"operation":"cancel","node":row["node"],"request_id":request_id}
         if binding:
-            payload.update(operation="cancel_profile", runtime_seconds=binding["seconds"],
-                           profile_version=PROFILE_PROTOCOL_VERSION)
+            payload.update(operation="cancel_profile", **profile_wire_fields(binding))
         data = self.transport.invoke(payload)
         if binding and not self._profile_reply(data, row, binding):
             raise ValueError("unverified runtime profile cancellation")
