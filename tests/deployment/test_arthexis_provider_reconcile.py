@@ -8,7 +8,8 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from gway_remote.node_exec_contract import ABB_ARTHEXIS_CATALOGS, ABB_ARTHEXIS_SCOPES
+from gway_remote.node_exec_contract import (ABB_ARTHEXIS_CATALOGS, ABB_ARTHEXIS_SCOPES,
+                                           ABB_ARTHEXIS_CURRENT_SCOPES)
 
 ROOT = Path(__file__).resolve().parents[2]
 TASKS = (ROOT / "deploy/abb/arthexis-drive.yml").read_text()
@@ -42,10 +43,11 @@ class ProviderReconcileTests(unittest.TestCase):
         for scopes in ABB_ARTHEXIS_CATALOGS:
             with self.subTest(count=len(scopes)):
                 validate_discovery(declarations(scopes))
-                if len(scopes) != 20:
+                if len(scopes) not in (20, 28):
                     with self.assertRaises(AssertionError):
                         validate_discovery(declarations(scopes), "webhook")
         validate_discovery(declarations(ABB_ARTHEXIS_SCOPES), "webhook")
+        validate_discovery(declarations(ABB_ARTHEXIS_CURRENT_SCOPES), "webhook")
 
     def test_installer_rejects_partial_duplicate_or_misannotated_webhooks(self):
         tools = declarations(ABB_ARTHEXIS_SCOPES)
@@ -65,6 +67,21 @@ class ProviderReconcileTests(unittest.TestCase):
                     changed["annotations"].pop(key)
                     with self.assertRaises((AssertionError, KeyError)):
                         validate_discovery(bad)
+
+    def test_installer_rejects_partial_or_misannotated_release_train(self):
+        tools = declarations(ABB_ARTHEXIS_CURRENT_SCOPES)
+        for bad in (tools[:-1], tools + [tools[-1]]):
+            with self.assertRaises(AssertionError):
+                validate_discovery(bad)
+        for tool in tools:
+            if not tool["name"].startswith("arthexis_drive_release_train_"):
+                continue
+            for key, value in tool["annotations"].items():
+                bad = copy.deepcopy(tools)
+                changed = next(t for t in bad if t["name"] == tool["name"])
+                changed["annotations"][key] = not value
+                with self.assertRaises(AssertionError):
+                    validate_discovery(bad)
 
     def test_manifest_recovery_owner_only_and_distinct_from_install(self):
         self.assertIn("reconcile_active_provider:", WORKFLOW)
