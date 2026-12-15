@@ -27,6 +27,7 @@ DEFAULT_LIMITS = {
 # The ordinary v1 operation and its 60-second default remain unchanged.
 PROFILE_PROTOCOL_VERSION = 2
 MEMORY_PROFILE_VERSION = 3
+PROFILE_SLOT_COSTS = {"default": 1, "standard": 2, "extended": 3}
 PROFILE_MEMORY_BYTES = {"standard": 512 * 2**20, "extended": 2**30}
 DEFAULT_MEMORY_BYTES = DEFAULT_LIMITS["memory_max_bytes"]
 MAX_PROFILE_MEMORY_CAPACITY = 2 * 2**30

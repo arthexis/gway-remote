@@ -12,7 +12,7 @@ import time
 
 from .node_exec_contract import (validate_command, PROFILE_PROTOCOL_VERSION,
     experimental_runtime_seconds, RELAY_ONLY_NODE, PROFILE_START_WORK_SECONDS,
-    MEMORY_PROFILE_VERSION, DEFAULT_MEMORY_BYTES, MAX_PROFILE_MEMORY_CAPACITY, profile_memory_bytes, profile_wire_fields)
+    MEMORY_PROFILE_VERSION, DEFAULT_MEMORY_BYTES, MAX_PROFILE_MEMORY_CAPACITY, profile_memory_bytes, profile_wire_fields, PROFILE_SLOT_COSTS)
 from .node_exec_worker import validate_request_id
 from .watchtower_exec_transport import RequestLedger, DormantRelay, HEX_SHA256, pinned_transport
 from . import node_registry_inventory
@@ -84,13 +84,21 @@ class AuthorizedExecution:
                 or not 2 <= reply["concurrent_jobs_per_node"] <= 8):
             raise PermissionError("node runtime profile not negotiated")
         memory = profile_memory_bytes(profile)
+        capacity = reply["concurrent_jobs_per_node"]
+        if (type(reply.get("slot_capacity")) is not int
+                or reply["slot_capacity"] != capacity
+                or reply.get("profile_slot_costs") != PROFILE_SLOT_COSTS
+                or any(type(v) is not int for v in reply["profile_slot_costs"].values())
+                or PROFILE_SLOT_COSTS[profile] > capacity):
+            raise PermissionError("node weighted slots not negotiated")
+        headroom = DEFAULT_MEMORY_BYTES if PROFILE_SLOT_COSTS[profile] < capacity else 0
         if (type(reply.get("memory_profile_version")) is not int
                 or reply["memory_profile_version"] != MEMORY_PROFILE_VERSION
                 or type(reply.get("profile_memory_bytes")) is not dict
                 or type(reply["profile_memory_bytes"].get(profile)) is not int
                 or reply["profile_memory_bytes"][profile] != memory
                 or type(reply.get("memory_capacity_bytes")) is not int
-                or not memory + DEFAULT_MEMORY_BYTES <= reply["memory_capacity_bytes"] <= MAX_PROFILE_MEMORY_CAPACITY):
+                or not memory + headroom <= reply["memory_capacity_bytes"] <= MAX_PROFILE_MEMORY_CAPACITY):
             raise PermissionError("node memory profile not negotiated")
         return memory
 

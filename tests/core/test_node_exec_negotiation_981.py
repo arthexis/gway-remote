@@ -22,7 +22,7 @@ class NegotiatedProfiles981(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name)
-        self.jobs = w.Jobs(self.path / "jobs.sqlite3", max_active=3)
+        self.jobs = w.Jobs(self.path / "jobs.sqlite3", max_active=4)
         self.ledger = RequestLedger(self.path / "requests.sqlite3")
         self.principal = "a" * 24
         self.node = SimpleNamespace(node="gway-001", host_key_sha256="b"*64)
@@ -42,7 +42,7 @@ class NegotiatedProfiles981(unittest.TestCase):
         stack.enter_context(patch.object(w,"require_account"))
         stack.enter_context(patch.object(w,"selected_user",return_value="synthetic"))
         stack.enter_context(patch.object(w,"user_manager_env",return_value={}))
-        stack.enter_context(patch.object(w,"configured_max_active",return_value=3))
+        stack.enter_context(patch.object(w,"configured_max_active",return_value=4))
         stack.enter_context(patch.object(w,"profile_memory_capacity",return_value=2**31))
         stack.enter_context(patch.object(protocol,"require_account"))
         stack.enter_context(patch.object(policy,"allowed_profiles",side_effect=lambda n:self.gateway_policy))
@@ -135,7 +135,9 @@ class NegotiatedProfiles981(unittest.TestCase):
         for index, changes in enumerate((
                 {"memory_profile_version": None},
                 {"profile_memory_bytes": {"standard": DEFAULT_MEMORY_BYTES}},
-                {"memory_capacity_bytes": 512 * 2**20})):
+                {"memory_capacity_bytes": 512 * 2**20},
+                {"slot_capacity":3},
+                {"profile_slot_costs":{"default":1,"standard":1,"extended":1}})):
             with self.subTest(changes=changes):
                 self.transport.invoke.side_effect = lambda payload, **kw: {**original(payload, **kw), **changes}
                 key = ("%032x" % (100 + index))
@@ -165,12 +167,59 @@ class NegotiatedProfiles981(unittest.TestCase):
             except w.ExecutorBusy:
                 return False
             return True
-        with patch.object(w, "profile_memory_capacity", return_value=1024*2**20):
+        with patch.object(w, "profile_memory_capacity", return_value=896*2**20):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 accepted = list(pool.map(submit, ("1"*32, "2"*32)))
             self.assertEqual(sorted(accepted), [False, True])
             self.jobs.submit(self.node.node, "true", request_id="3"*32)
         self.assertEqual(self.launch.call_count, 2)
+
+    def test_four_weighted_slots_and_release(self):
+        self.assertEqual(self.start("1"*32,"standard")["status"],"dispatched")
+        self.assertEqual(self.start("2"*32,"standard")["status"],"dispatched")
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),4)
+        with self.assertRaises(w.ExecutorBusy):
+            self.jobs.submit(self.node.node,"true",request_id="3"*32)
+        self.finish("1"*32)
+        self.finish("2"*32)
+        self.assertEqual(self.start("4"*32,"extended")["status"],"dispatched")
+        self.jobs.submit(self.node.node,"true",request_id="5"*32)
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),4)
+        self.assertEqual(self.start("6"*32,"standard")["status"],"failed")
+        self.finish("4"*32)
+        self.assertEqual(self.start("7"*32,"standard")["status"],"dispatched")
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),3)
+
+    def test_default_and_mixed_weighted_pool(self):
+        for index in range(1,5):
+            self.jobs.submit(self.node.node,"true",request_id=str(index)*32)
+        with self.assertRaises(w.ExecutorBusy):
+            self.jobs.submit(self.node.node,"true",request_id="5"*32)
+        self.finish("1"*32)
+        self.finish("2"*32)
+        self.assertEqual(self.start("6"*32,"standard")["status"],"dispatched")
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),4)
+        self.assertEqual(self.start("7"*32,"extended")["status"],"failed")
+
+    def test_concurrent_weighted_slot_reservation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def submit(key):
+            try:
+                self.jobs.submit(self.node.node,"true",request_id=key,
+                                 experimental_profile="standard",memory_max_bytes=512*2**20)
+            except RuntimeError as exc:
+                self.assertEqual(str(exc),"experimental runtime capacity exhausted")
+                return False
+            return True
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            accepted=list(pool.map(submit,("1"*32,"2"*32,"3"*32)))
+        self.assertEqual(sorted(accepted),[False,True,True])
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),4)
 
     def test_version_three_rejects_forged_memory_and_legacy_receipt(self):
         payload = {"operation":"submit_profile", "node":self.node.node, "request_id":"1"*32,
@@ -240,7 +289,7 @@ class NegotiatedProfiles981(unittest.TestCase):
 
     def test_atomic_capacity_and_legacy_sql_fences(self):
         self.start("6"*32,"extended")
-        self.start("7"*32,"standard")
+        self.assertEqual(self.start("7"*32,"standard")["status"],"failed")
         with self.assertRaisesRegex(RuntimeError,"capacity"):
             self.jobs.submit(self.node.node,"true",request_id="8"*32,
                              experimental_profile="extended")

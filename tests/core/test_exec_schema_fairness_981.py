@@ -47,22 +47,21 @@ class SchemaAndFairness981(unittest.TestCase):
             self.assertIsNotNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='request_runtime_dispatch_guard'").fetchone())
 
     def test_periodic_probe_can_use_reserved_slot_with_long_jobs(self):
-        jobs=w.Jobs(self.root/"jobs.sqlite3",max_active=3)
+        jobs=w.Jobs(self.root/"jobs.sqlite3",max_active=4)
         node="gway-001"
         slot=p.current_slot()
         probe=p.request_id(node,slot)
         launch=Mock()
         with patch.object(w,"require_account"),patch.object(w,"selected_user",return_value="synthetic"),patch.object(w,"user_manager_env",return_value={}):
             jobs.submit(node,"true",request_id="a"*32,experimental_profile="extended",execute=launch)
-            jobs.submit(node,"true",request_id="b"*32,experimental_profile="standard",execute=launch)
             jobs.submit(node,p.COMMAND,request_id=probe,periodic_slot=slot,execute=launch)
             self.assertEqual(jobs.row(probe)["runtime_seconds"],None)
             self.assertIn("--property=RuntimeMaxSec=70",launch.call_args.args[0])
             jobs.submit(node,p.COMMAND,request_id=probe,periodic_slot=slot,execute=launch)
-            self.assertEqual(launch.call_count,3)
+            self.assertEqual(launch.call_count,2)
             with self.assertRaisesRegex(RuntimeError,"executor busy"):
                 jobs.submit(node,"true",request_id="c"*32,execute=launch)
-        self.assertEqual(jobs.rollback_ready()["active"],3)
+        self.assertEqual(jobs.rollback_ready()["active"],2)
 
     def test_managed_probe_uses_spare_capacity_with_ordinary_work(self):
         jobs=w.Jobs(self.root/"jobs.sqlite3",max_active=3)

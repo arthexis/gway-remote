@@ -363,6 +363,7 @@ with patch.object(w, 'require_account'), patch.object(w, 'Jobs', return_value=j)
                     duplicate.assert_not_called()
 
     def test_fresh_unknown_requires_verified_reboot_and_bound_cleanup(self):
+        self.jobs.max_active = 5  # Three simultaneous cleanup fixtures use five weighted slots.
         key = self.interrupted_managed("extended")
         root = self.path.parent / "fake-cgroup"
         # Even a removed cgroup on the same boot must wait for the deadline.
@@ -382,11 +383,10 @@ with patch.object(w, 'require_account'), patch.object(w, 'Jobs', return_value=j)
                 self.assertIsNotNone(self.jobs.cleanup_record(job))
 
     def test_reboot_reclaims_capacity_without_touching_fresh_queued_jobs(self):
-        # Keep the ordinary-job reservation and single extended profile intact.
+        # Fill four weighted slots with one ordinary and one extended job.
         self.jobs = worker.Jobs(self.path, max_active=4)
-        queued = [self.submit(), self.submit()]
+        queued = [self.submit()]
         key = self.interrupted_managed("extended")
-        queued.append(self.submit())
         self.assertFalse(worker._is_stale(self.jobs.row(key)))
         with self.assertRaisesRegex(RuntimeError, "executor busy"):
             self.submit()
@@ -395,7 +395,9 @@ with patch.object(w, 'require_account'), patch.object(w, 'Jobs', return_value=j)
         self.assertEqual(self.jobs.row(key)["status"], "unknown")
         self.assertIsNone(self.jobs.cleanup_record(key))
         self.assertEqual([self.jobs.row(job)["status"] for job in queued + [admitted]],
-                         ["queued"] * 4)
+                         ["queued"] * 2)
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db), 2)
 
     def test_reboot_concurrent_stage_wins_over_unknown(self):
         key = self.interrupted_managed("extended")
@@ -744,15 +746,15 @@ with ExitStack() as patches:
             self.assertEqual(worker.Jobs(self.path,max_active=3).row(key)["runtime_seconds"], budget)
 
     def test_experimental_profiles_capacity_cancel_and_drain(self):
-        short = self.submit_profile("standard")
         long = self.submit_profile("extended")
+        self.jobs.max_active = 4
         ordinary = self.submit()
         self.assertEqual(self.jobs.drain_budget(), 940)
-        with self.assertRaisesRegex(RuntimeError, "executor busy"):
+        with self.assertRaisesRegex(RuntimeError, "capacity"):
             self.submit_profile("extended")
         token = "f" * 32
         self.jobs.freeze_admission(token)
-        for key in (short, long, ordinary):
+        for key in (long, ordinary):
             self.jobs.cancel(key, execute=Mock())
             self.assertEqual(self.run_managed(key), 0)
             self.assertEqual(self.jobs.result(key)["status"], "cancelled")
@@ -777,11 +779,15 @@ with ExitStack() as patches:
             self.assertEqual(self.jobs.result(key)["status"], "running")
             self.assertEqual(self.jobs.drain_budget(), 940)
             self.assertFalse(self.jobs.rollback_ready()["ready"])
+            with self.jobs.connection() as db:
+                self.assertEqual(self.jobs.active_slots(db),3)
         with patch.object(worker, "_cleanup_evidence", return_value=True):
             result = self.jobs.result(key)
             self.assertEqual((result["status"], result["exit_code"]), ("cancelled", None))
             self.assertEqual(result, self.jobs.result(key))
         self.assertTrue(self.jobs.rollback_ready()["ready"])
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db),0)
 
     def test_experimental_uncertain_launch_and_tombstone_bind_budget(self):
         key = self.key()

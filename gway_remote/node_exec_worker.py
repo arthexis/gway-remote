@@ -22,7 +22,7 @@ import time
 
 from .node_exec_contract import (DEFAULT_LIMITS, validate_command, validate_request_id,
                                  validate_transition, experimental_runtime_seconds,
-                                 DEFAULT_MEMORY_BYTES, MAX_PROFILE_MEMORY_CAPACITY, validate_profile_memory,
+                                 DEFAULT_MEMORY_BYTES, MAX_PROFILE_MEMORY_CAPACITY, validate_profile_memory, PROFILE_SLOT_COSTS,
                                  runtime_drain_budget, SYSTEMD_RUNTIME_MARGIN_SECONDS,
                                  STALE_RUNTIME_MARGIN_SECONDS, SYSTEMD_STOP_GRACE_SECONDS,
                                  LAUNCH_ACK_SECONDS, UNIT_PROBE_SECONDS)
@@ -112,7 +112,7 @@ def launch_failure(exc):
 
 def configured_max_active(path=EXECUTOR_CONFIG):
     """Use detected core count by default, with a safe root-controlled override."""
-    detected = min(MAX_ACTIVE_CEILING, max(1, (os.cpu_count() or 1) - 1))
+    detected = min(4, max(1, os.cpu_count() or 1))
     path = Path(path)
     try:
         info = path.lstat()
@@ -340,7 +340,14 @@ class Jobs:
         finally:
             db.close()
 
-    def reconcile_stale_capacity(self):
+    @staticmethod
+    def active_slots(db):
+        return db.execute(
+            "SELECT coalesce(sum(CASE r.seconds WHEN 300 THEN 2 WHEN 900 THEN 3 ELSE 1 END),0) "
+            "FROM jobs j LEFT JOIN job_runtime_profile r ON r.id=j.id "
+            "WHERE j.status IN ('queued','running')").fetchone()[0]
+
+    def reconcile_stale_capacity(self, needed_slots=1):
         """Recover lost systemd units only when the bounded job pool is full.
 
         A just-queued worker may not have launched its systemd unit yet.
@@ -348,10 +355,8 @@ class Jobs:
         rows when the bus/worker state cannot be confirmed.
         """
         with self.connection() as db:
-            active = db.execute(
-                "SELECT count(*) FROM jobs WHERE status IN ('queued','running')"
-            ).fetchone()[0]
-            if active < self.max_active:
+            active = self.active_slots(db)
+            if active + needed_slots <= self.max_active:
                 return 0
             # Limit systemd probes: each may cost up to five seconds and the
             # relay has a fifteen-second SSH deadline.
@@ -442,8 +447,9 @@ class Jobs:
         # Old queued/running rows without an actual systemd unit must not
         # consume capacity forever. Reconcile aged or recoverable managed rows
         # before the admission transaction, so we never nest SQLite write locks.
+        slots = PROFILE_SLOT_COSTS[experimental_profile or "default"]
         if not is_periodic:
-            self.reconcile_stale_capacity()
+            self.reconcile_stale_capacity(slots)
         else:
             # Only reconcile our own aged worker after confirming its actual
             # unit state. Never cancel or reconcile ordinary jobs for a probe.
@@ -489,10 +495,12 @@ class Jobs:
                 return job_id
             if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
                 raise RuntimeError("executor admission closed")
-            active = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
+            active = self.active_slots(db)
             from .node_exec_contract import RELAY_ONLY_NODE
             managed = node != RELAY_ONLY_NODE
-            if active >= self.max_active:
+            if active + slots > self.max_active:
+                if experimental_profile is not None:
+                    raise RuntimeError("experimental runtime capacity exhausted")
                 if is_periodic and managed:
                     self._defer_periodic(db, periodic_slot, now_slot)
                 raise ExecutorBusy("executor busy")
@@ -505,25 +513,15 @@ class Jobs:
                 if db.execute("SELECT 1 FROM jobs j JOIN periodic_health_jobs p ON j.id=p.id "
                               "WHERE j.status IN ('queued','running') LIMIT 1").fetchone():
                     self._defer_periodic(db, periodic_slot, now_slot)
-            if not is_periodic and managed and active >= self.max_active-1 and self._periodic_priority(db,time.time()):
+            if not is_periodic and managed and active + slots == self.max_active and self._periodic_priority(db,time.time()):
                 raise ExecutorBusy("executor busy")
-            if experimental_profile is not None:
-                # Long jobs never occupy the last ordinary slot; at most one
-                # extended job per appliance, including staged receipts.
-                profiles = db.execute(
-                    "SELECT count(*),coalesce(sum(r.seconds=900),0) FROM jobs j "
-                    "JOIN job_runtime_profile r ON r.id=j.id "
-                    "WHERE j.status IN ('queued','running')").fetchone()
-                if (active >= self.max_active - 1 or profiles[0] >= self.max_active - 1
-                        or (budget == 900 and profiles[1] >= 1)):
-                    raise RuntimeError("experimental runtime capacity exhausted")
             # Charge queued, running and staged-but-not-cleaned jobs atomically.
             reserved, enlarged = db.execute(
                 "SELECT coalesce(sum(coalesce(r.memory_max_bytes,?)),0),"
                 "coalesce(max(r.memory_max_bytes),0) FROM jobs j LEFT JOIN job_runtime_profile r ON r.id=j.id "
                 "WHERE j.status IN ('queued','running')", (DEFAULT_MEMORY_BYTES,)).fetchone()
             if memory > DEFAULT_MEMORY_BYTES or enlarged > DEFAULT_MEMORY_BYTES:
-                reserve = DEFAULT_MEMORY_BYTES if experimental_profile is not None else 0
+                reserve = DEFAULT_MEMORY_BYTES if experimental_profile is not None and active + slots < self.max_active else 0
                 if reserved + memory + reserve > profile_memory_capacity():
                     if is_periodic and managed:
                         self._defer_periodic(db, periodic_slot, now_slot)

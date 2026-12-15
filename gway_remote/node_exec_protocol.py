@@ -19,7 +19,7 @@ from .node_exec_contract import (ABB_DEPLOYMENT_OPERATIONS, ABB_PROVIDER_READ_OP
                                  validate_abb_relay_request, validate_command,
                                  validate_request_id, PROFILE_PROTOCOL_VERSION,
                                  experimental_runtime_seconds, DEFAULT_MEMORY_BYTES, MEMORY_PROFILE_VERSION,
-                                 profile_memory_bytes, validate_profile_memory)
+                                 profile_memory_bytes, validate_profile_memory, PROFILE_SLOT_COSTS)
 
 MAX_REQUEST_BYTES = 65536
 OPERATIONS = {
@@ -268,14 +268,17 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         from .node_exec_profile_policy import allowed_profiles
         from .node_exec_worker import configured_max_active, profile_memory_capacity
         capacity = configured_max_active()
-        profiles = allowed_profiles(host) if capacity > 1 else {}
+        profiles = {p: seconds for p, seconds in allowed_profiles(host).items()
+                    if PROFILE_SLOT_COSTS[p] <= capacity}
         memory_capacity = profile_memory_capacity()
         return {"node": host, "request_id": rid, "profile_version": PROFILE_PROTOCOL_VERSION,
                 "profiles": profiles, "concurrent_jobs_per_node": capacity,
                 "memory_profile_version": MEMORY_PROFILE_VERSION,
+                "profile_slot_costs": dict(PROFILE_SLOT_COSTS),
+                "slot_capacity": capacity,
                 "memory_capacity_bytes": memory_capacity,
                 "profile_memory_bytes": {p: profile_memory_bytes(p) for p in profiles
-                                         if profile_memory_bytes(p) + DEFAULT_MEMORY_BYTES <= memory_capacity}}
+                                         if profile_memory_bytes(p) + (DEFAULT_MEMORY_BYTES if PROFILE_SLOT_COSTS[p] < capacity else 0) <= memory_capacity}}
     if jobs is None:
         from .node_exec_worker import Jobs
 
