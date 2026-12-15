@@ -116,10 +116,27 @@
     mode: "0644"
   register: watchtower_production_unit
 
+- name: Ensure production enrollment service drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/gway-remote-watchtower-enroll.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install narrow managed-bootstrap permissions
+  ansible.builtin.copy:
+    src: managed-bootstrap.conf
+    dest: /etc/systemd/system/gway-remote-watchtower-enroll.service.d/50-managed-bootstrap.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: watchtower_production_managed_dropin
+
 - name: Reload systemd metadata after production-owner install
   ansible.builtin.systemd:
     daemon_reload: true
-  when: watchtower_production_unit.changed
+  when: watchtower_production_unit.changed or watchtower_production_managed_dropin.changed
 
 - name: Activate production owner only during reviewed R3 cutover
   ansible.builtin.systemd:
