@@ -75,14 +75,22 @@
         product = {**current, **dependency}
         webhook = {"arthexis_webhook_status": True, "arthexis_webhook_enable": False,
                    "arthexis_webhook_disable": False}
-        assert len(actual) == len(tools) and actual in (legacy, review, current, product, {**product, **webhook})
+        release_train = {"arthexis_drive_release_train_" + name: name in (
+            "context", "checkpoint_reference", "reconcile")
+            for name in ("bind", "context", "checkpoint", "checkpoint_reference",
+                         "track_effect", "prepare_merge", "reconcile", "refresh")}
+        webhook_catalog = {**product, **webhook}
+        train_catalog = {**webhook_catalog, **release_train}
+        assert len(actual) == len(tools) and actual in (
+            legacy, review, current, product, webhook_catalog, train_catalog)
         if sys.argv[2] == "webhook":
-            assert actual == {**product, **webhook}
+            assert actual in (webhook_catalog, train_catalog)
         for tool in tools:
             annotations = tool["annotations"]
             assert type(annotations["readOnlyHint"]) is bool
-            if tool["name"] in webhook:
-                assert annotations["readOnlyHint"] is webhook[tool["name"]]
+            strict = {**webhook, **release_train}
+            if tool["name"] in strict:
+                assert annotations["readOnlyHint"] is strict[tool["name"]]
                 assert annotations.get("destructiveHint") is False
                 assert annotations.get("idempotentHint") is True
                 assert annotations.get("openWorldHint") is False
