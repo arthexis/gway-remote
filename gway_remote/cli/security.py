@@ -179,10 +179,14 @@ def dispatch(args, parser):
                 if args.profile:
                     if args.repair_host_identity or args.replace:
                         raise ValueError("profile cannot repair or replace enrollment")
-                    from ..bootstrap_collector import load_staged_config, stage_config
+                    from ..bootstrap_collector import CollectorLookupUnavailable, ensure_staged_config, stage_config
                     if args.collector_config_stdin:
                         stage_config(ledger, args.target, sys.stdin.buffer.read(4097))
-                    load_staged_config(ledger, args.target)
+                    else:
+                        try:
+                            ensure_staged_config(ledger, args.target)
+                        except CollectorLookupUnavailable:
+                            parser.exit(1, "gway-remote: Collector credential lookup unavailable\n")
                 if args.profile == "ocpp-satellite-collector":
                     url = ledger.register_collector_continuation(
                         args.target, minutes=args.minutes, public_url=settings["public_url"])["url"]
