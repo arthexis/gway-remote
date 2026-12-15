@@ -154,3 +154,86 @@ class ExternalTests(unittest.TestCase):
                            ("head_sha","f"*40),("event","push"),("id",32)):
             with self.assertRaisesRegex(ValueError,"external_run_identity_mismatch"):
                 gate.verify_run_identity({**run,key:value},WORKFLOW,31,"workflow_dispatch",self.c.source_sha)
+
+    def signing_environment(self):
+        return dict(EXPECTED_SHA=self.c.source_sha, WORKFLOW_SHA="f"*40,
+            APPROVED_SOURCE=self.c.source_sha, APPROVED_WORKFLOW="f"*40,
+            APPROVED_VERSION="820", BUILD_RUN="31", APPROVED_RUN="31",
+            ARTIFACT_ID="34", APPROVED_ARTIFACT="34", APPROVED_DIGEST="c"*64,
+            APPROVED_SOURCE_TREE=self.c.source_tree, APPROVED_CANDIDATE_ID=self.c.candidate_id,
+            SOURCE_REPOSITORY=self.c.repository, APPROVED_REPOSITORY=self.c.repository,
+            APPROVED_REPOSITORY_ID=str(self.c.repository_id), BUILD_WORKFLOW_SHA=self.c.source_sha,
+            GITHUB_SHA="f"*40, GITHUB_REPOSITORY="arthexis/gway-remote",
+            GITHUB_REPOSITORY_ID="1412159708", GITHUB_REF="refs/heads/main", GITHUB_ACTOR="arthexis",
+            GITHUB_TRIGGERING_ACTOR="arthexis", GITHUB_RUN_ATTEMPT="1", ENABLED="true",
+            EXTERNAL_SIGNING_ENABLED="true")
+
+    def test_external_signer_explicit_origin_pins(self):
+        from gway_remote.android_rc_external import verify_signing_input, SigningBackend
+        backend = Mock(spec=SigningBackend)
+        backend.REPO=SigningBackend.REPO
+        backend.REPOSITORY_ID=SigningBackend.REPOSITORY_ID
+        gate=Mock()
+        valid=self.signing_environment()
+        for key,value in (("EXTERNAL_SIGNING_ENABLED",""),("APPROVED_REPOSITORY_ID","1"),
+            ("GITHUB_RUN_ATTEMPT","2"),("APPROVED_CANDIDATE_ID","0"*64),
+            ("APPROVED_ARTIFACT","35"),("APPROVED_SOURCE_TREE","d"*40),
+            ("BUILD_WORKFLOW_SHA","c"*40),("GITHUB_SHA","c"*40),("SOURCE_REPOSITORY","other/repo")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                verify_signing_input({**valid,key:value},backend,gate,self.path/"input")
+        backend.api.assert_not_called()
+        gate.api.assert_not_called()
+
+    def test_signing_compatibility_and_reference_floor(self):
+        from gway_remote.android_rc_external import verify_signing_input, SigningBackend
+        backend = Mock(spec=SigningBackend)
+        backend.REPO=SigningBackend.REPO
+        backend.REPOSITORY_ID=SigningBackend.REPOSITORY_ID
+        backend.api.side_effect=lambda path: {"full_name":backend.REPO,"id":backend.REPOSITORY_ID} if path=="" else {"tag_name":"android-v0.2.820","draft":False,"prerelease":False}
+        gate=Mock()
+        env=self.signing_environment()
+        with patch("gway_remote.android_rc_contracts.protected_review_main"), \
+             patch("gway_remote.android_rc_external.reviewed_source"), \
+             patch("gway_remote.android_rc_external._tree_path",side_effect=["b"*40,"c"*40]):
+            with self.assertRaisesRegex(ValueError,"external_application_compatibility_unverified"):
+                verify_signing_input(env,backend,gate,self.path/"input")
+        with patch("gway_remote.android_rc_contracts.protected_review_main"), \
+             patch("gway_remote.android_rc_external.reviewed_source"), \
+             patch("gway_remote.android_rc_external._tree_path",return_value="b"*40):
+            with self.assertRaisesRegex(ValueError,"external_signing_version_floor_unverified"):
+                verify_signing_input(env,backend,gate,self.path/"input")
+        gate.download_artifact.assert_not_called()
+
+    def test_signer_admission_and_fresh_pointer_check(self):
+        from gway_remote.android_rc_external import verify_signing_input, SigningBackend
+        backend=Mock(spec=SigningBackend)
+        backend.REPO=SigningBackend.REPO
+        backend.REPOSITORY_ID=SigningBackend.REPOSITORY_ID
+        backend.api.side_effect=lambda path: {
+            "":{"full_name":backend.REPO,"id":backend.REPOSITORY_ID},
+            "releases/latest":{"tag_name":"android-v0.2.816","draft":False,"prerelease":False},
+            "branches/main":{"commit":{"sha":"f"*40}}}[path]
+        gate=Mock()
+        gate.api.return_value={"commit":{"sha":self.c.source_sha}}
+        env=self.signing_environment()
+        with patch("gway_remote.android_rc_contracts.protected_review_main"), \
+             patch("gway_remote.android_rc_external.reviewed_source"), \
+             patch("gway_remote.android_rc_external._tree_path",return_value="b"*40), \
+             patch("gway_remote.android_rc_external.verified_unsigned_artifact",return_value=env["APPROVED_DIGEST"]) as verify, \
+             patch("gway_remote.android_rc_external.require_unsigned_apk"):
+            self.assertEqual(verify_signing_input(env,backend,gate,self.path/"input"),self.c)
+            verify.assert_called_once_with(self.c,gate,31,34,destination=self.path/"input")
+            gate.api.return_value={"commit":{"sha":"0"*40}}
+            with self.assertRaisesRegex(ValueError,"external_signing_main_moved"):
+                verify_signing_input(env,backend,gate,self.path/"input")
+
+    def test_unsigned_apk_signature_rejection(self):
+        from gway_remote.android_rc_external import require_unsigned_apk
+        apk=self.path/"unsigned.apk"
+        with zipfile.ZipFile(apk,"w") as archive:
+            archive.writestr("AndroidManifest.xml",b"fixture")
+        require_unsigned_apk(apk)
+        with zipfile.ZipFile(apk,"a") as archive:
+            archive.writestr("META-INF/TEST.RSA",b"fixture")
+        with self.assertRaisesRegex(ValueError,"unexpected_v1_signature"):
+            require_unsigned_apk(apk)

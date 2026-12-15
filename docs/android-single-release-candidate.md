@@ -413,3 +413,34 @@ protected environment, key, authorization, version floors and historical
 receipts. Legacy unresolved candidates remain to be reconciled; no live
 allocation, external-build enablement, sign, install or promotion is part
 of this source increment.
+
+### External origin admission in the existing protected signer
+
+The same sign-only workflow accepts an explicit source_repository choice.
+Legacy defaults remain unchanged. For external candidates it requires a
+separate disabled-by-default ANDROID_RC_EXTERNAL_SIGNING_ENABLED switch
+and exact environment pins for repository name/ID, full source tree and
+v2 candidate ID, in addition to the original source, backend workflow,
+artifact, build run, unsigned digest, version and production certificate
+pins. The existing owner-only protected signing environment and key are
+unchanged. No additional credential is introduced.
+
+Before secrets are exposed, the workflow loads only the four trusted
+verification modules from its exact protected backend revision. It
+independently checks the fixed public client repository, protected current
+main, premerge CI, successful first-attempt build, complete artifact
+listing, exact ID, bounded zip members and canonical manifest/digest.
+It rejects signature markers and applies the existing package, version,
+debug/test-only and reference-certificate checks. Both source pointers
+are checked again before key decoding. The first extraction bridge
+requires identical application subtrees to the current backend's audited
+Android tree; later independent client changes require a separate reviewed
+compatibility policy. The signed artifact retains its origin manifest.
+
+This is source admission only. Neither external build nor external
+signing is enabled, the hosted signer's existing token's cross-repository
+artifact read has not been exercised, and no signing credential or grant
+has been changed. The coordinator still stops at unsigned verification;
+external signed-receipt admission and the upgrade/publication bridge
+must be integrated before any live sign dispatch. No parallel signing
+workflow, allocation, key, publisher or production mutation.

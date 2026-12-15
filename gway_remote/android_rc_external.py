@@ -90,7 +90,7 @@ def artifact_matches(row, candidate, run_id, artifact_id):
             and run.get("head_branch") == "main", "external_artifact_identity_mismatch")
 
 
-def verified_archive(path, candidate, run_id):
+def verified_archive(path, candidate, run_id, *, destination=None):
     """Read exactly the two bounded files from the immutable artifact ID."""
     require(path.is_file() and 0 < path.stat().st_size < 110*1024*1024, "external_archive_invalid")
     with zipfile.ZipFile(path) as archive:
@@ -117,17 +117,20 @@ def verified_archive(path, candidate, run_id):
                     "unsigned_sha256": digest}
         require(json.dumps(payload, sort_keys=True) == json.dumps(expected, sort_keys=True),
                 "external_manifest_mismatch")
+        if destination is not None:
+            import shutil
+            destination.mkdir(mode=0o700, parents=False, exist_ok=False)
+            with archive.open(apk) as source, (destination / apk.filename).open("xb") as output:
+                shutil.copyfileobj(source, output, 1024*1024)
+            with (destination / manifest.filename).open("x") as output:
+                json.dump(expected, output, sort_keys=True)
+
     return digest
 
 
-def reconcile_unsigned(ledger, candidate, gate, run_id, artifact_id):
+def verified_unsigned_artifact(candidate, gate, run_id, artifact_id, *, destination=None):
+    """Read exact successful artifact, without allocating or mutating the ledger."""
     from gway_remote.android_rc_contracts import successful_run
-    require(ledger.read(candidate.candidate_id).get("allocated") == asdict(candidate),
-            "candidate_not_allocated")
-    intent = ledger.db.execute("SELECT run_id,inputs FROM dispatch_intent WHERE candidate_id=? AND stage='built'",
-                               (candidate.candidate_id,)).fetchone()
-    require(intent is not None and intent[0] == run_id and json.loads(intent[1]) == build_inputs(candidate),
-            "external_dispatch_intent_mismatch")
     successful_run(gate, WORKFLOW, run_id, candidate.source_sha, "build")
     listing = gate.api(f"actions/runs/{run_id}/artifacts?per_page=100")
     rows = listing["artifacts"]
@@ -145,7 +148,18 @@ def reconcile_unsigned(ledger, candidate, gate, run_id, artifact_id):
         if remote_digest is not None:
             require(remote_digest == "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
                     "external_archive_digest_mismatch")
-        digest = verified_archive(path, candidate, run_id)
+        digest = verified_archive(path, candidate, run_id, destination=destination)
+    return digest
+
+
+def reconcile_unsigned(ledger, candidate, gate, run_id, artifact_id):
+    require(ledger.read(candidate.candidate_id).get("allocated") == asdict(candidate),
+            "candidate_not_allocated")
+    intent = ledger.db.execute("SELECT run_id,inputs FROM dispatch_intent WHERE candidate_id=? AND stage='built'",
+                               (candidate.candidate_id,)).fetchone()
+    require(intent is not None and intent[0] == run_id and json.loads(intent[1]) == build_inputs(candidate),
+            "external_dispatch_intent_mismatch")
+    digest = verified_unsigned_artifact(candidate, gate, run_id, artifact_id)
     evidence = {"repository": candidate.repository, "repository_id": candidate.repository_id,
                 "candidate_id": candidate.candidate_id, "run_id": run_id, "artifact_id": artifact_id,
                 "unsigned_sha256": digest, "workflow_sha": candidate.source_sha}
@@ -211,3 +225,110 @@ def canonical_ledger(path):
     require(socket.gethostname().split(".")[0] == "gway-001"
             and gate.gh("api", "user", "--jq", ".login") == gate.OWNER,
             "coordinator_owner_unverified")
+
+
+class SigningBackend:
+    """Fixed trusted backend origin, with the existing hosted read credential."""
+    REPO = "arthexis/gway-remote"
+    REPOSITORY_ID = 1412159708
+
+    @staticmethod
+    def gh(*args):
+        return subprocess.check_output(["gh", *args], text=True, timeout=90,
+                                       stderr=subprocess.PIPE).strip()
+
+    def api(self, path):
+        return json.loads(self.gh("api", f"repos/{self.REPO}" + ("/" + path if path else "")))
+
+
+def _tree_path(gate, revision, *parts):
+    from gway_remote.android_release_candidate import SHA
+    tree = gate.api(f"git/commits/{revision}")["tree"]["sha"]
+    for part in parts:
+        require(isinstance(tree, str) and SHA.fullmatch(tree), "invalid_compatibility_tree")
+        row = gate.api(f"git/trees/{tree}")
+        require(row.get("truncated") is False, "incomplete_compatibility_tree")
+        matches = [r for r in row["tree"] if r.get("path") == part and r.get("type") == "tree"]
+        require(len(matches) == 1, "compatibility_tree_missing")
+        tree = matches[0]["sha"]
+    require(isinstance(tree, str) and SHA.fullmatch(tree), "invalid_compatibility_tree")
+    return tree
+
+
+def require_unsigned_apk(path):
+    """Reject APK signature markers independently of producer verification."""
+    import re
+    with zipfile.ZipFile(path) as archive:
+        require("AndroidManifest.xml" in archive.namelist(), "invalid_apk_manifest")
+        require(not any(re.fullmatch(r"META-INF/(?:[^/]+\.(?:SF|RSA|DSA|EC)|SIG-[^/]+)",
+                                     name, re.IGNORECASE) for name in archive.namelist()),
+                "unexpected_v1_signature")
+        with path.open("rb") as stream:
+            if archive.start_dir >= 16:
+                stream.seek(archive.start_dir - 16)
+                require(stream.read(16) != b"APK Sig Block 42", "unexpected_apk_signing_block")
+
+
+def verify_signing_input(env, backend, external, destination):
+    """Independent sign-only admission. Does not read signing secrets or a ledger."""
+    from gway_remote.android_release_candidate import SHA
+    from gway_remote.android_rc_contracts import protected_review_main
+    required = ("EXPECTED_SHA", "WORKFLOW_SHA", "APPROVED_SOURCE", "APPROVED_WORKFLOW",
+                "APPROVED_VERSION", "BUILD_RUN", "APPROVED_RUN", "ARTIFACT_ID", "APPROVED_ARTIFACT",
+                "APPROVED_DIGEST", "APPROVED_SOURCE_TREE", "APPROVED_CANDIDATE_ID",
+                "SOURCE_REPOSITORY", "APPROVED_REPOSITORY", "APPROVED_REPOSITORY_ID",
+                "GITHUB_SHA", "GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID", "GITHUB_REF",
+                "GITHUB_ACTOR", "GITHUB_TRIGGERING_ACTOR", "GITHUB_RUN_ATTEMPT", "ENABLED")
+    require(all(isinstance(env.get(k), str) and env[k] for k in required), "external_signing_pins_missing")
+    require(env["ENABLED"] == "true" and env.get("EXTERNAL_SIGNING_ENABLED") == "true"
+            and env["SOURCE_REPOSITORY"] == env["APPROVED_REPOSITORY"] == EXTERNAL_REPOSITORY
+            and env["APPROVED_REPOSITORY_ID"] == str(EXTERNAL_REPOSITORY_ID)
+            and env["GITHUB_REPOSITORY"] == backend.REPO
+            and env["GITHUB_REPOSITORY_ID"] == str(backend.REPOSITORY_ID)
+            and env["GITHUB_REF"] == "refs/heads/main"
+            and env["GITHUB_ACTOR"] == env["GITHUB_TRIGGERING_ACTOR"] == "arthexis"
+            and env["GITHUB_RUN_ATTEMPT"] == "1", "external_signing_origin_not_admitted")
+    require(env["EXPECTED_SHA"] == env["APPROVED_SOURCE"]
+            and env["WORKFLOW_SHA"] == env["APPROVED_WORKFLOW"] == env["GITHUB_SHA"]
+            and env.get("BUILD_WORKFLOW_SHA", "") == env["EXPECTED_SHA"]
+            and SHA.fullmatch(env["WORKFLOW_SHA"])
+            and HEX.fullmatch(env["APPROVED_DIGEST"]), "external_signing_revision_mismatch")
+    for name in ("APPROVED_VERSION", "BUILD_RUN", "ARTIFACT_ID"):
+        require(env[name].isascii() and env[name].isdigit() and env[name][0] != "0",
+                "external_signing_numeric_pin_invalid")
+    require(env["BUILD_RUN"] == env["APPROVED_RUN"] and env["ARTIFACT_ID"] == env["APPROVED_ARTIFACT"],
+            "external_signing_artifact_pin_mismatch")
+    c = RepositoryCandidate(env["EXPECTED_SHA"], env["APPROVED_SOURCE_TREE"],
+                            int(env["APPROVED_VERSION"]), "0.2."+env["APPROVED_VERSION"])
+    require(c.candidate_id == env["APPROVED_CANDIDATE_ID"], "external_signing_candidate_pin_mismatch")
+    row = backend.api("")
+    require(row.get("full_name") == backend.REPO and row.get("id") == backend.REPOSITORY_ID,
+            "backend_repository_identity_mismatch")
+    protected_review_main(backend, c, revision=env["WORKFLOW_SHA"])
+    reviewed_source(external, c)
+    # Initial extraction bridge only: exact audited application subtree.
+    require(_tree_path(external, c.source_sha, "app") ==
+            _tree_path(backend, env["WORKFLOW_SHA"], "android", "app"),
+            "external_application_compatibility_unverified")
+    release = backend.api("releases/latest")
+    import re
+    tag = re.fullmatch(r"android-v0[.]2[.]([1-9][0-9]*)", release.get("tag_name", ""))
+    require(tag and release.get("draft") is False and release.get("prerelease") is False
+            and c.version_code > int(tag.group(1)), "external_signing_version_floor_unverified")
+    digest = verified_unsigned_artifact(c, external, int(env["BUILD_RUN"]), int(env["ARTIFACT_ID"]),
+                                        destination=destination)
+    require(digest == env["APPROVED_DIGEST"], "external_signing_unsigned_digest_mismatch")
+    require_unsigned_apk(destination / "gway-remote-unsigned.apk")
+    # Re-read mutable pointers after fetching the exact artifact, before any key access.
+    require(backend.api("branches/main")["commit"]["sha"] == env["WORKFLOW_SHA"]
+            and external.api("branches/main")["commit"]["sha"] == c.source_sha,
+            "external_signing_main_moved")
+    return c
+
+
+if __name__ == "__main__":
+    import os
+    backend = SigningBackend()
+    verify_signing_input(os.environ, backend, ExternalGate(backend),
+                         Path(os.environ["RUNNER_TEMP"]) / "rc-input")
+    print("External exact unsigned candidate verified")
