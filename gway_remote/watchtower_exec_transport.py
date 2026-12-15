@@ -31,7 +31,7 @@ DEFAULT_LEDGER = Path("/var/lib/gway-mcp-exec/requests.sqlite3")
 MAX_RECORDS = 100000
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
 ACTIVE_STATES = frozenset({"reserved", "dispatching", "dispatched", "uncertain"})
-WATCHTOWER_PROFILE_LEDGER_VERSION = 2
+WATCHTOWER_PROFILE_LEDGER_VERSION = 3
 TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timed_out", "unknown"})
 ALL_STATES = ACTIVE_STATES | TERMINAL_STATES
 

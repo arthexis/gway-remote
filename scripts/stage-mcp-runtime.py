@@ -322,8 +322,9 @@ def profile_ledger_version(release):
 
     if literal(contract, "PROFILE_PROTOCOL_VERSION") != 2:
         return None
-    if literal(transport, "WATCHTOWER_PROFILE_LEDGER_VERSION") == 2:
-        return 2
+    version = literal(transport, "WATCHTOWER_PROFILE_LEDGER_VERSION")
+    if type(version) is int and version in (2, 3):
+        return version
     # Exact pre-declaration profile-aware implementation, introduced by #981.
     # Both the dispatch and ledger implementation must match, not just the
     # protocol constant shared by other components.
@@ -338,8 +339,11 @@ def profile_ledger_version(release):
 
 def profile_transition(prefix, record):
     # Callers have verified the journal's immutable manifest digests.
-    return all(profile_ledger_version(prefix / "releases" / record[k]) == 2
-               for k in ("previous", "target") if k in record) and "previous" in record
+    if "previous" not in record:
+        return False
+    old, new = (profile_ledger_version(prefix / "releases" / record[k])
+                for k in ("previous", "target"))
+    return old in (2, 3) and new in (2, 3) and new >= old
 
 
 def transition_ready(prefix, record, report):
@@ -582,6 +586,9 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             record={"token":token,"previous":previous,"target":revision,"digests":digests,
                     "phase":"prepared","selected":previous,
                     "units":snapshot_units(unit_root) if unit_root is not None else {}, "auxiliary":[]}
+            if (profile_ledger_version(prefix / "releases" / previous) == 3
+                    and profile_ledger_version(prefix / "releases" / revision) != 3):
+                raise RuntimeError("memory-aware gateway downgrade refused")
             compatible = compatible_transition(prefix, record)
             if not compatible and not maintenance_transition:
                 raise RuntimeError("incompatible runtime requires explicit maintenance transition")

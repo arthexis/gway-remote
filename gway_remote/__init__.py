@@ -9,4 +9,4 @@ __path__ = [str(PACKAGE_DIRECTORY)]
 
 # Same nonzero epoch means old and new workers use the same ledger and receipt
 # contracts. Change this only for an incompatible transition.
-LIVE_PACKAGE_COMPATIBILITY = 1
+LIVE_PACKAGE_COMPATIBILITY = 2
