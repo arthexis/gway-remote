@@ -6,6 +6,7 @@
   gather_facts: true
   become: true
   vars:
+    ansible_python_interpreter: /usr/bin/python3
     gway_remote_install_root: /opt/gway-remote
   tasks:
     - name: Verify target and preserved executor identity
