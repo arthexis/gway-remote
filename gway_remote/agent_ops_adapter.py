@@ -164,13 +164,19 @@ def _utc_timestamp(value):
         raise ValueError("invalid_timestamp") from exc
 
 
+def _require_automatic(arguments):
+    if type(arguments) is not dict or type(arguments.get("execution_mode")) is not str or arguments["execution_mode"] != "automatic":
+        raise ValueError("invalid_execution_mode")
+
+
 def send_issue(arguments):
-    if type(arguments) is not dict or set(arguments) != {"ref", "at"}:
+    _require_automatic(arguments)
+    if set(arguments) != {"ref", "at", "execution_mode"}:
         raise ValueError("invalid_arguments")
     ref, at = arguments["ref"], arguments["at"]
     if type(ref) is not str or not ISSUE_REF.fullmatch(ref):
         raise ValueError("invalid_issue_ref")
-    return _run(["submit", ref, "--at", _utc_timestamp(at), "--origin", "remote-api"])
+    return _run(["submit", ref, "--at", _utc_timestamp(at), "--origin", "remote-api", "--execution-mode", arguments["execution_mode"]])
 
 
 def observe_issue(arguments):
@@ -183,9 +189,10 @@ def observe_issue(arguments):
 
 
 def preview_issue(arguments):
-    if type(arguments) is not dict or set(arguments) != {"ref"}:
+    _require_automatic(arguments)
+    if set(arguments) != {"ref", "execution_mode"}:
         raise ValueError("invalid_arguments")
     ref = arguments["ref"]
     if type(ref) is not str or not ISSUE_REF.fullmatch(ref):
         raise ValueError("invalid_issue_ref")
-    return _run(["preview", ref])
+    return _run(["preview", ref, "--execution-mode", arguments["execution_mode"]])
