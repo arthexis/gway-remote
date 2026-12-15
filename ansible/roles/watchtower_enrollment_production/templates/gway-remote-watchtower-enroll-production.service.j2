@@ -15,11 +15,8 @@ PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
 PrivateDevices=true
-# Managed bootstrap atomically publishes transport configuration and pins.
-# Optional paths allow enrollment-only hosts without the MCP gateway.
-ReadWritePaths=/etc/wireguard {{ watchtower_enrollment_production_state_root }} {{ watchtower_enrollment_production_backup_root }} -/etc/gway-mcp -/var/lib/gway-mcp-exec
-# The signed managed completion creates gateway-owned pins and probes as the gateway account.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN CAP_SETUID CAP_SETGID
+ReadWritePaths=/etc/wireguard {{ watchtower_enrollment_production_state_root }} {{ watchtower_enrollment_production_backup_root }}
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE CAP_FOWNER
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 UMask=0077
 
