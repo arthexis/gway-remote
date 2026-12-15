@@ -30,15 +30,19 @@ of the real node's readiness.
 
 After exact-head CI and ordinary Watchtower deployment, the root operator
 authorizes the named appliance and its separately authorized Collector source
-in one URL issuance. The Collector owner supplies the existing canonical
-forwarder TOML through private stdin; the enrollment owner stages it mode
-0600 without replacing a different credential or minting another token.
+in one URL issuance. If there is no staged credential, Watchtower requests the
+existing source token over the private `gway-collector-enrollment` SSH route
+and stages the forwarder config mode 0600 using the approved HTTPS endpoint.
+The Collector owner authorizes the source in Reports and in the forced-command
+allowlist. Watchtower needs a root SSH alias for the Collector's reachable
+address with its host key pinned and the approved private operator identity.
+The remote key must be restricted to the Reports enrollment command. Set up
+that route once before commissioning. No token is created by registration.
 
-For a new appliance (003 or 006), on Watchtower:
+For a new appliance, on Watchtower:
 
 ```sh
-sudo gway-remote register gway-006 --profile ocpp-satellite --minutes 60 \
-  --collector-config-stdin < /root/authorized-forwarder.toml
+sudo gway-remote register gway-003 --profile ocpp-satellite --minutes 60
 ```
 
 Use the printed command only on the selected console, as its intended local
@@ -65,23 +69,16 @@ enabled. No new private key, general SSH account or grant command is needed.
 For the already enrolled and locally installed 003, use the continuation
 profile instead. It fetches only the pinned relay role source, preserves the
 existing WireGuard configuration and host key, and does not rerun owner
-installers. On the existing authorized 001 administrative session, the
-staged ABB handoff can be streamed over the two established strict SSH
-connections (do not print the token or capture the returned URL in logs):
+installers. On Watchtower:
 
 ```sh
-set -o pipefail
-ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes ubuntu@ocpp-abb-1 \
-  'cat /home/ubuntu/gway-003-forwarder.toml' | \
-ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes gelectriic.com \
-  'sudo -n gway-remote register gway-003 --profile ocpp-satellite-collector --minutes 60 --collector-config-stdin'
+sudo gway-remote register gway-003 --profile ocpp-satellite-collector --minutes 60
 ```
 
-This command is for a private operator terminal, not a logged remote tool
-receipt. On 003 execute the printed URL once. Confirm readiness, local
-forwarder service, Watchtower execution and independent replication before
-removing the temporary ABB handoff. A new source credential for 006 must be
-authorized by the Collector owner; do not reuse 003's token.
+Run the printed command once on 003. Confirm authenticated readiness, the
+forwarder service, Watchtower execution and independent replication.
+`--collector-config-stdin` remains available for an explicitly authorized
+manual import. A staged credential is reused and is never silently replaced.
 
 The managed bootstrap never activates network changes, grants repository
 writes, or certifies charger routing, replication or physical reboot recovery.

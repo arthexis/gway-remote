@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from gway_remote.bootstrap_collector import authorized_config, signed_message, verify_host_proof, parse_config
+from gway_remote.bootstrap_collector import authorized_config, signed_message, verify_host_proof, parse_config, ensure_staged_config
 from gway_remote.bootstrap_script import (
     COLLECTOR_CONTINUATION, SATELLITE_PROFILE, SATELLITE_PROFILE_V2,
     render_bootstrap_script,
@@ -49,6 +49,31 @@ class CollectorBootstrapTests(unittest.TestCase):
             ["ssh-keygen", "-Y", "sign", "-f", str(self.key), "-n", "gway-collector-bootstrap-v1"],
             input=signed_message(secret, device, public_key, completion=completion), check=True, capture_output=True,
         ).stdout.decode("ascii")
+
+    @patch("gway_remote.bootstrap_collector.stage_config")
+    @patch("gway_remote.bootstrap_collector.subprocess.run")
+    @patch("gway_remote.bootstrap_collector.load_staged_config")
+    def test_lookup_only_for_missing_staged_config(self, load, run, stage):
+        ensure_staged_config(self.ledger, DEVICE)
+        run.assert_not_called()
+        load.side_effect = FileNotFoundError
+        raw = (f'[forwarder]\nsource_id = "{DEVICE}"\nendpoint = "{FAKE_CONFIG["endpoint"]}"\n'
+               f'token = "{FAKE_CONFIG["token"]}"\n').encode("ascii")
+        run.return_value = subprocess.CompletedProcess([], 0, (FAKE_CONFIG["token"] + "\n").encode("ascii"))
+        ensure_staged_config(self.ledger, DEVICE)
+        self.assertEqual(run.call_args.args[0][-3:], ["gway-collector-enrollment", "enrollment-token", DEVICE])
+        stage.assert_called_once_with(self.ledger, DEVICE, raw)
+
+    @patch("gway_remote.bootstrap_collector.stage_config")
+    @patch("gway_remote.bootstrap_collector.subprocess.run")
+    @patch("gway_remote.bootstrap_collector.load_staged_config", side_effect=FileNotFoundError)
+    def test_lookup_failure_does_not_stage_response(self, load, run, stage):
+        for status in (0, 1):
+            with self.subTest(status=status):
+                run.return_value = subprocess.CompletedProcess([], status, b"private response")
+                with self.assertRaisesRegex(RuntimeError, "^Collector credential lookup unavailable$"):
+                    ensure_staged_config(self.ledger, DEVICE)
+        stage.assert_not_called()
 
     def test_fresh_delivery_requires_committed_attested_peer_and_real_signature(self):
         secret = self.enroll()

@@ -19,6 +19,10 @@ ENDPOINT = "https://collector.gelectriic.com/api/replication"
 NAMESPACE = "gway-collector-bootstrap-v1"
 
 
+class CollectorLookupUnavailable(RuntimeError):
+    """The configured Collector route did not return a usable response."""
+
+
 def load_staged_config(ledger, device):
     """Read only the explicitly staged, root-private source credential."""
     if device not in SOURCES:
@@ -72,7 +76,12 @@ def stage_config(ledger, device, raw):
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(name, path)
+        try:
+            os.link(name, path)
+        except FileExistsError:
+            if load_staged_config(ledger, device) != parse_config(raw, device):
+                raise PermissionError("different credential already staged")
+            return
         directory = os.open(parent, os.O_DIRECTORY)
         try:
             os.fsync(directory)
@@ -80,6 +89,31 @@ def stage_config(ledger, device, raw):
             os.close(directory)
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+def ensure_staged_config(ledger, device):
+    """Fetch an approved source over the private Collector SSH route on cache miss."""
+    try:
+        load_staged_config(ledger, device)
+        return
+    except FileNotFoundError:
+        if not ledger.path.parent.is_dir():
+            raise
+    try:
+        result = subprocess.run(
+            ["/usr/bin/ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+             "-o", "ConnectTimeout=5", "-o", "IdentitiesOnly=yes", "-o", "ClearAllForwardings=yes",
+             "-o", "ControlPath=none", "gway-collector-enrollment", "enrollment-token", device],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise CollectorLookupUnavailable("Collector credential lookup unavailable") from None
+    if result.returncode or not re.fullmatch(rb"[A-Za-z0-9_-]{32,128}\n", result.stdout):
+        raise CollectorLookupUnavailable("Collector credential lookup unavailable")
+    token = result.stdout[:-1].decode("ascii")
+    raw = f'[forwarder]\nsource_id = "{device}"\nendpoint = "{ENDPOINT}"\ntoken = "{token}"\n'
+    stage_config(ledger, device, raw.encode("ascii"))
 
 
 def signed_message(secret, device, public_key, *, completion=False):
