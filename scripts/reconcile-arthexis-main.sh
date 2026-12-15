@@ -1,14 +1,16 @@
 #!/bin/bash
 # Trusted GWay main workflow only. No application checkout on bastion.
 set -euo pipefail
-[[ ( $# == 2 || $# == 3 ) && $(hostname -s) == gway-001 ]] || exit 2
+[[ ( $# == 2 || $# == 3 || $# == 4 ) && $(hostname -s) == gway-001 ]] || exit 2
 for sha in "$1" "$2"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
-retry=${3:-}
+retry=${3:-}; provider_only=${4:-0}
+[[ "$provider_only" =~ ^[01]$ && ( "$provider_only" == 0 || -z "$retry" ) ]] || exit 2
 [[ -z "$retry" || "$retry" =~ ^[a-f0-9]{32}$ ]] || exit 2
-ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 ocpp-abb-1 "bash -s -- '$1' '$2' '$retry'" <<'ABB'
+ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 ocpp-abb-1 "bash -s -- '$1' '$2' '$retry' '$provider_only'" <<'ABB'
 set -euo pipefail
 [[ $(hostname -s) == ocpp-abb-1 && $(id -un) == ubuntu ]] || exit 2
-gway=$1; target=$2; retry=${3:-}
+gway=$1; target=$2; retry=${3:-}; provider_only=${4:-0}
+[[ "$provider_only" =~ ^[01]$ && ( "$provider_only" == 0 || -z "$retry" ) ]] || exit 2
 [[ -z "$retry" || "$retry" =~ ^[a-f0-9]{32}$ ]] || exit 2
 for sha in "$gway" "$target"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
 umask 077
@@ -29,8 +31,60 @@ sudo -n test ! -L /opt/arthexis/.activation-pending
 systemctl is-active --quiet arthexis.service
 active=$(readlink -f /opt/arthexis/current)
 [[ "$active" =~ ^/opt/arthexis/releases/[a-f0-9]{40}/source$ ]] || exit 4
+if [[ "$provider_only" == 1 ]]; then
+    [[ "$active" == "/opt/arthexis/releases/$target/source" ]] || exit 4
+    [[ ! -L "$state/ocpp-abb-1-deploy.lock" ]] || exit 2
+    exec 9>>"$state/ocpp-abb-1-deploy.lock"
+    flock -n 9 || exit 3
+    python3 -I -B - "$target" <<'PYDRAIN'
+import json, pathlib, sys
+sys.path.insert(0, str(pathlib.Path("/opt/gway-remote/gway_remote").resolve().parent))
+from gway_remote.mcp_deployment_broker import deployments_drained, request_status, STATE_DIR
+if not deployments_drained():
+    raise RuntimeError("deployment cleanup pending")
+for path in STATE_DIR.glob("request-*.json"):
+    if path.is_symlink():
+        raise RuntimeError("unsafe receipt")
+    row = json.loads(path.read_text())
+    receipt = request_status(row["application"], row["request_id"])
+    if receipt["state"] not in {"succeeded", "failed"}:
+        raise RuntimeError("unresolved deployment receipt")
+    if (receipt.get("application") == "arthexis" and receipt.get("revision") == sys.argv[1]
+            and receipt["state"] == "failed" and receipt.get("cleanup_verified") is not True):
+        raise RuntimeError("active release failure lacks verified cleanup")
+PYDRAIN
+    app_before=$(systemctl show arthexis.service -p MainPID -p ExecMainStartTimestampMonotonic)
+    sudo -n /bin/bash -s -- "$gway" "$target" <<'PROVIDER'
+set -euo pipefail
+umask 077
+src=$(mktemp -d /root/abb-provider-reconcile.XXXXXXXX)
+trap 'rm -rf -- "$src"' EXIT
+git clone -q --depth 1 --single-branch --branch main https://github.com/arthexis/gway-remote.git "$src"
+[[ "$(git -C "$src" rev-parse HEAD)" == "$1" ]] || exit 4
+/usr/bin/ansible-playbook -i localhost, -c local "$src/deploy/abb/arthexis-provider-reconcile.yml" -e "arthexis_revision=$2"
+PROVIDER
+    [[ "$(fingerprint)" == "$before" ]]
+    [[ "$(systemctl show arthexis.service -p MainPID -p ExecMainStartTimestampMonotonic)" == "$app_before" ]]
+    echo "ARTHEXIS_PROVIDER_RECONCILED $target"
+    exit 0
+fi
 if [[ "$active" == "/opt/arthexis/releases/$target/source" ]]; then
     curl --noproxy '*' --max-time 5 -fsS -H 'Host: arthexis.com' http://127.0.0.1:8888/health/
+    python3 -I -B - "$target" <<'PYMANIFEST'
+import json, pathlib, stat, sys
+target = sys.argv[1]
+bridge = "/opt/arthexis/releases/" + target + "/source/scripts/drive-provider-bridge.py"
+manifest = pathlib.Path("/etc/gway-mcp-providers/arthexis.json")
+if pathlib.Path(bridge).is_file():
+    s = manifest.lstat()
+    if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022:
+        raise RuntimeError("untrusted Arthexis provider manifest")
+    expected = {"source_id": "arthexis", "revision": target, "executable": bridge, "argv": [bridge]}
+    if json.loads(manifest.read_text()) != expected:
+        raise RuntimeError("active provider manifest stale; owner reconciliation required")
+elif manifest.exists() or manifest.is_symlink():
+    raise RuntimeError("unexpected provider manifest; owner reconciliation required")
+PYMANIFEST
     echo "Already active: $target"
     exit 0
 fi
