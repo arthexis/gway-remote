@@ -97,3 +97,22 @@ print("fixture-stderr-" + phase, file=sys.stderr)
         for extra in ("gway_remote/mcp_bridge_transport.py", "ansible/playbooks/watchtower-mcp.yml",
                       "scripts/watchtower-auto-deploy.sh", "unknown.md"):
             self.assertFalse(pair.orchestration_only([pair.WORKFLOW, extra]))
+
+    def test_legacy_broker_requires_explicit_maintenance(self):
+        # The ordinary coordinator does not acquire cross-host gates.
+        with patch.object(pair, "gate_version", side_effect=(3, 2)):
+            self.assertTrue(pair.first_activation())
+        with patch.object(pair, "gate_version", side_effect=(3, 3)):
+            self.assertFalse(pair.first_activation())
+
+    def test_literal_gate_capability(self):
+        with TemporaryDirectory() as tmp:
+            gate = Path(tmp)/"gate.py"
+            self.assertEqual(pair.gate_version(gate), 0)
+            gate.write_text("fixture = True\n")
+            self.assertEqual(pair.gate_version(gate), 1)
+            gate.write_text("GATE_CAPABILITY_VERSION = 3\n")
+            self.assertEqual(pair.gate_version(gate), 3)
+            gate.write_text("GATE_CAPABILITY_VERSION = 3\nGATE_CAPABILITY_VERSION = 2\n")
+            with self.assertRaises(ValueError):
+                pair.gate_version(gate)

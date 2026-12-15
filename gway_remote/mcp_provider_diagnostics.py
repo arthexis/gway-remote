@@ -19,7 +19,7 @@ from .mcp_tool_scope import required_scope
 _SOURCE_ID = re.compile(r"[a-z][a-z0-9_]{1,39}\Z")
 _MAX_CATALOG = 262144
 _MAX_TOOLS = 4096
-_RECEIPT_STATES = frozenset({"never_run", "running", "succeeded", "failed"})
+_RECEIPT_STATES = frozenset({"never_run", "running", "succeeded", "failed", "uncertain"})
 
 
 def load_watchtower_catalog(path):

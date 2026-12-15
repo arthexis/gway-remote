@@ -44,12 +44,20 @@ class RepositoryOnboardingContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dispatch("aeon-mud", node="gway-002")
 
-    def test_reports_admitted_on_gway001_only(self):
+    def test_reports_generic_admission_still_only_on_gway001(self):
         inventory = (ROOT / "ansible/inventory/deployment.yml").read_text()
         pilot = inventory.split("        gway-001:\n", 1)[1].split("    quality:\n", 1)[0]
         remainder = inventory.split("    quality:\n", 1)[1]
         self.assertEqual(len(re.findall(r"(?m)^            - ocpp-reports$", pilot)), 1)
-        self.assertNotIn("            - ocpp-reports", remainder)
+        ordinary, abb = remainder.split("        ocpp-abb-1:\n", 1)
+        self.assertNotIn("            - ocpp-reports", ordinary)
+        self.assertIn("remote_managed_repositories: []", abb)
+        self.assertEqual(re.findall(r"(?m)^            - ([a-z0-9-]+)$",
+                                    abb.split("abb_deployment_repositories:", 1)[1]),
+                         ["arthexis", "ocpp-reports"])
+        from gway_remote.deployment_policy import require_local_deployment
+        with self.assertRaises(RuntimeError):
+            require_local_deployment("ocpp-reports", hostname="ocpp-abb-1")
 
 
 if __name__ == "__main__":

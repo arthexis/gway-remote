@@ -1,42 +1,58 @@
-"""AgentOps MCP submit boundary regression tests."""
+"""AgentOps submit is provider-owned; the legacy static route is retired."""
 import json
 import unittest
 from unittest.mock import patch
-
 from gway_remote import mcp_agent, mcp_bearer_gateway
+from gway_remote.mcp_source_registry import SourceRegistration
+from gway_remote.mcp_tool_scope import required_scope
+
+SUBMIT = {"name": "submit", "description": "Request a frozen issue",
+          "inputSchema": {"type": "object", "properties": {
+              "ref": {"type": "string"}, "at": {"type": "string"}},
+              "required": ["ref", "at"], "additionalProperties": False},
+          "annotations": {"readOnlyHint": False}}
+ARGS = {"ref": "arthexis/gway-bastion#8", "at": "2026-11-05T20:00:00.000000Z"}
 
 
 class AgentSubmitMcpTests(unittest.TestCase):
+    def setUp(self):
+        self.registration = SourceRegistration(source_id="agentops", revision="a"*40,
+            executable="/usr/bin/python3", argv=("/usr/bin/python3", "-m", "gway_agent_ops.mcp_stdio"),
+            run_as="agent", enabled=True)
+        for attr, value in (("_SOURCE_REGISTRATIONS", (self.registration,)),
+                            ("_SOURCE_APPROVED", {"agentops": ()})):
+            patcher = patch.object(mcp_agent, attr, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        discover = patch.object(mcp_agent, "list_source_tools", return_value=[SUBMIT])
+        discover.start()
+        self.addCleanup(discover.stop)
+
     def test_submit_is_discovered_and_not_read_only(self):
         tools = {tool["name"]: tool for tool in mcp_agent.list_tools()}
-        self.assertIn("agent_submit", tools)
-        self.assertNotIn("readOnlyHint", tools["agent_submit"].get("annotations", {}))
-        self.assertEqual(set(tools["agent_submit"]["inputSchema"]["required"]), {"ref", "at"})
-        self.assertIn("agent_submit", mcp_bearer_gateway.ALLOWED_TOOLS)
+        self.assertNotIn("agent_submit", tools)
+        submit = tools["agentops__submit"]
+        self.assertEqual(required_scope(submit), "execute")
+        self.assertEqual(set(submit["inputSchema"]["required"]), {"ref", "at"})
 
-    def test_submit_reuses_existing_adapter_and_frozen_identity(self):
-        args = {"ref": "arthexis/gway-bastion#8", "at": "2026-11-05T20:00:00Z"}
-        with patch("gway_remote.agent_ops_adapter._run", return_value={"status": "ok"}) as run:
-            mcp_agent.call_tool("agent_submit", args)
-        run.assert_called_once_with([
-            "submit", args["ref"], "--at", "2026-11-05T20:00:00.000000Z",
-            "--origin", "remote-api"])
+    def test_submit_preserves_provider_and_frozen_identity(self):
+        with patch.object(mcp_agent, "call_source_tool", return_value={"status": "ok"}) as call:
+            self.assertEqual(mcp_agent.call_tool("agentops__submit", ARGS, authorized_scope="execute"),
+                             {"status": "ok"})
+        call.assert_called_once_with(self.registration, "submit", ARGS, SUBMIT,
+                                     authorized_scope="execute")
 
-    def test_rejects_invalid_arguments_without_dispatch(self):
-        for args in ({}, {"ref": "arthexis/gway-bastion#8"},
-                     {"ref": "arthexis/gway-bastion#8", "at": "tomorrow"},
-                     {"ref": "arthexis/gway-bastion#8", "at": "2026-11-05T20:00:00Z", "extra": 1}):
-            with self.subTest(args=args), patch("gway_remote.agent_ops_adapter._run") as run:
-                with self.assertRaises(ValueError):
-                    mcp_agent.call_tool("agent_submit", args)
-                run.assert_not_called()
+    def test_read_scope_and_legacy_name_never_dispatch(self):
+        with patch.object(mcp_agent, "call_source_tool") as call:
+            with self.assertRaisesRegex(ValueError, "mcp_execute_scope_required"):
+                mcp_agent.call_tool("agentops__submit", ARGS)
+            with self.assertRaisesRegex(ValueError, "mcp_tool_not_allowed"):
+                mcp_agent.call_tool("agent_submit", ARGS, authorized_scope="execute")
+        call.assert_not_called()
 
-    def test_submit_classified_as_execution(self):
-        payload = json.dumps({"jsonrpc": "2.0", "method": "tools/call",
-                              "params": {"name": "agent_submit", "arguments": {}}})
-        self.assertTrue(mcp_bearer_gateway.payload_is_exec(payload))
-        self.assertTrue(mcp_bearer_gateway.inspect_rpc(payload))
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_gateway_admits_only_namespaced_route_syntax(self):
+        def payload(name):
+            return json.dumps({"jsonrpc": "2.0", "method": "tools/call",
+                               "params": {"name": name, "arguments": ARGS}})
+        self.assertFalse(mcp_bearer_gateway.inspect_rpc(payload("agent_submit")))
+        self.assertTrue(mcp_bearer_gateway.inspect_rpc(payload("agentops__submit")))

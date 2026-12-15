@@ -102,3 +102,18 @@ class TransitionTests(unittest.TestCase):
         self.assertIn("--previous-package-sha256", shell)
         self.assertNotIn("systemctl restart", shell)
         self.assertNotIn("sudoers", shell)
+
+    def test_receiver_only_reconciliation_preserves_product_declarations(self):
+        repo = SCRIPT.parents[1]
+        entry = repo / "scripts/reconcile-abb-deployment-target.sh"
+        subprocess.run(["bash", "-n", str(entry)], check=True)
+        shell = entry.read_text()
+        self.assertIn("receiver-plan|receiver-apply", shell)
+        self.assertIn("stage+=(--preserve-reports)", shell)
+        self.assertIn("existing application pins changed", shell)
+        self.assertIn("pins_before=$(sha256sum /etc/gway-remote/abb-deployments.json)", shell)
+        self.assertIn("--guard-executor", shell)
+        self.assertIn('[[ $(fingerprint) == "$before" ]]', shell)
+        self.assertLess(shell.index("ABB_RECEIVER_UPDATED_NO_APPLICATION_DECLARATION_CHANGE"),
+                        shell.index('"${stage[@]}" --apply'))
+        self.assertIn('echo ABB_RECEIVER_UPDATED_NO_APPLICATION_DECLARATION_CHANGE\n  exit 0', shell)

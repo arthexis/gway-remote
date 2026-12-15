@@ -54,3 +54,63 @@ class NetworkTests(TestCase):
                 report = inspect(sys_net=Path(directory))
         self.assertTrue(all(not item["present"] for item in report["interfaces"].values()))
         self.assertTrue(all(not item["ipv4"] for item in report["interfaces"].values()))
+
+    def test_extended_topology_preserves_base_and_adds_interfaces(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, carrier in (("eth0", "0"), ("wg0", "1")):
+                path = root / name
+                path.mkdir()
+                (path / "flags").write_text("0x1")
+                (path / "carrier").write_text(carrier)
+            with patch("gway_remote.network_diagnostics._default_route",
+                       return_value=("wg0", "192.0.2.1")) as route:
+                base = inspect(sys_net=root, addresses={})
+                route.assert_not_called()
+                report = inspect(sys_net=root, addresses={"wg0": ["192.0.2.2"]},
+                                 extra_interfaces=("wg0", "eth0", "wg0", "br-test"))
+            self.assertEqual(set(base), {"schema", "checked_at", "interfaces"})
+            self.assertEqual(set(base["interfaces"]["eth0"]),
+                             {"present", "up", "operstate", "ipv4", "mac"})
+            self.assertEqual(list(report["interfaces"]), ["eth0", "wlan0", "wlan1", "wg0", "br-test"])
+            self.assertTrue(report["interfaces"]["eth0"]["up"])
+            self.assertIs(report["interfaces"]["eth0"]["carrier"], False)
+            self.assertIs(report["interfaces"]["wg0"]["carrier"], True)
+            self.assertIsNone(report["interfaces"]["br-test"]["carrier"])
+            self.assertEqual(report["interfaces"]["wg0"]["ipv4"], ["192.0.2.2"])
+            self.assertEqual(report["default_interface"], "wg0")
+            self.assertEqual(report["default_gateway"], "192.0.2.1")
+            self.assertIn("Default gateway: 192.0.2.1", format_network(report))
+
+    def test_invalid_interfaces_rejected_before_observation(self):
+        with patch("gway_remote.network_diagnostics.subprocess.run") as run:
+            for name in ("../etc", "..", "", "a/b", "a b", "x" * 16):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    inspect(extra_interfaces=(name,))
+            with self.assertRaises(ValueError):
+                inspect(extra_interfaces=("eth0",) * 33)
+            run.assert_not_called()
+
+    def test_default_route_failure_and_on_link(self):
+        from gway_remote.network_diagnostics import _default_route
+        with patch("gway_remote.network_diagnostics.subprocess.run") as run:
+            for data, expected in [
+                ([{"dst": "default", "dev": "wg0"}], ("wg0", None)),
+                ([{"dst": "default", "dev": "../x"}, {"dst": "default", "dev": "eth0", "gateway": "192.0.2.1"}], ("eth0", "192.0.2.1")),
+                ([{"dst": "default", "dev": "eth0", "gateway": "::1"}], (None, None)),
+                ({}, (None, None)),
+                ([], (None, None)),
+            ]:
+                run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(data), stderr="")
+                self.assertEqual(_default_route(), expected)
+            run.side_effect = subprocess.TimeoutExpired("ip", 3)
+            self.assertEqual(_default_route(), (None, None))
+
+    def test_extra_ipv4_addresses_and_malformed_entries(self):
+        data = [{"ifname": "wg0", "addr_info": [
+            {"family": "inet", "local": "192.0.2.5"}]},
+            {"ifname": "eth0", "addr_info": None}]
+        with patch("gway_remote.network_diagnostics.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(data), stderr="")
+            self.assertEqual(_ipv4_addresses(interfaces=("eth0", "wg0")),
+                             {"wg0": ["192.0.2.5"], "eth0": []})

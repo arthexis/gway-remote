@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 from tests.helpers.mcp_http import mcp_call, bearer_post
 from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier
+from gway_remote.watchtower_exec_transport import RequestLedger
 from gway_remote.mcp_bearer_gateway import make_server, EXEC_TOOLS, NODE_TOOLS, scoped_tool, EXEC_SECURITY, READ_SECURITY
 from gway_remote.watchtower_exec_failure_receipts import ExecutionStageError
 
@@ -68,6 +69,7 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
             owner = registry.issue(scope="gway:execute", operator_approved=True)
             other = registry.issue(scope="gway:execute", operator_approved=True)
             executor = Mock()
+            executor.ledger = RequestLedger(Path(home) / "requests.sqlite3")
             executor.exec.side_effect = ExecutionStageError("pinned_transport")
             with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
                              "http://127.0.0.1:19011/mcp", "backend-secret",
@@ -111,6 +113,7 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
             registry = BearerRegistry(Path(home) / "tokens.db")
             token = registry.issue(scope="gway:execute", operator_approved=True)
             executor = Mock()
+            executor.ledger = RequestLedger(Path(home) / "requests.sqlite3")
             executor.exec.side_effect = PermissionError("opaque backend")
             with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
                              "http://127.0.0.1:19011/mcp", "backend-secret",
@@ -148,6 +151,7 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
             read_token = registry.issue()
             execute_token = registry.issue(scope="gway:execute", operator_approved=True)
             executor = Mock()
+            executor.ledger = RequestLedger(Path(home) / "requests.sqlite3")
             executor.exec.return_value = {"request_id": "a" * 32, "node": "gway-001", "status": "dispatched"}
             with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
                              "http://127.0.0.1:19011/mcp", "backend-secret",

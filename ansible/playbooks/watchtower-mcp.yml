@@ -62,6 +62,34 @@
         follow: false
       register: mcp_pending_transition
 
+    - name: Stage reviewed superseding release without activating it
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ mcp_source }}/scripts/stage-mcp-runtime.py",
+               --source, "{{ mcp_source }}", --revision, "{{ mcp_sha.stdout }}", --stage-only]
+      changed_when: false
+      when:
+        - mcp_supersede_untouched_preparation | default(false) | bool
+        - mcp_pending_transition.stat.exists | default(false)
+        - not (mcp_pending_transition.stat.islnk | default(false))
+
+    - name: Preserve only an untouched preparation before superseding it
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ mcp_source }}/scripts/stage-mcp-runtime.py",
+               --operation, supersede-prepared, --revision, "{{ mcp_sha.stdout }}"]
+      when:
+        - mcp_supersede_untouched_preparation | default(false) | bool
+        - mcp_pending_transition.stat.exists | default(false)
+        - not (mcp_pending_transition.stat.islnk | default(false))
+
+    - name: Recheck unfinished runtime transition after guarded recovery
+      become: true
+      ansible.builtin.stat:
+        path: /opt/gway-mcp/.runtime-transition.json
+        follow: false
+      register: mcp_pending_transition
+
     - name: Refuse new activation while recovery is required
       ansible.builtin.assert:
         that:
@@ -159,8 +187,8 @@
     - name: Converge independent MCP health monitoring
       ansible.builtin.include_tasks: ../roles/gway_remote/tasks/watchtower-mcp-monitor.yml
 
-    # Stage without advancing current. The candidate helper is immutable and
-    # can fence the old gateway even if that gateway predates the protocol.
+    # Stage and journal immutable releases without changing admission unless
+    # the owner explicitly authorizes an incompatible transition.
     - name: Stage immutable runtime for execution ledger transition
       become: true
       ansible.builtin.command:
@@ -175,22 +203,24 @@
           - --stage-only
       changed_when: false
 
-    - name: Journal exact releases and close gateway execution admission
-      become: true
-      ansible.builtin.command:
-        argv:
-          - /usr/bin/python3
-          - -I
-          - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
-          - --operation
-          - begin
-          - --revision
-          - "{{ mcp_sha.stdout }}"
-          - --token
-          - "{{ mcp_correlation.stdout }}"
-          - --previous
-          - "{{ mcp_original_target.stdout.split('/')[1] }}"
-      changed_when: true
+    - name: Prepare exact runtime transition
+      block:
+        - name: Journal exact releases and guard incompatible transitions
+          become: true
+          ansible.builtin.command:
+            argv: >-
+              {{ ['/usr/bin/python3', '-I', mcp_source ~ '/scripts/stage-mcp-runtime.py',
+                  '--operation', 'begin', '--revision', mcp_sha.stdout,
+                  '--token', mcp_correlation.stdout, '--previous', mcp_original_target.stdout.split('/')[1]]
+                 + (['--maintenance-transition'] if mcp_maintenance_transition | default(false) | bool else []) }}
+          changed_when: true
+          no_log: true
+      rescue:
+        - name: Report only validated gateway admission diagnostics
+          ansible.builtin.fail:
+            msg: "{{ (ansible_failed_result.stderr | default('') | trim | regex_search(mcp_gate_error_pattern)) or 'Watchtower admission failed without a validated diagnostic' }}"
+          vars:
+            mcp_gate_error_pattern: '\Awatchtower_gate (owner|freeze) (helper_error|owner_mismatch|auxiliary_freeze_failed(?: recovered)?|preactivation_recovery_failed|permission_denied|ledger_busy|ledger_error|helper_timeout|helper_launch_failed|helper_exit_failed|invalid_helper_output|invalid_failure_report|drain_blocked dispatching=[0-9]{1,9} profile_bindings=[0-9]{1,9} periodic_inflight=[0-9]{1,9}(?: recovered)?)\Z'
 
     - name: Stage and activate only the dedicated MCP runtime
       block:
@@ -570,7 +600,7 @@
               receipt: {{ 'written' if mcp_rollback_receipt.rc | default(1) == 0 else 'unavailable' }};
               correlation: {{ mcp_correlation.stdout }}.
 
-    - name: Reopen gateway admission after successful activation
+    - name: Finalize verified runtime transition
       become: true
       ansible.builtin.command:
         argv:

@@ -136,3 +136,36 @@ match. Missing/uncertain/expired or unavailable receipts do not wake work.
 No arbitrary shell, new OAuth credentials, permissions changes or config
 installation. This is a staged integration requiring a coordinated rollout
 and explicit root delegation. Limit four watches per tick.
+
+### Exact-invocation quota probe grants (disabled by default)
+
+With the general quota gate still false, the root-managed Watchtower
+coordination configuration may contain `quota_probe_scopes` (at most 16).
+Each entry pins `node`, `issue_identity`, `account_partition`,
+`probe_identity` (existing wire hashes), and UTC `expires_at`.
+The current ledger epoch is implicit in its validated configuration.
+Only a new probe matching all three wire identities and an existing
+reserved ordinary issue claim on that node can be granted before expiry.
+The existing account exclusivity, cooldown, token, replay and release
+checks remain authoritative. Expiry/revocation never releases or replays
+an existing grant; exact terminal settlement remains possible.
+No new wire fields, transport verbs, public routes or general pickup.
+Provisioning requires separately approved matching node and Watchtower
+configuration; do not activate this in the existing mailbox-only canary.
+
+## Issue-scoped execution claims (staged, off by default)
+
+An upgraded AgentOps mailbox may include an `issue_key` on issue entries.
+This is a domain-separated hash of the case-normalized repository and issue
+number, independent of submission timestamp and node. Active scoped claims
+on different issues in one repository coexist. The same issue, an active
+unscoped claim in that repository, or a repository-wide writer conflicts with
+a scoped claim. Old rows retain their existing identity; an unscoped entry
+may not interleave with a scoped claim in its repository during transition.
+Release still requires the exact invocation, owner, token, and issue key.
+
+Deploy compatible Watchtower and node binaries before considering activation.
+Keep the node flag disabled on production. Before changing the flag or rolling
+back either component, quiesce admission and reconcile all scoped work,
+including suspended work. Never downgrade a ledger with scoped claims still
+active. No live ledger migration or configuration change is part of this PR.

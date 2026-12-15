@@ -98,8 +98,9 @@ digests. All release files/directories and parent are synced before
 publishing the prepared journal. Every guarded operation rechecks the
 manifest contents. The canonical requests ledger rejects new reservations
 and claims with durable triggers (including legacy clients). Preflight
-refuses an inflight dispatch claim or any retained negotiated profile
-binding, even terminal. Existing ordinary receipt polling remains possible.
+refuses an inflight dispatch claim; transitions to legacy versions also
+refuse any retained negotiated profile binding, even terminal. Compatible
+profile-aware releases may retain validated terminal bindings. Existing ordinary receipt polling remains possible.
 
 Only the journal-bound target may be activated, and only the journal-bound
 previous release may be restored. Pointer replacement and its parent
@@ -148,8 +149,32 @@ updates are allowed. The configured AgentOps coordination and canary
 ledgers receive token-owned admission triggers on reservations and
 quota probes; an outstanding reservation prevents freeze, not release.
 The root journal records auxiliary ledger membership before acquiring
-the first gate. Partial acquisition is recoverable only with the same
-token and unchanged membership; no automatic replay. Coordination
+the first gate. Preflight reports busy auxiliary ledgers before preparation;
+the auxiliary gates are acquired in deterministic order before closing
+primary execution admission. Every individual acquisition revalidates
+ownership and readiness transactionally.
+
+A confirmed auxiliary freeze or primary drain rejection during a new
+preparation invokes compensation under the same runtime transition lock.
+The exact original pointer, both immutable manifests, original unit
+snapshot and running process identities must still match; the original
+token and auxiliary membership must agree. Only owned fences are thawed
+using the existing gate helper. The untouched journal is archived
+byte-for-byte in the private preparation receipt directory only after
+all fences are confirmed absent. Deployment still fails, with a validated
+recovered diagnostic. No reservation or execution receipt is removed.
+
+Timeouts, lost acknowledgements, changed ownership, incomplete
+compensation or any uncertainty about activation remain fail-closed.
+For a partially acquired `prepared` transition, an independent authorized
+root operator can use the reviewed stager's `--operation recover-prepared`
+with the exact journal target revision and original token, after proving
+that no previous deployment or gate helper is still running. It validates
+the unchanged original runtime and follows the same compensation and
+archival procedure. It refuses a frozen/verified transition, changed
+units or process identity, foreign fences, or changed membership.
+Do not use a new token, edit the database, remove the journal, or retry
+a deployment to bypass an unresolved transition. Coordination
 preflight requires existing configured private databases. Federation
 read-only observations and remote producer receipt operations are not
 a general service-quiescence barrier. A stale unresolved periodic

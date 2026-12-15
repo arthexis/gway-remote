@@ -62,3 +62,10 @@ class CliOperationsA1Tests(unittest.TestCase):
                          argparse.ArgumentParser(prog='gway-remote'))
         self.assertEqual(raised.exception.code, 1)
         self.assertEqual(err.getvalue(), 'gway-remote: no installation logs found\\n')
+
+    def test_network_topology_dispatch(self):
+        with patch('gway_remote.network_diagnostics.inspect', return_value={'ok': True}) as inspect:
+            with redirect_stdout(StringIO()):
+                self.assertTrue(dispatch(SimpleNamespace(command='network', json=True,
+                    interface=['wg0'], topology=True), None))
+            inspect.assert_called_once_with(extra_interfaces=['wg0'], topology=True)

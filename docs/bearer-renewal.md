@@ -54,3 +54,49 @@ copies of the previous units and preserve the existing execute state directory.
 A successful scheduler run or deployment is not proof of a live renewal: report
 individual correlated receipts, the monitor's next sampled result, and physical
 LCD/audio acceptance separately where applicable.
+
+### Probe diagnostics and reconciliation
+
+`gway-remote bearer-renewal status --identity probe` prints a bounded JSON
+summary of coordinator state, optional dispatch stage, time and failure reason,
+node configuration,
+pending claim, refresh readiness, Watchtower parent validity and the latest
+local execution monitor result. Unknown or unreachable evidence is reported as
+unavailable; it is never treated as a success. The Watchtower and node must
+have the matching release for remote status. This command does not provision.
+The execution status is a recent monitor observation, not proof that an
+uncertain earlier issuance succeeded or that alternate routes are healthy.
+
+After reviewing that evidence and the original issuance history, an operator
+can run `gway-remote bearer-renewal reconcile --identity probe`. It holds the
+coordinator lock, checks for a configured idle ready identity with a valid
+parent and a recent successful execution observation, and privately archives
+an uncertain marker and a sanitized receipt. Any missing check preserves the
+marker. It does not reissue, revoke, delete a pending execution claim, or prove
+what happened during the original operation. Investigate unknown or orphaned
+Watchtower issuances separately; retained parents expire according to policy.
+Older markers may lack a stage, timestamp or failure reason. Failure reasons
+are fixed labels such as `timeout` and `unverified_receipt`. The journal and
+status omit raw console output. An uncertain attempt still requires reconciliation.
+
+### Retiring an unresolved execution receipt
+
+The execution monitor's pending claim is separate from the renewal marker.
+For an explicitly approved recovery, pass the exact private pending-claim JSON
+from the node to the Watchtower runtime's operator command on standard input:
+
+```sh
+sudo -n -H -u gway-mcp-gateway /usr/bin/python3 -B -I \
+  /opt/gway-mcp/current/run.py probe_recovery --confirm-unknown
+```
+
+The command requires the original principal and pinned host binding, an
+unresolved claim older than the probe rate-limit window, prior missing-receipt
+or remote-rejection evidence, and a fresh matching missing response. It records `unknown` and an
+audit row in the same transaction, retaining the original request ID and
+failure stage. Run it only after reviewing the original evidence. Do not
+print or pass the private claim fields as command-line arguments.
+
+The monitor observes the terminal outcome through its ordinary authenticated
+result check and can submit a fresh request on a later scheduled check.
+Verify that fresh request independently before reconciling renewal.

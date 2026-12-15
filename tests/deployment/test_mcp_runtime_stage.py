@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("mcp_stage", ROOT / "scripts/stage-mcp-runtime.py")
@@ -36,6 +36,62 @@ class MCPRuntimeStageTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test", "-c",
                         "user.email=test@example.invalid", "commit", "-qm", "fixture"], check=True)
         self.sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
+
+    def test_profile_mode_requires_both_immutable_release_declarations(self):
+        previous = "a" * 40
+        target = "b" * 40
+        for rev in (previous, target):
+            pkg = self.prefix / "releases" / rev / "gway_remote"
+            pkg.mkdir(parents=True)
+            (pkg / "node_exec_contract.py").write_text("PROFILE_PROTOCOL_VERSION = 2\n")
+            (pkg / "watchtower_exec_transport.py").write_text("WATCHTOWER_PROFILE_LEDGER_VERSION = 2\n")
+        record = {"previous": previous, "target": target, "token": "c"*32}
+        self.assertTrue(STAGE.profile_transition(self.prefix, record))
+        self.assertTrue(STAGE.transition_ready(self.prefix, record, {"profile_rollback_ready": True}))
+        self.assertFalse(STAGE.transition_ready(self.prefix, record, {"legacy_rollback_ready": True}))
+        with patch.object(STAGE.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, '{"profile_rollback_ready": true}', "")) as run:
+            STAGE.gate_call(self.prefix, record, "freeze")
+            self.assertIn("--profile-aware", run.call_args.args[0])
+        (self.prefix / "releases" / previous / "gway_remote" /
+            "watchtower_exec_transport.py").write_text("# legacy\n")
+        self.assertFalse(STAGE.profile_transition(self.prefix, record))
+        self.assertFalse(STAGE.transition_ready(self.prefix, record, {"profile_rollback_ready": True}))
+        with patch.object(STAGE.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, '{"legacy_rollback_ready": true}', "")) as run:
+            STAGE.gate_call(self.prefix, record, "freeze")
+            self.assertNotIn("--profile-aware", run.call_args.args[0])
+
+    def test_gate_call_renders_only_validated_failure_reports(self):
+        token = "a" * 32
+        record = {"target": self.sha, "token": token}
+        report = dict(schema="watchtower-gate-failure/v1", reason="drain_blocked",
+                      dispatching=1, profile_bindings=0, periodic_inflight=0)
+        cases = (
+            (78, json.dumps(report), "drain_blocked dispatching=1 profile_bindings=0 periodic_inflight=0"),
+            (78, json.dumps({**report, "dispatching": True}), "invalid_failure_report"),
+            (78, json.dumps({**report, "profile_bindings": 10**10}), "invalid_failure_report"),
+            (78, json.dumps({**report, "token": token}), "invalid_failure_report"),
+            (78, json.dumps({**report, "reason": [token]}), "invalid_failure_report"),
+            (78, token * 40, "invalid_failure_report"),
+            (1, token, "helper_exit_failed"),
+            (0, json.dumps(report), "invalid_helper_output"),
+        )
+        for rc, output, detail in cases:
+            with self.subTest(detail=detail, rc=rc):
+                result = subprocess.CompletedProcess([token], rc, output, token)
+                with patch.object(STAGE.subprocess, "run", return_value=result):
+                    with self.assertRaises(STAGE.GateCallError) as failure:
+                        STAGE.gate_call(self.prefix, record, "freeze")
+                self.assertEqual(str(failure.exception), f"watchtower_gate freeze {detail}")
+                self.assertNotIn(token, str(failure.exception))
+
+    def test_gate_call_distinguishes_timeout_without_exposing_subprocess_data(self):
+        token = "a" * 32
+        error = subprocess.TimeoutExpired([token], 15, output=token, stderr=token)
+        with patch.object(STAGE.subprocess, "run", side_effect=error):
+            with self.assertRaisesRegex(STAGE.GateCallError, "^watchtower_gate owner helper_timeout$"):
+                STAGE.gate_call(self.prefix, {"target": self.sha, "token": token}, "owner")
 
     def test_stages_exact_committed_package_and_importable_launcher(self):
         (self.source / "gway_remote/mcp_http.py").write_text("raise RuntimeError('dirty')\n")
@@ -73,7 +129,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 self.assertTrue(frozen[0])
             return {"legacy_rollback_ready":True}
         with patch.object(STAGE,"gate_call",side_effect=call):
-            STAGE.transition(self.prefix,"begin",revision,token,previous=old)
+            STAGE.transition(self.prefix,"begin",revision,token,previous=old,maintenance_transition=True)
             STAGE.transition(self.prefix,"activate",revision,token)
             STAGE.transition(self.prefix,"finish",revision,token,verified=True)
         self.assertFalse(frozen[0])
@@ -99,7 +155,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 frozen[0]=False
             return {"legacy_rollback_ready":True}
         with patch.object(STAGE,"gate_call",side_effect=call):
-            STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root)
+            STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root,maintenance_transition=True)
             for name in originals:
                 (unit_root/name).write_bytes(b"changed")
             STAGE.transition(self.prefix,"rollback",self.sha,token,unit_root=unit_root)
@@ -211,7 +267,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
             return {"frozen": False, "auxiliary": []}
         with patch.object(STAGE, "gate_call", side_effect=call):
             with self.assertRaisesRegex(RuntimeError, "blocked"):
-                STAGE.transition(self.prefix, "begin", self.sha, token, previous=self.sha, unit_root=unit_root)
+                STAGE.transition(self.prefix, "begin", self.sha, token, previous=self.sha, unit_root=unit_root,maintenance_transition=True)
             with self.assertRaisesRegex(RuntimeError, "untouched owned"):
                 STAGE.abort_prepared(self.prefix, self.sha, "b" * 32, unit_root)
             with patch.object(STAGE, "gate_call", return_value={"frozen": True, "auxiliary": []}):
@@ -221,6 +277,47 @@ class MCPRuntimeStageTests(unittest.TestCase):
             STAGE.abort_prepared(self.prefix, self.sha, token, unit_root)
         self.assertIsNone(STAGE.read_journal(self.prefix))
         self.assertEqual(STAGE.current_revision(self.prefix), self.sha)
+
+    def test_supersede_prepared_archives_only_proven_untouched_preparation(self):
+        original = "a"*40
+        failed = "b"*40
+        replacement = "c"*40
+        self.prefix.mkdir()
+        (self.prefix / "current").symlink_to(Path("releases") / original)
+        unit_root = self.root / "units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root / name).write_text("[Service]\n")
+            (unit_root / name).chmod(0o644)
+        record = dict(token="d"*32, previous=original, target=failed,
+                      digests={original:"e"*64, failed:"e"*64}, phase="prepared",
+                      selected=original, units=STAGE.snapshot_units(unit_root), auxiliary=[])
+        STAGE.write_journal(self.prefix, record)
+        pending = self.prefix / STAGE.JOURNAL
+        before = pending.read_bytes()
+        with patch.object(STAGE, "verify_release", return_value="e"*64), \
+             patch.object(STAGE, "verify_processes") as processes, \
+             patch.object(STAGE, "gate_call", return_value={"frozen":False,"auxiliary":[]}) as gate:
+            with self.assertRaisesRegex(RuntimeError, "differ"):
+                STAGE.supersede_prepared(self.prefix, failed, unit_root)
+            gate.return_value = {"frozen":True,"auxiliary":[]}
+            with self.assertRaisesRegex(RuntimeError, "acquired"):
+                STAGE.supersede_prepared(self.prefix, replacement, unit_root)
+            self.assertEqual(pending.read_bytes(), before)
+            gate.return_value = {"frozen":False,"auxiliary":[]}
+            processes.side_effect = RuntimeError("process mismatch")
+            with self.assertRaisesRegex(RuntimeError, "process mismatch"):
+                STAGE.supersede_prepared(self.prefix, replacement, unit_root)
+            self.assertEqual(pending.read_bytes(), before)
+            processes.side_effect = None
+            STAGE.supersede_prepared(self.prefix, replacement, unit_root)
+            STAGE.supersede_prepared(self.prefix, replacement, unit_root)
+        self.assertFalse(pending.exists())
+        history = list((self.prefix / ".runtime-preparation-receipts").iterdir())
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0].read_bytes(), before)
+        self.assertEqual(history[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(STAGE.current_revision(self.prefix), original)
 
     def test_stage_only_retains_original_pointer(self):
         old=STAGE.stage(self.source,self.sha,self.prefix)
@@ -258,7 +355,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 self.assertTrue(frozen[0])
             return {"legacy_rollback_ready":True}
         with patch.object(STAGE,"gate_call",side_effect=call):
-            STAGE.transition(self.prefix,"begin",revision,token,previous=self.sha)
+            STAGE.transition(self.prefix,"begin",revision,token,previous=self.sha,maintenance_transition=True)
             self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"frozen")
             with self.assertRaisesRegex(RuntimeError,"ownership mismatch"):
                 STAGE.transition(self.prefix,"activate",revision,"c"*32)
@@ -329,7 +426,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
             return result
         with patch.object(STAGE,"gate_call",side_effect=lost):
             with self.assertRaisesRegex(OSError,"lost freeze"):
-                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,maintenance_transition=True)
         self.assertEqual(STAGE.read_journal(self.prefix)["phase"],"prepared")
         self.assertTrue(ledger.transition_owner_status(token)["frozen"])
         with self.assertRaisesRegex(sqlite3.IntegrityError,"dispatch closed"):
@@ -341,6 +438,97 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertFalse(ledger.transition_owner_status(token)["frozen"])
         self.assertEqual(ledger.get(key),before)
         self.assertTrue(ledger.claim_dispatch(key))
+
+    def test_busy_auxiliary_refuses_preparation_before_primary_freeze(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        token="e"*32
+        with patch.object(STAGE,"gate_call",return_value={
+                "frozen":False, "auxiliary":["coordination"],
+                "auxiliary_not_ready":["coordination"]}) as call:
+            with self.assertRaisesRegex(RuntimeError,"auxiliary preflight blocked: coordination"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,maintenance_transition=True)
+        self.assertEqual(call.call_count,1)
+        self.assertEqual(call.call_args.args[2],"owner")
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(STAGE.current_revision(self.prefix),self.sha)
+
+    def test_confirmed_freeze_rejection_compensates_and_archives(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        unit_root=self.root/"units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root/name).write_text("[Service]\n")
+            (unit_root/name).chmod(0o644)
+        token="e"*32
+        names=["coordination","coordination_canary"]
+        frozen=[False]
+        before=[]
+        def call(prefix,record,op):
+            self.assertEqual(record["token"],token)
+            if op=="owner":
+                return {"frozen":frozen[0],"auxiliary":names}
+            if op=="freeze":
+                before.append((prefix/STAGE.JOURNAL).read_bytes())
+                frozen[0]=True
+                raise STAGE.GateCallError("watchtower_gate freeze auxiliary_freeze_failed")
+            if op=="thaw":
+                frozen[0]=False
+                return {"thawed":True,"auxiliary":names}
+            self.fail(op)
+        with patch.object(STAGE,"gate_call",side_effect=call), \
+             patch.object(STAGE,"verify_processes") as verify:
+            with self.assertRaisesRegex(STAGE.GateCallError,"auxiliary_freeze_failed recovered"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root,maintenance_transition=True)
+            self.assertEqual(verify.call_count,2)
+        self.assertFalse(frozen[0])
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        receipts=list((self.prefix/".runtime-preparation-receipts").iterdir())
+        self.assertEqual(len(receipts),1)
+        self.assertEqual(receipts[0].read_bytes(),before[0])
+        self.assertEqual(STAGE.current_revision(self.prefix),self.sha)
+
+    def test_unknown_freeze_outcome_or_failed_proof_retains_preparation(self):
+        STAGE.stage(self.source,self.sha,self.prefix)
+        unit_root=self.root/"units"
+        unit_root.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (unit_root/name).write_text("[Service]\n")
+            (unit_root/name).chmod(0o644)
+        token="e"*32
+        names=["coordination"]
+        owner={"frozen":False,"auxiliary":names}
+        with patch.object(STAGE,"gate_call",side_effect=[
+                owner,owner,STAGE.GateCallError("watchtower_gate freeze helper_timeout")]) as call, \
+             patch.object(STAGE,"verify_processes") as verify:
+            with self.assertRaisesRegex(STAGE.GateCallError,"helper_timeout"):
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,unit_root=unit_root,maintenance_transition=True)
+            self.assertEqual(call.call_count,3)
+            verify.assert_not_called()
+        pending=self.prefix/STAGE.JOURNAL
+        before=pending.read_bytes()
+        with patch.object(STAGE,"gate_call") as call, \
+             patch.object(STAGE,"verify_processes",side_effect=RuntimeError("identity not proven")):
+            with self.assertRaisesRegex(RuntimeError,"untouched owned"):
+                STAGE.recover_prepared(self.prefix,self.sha,"a"*32,unit_root)
+            with self.assertRaisesRegex(RuntimeError,"identity not proven"):
+                STAGE.recover_prepared(self.prefix,self.sha,token,unit_root)
+            call.assert_not_called()
+        self.assertEqual(pending.read_bytes(),before)
+        with patch.object(STAGE,"verify_processes"), \
+             patch.object(STAGE,"gate_call",side_effect=[
+                 {"frozen":True,"auxiliary":names},
+                 STAGE.GateCallError("watchtower_gate thaw owner_mismatch")]):
+            with self.assertRaisesRegex(STAGE.GateCallError,"owner_mismatch"):
+                STAGE.recover_prepared(self.prefix,self.sha,token,unit_root)
+        self.assertEqual(pending.read_bytes(),before)
+        with patch.object(STAGE,"verify_processes"), \
+             patch.object(STAGE,"gate_call",side_effect=[
+                 {"frozen":True,"auxiliary":names},
+                 {"thawed":True,"auxiliary":names},
+                 owner]):
+            STAGE.recover_prepared(self.prefix,self.sha,token,unit_root)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(list((self.prefix/".runtime-preparation-receipts").iterdir())[0].read_bytes(),before)
 
     def test_partial_freeze_cannot_omit_original_auxiliary_ledger(self):
         STAGE.stage(self.source,self.sha,self.prefix)
@@ -356,7 +544,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
             self.fail(op)
         with patch.object(STAGE,"gate_call",side_effect=call):
             with self.assertRaisesRegex(OSError,"lost auxiliary freeze"):
-                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha)
+                STAGE.transition(self.prefix,"begin",self.sha,token,previous=self.sha,maintenance_transition=True)
             self.assertEqual(STAGE.read_journal(self.prefix)["auxiliary"],names)
             names.clear()
             with self.assertRaisesRegex(RuntimeError,"membership changed"):
@@ -430,3 +618,110 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual((self.prefix / "previous").resolve(), first)
         STAGE.stage(self.source, second_sha, self.prefix)
         self.assertEqual((self.prefix / "previous").resolve(), first)
+
+
+class LocalMCPStartupTests(unittest.TestCase):
+    revision = "a" * 40
+    prefix = Path("/opt/gway-mcp")
+    alias = b"/opt/gway-mcp/current/run.py"
+    expected = b"/opt/gway-mcp/releases/" + b"a" * 40 + b"/run.py"
+    wrong = b"/opt/gway-mcp/releases/" + b"b" * 40 + b"/run.py"
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from urllib.error import HTTPError
+
+        self.now = 0.0
+        self.proc = Mock()
+        self.proc.stat.return_value.st_uid = 1234
+        self.cmdline = Mock()
+        self.procstat = Mock()
+        self.procstat.read_text.return_value = "(python) " + " ".join(["0"] * 20)
+        self.proc.__truediv__ = Mock(side_effect={"stat": self.procstat,
+                                                 "cmdline": self.cmdline}.__getitem__)
+        root = Mock()
+        root.__truediv__ = Mock(return_value=self.proc)
+        self.opener = Mock()
+        self.opener.open.side_effect = HTTPError(
+            "http://127.0.0.1:8770/mcp", 401, "Unauthorized", {}, None)
+        for p in (
+            patch.object(STAGE, "Path", return_value=root),
+            patch.object(STAGE, "local_service", return_value={"ActiveState": "active", "MainPID": "42"}),
+            patch.object(STAGE, "current_revision", return_value=self.revision),
+            patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=1234)),
+            patch("urllib.request.build_opener", return_value=self.opener),
+            patch("time.monotonic", side_effect=lambda: self.now),
+            patch("time.sleep", side_effect=self.advance),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    @staticmethod
+    def argv(launcher):
+        return b"\0".join((b"/usr/bin/python3", b"-I", launcher, b"mcp_http")) + b"\0"
+
+    def test_waits_only_until_the_same_process_pins_the_release(self):
+        self.cmdline.read_bytes.side_effect = [self.argv(self.alias), self.argv(self.expected)]
+        STAGE.verify_local(self.prefix, self.revision)
+        self.assertAlmostEqual(self.now, 0.05)
+        self.opener.open.assert_called_once_with("http://127.0.0.1:8770/mcp", timeout=2)
+
+    def test_waits_for_command_line_before_first_exec_and_alias_pin(self):
+        self.cmdline.read_bytes.side_effect = [
+            b"", b"(systemd)\0", self.argv(self.alias), self.argv(self.expected),
+        ]
+        STAGE.verify_local(self.prefix, self.revision)
+        self.assertAlmostEqual(self.now, 0.15)
+        self.opener.open.assert_called_once()
+
+    def test_persistent_unrecognized_command_line_times_out(self):
+        self.cmdline.read_bytes.return_value = b"(systemd)\0"
+        with self.assertRaisesRegex(RuntimeError, "did not pin"):
+            STAGE.verify_local(self.prefix, self.revision)
+        self.assertAlmostEqual(self.now, 3.0)
+        self.opener.open.assert_not_called()
+
+    def test_wrong_owner_is_rejected_immediately_even_while_starting(self):
+        self.proc.stat.return_value.st_uid = 5678
+        self.cmdline.read_bytes.return_value = b""
+        with self.assertRaisesRegex(RuntimeError, "owner does not match"):
+            STAGE.verify_local(self.prefix, self.revision)
+        self.assertEqual(self.now, 0)
+        self.opener.open.assert_not_called()
+
+    def test_pinned_launcher_needs_no_wait(self):
+        self.cmdline.read_bytes.return_value = self.argv(self.expected)
+        STAGE.verify_local(self.prefix, self.revision)
+        self.assertEqual(self.now, 0)
+        self.opener.open.assert_called_once()
+
+    def test_unpinned_alias_times_out_without_http_acceptance(self):
+        self.cmdline.read_bytes.return_value = self.argv(self.alias)
+        with self.assertRaisesRegex(RuntimeError, "did not pin"):
+            STAGE.verify_local(self.prefix, self.revision)
+        self.assertAlmostEqual(self.now, 3.0)
+        self.opener.open.assert_not_called()
+
+    def test_wrong_revision_fails_immediately(self):
+        self.cmdline.read_bytes.return_value = self.argv(self.wrong)
+        with self.assertRaisesRegex(RuntimeError, "revision not proven"):
+            STAGE.verify_local(self.prefix, self.revision)
+        self.assertEqual(self.now, 0)
+        self.opener.open.assert_not_called()
+
+    def test_reused_pid_cannot_satisfy_startup_proof(self):
+        self.cmdline.read_bytes.side_effect = [self.argv(self.alias), self.argv(self.expected)]
+        self.procstat.read_text.side_effect = ["(python) " + "0 " * 20] * 2 + [
+            "(python) " + "0 " * 19 + "1"]
+        with self.assertRaisesRegex(RuntimeError, "process changed"):
+            STAGE.verify_local(self.prefix, self.revision)
+        self.opener.open.assert_not_called()
+
+    def test_legacy_rollback_keeps_existing_alias_behavior(self):
+        self.cmdline.read_bytes.return_value = self.argv(self.alias)
+        STAGE.verify_local(self.prefix, self.revision, legacy=True)
+        self.assertEqual(self.now, 0)
+        self.opener.open.assert_called_once()
