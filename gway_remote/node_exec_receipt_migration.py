@@ -17,14 +17,14 @@ import tempfile
 from contextlib import closing
 
 from .node_exec_worker import Jobs, MAX_HISTORY, MAX_TOMBSTONES, MAX_OUTPUT
-from .node_exec_contract import validate_request_id, validate_command
+from .node_exec_contract import validate_request_id, validate_command, DEFAULT_MEMORY_BYTES, validate_profile_memory
 from .periodic_health_contract import request_id as periodic_id
 
 TABLES = {
     "jobs": ("id","node","command","status","created_at","started_at","finished_at",
              "exit_code","output","truncated","cancel_requested","launch_diagnostic"),
     "job_tombstones": ("id","node","command_sha256","status"),
-    "job_runtime_profile": ("id","seconds","transition_allowed"),
+    "job_runtime_profile": ("id","seconds","transition_allowed","memory_max_bytes"),
     "health_probe_jobs": ("id",),
     "periodic_health_jobs": ("id","slot"),
     "periodic_health_clock": ("singleton","slot"),
@@ -95,6 +95,7 @@ def validate(rows,node):
     if len(rows["job_tombstones"])>MAX_TOMBSTONES:
         raise ValueError("tombstone capacity exceeded")
     for r in rows["job_runtime_profile"]:
+        validate_profile_memory(r[1], r[3])
         if r[0] not in ids or r[1] not in (300,900) or r[2]!=0:
             raise ValueError("invalid profile binding")
     jobs={r[0]:r for r in rows["jobs"]}
@@ -136,9 +137,13 @@ def snapshot(path,token,node):
             raise ValueError("pending cleanup")
         rows={}
         for table,columns in TABLES.items():
-            if tuple(r[1] for r in db.execute("PRAGMA table_info("+table+")"))!=columns:
+            observed = tuple(r[1] for r in db.execute("PRAGMA table_info("+table+")"))
+            projection = columns
+            if table == "job_runtime_profile" and observed == columns[:-1]:
+                projection = columns[:-1] + (str(DEFAULT_MEMORY_BYTES),)
+            elif observed != columns:
                 raise ValueError("unknown history columns")
-            values=db.execute("SELECT "+",".join(columns)+" FROM "+table+
+            values=db.execute("SELECT "+",".join(projection)+" FROM "+table+
                               " ORDER BY "+columns[0]+" LIMIT ?",(MAX_ROWS+1,)).fetchall()
             rows[table]=values
         return rows,validate(rows,node)

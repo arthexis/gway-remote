@@ -117,3 +117,38 @@ The loopback HTTPS regression exercises real TLS certificate verification,
 actual gateway and signed Unix bridge with synthetic authorization and node
 transport. Live external HTTPS profile testing still needs independently
 authorized isolated acceptance, not a production policy change.
+
+## Negotiated memory (version 3)
+
+New profile submissions negotiate both time and fixed memory budgets under
+the existing independent gateway/node opt-ins. The public profile names and
+execute authorization are unchanged. No caller-supplied memory override.
+
+| Profile | Seconds | MemoryMax |
+| --- | ---: | ---: |
+| ordinary | 60 | 128 MiB |
+| standard | 300 | 512 MiB |
+| extended | 900 | 1024 MiB |
+
+The capability response retains the v2 time map and adds a v3 memory map
+and the target's aggregate capacity: half physical MemTotal, capped at 2 GiB.
+Swap is not capacity. Missing/unreadable memory evidence denies larger
+profiles. A new gateway refuses a v2-only node before reserving an ID.
+The worker checks aggregate reserved memory inside the existing SQLite
+admission transaction, including queued/running and staged cleanup rows,
+with an ordinary-slot memory reserve for profiled admissions. Ordinary-only
+work retains the original concurrency rules. Existing priority and extended
+job count limits are unchanged.
+
+Both ledgers preserve the exact immutable memory binding. New request
+digests include version 3 and memory; historical v2 digests and receipt
+fields remain unchanged, with the original 128 MiB binding. A v3 result,
+cancel or acknowledgement must correlate version, runtime, memory, node and
+request ID. A v2 request cannot be rebound to v3. Existing v2 receipts can
+be read/cancelled after revocation without admitting new work. Migration
+of terminal node history retains old and new memory bindings.
+
+Deployment requires the existing coordinated drain/activation path on both
+sides and verified effective cgroup limits, ordinary/probe headroom,
+aggregate admission rejection, timeout cleanup and receipt recovery.
+Do not treat CI fixtures as real installed-node acceptance.

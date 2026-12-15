@@ -22,6 +22,7 @@ import time
 
 from .node_exec_contract import (DEFAULT_LIMITS, validate_command, validate_request_id,
                                  validate_transition, experimental_runtime_seconds,
+                                 DEFAULT_MEMORY_BYTES, MAX_PROFILE_MEMORY_CAPACITY, validate_profile_memory,
                                  runtime_drain_budget, SYSTEMD_RUNTIME_MARGIN_SECONDS,
                                  STALE_RUNTIME_MARGIN_SECONDS, SYSTEMD_STOP_GRACE_SECONDS,
                                  LAUNCH_ACK_SECONDS, UNIT_PROBE_SECONDS)
@@ -130,6 +131,20 @@ def configured_max_active(path=EXECUTOR_CONFIG):
     if type(value) is not int or not 1 <= value <= MAX_ACTIVE_CEILING:
         raise ValueError("invalid executor concurrency")
     return value
+
+
+def profile_memory_capacity():
+    """Reserve at most half physical RAM, capped at 2 GiB, without using swap as capacity."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as stream:
+            for line in stream:
+                if line.startswith("MemTotal:"):
+                    fields = line.split()
+                    if len(fields) == 3 and fields[2] == "kB":
+                        return min(int(fields[1]) * 1024 // 2, MAX_PROFILE_MEMORY_CAPACITY)
+    except (OSError, ValueError):
+        pass
+    return 0
 
 
 def unit_name(job_id):
@@ -245,6 +260,11 @@ def _migrate_schema(db):
         id TEXT PRIMARY KEY, seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
         transition_allowed INTEGER NOT NULL DEFAULT 0 CHECK(transition_allowed IN (0,1))
     )""")
+    if "memory_max_bytes" not in {row[1] for row in db.execute("PRAGMA table_info(job_runtime_profile)")}:
+        db.execute("ALTER TABLE job_runtime_profile ADD COLUMN memory_max_bytes INTEGER NOT NULL DEFAULT 134217728 CHECK(memory_max_bytes=134217728 OR (seconds=300 AND memory_max_bytes=536870912) OR (seconds=900 AND memory_max_bytes=1073741824))")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS job_runtime_memory_immutable
+        BEFORE UPDATE OF memory_max_bytes ON job_runtime_profile
+        BEGIN SELECT RAISE(ABORT, 'runtime memory immutable'); END""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS job_runtime_profile_immutable
         BEFORE UPDATE OF seconds ON job_runtime_profile
         BEGIN SELECT RAISE(ABORT, 'runtime profile immutable'); END""")
@@ -314,7 +334,7 @@ class Jobs:
             os.umask(old)
         db.row_factory = sqlite3.Row
         try:
-            ensure_schema(db, "node_jobs", 2, _migrate_schema)
+            ensure_schema(db, "node_jobs", 3, _migrate_schema)
             with db:
                 yield db
         finally:
@@ -385,12 +405,17 @@ class Jobs:
             db.commit()
         raise ExecutorBusy("executor busy")
 
-    def submit(self, node, command, *, request_id=None, execute=subprocess.run, python=sys.executable, health_probe=False, periodic_slot=None, experimental_profile=None):
+    def submit(self, node, command, *, request_id=None, execute=subprocess.run, python=sys.executable, health_probe=False, periodic_slot=None, experimental_profile=None, memory_max_bytes=None):
         validate_command(node, command)
-        # No v1 protocol, gateway, preview or MCP argument forwards this
-        # local experiment. Health and periodic probes remain at 60 seconds.
+        # Only negotiated profiles carry enlarged memory budgets.
+        # Health and periodic probes retain the ordinary limits.
         budget = (experimental_runtime_seconds(experimental_profile)
                   if experimental_profile is not None else JOB_TIMEOUT)
+        memory = DEFAULT_MEMORY_BYTES if memory_max_bytes is None else memory_max_bytes
+        if experimental_profile is not None:
+            validate_profile_memory(budget, memory)
+        elif memory_max_bytes is not None:
+            raise ValueError("memory budget requires a negotiated profile")
         if experimental_profile is not None and (health_probe or periodic_slot is not None):
             raise PermissionError("experimental runtime denied for health probes")
         # Avoid fallback to root, system manager or a shell on the submitting host.
@@ -443,12 +468,12 @@ class Jobs:
             if periodic is not None and (not is_periodic or periodic['slot'] != periodic_slot):
                 raise PermissionError('periodic probe identity conflict')
             marked=bool(db.execute('SELECT 1 FROM health_probe_jobs WHERE id=?',(job_id,)).fetchone())
-            profile = db.execute("SELECT seconds FROM job_runtime_profile WHERE id=?", (job_id,)).fetchone()
+            profile = db.execute("SELECT seconds,memory_max_bytes FROM job_runtime_profile WHERE id=?", (job_id,)).fetchone()
             stored_budget = profile["seconds"] if profile is not None else None
             wanted_budget = budget if experimental_profile is not None else None
             existing = db.execute("SELECT node, command FROM jobs WHERE id=?", (job_id,)).fetchone()
             if existing is not None:
-                if stored_budget != wanted_budget:
+                if stored_budget != wanted_budget or (profile is not None and profile["memory_max_bytes"] != memory):
                     raise ValueError("request ID runtime profile conflict")
                 if existing["node"] != node or existing["command"] != command or marked != health_probe or bool(periodic) != is_periodic:
                     raise ValueError("request ID conflict")
@@ -457,7 +482,7 @@ class Jobs:
             if tombstone is not None:
                 import hashlib
                 digest = hashlib.sha256(command.encode("utf-8")).hexdigest()
-                if stored_budget != wanted_budget:
+                if stored_budget != wanted_budget or (profile is not None and profile["memory_max_bytes"] != memory):
                     raise ValueError("request ID runtime profile conflict")
                 if tombstone["node"] != node or tombstone["command_sha256"] != digest or marked != health_probe or is_periodic:
                     raise ValueError("request ID conflict")
@@ -492,6 +517,17 @@ class Jobs:
                 if (active >= self.max_active - 1 or profiles[0] >= self.max_active - 1
                         or (budget == 900 and profiles[1] >= 1)):
                     raise RuntimeError("experimental runtime capacity exhausted")
+            # Charge queued, running and staged-but-not-cleaned jobs atomically.
+            reserved, enlarged = db.execute(
+                "SELECT coalesce(sum(coalesce(r.memory_max_bytes,?)),0),"
+                "coalesce(max(r.memory_max_bytes),0) FROM jobs j LEFT JOIN job_runtime_profile r ON r.id=j.id "
+                "WHERE j.status IN ('queued','running')", (DEFAULT_MEMORY_BYTES,)).fetchone()
+            if memory > DEFAULT_MEMORY_BYTES or enlarged > DEFAULT_MEMORY_BYTES:
+                reserve = DEFAULT_MEMORY_BYTES if experimental_profile is not None else 0
+                if reserved + memory + reserve > profile_memory_capacity():
+                    if is_periodic and managed:
+                        self._defer_periodic(db, periodic_slot, now_slot)
+                    raise ExecutorBusy("executor busy")
             count = db.execute("SELECT count(*) FROM jobs WHERE id NOT IN (SELECT id FROM periodic_health_jobs)").fetchone()[0]
             if not is_periodic and count >= MAX_HISTORY:
                 oldest = db.execute("SELECT id,node,command,status FROM jobs WHERE status IN "
@@ -515,7 +551,7 @@ class Jobs:
             db.execute("INSERT INTO jobs (id,node,command,status,created_at) VALUES (?,?,?,?,?)",
                        (job_id, node, command, "queued", utcnow()))
             if experimental_profile is not None:
-                db.execute("INSERT INTO job_runtime_profile (id,seconds) VALUES (?,?)", (job_id, budget))
+                db.execute("INSERT INTO job_runtime_profile (id,seconds,memory_max_bytes) VALUES (?,?,?)", (job_id, budget, memory))
         # Pin the immutable release selected by this process, not the mutable
         # installation pointer or the job's working directory.
         bootstrap = ("import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
@@ -523,7 +559,7 @@ class Jobs:
         argv = ["systemd-run", "--user", "--collect",
                 "--working-directory=" + ("/var/lib/gway-exec" if selected_user() == DEFAULT_USER else str(self.path.parent)),
                 "--unit=" + unit_name(job_id),
-                "--property=MemoryMax=" + str(DEFAULT_LIMITS["memory_max_bytes"]),
+                "--property=MemoryMax=" + str(memory),
                 "--property=TasksMax=" + str(DEFAULT_LIMITS["tasks_max"]),
                 "--property=RuntimeMaxSec=" + str(budget + SYSTEMD_RUNTIME_MARGIN_SECONDS),
                 "--property=KillMode=control-group",
@@ -746,6 +782,11 @@ class Jobs:
         with self.connection() as db:
             row = db.execute("SELECT seconds FROM job_runtime_profile WHERE id=?", (job_id,)).fetchone()
         return row["seconds"] if row is not None else None
+
+    def runtime_memory_binding(self, job_id):
+        with self.connection() as db:
+            row = db.execute("SELECT memory_max_bytes FROM job_runtime_profile WHERE id=?", (validate_request_id(job_id),)).fetchone()
+        return row[0] if row is not None else None
 
     def rollback_ready(self):
         """Read-only snapshot; caller must separately quiesce all admissions."""

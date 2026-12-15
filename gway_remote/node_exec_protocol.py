@@ -18,7 +18,8 @@ from .node_exec_contract import (ABB_DEPLOYMENT_OPERATIONS, ABB_PROVIDER_READ_OP
                                  abb_provider_catalog_allowed, abb_ocpp_registration, abb_drive_registration,
                                  validate_abb_relay_request, validate_command,
                                  validate_request_id, PROFILE_PROTOCOL_VERSION,
-                                 experimental_runtime_seconds)
+                                 experimental_runtime_seconds, DEFAULT_MEMORY_BYTES, MEMORY_PROFILE_VERSION,
+                                 profile_memory_bytes, validate_profile_memory)
 
 MAX_REQUEST_BYTES = 65536
 OPERATIONS = {
@@ -76,7 +77,10 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         raise ValueError("invalid operation")
     op = req["operation"]
     fields = set(req)
-    if fields != OPERATIONS[op]:
+    expected = OPERATIONS[op]
+    if op in ("submit_profile", "result_profile", "cancel_profile") and req.get("profile_version") == MEMORY_PROFILE_VERSION:
+        expected = expected | {"memory_max_bytes"}
+    if fields != expected:
         raise ValueError("invalid request fields")
     host = hostname if hostname is not None else socket.gethostname()
     if (not re.fullmatch(r"gway-[0-9]+", host) and host != RELAY_ONLY_NODE) or req["node"] != host:
@@ -262,22 +266,33 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                 "concurrent_jobs_per_node": configured_max_active()}
     if op == "runtime_profiles":
         from .node_exec_profile_policy import allowed_profiles
-        from .node_exec_worker import configured_max_active
+        from .node_exec_worker import configured_max_active, profile_memory_capacity
         capacity = configured_max_active()
+        profiles = allowed_profiles(host) if capacity > 1 else {}
+        memory_capacity = profile_memory_capacity()
         return {"node": host, "request_id": rid, "profile_version": PROFILE_PROTOCOL_VERSION,
-                "profiles": allowed_profiles(host) if capacity > 1 else {},
-                "concurrent_jobs_per_node": capacity}
+                "profiles": profiles, "concurrent_jobs_per_node": capacity,
+                "memory_profile_version": MEMORY_PROFILE_VERSION,
+                "memory_capacity_bytes": memory_capacity,
+                "profile_memory_bytes": {p: profile_memory_bytes(p) for p in profiles
+                                         if profile_memory_bytes(p) + DEFAULT_MEMORY_BYTES <= memory_capacity}}
     if jobs is None:
         from .node_exec_worker import Jobs
 
         jobs = Jobs()
     if op in ("submit_profile", "result_profile", "cancel_profile"):
-        if (type(req["profile_version"]) is not int or req["profile_version"] != PROFILE_PROTOCOL_VERSION
+        if (type(req["profile_version"]) is not int or req["profile_version"] not in (PROFILE_PROTOCOL_VERSION, MEMORY_PROFILE_VERSION)
                 or type(req["runtime_seconds"]) is not int or req["runtime_seconds"] not in (300, 900)):
             raise ValueError("invalid negotiated profile")
         budget = req["runtime_seconds"]
+        memory = req.get("memory_max_bytes", DEFAULT_MEMORY_BYTES)
+        validate_profile_memory(budget, memory)
+        if req["profile_version"] == MEMORY_PROFILE_VERSION and memory == DEFAULT_MEMORY_BYTES:
+            raise ValueError("memory profile requires enlarged budget")
         envelope = {"node": host, "request_id": rid,
-                    "profile_version": PROFILE_PROTOCOL_VERSION, "runtime_seconds": budget}
+                    "profile_version": req["profile_version"], "runtime_seconds": budget}
+        if req["profile_version"] == MEMORY_PROFILE_VERSION:
+            envelope["memory_max_bytes"] = memory
         if op == "submit_profile":
             from .node_exec_profile_policy import allowed_profiles
             profile = req["profile"]
@@ -287,7 +302,8 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                 raise PermissionError("node runtime profile not enabled")
             validate_command(host, req["command"])
             try:
-                jobs.submit(host, req["command"], request_id=rid, experimental_profile=profile)
+                jobs.submit(host, req["command"], request_id=rid, experimental_profile=profile,
+                            **({"memory_max_bytes": memory} if req["profile_version"] == MEMORY_PROFILE_VERSION else {}))
             except RuntimeError as exc:
                 # Only these pre-admission failures are conclusive; other
                 # failures can follow reservation or an uncertain launch.
@@ -297,7 +313,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                 raise
             return {**envelope, "status": "accepted"}
         # Revocation prevents NEW work, not safe receipt recovery/cancellation.
-        if jobs.runtime_profile_binding(rid) != budget:
+        if jobs.runtime_profile_binding(rid) != budget or jobs.runtime_memory_binding(rid) != memory:
             raise PermissionError("runtime profile receipt binding mismatch")
         if op == "result_profile":
             result = jobs.result(rid, req["cursor"])

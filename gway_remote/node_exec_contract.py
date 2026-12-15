@@ -26,6 +26,10 @@ DEFAULT_LIMITS = {
 # Candidate profiles require independent, explicit gateway and node opt-in.
 # The ordinary v1 operation and its 60-second default remain unchanged.
 PROFILE_PROTOCOL_VERSION = 2
+MEMORY_PROFILE_VERSION = 3
+PROFILE_MEMORY_BYTES = {"standard": 512 * 2**20, "extended": 2**30}
+DEFAULT_MEMORY_BYTES = DEFAULT_LIMITS["memory_max_bytes"]
+MAX_PROFILE_MEMORY_CAPACITY = 2 * 2**30
 PROFILE_SUBMIT_OPERATION = "submit_profile"
 PROFILE_CAPABILITIES_OPERATION = "runtime_profiles"
 PROFILE_POLICY = "/etc/gway-remote/experimental-runtime-profiles.json"
@@ -46,6 +50,27 @@ def experimental_runtime_seconds(profile):
     if type(profile) is not str or profile not in EXPERIMENTAL_RUNTIME_PROFILES:
         raise ValueError("unsupported experimental runtime profile")
     return EXPERIMENTAL_RUNTIME_PROFILES[profile]
+
+
+def profile_memory_bytes(profile):
+    experimental_runtime_seconds(profile)
+    return PROFILE_MEMORY_BYTES[profile]
+
+
+def validate_profile_memory(seconds, memory):
+    # v2 receipts retain the historical 128 MiB limit.
+    expected = {300: PROFILE_MEMORY_BYTES["standard"], 900: PROFILE_MEMORY_BYTES["extended"]}
+    if type(seconds) is not int or seconds not in expected or type(memory) is not int or memory not in (DEFAULT_MEMORY_BYTES, expected[seconds]):
+        raise ValueError("invalid profile memory binding")
+    return memory
+
+
+def profile_wire_fields(binding):
+    memory = binding.get("memory_max_bytes", DEFAULT_MEMORY_BYTES)
+    fields = {"runtime_seconds": binding["seconds"], "profile_version": PROFILE_PROTOCOL_VERSION}
+    if memory != DEFAULT_MEMORY_BYTES:
+        fields.update(profile_version=MEMORY_PROFILE_VERSION, memory_max_bytes=memory)
+    return fields
 
 
 def runtime_drain_budget(seconds):
