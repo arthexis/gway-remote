@@ -79,11 +79,14 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertTrue(STAGE.memory_admission_transition(self.prefix, record))
         self.assertFalse(STAGE.memory_admission_transition(self.prefix, reverse))
         record.update(token="c"*32, auxiliary=[])
+        self.assertFalse(STAGE.transition_ready(self.prefix, record, {"profile_rollback_ready": True}))
+        self.assertTrue(STAGE.transition_ready(self.prefix, record, {"memory_forward_ready": True}))
         for operation in ("owner", "freeze", "status", "thaw"):
             with patch.object(STAGE.subprocess, "run", return_value=subprocess.CompletedProcess(
                     [], 0, '{"profile_rollback_ready": true}', "")) as run:
                 STAGE.gate_call(self.prefix, record, operation)
                 self.assertIn("--primary-only", run.call_args.args[0])
+                self.assertEqual("--memory-forward" in run.call_args.args[0], operation != "owner")
         # An existing journal with acquired auxiliary membership is not
         # silently reinterpreted as a primary-only transition.
         record["auxiliary"] = ["coordination"]

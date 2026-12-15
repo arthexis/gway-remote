@@ -129,7 +129,7 @@ class CompatibleRuntimeTests(unittest.TestCase):
                     frozen = True
                 if operation == "thaw":
                     frozen = False
-                return {"profile_rollback_ready": True, "auxiliary": []}
+                return {"memory_forward_ready": True, "auxiliary": []}
 
             with patch.object(stager, "verify_release", return_value="d"*64), \
                  patch.object(stager, "gate_call", side_effect=gate_call):

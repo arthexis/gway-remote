@@ -100,6 +100,53 @@ class TransitionFences981(unittest.TestCase):
             self.assertEqual([tuple(r) for r in db.execute("SELECT * FROM request_runtime_profile")], before)
 
 
+    def test_forward_memory_retains_old_uncertain_v2_without_replay(self):
+        from gway_remote.watchtower_exec_transport import LegacyTransitionBlocked
+        from gway_remote.watchtower_exec_update_gate import transition_all
+        key = "6"*32
+        self.reserve(key, "standard")
+        self.ledger.claim_dispatch(key, profile="standard")
+        self.ledger.mark_dispatched(key, confirmed=False)
+        with self.assertRaises(LegacyTransitionBlocked):
+            transition_all(self.ledger, {}, "freeze", self.token,
+                           profile_aware=True, memory_forward=True)
+        old = (datetime.now(timezone.utc)-timedelta(hours=2)).isoformat()
+        with self.ledger.connection() as db:
+            db.execute("UPDATE requests SET expires_at=?,updated_at=? WHERE request_id=?", (old,old,key))
+        before = self.ledger.get(key)
+        binding = self.ledger.profile_binding(key)
+        with self.assertRaises(LegacyTransitionBlocked):
+            self.ledger.freeze_for_legacy_transition(self.token, profile_aware=True)
+        report = transition_all(self.ledger, {}, "freeze", self.token,
+                                profile_aware=True, memory_forward=True)
+        self.assertTrue(report["memory_forward_ready"])
+        self.assertFalse(report["profile_rollback_ready"])
+        self.assertEqual(report["uncertain_v2_preserved"], 1)
+        self.assertFalse(self.ledger.claim_dispatch(key, profile="standard"))
+        with self.assertRaisesRegex(RuntimeError, "evidence incomplete"):
+            self.ledger.thaw_admission(self.token, profile_aware=True)
+        transition_all(self.ledger, {}, "thaw", self.token,
+                       profile_aware=True, memory_forward=True)
+        self.assertEqual(self.ledger.get(key), before)
+        self.assertEqual(self.ledger.profile_binding(key), binding)
+        self.assertFalse(self.ledger.claim_dispatch(key, profile="standard"))
+        self.ledger.record_result_state(key, "failed", profile="standard")
+        self.assertEqual(self.ledger.get(key)["state"], "failed")
+
+    def test_forward_memory_refuses_invalid_uncertain(self):
+        from gway_remote.watchtower_exec_transport import LegacyTransitionBlocked
+        key = "6"*32
+        self.reserve(key, "standard")
+        self.ledger.claim_dispatch(key, profile="standard")
+        self.ledger.mark_dispatched(key, confirmed=False)
+        old = (datetime.now(timezone.utc)-timedelta(hours=2)).isoformat()
+        with self.ledger.connection() as db:
+            db.execute("UPDATE requests SET expires_at=?,updated_at=?,command_sha256=? WHERE request_id=?",
+                       (old,old,"0"*64,key))
+        with self.assertRaises(LegacyTransitionBlocked):
+            self.ledger.freeze_for_legacy_transition(self.token, profile_aware=True, memory_forward=True)
+        self.assertFalse(self.ledger.transition_owner_status(self.token)["frozen"])
+
     def test_periodic_claims_and_auxiliary_reservations_share_transition(self):
         from gway_remote import agentops_coordination as c
         from gway_remote import periodic_execution_health as p
