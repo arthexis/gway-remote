@@ -189,9 +189,10 @@ def dispatch(args, parser):
                             parser.exit(1, "gway-remote: Collector credential lookup unavailable\n")
                 if args.profile == "ocpp-satellite-collector":
                     url = ledger.register_collector_continuation(
-                        args.target, minutes=args.minutes, public_url=settings["public_url"])["url"]
+                        args.target, minutes=args.minutes, public_url=settings["public_url"],
+                        profile="ocpp-satellite-collector-v2")["url"]
                 else:
-                    profile_options = {"profile": "ocpp-satellite-v2"} if args.profile else {}
+                    profile_options = {"profile": "ocpp-satellite-v3"} if args.profile else {}
                     url = ledger.register(args.target, minutes=args.minutes,
                                           public_url=settings["public_url"],
                                           repair_host_identity=args.repair_host_identity, replace=args.replace,

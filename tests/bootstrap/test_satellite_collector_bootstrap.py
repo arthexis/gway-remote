@@ -149,6 +149,39 @@ class CollectorBootstrapTests(unittest.TestCase):
         self.assertNotIn("provision-satellite.sh", resume)
         self.assertNotIn("/complete", resume)
 
+    def test_v3_profile_preserves_issued_recipes_and_uses_corrected_pins(self):
+        from gway_remote.bootstrap_script import (
+            SATELLITE_PROFILE_V3, SATELLITE_REMOTE_V3, SATELLITE_REPORTS_V3,
+            SATELLITE_REMOTE_V2, SATELLITE_REPORTS, COLLECTOR_CONTINUATION_V2,
+        )
+        v2 = render_bootstrap_script("a" * 43, DEVICE, KEY, profile=SATELLITE_PROFILE_V2).decode()
+        v3 = render_bootstrap_script("a" * 43, DEVICE, KEY, profile=SATELLITE_PROFILE_V3).decode()
+        resume = render_bootstrap_script("a" * 43, DEVICE, KEY, profile=COLLECTOR_CONTINUATION_V2).decode()
+        for script in (v2, v3, resume):
+            subprocess.run(["sh", "-n"], input=script, text=True, check=True)
+        self.assertIn(SATELLITE_REMOTE_V2, v2)
+        self.assertIn(SATELLITE_REPORTS, v2)
+        self.assertNotIn(SATELLITE_REMOTE_V3, v2)
+        self.assertIn(SATELLITE_REMOTE_V3, v3)
+        self.assertIn(SATELLITE_REPORTS_V3, v3)
+        self.assertNotIn(SATELLITE_REPORTS, v3)
+        self.assertIn("--profile ocpp-satellite-v3", v3)
+        self.assertIn(SATELLITE_REMOTE_V3, resume)
+        self.assertNotIn("client.py\" bootstrap", resume)
+        self.assertNotIn("provision-satellite.sh", resume)
+        self.assertNotIn("apt-get install", resume)
+        secret = self.enroll(SATELLITE_PROFILE_V3)
+        self.assertEqual(self.ledger.bootstrap_session(secret)["profile"], SATELLITE_PROFILE_V3)
+        new = self.bearer(self.ledger.register_collector_continuation(
+            DEVICE, minutes=15, public_url=ORIGIN, profile=COLLECTOR_CONTINUATION_V2))
+        self.assertEqual(self.ledger.bootstrap_session(new)["profile"], COLLECTOR_CONTINUATION_V2)
+        with self.assertRaises(EnrollmentRejected):
+            self.ledger.reserve(device=DEVICE, public_key=KEY, token=new, occupied=[])
+        with self.assertRaises(EnrollmentRejected):
+            self.ledger.bootstrap_session(secret)
+        host = verify_host_proof(self.ledger, new, DEVICE, KEY, self.sign(new, completion=True), completion=True)
+        self.assertTrue(self.ledger.complete_bootstrap(new, DEVICE, KEY, profile=COLLECTOR_CONTINUATION_V2, managed_host_key=host))
+
     def test_revocation_hold_cannot_be_cleared_by_continuation(self):
         self.enroll(SATELLITE_PROFILE)
         from gway_remote.watchtower_exec_eligibility import set_eligibility

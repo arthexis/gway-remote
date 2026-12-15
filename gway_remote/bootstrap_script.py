@@ -12,21 +12,36 @@ import shlex
 # new profile version rather than silently changing an issued session.
 SATELLITE_PROFILE = "ocpp-satellite-v1"
 SATELLITE_PROFILE_V2 = "ocpp-satellite-v2"
+SATELLITE_PROFILE_V3 = "ocpp-satellite-v3"
 COLLECTOR_CONTINUATION = "ocpp-satellite-collector-v1"
-SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2)
+COLLECTOR_CONTINUATION_V2 = "ocpp-satellite-collector-v2"
+SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3)
+COLLECTOR_CONTINUATIONS = (COLLECTOR_CONTINUATION, COLLECTOR_CONTINUATION_V2)
+MANAGED_PROFILES = (SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, *COLLECTOR_CONTINUATIONS)
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
 SATELLITE_REMOTE_V2 = "bc3cd572fd3b21fca1bebf369387b47ef63a6d14"
+SATELLITE_REMOTE_V3 = "ccf8882918804a183bdc4e032b8cfa8958fe2f91"
+SATELLITE_REPORTS_V3 = "da178f27c4231d2fbc83b28bde104d707e13e9e9"
 SATELLITE_CSMS = "ed787d8908a3cb4c95e514aa974fecb3999dba4d"
 SATELLITE_REPORTS = "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
 
 
+def remote_revision(profile: str) -> str:
+    if profile == SATELLITE_PROFILE:
+        return SATELLITE_REMOTE
+    if profile in (SATELLITE_PROFILE_V3, COLLECTOR_CONTINUATION_V2):
+        return SATELLITE_REMOTE_V3
+    return SATELLITE_REMOTE_V2
+
+
 def satellite_install_script(profile: str = SATELLITE_PROFILE, device: str = 'gway-003') -> str:
     """Run the existing composition as the selected non-root operator."""
-    if (profile not in (*SATELLITE_PROFILES, COLLECTOR_CONTINUATION)
+    if (profile not in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS)
             or device not in ("gway-003", "gway-006")
             or (profile == SATELLITE_PROFILE and device != "gway-003")):
         raise ValueError("unsupported satellite profile")
-    remote = SATELLITE_REMOTE if profile == SATELLITE_PROFILE else SATELLITE_REMOTE_V2
+    remote = remote_revision(profile)
+    reports = SATELLITE_REPORTS_V3 if profile == SATELLITE_PROFILE_V3 else SATELLITE_REPORTS
     # Legacy v1 keeps its existing checkout check; v2 verifies once in the
     # canonical installation preflight, shared with manual commissioning.
     verify_checkout = '\n    [ "$(git -C "$work/$1" rev-parse HEAD)" = "$2" ]' if profile == SATELLITE_PROFILE else ''
@@ -35,11 +50,11 @@ def satellite_install_script(profile: str = SATELLITE_PROFILE, device: str = 'gw
         install_command = f'''ansible-playbook -i ansible/inventory/satellite-staging.yml ansible/playbooks/provision-satellite.yml --limit gway-003 -e satellite_action=apply -e satellite_console_approved=true -e satellite_remote_revision={remote} -e "satellite_csms_checkout=$work/ocpp-csms" -e "satellite_reports_checkout=$work/ocpp-reports"'''
     else:
         install_command = f'sh scripts/provision-satellite.sh --apply {remote} "$work/ocpp-csms" "$work/ocpp-reports"'
-    if profile == COLLECTOR_CONTINUATION:
+    if profile in COLLECTOR_CONTINUATIONS:
         owner_install = ""
     else:
         owner_install = f'''checkout ocpp-csms {SATELLITE_CSMS}
-checkout ocpp-reports {SATELLITE_REPORTS}
+checkout ocpp-reports {reports}
 cd "$work/gway-remote"
 {install_command}
 '''
@@ -83,14 +98,14 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
                             *, repair_host_identity: bool = False,
                             profile: str | None = None) -> bytes:
     """Return the established stage-one shell bytes, without side effects."""
-    if profile is not None and (profile not in (*SATELLITE_PROFILES, COLLECTOR_CONTINUATION) or device not in ("gway-003", "gway-006")
+    if profile is not None and (profile not in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS) or device not in ("gway-003", "gway-006")
                                 or (profile == SATELLITE_PROFILE and device != "gway-003")
                                 or repair_host_identity):
         raise ValueError("unsupported bootstrap profile")
     profile_preflight = ""
     profile_install = ""
     ack_profile = ""
-    continuation = profile == COLLECTOR_CONTINUATION
+    continuation = profile in COLLECTOR_CONTINUATIONS
     collector_install = ""
     if profile:
         profile_preflight = """[ "$(uname -m)" = aarch64 ] && [ -e /sys/class/net/eth0 ] || { echo 'unsupported satellite hardware' >&2; exit 1; }
@@ -100,10 +115,10 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
         profile_install = ('operator="$(python3 -c ' + shlex.quote(operator_read)
                            + ' "$temp/client.py")"\n'
                            + satellite_workspace_script(profile, device))
-        if profile in (SATELLITE_PROFILE_V2, COLLECTOR_CONTINUATION):
+        if profile in MANAGED_PROFILES:
             collector_install = (f'python3 "$temp/client.py" collector --device \'{device}\' '
                                  f'--token-file "$temp/session" --relay-checkout "$workspace/source/gway-remote" '
-                                 f'--revision {SATELLITE_REMOTE_V2} --profile {profile}\n')
+                                 f'--revision {remote_revision(profile)} --profile {profile}\n')
     if continuation:
         stage_one = ""
         dependencies = ""
@@ -162,7 +177,7 @@ trap 'exit 1' HUP INT TERM
 curl -fsS --proto '=https' --max-redirs 0 'https://register.gelectriic.com/v1/bootstrap/{secret}/client.py' -o "$temp/client.py"
 printf '%s' '{secret}' > "$temp/session"
 {stage_one}{profile_install}{collector_install}"""
-    if profile not in (SATELLITE_PROFILE_V2, COLLECTOR_CONTINUATION):
+    if profile not in MANAGED_PROFILES:
         source += f"""pub="$(wg show gway public-key)"
 printf '{{"device":"%s","public_key":"%s"{ack_profile}}}' '{device}' "$pub" > "$temp/ack.json"
 curl -fsS --proto '=https' --max-redirs 0 -X POST -H 'Content-Type: application/json' --data-binary @"$temp/ack.json" 'https://register.gelectriic.com/v1/bootstrap/{secret}/complete' >/dev/null

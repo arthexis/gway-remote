@@ -16,7 +16,7 @@
               },
               {
                 "repository": "arthexis/ocpp-reports",
-                "revision": "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
+                "revision": "da178f27c4231d2fbc83b28bde104d707e13e9e9"
               }
             ],
             "reports_role": "satellite",
