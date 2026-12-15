@@ -208,7 +208,7 @@ class Ledger:
         if repair_host_identity and replace:
             raise ValueError("replacement and host identity repair are mutually exclusive")
         if profile is not None:
-            if (profile not in ('ocpp-satellite-v1', 'ocpp-satellite-v2') or device not in ('gway-003', 'gway-006')
+            if (profile not in ('ocpp-satellite-v1', 'ocpp-satellite-v2', 'ocpp-satellite-v3') or device not in ('gway-003', 'gway-006')
                     or (profile == 'ocpp-satellite-v1' and device != 'gway-003')
                     or repair_host_identity or replace):
                 raise ValueError('unsupported bootstrap profile or purpose')
@@ -230,9 +230,12 @@ class Ledger:
                 "url": f"https://register.gelectriic.com/v1/bootstrap/{secret}" + ("?replace=true" if replace else ""),
                 "expires_at": invitation["expires_at"]}
 
-    def register_collector_continuation(self, device: str, *, minutes: int, public_url: str) -> dict:
+    def register_collector_continuation(self, device: str, *, minutes: int, public_url: str,
+                                        profile: str = "ocpp-satellite-collector-v1") -> dict:
         """Issue a credential-only session bound to the existing committed peer."""
-        if device not in ("gway-003", "gway-006") or not 1 <= minutes <= 60 or public_url.rstrip("/") != "https://register.gelectriic.com":
+        if (device not in ("gway-003", "gway-006") or not 1 <= minutes <= 60
+                or public_url.rstrip("/") != "https://register.gelectriic.com"
+                or profile not in ("ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2")):
             raise ValueError("unsupported Collector continuation")
         secret = secrets.token_urlsafe(32)
         ident = secrets.token_hex(16)
@@ -250,7 +253,7 @@ class Ledger:
             db.execute("UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
                        "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
             db.execute("INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at,profile) VALUES(?,?,?,?,?,?)",
-                       (ident, _digest(secret), row["id"], device, expires, "ocpp-satellite-collector-v1"))
+                       (ident, _digest(secret), row["id"], device, expires, profile))
         return {"id": ident, "device": device, "expires_at": expires,
                 "url": "https://register.gelectriic.com/v1/bootstrap/" + secret}
 
@@ -264,7 +267,7 @@ class Ledger:
                 "JOIN operations o ON o.id=d.operation_id AND o.token_hash=i.token_hash "
                 "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
                 "WHERE s.session_hash=? AND s.device=? AND d.public_key=? "
-                "AND s.profile IN ('ocpp-satellite-v2','ocpp-satellite-collector-v1') "
+                "AND s.profile IN ('ocpp-satellite-v2','ocpp-satellite-v3','ocpp-satellite-collector-v1','ocpp-satellite-collector-v2') "
                 "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>? "
                 "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
                 "AND d.state='active' AND o.state='committed' AND h.state='active' AND h.valid_until>?",
@@ -320,9 +323,9 @@ class Ledger:
                     raise EnrollmentRejected("bootstrap rejected")
             if row["consumed_at"]:
                 return False
-            if profile in ("ocpp-satellite-v2", "ocpp-satellite-collector-v1") and row["expires_at"] <= _now():
+            if profile in ("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2") and row["expires_at"] <= _now():
                 raise EnrollmentRejected("bootstrap rejected")
-            if profile in ("ocpp-satellite-v2", "ocpp-satellite-collector-v1"):
+            if profile in ("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"):
                 # Completion is a privileged issuance-bound management admission,
                 # not a general-purpose grant. Commit with the session atomically.
                 from .watchtower_exec_eligibility import DDL
@@ -405,7 +408,7 @@ class Ledger:
                 ).fetchone()
                 if (session is None or session["device"] != device or session["revoked_at"]
                         or session["consumed_at"] or session["expires_at"] <= now
-                        or ("profile" in session.keys() and session["profile"] == "ocpp-satellite-collector-v1")):
+                        or ("profile" in session.keys() and session["profile"] in ("ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"))):
                     raise EnrollmentRejected("enrollment rejected")
                 invitation = connection.execute(
                     "SELECT * FROM invitations WHERE id=?", (session["invitation_id"],),
