@@ -42,7 +42,9 @@
           - |
             import os, pathlib, re, stat
             keys = {
-                "site.env": {"ARTHEXIS_DEFAULT_ADMIN_EMAIL", "ARTHEXIS_PUBLIC_WEB", "ARTHEXIS_RECOVERY_ORIGIN"},
+                "site.env": {"ARTHEXIS_DEFAULT_ADMIN_EMAIL", "ARTHEXIS_PUBLIC_WEB", "ARTHEXIS_RECOVERY_ORIGIN",
+                             "ARTHEXIS_GITHUB_WEBHOOK_SECRET", "ARTHEXIS_GITHUB_WEBHOOK_KEY_DIR",
+                             "ARTHEXIS_GITHUB_WEBHOOK_LEGACY_SCOPE"},
                 "mail.env": {"ARTHEXIS_EMAIL_ENABLED", "ARTHEXIS_RECOVERY_EMAIL_ENABLED",
                              "ARTHEXIS_EMAIL_HOST", "ARTHEXIS_EMAIL_PORT", "ARTHEXIS_EMAIL_USER",
                              "ARTHEXIS_EMAIL_PASSWORD", "ARTHEXIS_EMAIL_FROM", "ARTHEXIS_EMAIL_SECURITY",
@@ -61,6 +63,12 @@
                         continue
                     key, sep, value = line.partition("=")
                     assert sep and key in allowed and key not in seen and "\\x00" not in value
+                    if key == "ARTHEXIS_GITHUB_WEBHOOK_KEY_DIR":
+                        assert value == "/var/lib/arthexis/webhook-keys"
+                    if key == "ARTHEXIS_GITHUB_WEBHOOK_LEGACY_SCOPE":
+                        assert re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*:arthexis/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", value)
+                    if key == "ARTHEXIS_GITHUB_WEBHOOK_SECRET":
+                        assert len(value.encode("utf-8")) >= 32
                     seen.add(key)
       no_log: true
       changed_when: false

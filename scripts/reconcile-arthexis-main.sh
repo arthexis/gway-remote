@@ -1,12 +1,15 @@
 #!/bin/bash
 # Trusted GWay main workflow only. No application checkout on bastion.
 set -euo pipefail
-[[ $# == 2 && $(hostname -s) == gway-001 ]] || exit 2
-for sha in "$@"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
-ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 ocpp-abb-1 "bash -s -- '$1' '$2'" <<'ABB'
+[[ ( $# == 2 || $# == 3 ) && $(hostname -s) == gway-001 ]] || exit 2
+for sha in "$1" "$2"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
+retry=${3:-}
+[[ -z "$retry" || "$retry" =~ ^[a-f0-9]{32}$ ]] || exit 2
+ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 ocpp-abb-1 "bash -s -- '$1' '$2' '$retry'" <<'ABB'
 set -euo pipefail
 [[ $(hostname -s) == ocpp-abb-1 && $(id -un) == ubuntu ]] || exit 2
-gway=$1; target=$2
+gway=$1; target=$2; retry=${3:-}
+[[ -z "$retry" || "$retry" =~ ^[a-f0-9]{32}$ ]] || exit 2
 for sha in "$gway" "$target"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
 umask 077
 state="$HOME/.local/state"
@@ -22,6 +25,7 @@ fingerprint() {
 }
 before=$(fingerprint)
 sudo -n test ! -e /opt/arthexis/.activation-pending
+sudo -n test ! -L /opt/arthexis/.activation-pending
 systemctl is-active --quiet arthexis.service
 active=$(readlink -f /opt/arthexis/current)
 [[ "$active" =~ ^/opt/arthexis/releases/[a-f0-9]{40}/source$ ]] || exit 4
@@ -34,19 +38,70 @@ fi
 # The broker itself reacquires the lock for installation.
 exec 9>>"$state/ocpp-abb-1-deploy.lock"
 flock -n 9 || exit 3
-python3 -I -B - "$target" check <<'PY'
-import json, sys, pathlib
+selection=$(python3 -I -B - "$target" "$retry" <<'PYRETRY'
+import hashlib, json, sys, pathlib
 sys.path.insert(0, str(pathlib.Path("/opt/gway-remote/gway_remote").resolve().parent))
 from gway_remote.mcp_deployment_broker import request_status, STATE_DIR
+target, retry = sys.argv[1:]
+rows = {}
 for p in STATE_DIR.glob("request-*.json"):
     if p.is_symlink():
         raise RuntimeError("unsafe receipt")
     data=json.loads(p.read_text())
     row=request_status(data["application"], data["request_id"])
-    if row["state"] not in {"succeeded", "failed"}:
-        raise RuntimeError("unresolved deployment receipt; owner reconciliation required")
-PY
-sudo -n /bin/bash -s -- "$gway" "$target" <<'ROOT'
+    rows[row["request_id"]] = row
+
+def child(target, parent):
+    return hashlib.sha256(("arthexis-main-retry-v1:"+target+":"+parent).encode()).hexdigest()[:32]
+
+def select(rows, target, retry):
+    rid=hashlib.sha256(("arthexis-main-v1:"+target).encode()).hexdigest()[:32]
+    chain=[]
+    while rid in rows:
+        row=rows[rid]
+        if row.get("application") != "arthexis" or row.get("revision") != target:
+            raise RuntimeError("receipt binding mismatch")
+        chain.append(rid)
+        if len(chain)>100:
+            raise RuntimeError("retry chain exceeds budget")
+        next_id=child(target, rid)
+        if next_id not in rows:
+            break
+        if row.get("state")!="failed" or row.get("cleanup_verified") is not True:
+            raise RuntimeError("invalid retry predecessor")
+        rid=next_id
+    if retry:
+        if retry not in chain:
+            raise RuntimeError("retry is not in exact target chain")
+        prior=rows[retry]
+        if (prior.get("state")!="failed" or prior.get("cleanup_verified") is not True
+                or type(prior.get("exit_code")) is not int or prior["exit_code"]==0):
+            raise RuntimeError("retry requires terminal failure with verified cleanup")
+        if retry != chain[-1]:
+            if child(target, retry) != chain[-1]:
+                raise RuntimeError("retry superseded by newer attempt")
+            rid=child(target, retry)
+        else:
+            rid=child(target, retry)
+    for other,row in rows.items():
+        if row["state"] not in {"succeeded", "failed"} and other != rid:
+            raise RuntimeError("unresolved deployment receipt; owner reconciliation required")
+        if (row.get("application")=="arthexis" and row.get("revision")==target
+                and other not in chain):
+            raise RuntimeError("target has independent deployment receipt; review required")
+        if row.get("revision")==target and row.get("application")=="arthexis" and row["state"]=="succeeded":
+            raise RuntimeError("successful target receipt requires active-release reconciliation")
+    if rid in rows and rows[rid]["state"]=="uncertain":
+        raise RuntimeError("uncertain deployment cannot be replayed")
+    return rid, int(rid not in rows)
+
+print(*select(rows,target,retry))
+PYRETRY
+)
+read -r rid needs_stage <<< "$selection"
+[[ "$rid" =~ ^[a-f0-9]{32}$ && "$needs_stage" =~ ^[01]$ ]] || exit 2
+if [[ "$needs_stage" == 1 ]]; then
+sudo -n /bin/bash -s -- "$gway" "$target" "$retry" <<'ROOT'
 set -euo pipefail
 umask 077
 src=$(mktemp -d /root/abb-auto-stage.XXXXXXXX)
@@ -57,21 +112,26 @@ reports=$(python3 -c 'import json; print(json.load(open("/etc/gway-remote/abb-de
 [[ "$reports" =~ ^[a-f0-9]{40}$ ]] || exit 4
 python3 -B "$src/scripts/verify-exec-relay-policy.py" --user ubuntu
 stage=(python3 -B "$src/scripts/stage-abb-deployments.py" --expected-gway-revision "$1" --arthexis-revision "$2" --reports-revision "$reports" --preserve-reports)
+if [[ -n "$3" ]]; then
+    stage+=(--retry-failed-request "$3")
+fi
 "${stage[@]}"
 "${stage[@]}" --apply
 ROOT
+fi
 flock -u 9
 exec 9>&-
 # The local owner uses the same durable node-owned broker as MCP, with a
-# stable request ID per target SHA. Never launch another request on rerun.
-python3 -I -B - "$target" <<'PY'
+# stable request ID per target SHA or explicitly authorized predecessor.
+# Existing attempts are observed, never re-launched.
+python3 -I -B - "$target" "$rid" "$needs_stage" <<'PY'
 import hashlib, json, pathlib, sys, time
 sys.path.insert(0, str(pathlib.Path("/opt/gway-remote/gway_remote").resolve().parent))
 from gway_remote.mcp_deployment_broker import accept, request_status, preview
-target=sys.argv[1]
-rid=hashlib.sha256(("arthexis-main-v1:"+target).encode()).hexdigest()[:32]
+target,rid,needs_stage=sys.argv[1:]
 assert preview("arthexis")["revision"] == target
-row=accept("arthexis",rid,expected_revision=target)
+row=(accept("arthexis",rid,expected_revision=target) if needs_stage=="1"
+     else request_status("arthexis",rid))
 deadline=time.monotonic()+1860
 while True:
     if row.get("revision") != target or row.get("request_id") != rid:
@@ -89,6 +149,7 @@ PY
 [[ $(readlink -f /opt/arthexis/current) == "/opt/arthexis/releases/$target/source" ]]
 systemctl is-active --quiet arthexis.service
 sudo -n test ! -e /opt/arthexis/.activation-pending
+sudo -n test ! -L /opt/arthexis/.activation-pending
 curl --noproxy '*' --max-time 5 -fsS -H 'Host: arthexis.com' http://127.0.0.1:8888/health/
 [[ "$(fingerprint)" == "$before" ]] || { echo "OCPP service baseline changed" >&2; exit 5; }
 echo "ARTHEXIS_MAIN_DEPLOYMENT_ACCEPTED $target"

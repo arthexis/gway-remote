@@ -66,3 +66,41 @@ attempting state as a new pending send.
 The SMTP alternative remains independently configured. No mail is sent
 by the deployment itself. Explicit operator mail status with --connect
 is a diagnostic, not an application readiness gate.
+
+## Explicit recovery of a clean failed deployment
+
+A failed ordinary attempt is never automatically replayed. After reviewing
+the cause, confirm the exact current Arthexis main pin has green hosted CI,
+the previous release remains healthy, the activation journal is absent,
+and the failed broker receipt has verified cleanup. Correct and review the
+GWay installer through its ordinary PR process.
+
+The existing owner-only workflow dispatch accepts an optional
+`retry_failed_request` containing the exact 32-hex predecessor receipt ID.
+It must be in the deterministic chain for the admitted current Arthexis
+revision, terminal failed with a nonzero exit code and verified cleanup.
+The new ID is derived from the application revision and predecessor; repeated
+dispatches of the same predecessor reconcile the existing child, never
+launch it twice. A subsequent scheduled run observes the latest recorded
+attempt without automatically initiating another. Uncertain or independent
+same-revision receipts require reconciliation instead.
+
+Only for this explicit retry, the root-owned staging script may replace
+`arthexis.yml` for the same pin, after preserving the old bytes in
+`.failed-<request-id>.arthexis.yml`. All other pinned assets must be identical.
+A differing archive, activation pending marker, changed pin or existing
+child receipt blocks restaging. Reports recipes and policy are preserved.
+The installer still rejects incomplete application releases; this is not a
+mechanism for bypassing activation recovery or changing historical receipts.
+
+## Private webhook configuration
+
+The optional root-owned 0600 site.env accepts the existing legacy webhook
+signing setting and the explicitly scoped key-store and legacy-scope
+settings. The key-store path, when set, must be
+`/var/lib/arthexis/webhook-keys`. The legacy scope binds the numeric
+repository identity, owner epoch and canonical arthexis repository name.
+Configuration is validated without logging values. Deployment does not
+generate, copy, rotate, delete or enable webhook credentials, change
+site.env, or provision subscriptions. Activate the scoped store only
+through separately authorized Arthexis lifecycle operations.
