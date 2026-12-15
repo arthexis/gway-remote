@@ -25,6 +25,21 @@ class ExternalTests(unittest.TestCase):
     def allocate(self):
         return self.ledger.allocate(self.c, published_version=816, installed_version=818)
 
+    def test_repository_actions_variable_exact_endpoint_and_fail_closed(self):
+        from gway_remote.android_rc_external import ExternalGate, require_external_build_enabled
+        base = Mock()
+        gate = ExternalGate(base)
+        endpoint = "repos/arthexis/gway-android/actions/variables/ANDROID_RC_EXTERNAL_BUILD_ENABLED"
+        base.gh.return_value = json.dumps({"name": "ANDROID_RC_EXTERNAL_BUILD_ENABLED", "value": "true"})
+        require_external_build_enabled(gate)
+        base.gh.assert_called_once_with("api", endpoint)
+        for row in ({"value": "true"}, {"name": "other", "value": "true"},
+                    {"name": "ANDROID_RC_EXTERNAL_BUILD_ENABLED", "value": "false"},
+                    {"name": "ANDROID_RC_EXTERNAL_BUILD_ENABLED", "value": True}):
+            base.gh.return_value = json.dumps(row)
+            with self.assertRaisesRegex(ValueError, "external_build_disabled"):
+                require_external_build_enabled(gate)
+
     def test_identity_and_one_global_version_floor(self):
         before = self.ledger.read(self.legacy.candidate_id)
         old_digest = hashlib.sha256(json.dumps(asdict(self.legacy), sort_keys=True,
