@@ -11,7 +11,7 @@ class AgentIssueSendTests(unittest.TestCase):
     def test_mutation_is_allowlisted_but_not_read_only(self):
         spec = next(row for row in commands() if row["name"] == "agent-issue")
         self.assertFalse(spec["read_only"])
-        self.assertEqual(set(spec["arguments"]), {"ref", "at"})
+        self.assertEqual(set(spec["arguments"]), {"ref", "at", "execution_mode"})
 
     @patch.object(agent_ops_adapter, "_agent_path", return_value="/usr/bin/agent")
     @patch.object(agent_ops_adapter.subprocess, "run")
@@ -21,7 +21,7 @@ class AgentIssueSendTests(unittest.TestCase):
             agent_ops_adapter.issues({})
 
     def test_invalid_ref_and_timestamp_never_launch(self):
-        valid = {"ref": "arthexis/gway-agent-ops#16", "at": "2026-10-13T15:00:00Z"}
+        valid = {"ref": "arthexis/gway-agent-ops#16", "at": "2026-10-13T15:00:00Z", "execution_mode": "automatic"}
         invalid = [
             {}, {"ref": "owner/repo#1"}, dict(valid, extra="x"),
             dict(valid, ref="owner/repo#0"),
@@ -32,7 +32,9 @@ class AgentIssueSendTests(unittest.TestCase):
             dict(valid, at="2026-10-13T15:00:00.1234567Z"),
             dict(valid, at="2026-02-30T15:00:00Z"),
             dict(valid, at="tomorrow"),
-            dict(valid, at=True),
+            dict(valid, at=True), dict(valid, execution_mode="manual"),
+            dict(valid, execution_mode=None), dict(valid, execution_mode=True),
+            {key: value for key, value in valid.items() if key != "execution_mode"},
         ]
         with patch.object(agent_ops_adapter, "_run") as runner:
             for args in invalid:
@@ -44,13 +46,13 @@ class AgentIssueSendTests(unittest.TestCase):
     @patch.object(agent_ops_adapter.subprocess, "run")
     def test_fixed_argv_and_same_timestamp_on_retry(self, run, _path):
         run.return_value = Mock(returncode=0, stdout='{"schema_version":1,"command":"submit","status":"ok","data":{"issue":"arthexis/gway-agent-ops#16"},"error":null}')
-        args = {"ref": "arthexis/gway-agent-ops#16", "at": "2026-10-13T15:00:00Z"}
+        args = {"ref": "arthexis/gway-agent-ops#16", "at": "2026-10-13T15:00:00Z", "execution_mode": "automatic"}
         for _ in range(2):
             self.assertEqual(execute("agent-issue", args)["status"], "ok")
         self.assertEqual(run.call_count, 2)
         for call in run.call_args_list:
             self.assertEqual(call.args[0], [
-                "/usr/bin/agent", "submit", args["ref"], "--at", "2026-10-13T15:00:00.000000Z", "--origin", "remote-api", "--json"])
+                "/usr/bin/agent", "submit", args["ref"], "--at", "2026-10-13T15:00:00.000000Z", "--origin", "remote-api", "--execution-mode", "automatic", "--json"])
             self.assertFalse(call.kwargs.get("shell", False))
 
     @patch.object(agent_ops_adapter, "_run")
@@ -75,7 +77,7 @@ class AgentIssueSendTests(unittest.TestCase):
     @patch.object(agent_ops_adapter, "_run")
     def test_submission_offset_and_observe_same_identity(self, run):
         ref = "arthexis/gway-bastion#2"
-        submitted = {"ref": ref, "at": "2026-10-21T17:17:47-06:00"}
+        submitted = {"ref": ref, "at": "2026-10-21T17:17:47-06:00", "execution_mode": "automatic"}
         agent_ops_adapter.send_issue(submitted)
         agent_ops_adapter.observe_issue({"ref": ref, "at": "2026-10-21T23:17:47.000000Z"})
         self.assertEqual(run.call_args_list[0].args[0][3], run.call_args_list[1].args[0][3])
@@ -84,7 +86,7 @@ class AgentIssueSendTests(unittest.TestCase):
     @patch.object(agent_ops_adapter, "_agent_path", return_value="/usr/bin/agent")
     @patch.object(agent_ops_adapter.subprocess, "run")
     def test_cli_failure_and_timeout_do_not_report_sent(self, run, _path):
-        args = {"ref": "arthexis/gway-agent-ops#16", "at": "2026-10-13T15:00:00Z"}
+        args = {"ref": "arthexis/gway-agent-ops#16", "at": "2026-10-13T15:00:00Z", "execution_mode": "automatic"}
         run.return_value = Mock(returncode=1, stdout="", stderr="locked")
         with self.assertRaisesRegex(RuntimeError, "agent_invalid_json"):
             execute("agent-issue", args)

@@ -108,12 +108,14 @@ def commands():
                  "target": {"type": "choice", "choices": ["all"] + [name for name, _ in mobile_deployments.TARGETS],
                             "required": True}}}]
             + [{"name": "agent-preview", "read_only": True, "arguments": {
+                "execution_mode": {"type": "string", "required": True},
                 "ref": {"type": "string", "required": True}}}]
             + [{"name": name, "arguments": {}, "read_only": True} for name in OPERATIONS]
             + [{"name": "agent-observe", "read_only": True, "arguments": {
                 "ref": {"type": "string", "required": True},
                 "at": {"type": "string", "required": True}}}]
             + [{"name": "agent-issue", "read_only": False, "arguments": {
+                "execution_mode": {"type": "string", "required": True},
                 "ref": {"type": "string", "required": True},
                 "at": {"type": "string", "required": True}}}]
             + [{"name": "agent-issues", "read_only": True, "arguments": {}},
