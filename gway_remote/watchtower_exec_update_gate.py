@@ -239,9 +239,16 @@ def run_operation(args):
         raise RuntimeError("existing gateway ledger required")
     ledger = RequestLedger()
     if getattr(args, "primary_only", False):
-        if args.operation != "owner" or args.cutoff is not None:
-            raise ValueError("primary-only is an ownership inspection")
-        return {**ledger.transition_owner_status(args.token), "auxiliary": []}
+        if args.cutoff is not None:
+            raise ValueError("primary-only transition cannot reconcile claims")
+        if args.operation == "owner":
+            return {**ledger.transition_owner_status(args.token), "auxiliary": []}
+        if not getattr(args, "profile_aware", False) or args.operation not in ("freeze", "status", "thaw"):
+            raise ValueError("primary-only requires a profile-aware transition")
+        # Only the root stager selects this lane for the exact forward
+        # memory ledger adoption. The existing primary ownership and drain
+        # checks remain authoritative; unrelated coordination is untouched.
+        return transition_all(ledger, {}, args.operation, args.token, profile_aware=True)
     if args.operation == "reconcile-abandoned":
         from .node_exec_contract import validate_request_id
         from .watchtower_exec_service import load_service

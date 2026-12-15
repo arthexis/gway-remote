@@ -341,6 +341,26 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertEqual(result["sha256"], first["sha256"])
         self.assertTrue((self.root / ".package-releases" / first["sha256"]).is_dir())
 
+    def test_forward_memory_adoption_uses_existing_local_gate_without_manual_flag(self):
+        ledger, _, gate = self.guarded_fixture()
+        package = self.repo / "gway_remote"
+        (package / "__init__.py").write_text("LIVE_PACKAGE_COMPATIBILITY = 1\n")
+        helper = package / "node_exec_update_gate.py"
+        helper.write_text("GATE_CAPABILITY_VERSION = 3\nGATE_RUNTIME_BUDGETS = (60,300,900)\n")
+        self.commit()
+        self.install(gate=gate, maintenance_transition=True)
+        (package / "__init__.py").write_text("LIVE_PACKAGE_COMPATIBILITY = 2\n")
+        helper.write_text("GATE_CAPABILITY_VERSION = 4\nGATE_RUNTIME_BUDGETS = (60,300,900)\n")
+        self.commit()
+        ordinary = self.guarded_gate(ledger)
+        self.assertTrue(self.install(gate=ordinary)["changed"])
+        self.assertFalse(ordinary.journal.exists())
+        self.assertFalse(ordinary.call("status")["frozen"])
+        subprocess.run(["git", "-C", str(self.repo), "checkout", "--detach", "HEAD^"],
+                       capture_output=True, check=True)
+        with self.assertRaisesRegex(RuntimeError, "explicit maintenance transition"):
+            self.install(gate=self.guarded_gate(ledger))
+
     def test_compatible_update_does_not_clear_existing_freeze(self):
         ledger, _, gate = self.guarded_fixture()
         (self.repo / "gway_remote/__init__.py").write_text("LIVE_PACKAGE_COMPATIBILITY = 1\n")

@@ -16,7 +16,9 @@ Do not bypass client validation.
 ## Transition
 Both sealed, manifest-verified releases must support the selected ledger
 contract. Time-only version 2 can advance to memory-aware version 3 with
-an explicit maintenance transition (live compatibility epoch 1 to 2).
+the reviewed ordinary forward adoption (live compatibility epoch 1 to 2).
+Use the node-local bounded drain and Watchtower primary execution fence only;
+no auxiliary coordination freeze or separate manual transition flag.
 A downgrade to a time-only gateway is refused; node capability 4 protects
 retained enlarged memory bindings. Active, uncertain, orphaned and
 inconsistent bindings block. Existing durable terminal unknown receipts

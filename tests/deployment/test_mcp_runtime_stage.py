@@ -76,6 +76,22 @@ class MCPRuntimeStageTests(unittest.TestCase):
         reverse = {"previous":target,"target":previous}
         self.assertFalse(STAGE.profile_transition(self.prefix,reverse))
         self.assertFalse(STAGE.compatible_transition(self.prefix,reverse))
+        self.assertTrue(STAGE.memory_admission_transition(self.prefix, record))
+        self.assertFalse(STAGE.memory_admission_transition(self.prefix, reverse))
+        record.update(token="c"*32, auxiliary=[])
+        for operation in ("owner", "freeze", "status", "thaw"):
+            with patch.object(STAGE.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, '{"profile_rollback_ready": true}', "")) as run:
+                STAGE.gate_call(self.prefix, record, operation)
+                self.assertIn("--primary-only", run.call_args.args[0])
+        # An existing journal with acquired auxiliary membership is not
+        # silently reinterpreted as a primary-only transition.
+        record["auxiliary"] = ["coordination"]
+        with patch.object(STAGE.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, '{"profile_rollback_ready": true}', "")) as run:
+            STAGE.gate_call(self.prefix, record, "freeze")
+            self.assertNotIn("--primary-only", run.call_args.args[0])
+
 
     def test_gate_call_renders_only_validated_failure_reports(self):
         token = "a" * 32

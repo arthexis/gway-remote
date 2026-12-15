@@ -346,6 +346,15 @@ def profile_transition(prefix, record):
     return old in (2, 3) and new in (2, 3) and new >= old
 
 
+def memory_admission_transition(prefix, record):
+    """Only the reviewed forward memory-policy adoption; not live-compatible."""
+    if "previous" not in record:
+        return False
+    old, new = (prefix / "releases" / record[k] for k in ("previous", "target"))
+    return (live_package_epoch(old) == 1 and live_package_epoch(new) == 2
+            and profile_ledger_version(old) == 2 and profile_ledger_version(new) == 3)
+
+
 def transition_ready(prefix, record, report):
     key = "profile_rollback_ready" if profile_transition(prefix, record) else "legacy_rollback_ready"
     return report.get(key) is True
@@ -360,7 +369,8 @@ def gate_call(prefix, record, operation):
             str(helper),operation,record["token"],
             *(["--profile-aware"] if operation in ("freeze", "status", "thaw")
                and profile_transition(prefix, record) else []),
-            *(["--primary-only"] if operation == "owner" and record.get("phase") == "compatible" else [])],
+            *(["--primary-only"] if (operation == "owner" and record.get("phase") == "compatible")
+               or (memory_admission_transition(prefix, record) and not record.get("auxiliary")) else [])],
             cwd="/",capture_output=True,text=True,check=False,timeout=15)
     except subprocess.TimeoutExpired:
         raise GateCallError(f"watchtower_gate {operation} helper_timeout") from None
@@ -590,7 +600,7 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
                     and profile_ledger_version(prefix / "releases" / revision) != 3):
                 raise RuntimeError("memory-aware gateway downgrade refused")
             compatible = compatible_transition(prefix, record)
-            if not compatible and not maintenance_transition:
+            if not compatible and not maintenance_transition and not memory_admission_transition(prefix, record):
                 raise RuntimeError("incompatible runtime requires explicit maintenance transition")
             if compatible:
                 record["phase"] = "compatible"

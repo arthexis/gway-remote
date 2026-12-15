@@ -449,7 +449,10 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
             if gate.call("status")["frozen"]:
                 raise RuntimeError("executor admission frozen; recovery required")
         else:
-            if current.exists() and not maintenance_transition:
+            memory_adoption = (old_epoch == 1 and new_epoch == 2
+                               and gate.package_capability(current.resolve()) == 3
+                               and gate.package_capability(target / PACKAGE) == 4)
+            if current.exists() and not maintenance_transition and not memory_adoption:
                 raise RuntimeError("incompatible package requires explicit maintenance transition")
             gate.begin(target / PACKAGE, current)
             frozen_transition = True

@@ -122,7 +122,15 @@ unmarked or incompatible legacy transitions, require explicit owner maintenance 
 on the existing installer/stager, or `gway_remote_maintenance_transition=true` /
 `mcp_maintenance_transition=true` on the respective Ansible play). Ordinary
 updates refuse these transitions before acquiring a gate or switching the
-pointer. After that one-time adoption, matching epochs take the compatible path. The ordinary gway-001 backend pair refuses to automatically
+pointer. After that one-time adoption, matching epochs take the compatible path.
+The reviewed forward memory-admission adoption (epoch 1/capability 3 to
+epoch 2/capability 4, gateway profile ledger 2 to 3) is also handled by the
+ordinary exact-revision installer. It is not a live-compatible update:
+the node uses its existing local admission fence and bounded drain, and
+Watchtower uses only its primary execution ledger fence. AgentOps coordination
+and canary coordination ledgers are not opened or frozen. Existing ownership,
+drain, verification, rollback and receipt checks remain in force; reverse
+and unrecognized transitions still require explicit maintenance. The ordinary gway-001 backend pair refuses to automatically
 transition a pre-v3 broker: use the existing operator-owned maintenance
 boundary after independently quiescing legacy ingress and direct deployment
 routes. No cross-host freeze/thaw choreography is performed by the ordinary
