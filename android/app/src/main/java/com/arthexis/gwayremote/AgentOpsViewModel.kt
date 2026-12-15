@@ -17,9 +17,9 @@ internal object AgentOpsRequests {
     fun observe(ref: String, at: String) = OperationRequest(
         "/api/v1/execute", "agent-observe", mapOf("ref" to ref, "at" to at))
     fun preview(ref: String) = OperationRequest(
-        "/api/v1/execute", "agent-preview", mapOf("ref" to ref))
+        "/api/v1/execute", "agent-preview", mapOf("ref" to ref, "execution_mode" to "automatic"))
     fun send(ref: String, at: String) = OperationRequest(
-        "/api/v1/execute", "agent-issue", mapOf("ref" to ref, "at" to at))
+        "/api/v1/execute", "agent-issue", mapOf("ref" to ref, "at" to at, "execution_mode" to "automatic"))
     fun assignments(cursor: String? = null) = OperationRequest(
         "/api/v1/execute", "agent-issues-page",
         if (cursor == null) mapOf("limit" to 25) else mapOf("limit" to 25, "cursor" to cursor))
