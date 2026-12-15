@@ -37,3 +37,10 @@ all:
           remote_managed_repositories: []
         customer.gelectriic.com:
           remote_managed_repositories: []
+        ocpp-abb-1:
+          # Keep the generic appliance installer denied; only the distinct
+          # revision-pinned ABB broker may manage the two approved products.
+          remote_managed_repositories: []
+          abb_deployment_repositories:
+            - arthexis
+            - ocpp-reports

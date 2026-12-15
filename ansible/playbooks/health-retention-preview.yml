@@ -1,6 +1,6 @@
 ---
 - name: Advisory GWay storage retention inventory
-  hosts: gway_remote
+  hosts: "{{ gway_retention_target | default('localhost') }}"
   gather_facts: false
   vars:
     gway_retention_quotas_mib:
@@ -10,16 +10,19 @@
     gway_retention_artifact_days: 7
     gway_retention_dry_run: true
   tasks:
-    - name: Refuse deletion mode and require explicit appliance account
+    - name: Require exactly one explicit inventory host and non-root appliance account
       ansible.builtin.assert:
         that:
+          - gway_retention_target is defined
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == gway_retention_target
           - gway_retention_dry_run | bool
           - gway_retention_owner is defined
           - gway_retention_owner != 'root'
     - name: Inventory registered caches as appliance account
       ansible.builtin.script:
         cmd: >-
-          ../../scripts/health-retention-preview.py
+          {{ (playbook_dir ~ '/../../scripts/health-retention-preview.py') | quote }}
           --quotas {{ gway_retention_quotas_mib | to_json | quote }}
           --artifact-days {{ gway_retention_artifact_days | int }}
         executable: /usr/bin/python3

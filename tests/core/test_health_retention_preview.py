@@ -3,9 +3,10 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
-    'health_retention_preview', Path(__file__).resolve().parents[1] /
+    'health_retention_preview', Path(__file__).resolve().parents[2] /
     'scripts/health-retention-preview.py')
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -42,3 +43,22 @@ class StoragePreviewTests(unittest.TestCase):
         self.assertEqual(m.inventory(self.root, os.getuid(), limit=0)['status'], 'blocked')
         with self.assertRaises(ValueError):
             m.preview(self.home, os.getuid(), {**m.QUOTAS, 'pip': True})
+
+    def test_parent_symlink_hardlink_and_backup_block(self):
+        linked = self.home / 'linked'
+        linked.symlink_to(self.root.parent, target_is_directory=True)
+        self.assertEqual(m.inventory(linked / 'pip', os.getuid())['status'], 'blocked')
+        data = self.root / 'data'
+        data.touch()
+        alias = self.home / 'alias'
+        os.link(data, alias)
+        self.assertEqual(m.inventory(self.root, os.getuid())['status'], 'blocked')
+        alias.unlink()
+        (self.root / 'backup-copy').mkdir()
+        self.assertEqual(m.inventory(self.root, os.getuid())['status'], 'blocked')
+
+    def test_cli_rejects_root_before_inventory(self):
+        with patch.object(m.os, 'geteuid', return_value=0), patch.object(m, 'preview') as run:
+            with self.assertRaises(SystemExit):
+                m.main([])
+            run.assert_not_called()

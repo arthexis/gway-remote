@@ -70,11 +70,29 @@
           - "import importlib.util; p='{{ enrollment_root }}/gway_remote/wireguard_satellite.py'; s=importlib.util.spec_from_file_location('satellite',p); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); assert m.DEVICE_RE.fullmatch('ocpp-abb-1')"
       changed_when: false
 
-    - name: Restart enrollment owner only when its modules changed
+    - name: Ensure existing enrollment service drop-in directory
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ enrollment_service }}.d"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Converge narrow managed-bootstrap permissions
+      ansible.builtin.copy:
+        src: "{{ enrollment_source }}/ansible/roles/watchtower_enrollment_production/files/managed-bootstrap.conf"
+        dest: "/etc/systemd/system/{{ enrollment_service }}.d/50-managed-bootstrap.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      register: enrollment_managed_dropin
+
+    - name: Restart enrollment owner only when its modules or managed permissions changed
       ansible.builtin.systemd:
         name: "{{ enrollment_service }}"
+        daemon_reload: true
         state: restarted
-      when: enrollment_code.changed
+      when: enrollment_code.changed or enrollment_managed_dropin.changed
 
     - name: Verify enrollment owner remains active
       ansible.builtin.command:

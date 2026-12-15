@@ -172,6 +172,10 @@ class FederatedProviders:
     def discover(self, builtins=()):
         return self._discover(builtins=builtins)
 
+    def discover_catalog(self, builtins=()):
+        """List healthy contracts without using the result to dispatch calls."""
+        return self._discover(builtins=builtins, catalog_only=True)
+
     def discover_for_call(self, name, *, node=None):
         """Read fresh declarations from the explicit target, or discover across the fleet."""
         from .mcp_provider_selection import source_candidates
@@ -185,7 +189,7 @@ class FederatedProviders:
                               requested_tool=hint)
 
     def _discover(self, builtins=(), *, nodes=None, enrolled=None,
-                  selection=None, requested_tool=None):
+                  selection=None, requested_tool=None, catalog_only=False):
         replies, health = {}, {}
         nodes = tuple(self.nodes()) if nodes is None else nodes
         enrolled = nodes if enrolled is None else enrolled
@@ -224,9 +228,18 @@ class FederatedProviders:
             if response is not None:
                 replies[node] = response
         tools, routes = catalog_from_nodes(builtins, replies)
+        conflicts = {} if catalog_only else None
         if self.canonical:
             from .mcp_node_routing import canonical_catalog
-            tools, routes = canonical_catalog(builtins, tools, routes, legacy_aliases=self.legacy_aliases)
+            tools, routes = canonical_catalog(builtins, tools, routes,
+                                              legacy_aliases=self.legacy_aliases,
+                                              catalog_conflicts=conflicts)
+            if conflicts:
+                # Identifiers are validated by catalog_from_nodes. Bound the
+                # log to one summary and never emit contract contents.
+                from itertools import islice
+                _LOG.warning("mcp_federation withheld_count=%d conflicts=%s", len(conflicts),
+                             [(c.tool, c.nodes, c.fields) for c in islice(conflicts.values(), 4)])
         # Only validated current declarations can update historical names.
         # Bounded by enrolled nodes and catalog limits; never used to dispatch.
         now = time.monotonic()
@@ -250,7 +263,7 @@ class FederatedProviders:
                     self._select_support.pop(node, None)
             self._prior = {n: entry for n, entry in self._prior.items()
                            if n in enrolled and now-entry[0] <= 300}
-            for node in replies if selection is None else ():
+            for node in replies if selection is None and not conflicts else ():
                 names = {name: route[3] for name, route in routes.items()
                          if node in (route[5] if len(route) > 5 else (route[0],))}
                 self._prior[node] = (now, names)
@@ -447,7 +460,7 @@ class FederatedProviders:
             return False
         return True
 
-    def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None):
+    def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None, financial_receipt_reader=None):
         """Dispatch a route already authenticated and classified by the gateway.
 
         The HTTP gateway may pass the exact routes snapshot used for public OAuth
@@ -456,6 +469,16 @@ class FederatedProviders:
         """
         if routes is None:
             _, routes = self.discover()
+        from .financial_receipt import TOOL as financial_tool
+        if name in routes and routes[name][1:3] == ("arthexis", financial_tool):
+            from .mcp_node_routing import selected_route
+            route, downstream = selected_route(routes[name], name, arguments)
+            if (route[:4] != ("ocpp-abb-1", "arthexis", financial_tool, "execute")
+                    or authorized_scope != "execute" or not callable(financial_receipt_reader)
+                    or set(downstream) != {"source_request_id"}):
+                raise PermissionError("financial_receipt_admission_denied")
+            document = financial_receipt_reader(downstream["source_request_id"])
+            arguments = {**arguments, "document_json": document}
         invoke = self.transport.invoke
         channel = self.agentops_status_channel
         from .mcp_https_read_contract import (RECURRING_GET, REPO_CONTEXT_CHECKS, SCHEDULED_GET,
@@ -558,7 +581,7 @@ class FederatedProviders:
                                    invoke_principal=getattr(self.transport, "invoke_principal", None))
 
 
-def federated_tool_result(selected):
+def federated_tool_result(selected, *, provider=None):
     """Preserve bounded MCP images; keep all existing text provider output unchanged.
 
     The gateway historically wraps provider results as JSON text. Only a
@@ -567,6 +590,24 @@ def federated_tool_result(selected):
     """
     import base64
     import json
+
+    if provider == "arthexis":
+        # Authenticated route identity, never a caller argument.
+        if type(selected) is not dict or type(selected.get("isError")) is not bool:
+            raise ValueError("invalid_drive_result")
+        error = selected["isError"]
+        expected = {"content", "isError"} if error else {"content", "structuredContent", "isError"}
+        if set(selected) != expected or type(selected["content"]) is not list or len(selected["content"]) != 1:
+            raise ValueError("invalid_drive_result")
+        item = selected["content"][0]
+        if (type(item) is not dict or set(item) != {"type", "text"} or item["type"] != "text"
+                or type(item["text"]) is not str or len(item["text"].encode()) > 128 * 1024):
+            raise ValueError("invalid_drive_result")
+        if not error:
+            value = selected["structuredContent"]
+            if type(value) is not dict or json.loads(item["text"]) != value:
+                raise ValueError("invalid_drive_result")
+        return selected
 
     if (type(selected) is dict and type(selected.get("content")) is list
             and any(type(item) is dict and item.get("type") == "image"

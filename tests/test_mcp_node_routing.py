@@ -2,7 +2,7 @@
 import unittest
 
 from gway_remote.mcp_federated_catalog import FederationError, catalog_from_nodes
-from gway_remote.mcp_node_routing import canonical_node_index, resolve_node_route
+from gway_remote.mcp_node_routing import canonical_catalog, canonical_node_index, resolve_node_route
 from tests.test_mcp_multinode_federation import reply
 
 
@@ -49,6 +49,24 @@ class CanonicalNodeRoutingTests(unittest.TestCase):
             "gway-001": reply("gway-001"), "gway-004": other})
         with self.assertRaisesRegex(FederationError, "incompatible_tool_contract"):
             canonical_node_index(tools, routes)
+
+    def test_catalog_withholds_all_aliases_and_does_not_readmit_a_third_node(self):
+        replies = {node: reply(node) for node in ("gway-001", "gway-004", "gway-005")}
+        other = replies["gway-004"]["providers"][0]["tools"]
+        other[0]["inputSchema"]["properties"] = {"extra": {"type": "string"}}
+        other[1]["inputSchema"]["properties"] = {"another": {"type": "boolean"}}
+        tools, routes = catalog_from_nodes([], replies)
+        conflicts = {}
+        public, projected = canonical_catalog([], tools, routes, legacy_aliases=True,
+                                              catalog_conflicts=conflicts)
+        self.assertEqual(public, [])
+        self.assertEqual(projected, {})
+        self.assertEqual(set(conflicts), {"agentops__status", "agentops__submit"})
+
+        other[0]["inputSchema"]["properties"] = {"node": {"type": "string"}}
+        tools, routes = catalog_from_nodes([], replies)
+        with self.assertRaisesRegex(FederationError, "reserved_routing_argument"):
+            canonical_catalog([], tools, routes, catalog_conflicts={})
 
     def test_reserved_argument_fails_closed(self):
         other = reply("gway-004")

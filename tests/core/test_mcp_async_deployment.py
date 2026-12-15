@@ -10,6 +10,17 @@ from gway_remote import mcp_deployment_broker as broker
 
 
 class AsyncDeploymentTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ledger = broker.Jobs(Path(tmp.name) / "jobs.sqlite3")
+        gate = patch.object(broker, "Jobs", return_value=ledger)
+        gate.start()
+        self.addCleanup(gate.stop)
+        active = patch.object(broker, "_require_current_package")
+        active.start()
+        self.addCleanup(active.stop)
+
     def test_worker_imports_exact_package_without_pythonpath_or_checkout_cwd(self):
         argv = broker._worker_argv("sample", "a" * 32)
         self.assertEqual(argv[1:4], ["-I", "-B", "-c"])

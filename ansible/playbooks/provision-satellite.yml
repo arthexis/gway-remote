@@ -1,0 +1,112 @@
+---
+# Local console only. This is a composition of existing owner installers,
+# not an enrollment or deployment authorization mechanism.
+# Owner installers run directly in scripts/provision-satellite.sh, not here.
+- name: Plan or preflight a staged OCPP satellite
+  hosts: satellite_staging
+  connection: local
+  gather_facts: true
+  become: false
+  any_errors_fatal: true
+  vars:
+    satellite_action: plan
+    satellite_remote_checkout: "{{ playbook_dir }}/../.."
+  tasks:
+    - name: Validate isolated profile and explicit action
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname in ['gway-003', 'gway-006']
+          - satellite_action in ['plan', 'preflight'] or (ansible_check_mode and satellite_action == 'apply')
+          - satellite_profile.id == 'ocpp-satellite'
+          - satellite_profile.version == 1
+          - satellite_profile.architecture == 'aarch64'
+          - satellite_profile.collector_node == 'ocpp-abb-1'
+          - satellite_profile.reports_role == 'satellite'
+          - satellite_profile.agentops == false
+          - satellite_profile.remote_managed_repositories == []
+          - satellite_profile.discover_dhcp == false
+          - satellite_profile.discover_wired_auto == false
+          - satellite_profile.components | map(attribute='repository') | list == ['arthexis/ocpp-csms', 'arthexis/ocpp-reports']
+          - satellite_profile.components | map(attribute='revision') | select('match', '^[0-9a-f]{40}$') | list | length == 2
+
+        fail_msg: Invalid satellite profile or action. For installation use scripts/provision-satellite.sh --apply.
+
+    - name: Report profile without claiming enrollment or installation
+      ansible.builtin.debug:
+        msg:
+          node: "{{ inventory_hostname }}"
+          site: "{{ satellite_site }}"
+          profile: "{{ satellite_profile }}"
+          action: "{{ 'plan' if ansible_check_mode else satellite_action }}"
+          enrollment: separate_operator_bootstrap
+          uplink_activation: separate_console_trial
+          collector_credentials: separate_private_provisioning
+          field_acceptance: pending
+
+    - name: Plan existing NetworkManager policy only on the intended console
+      when:
+        - nm_uplink is defined
+        - ansible_facts.hostname == inventory_hostname
+      block:
+        - name: Reject network activation in this composition
+          ansible.builtin.assert:
+            that:
+              - nm_uplink_action | default('plan') == 'plan'
+              - not (nm_uplink_apply | default(false) | bool)
+        - name: Invoke existing read-only uplink role
+          ansible.builtin.include_role:
+            name: ../roles/nm_uplink
+          vars:
+            nm_uplink_action: plan
+
+    - name: Preflight only after explicit local commissioning approval
+      when:
+        - satellite_action == 'preflight'
+        - not ansible_check_mode
+      block:
+        - name: Require matching fresh-node identity and reviewed source locations
+          ansible.builtin.assert:
+            that:
+              - ansible_facts.hostname == inventory_hostname
+              - ansible_facts.system == 'Linux'
+              - ansible_facts.os_family == 'Debian'
+              - ansible_facts.architecture == satellite_profile.architecture
+              - ansible_facts.user_uid | int != 0
+              - satellite_console_approved | default(false) | bool
+              - satellite_remote_revision is defined
+              - satellite_remote_revision is match('^[0-9a-f]{40}$')
+              - satellite_csms_checkout is defined
+              - satellite_reports_checkout is defined
+              - satellite_csms_checkout is match('^/')
+              - satellite_reports_checkout is match('^/')
+        - name: Verify wired interface exists
+          ansible.builtin.stat:
+            path: /sys/class/net/eth0
+          register: satellite_eth0
+        - name: Require the wired interface before owner installers
+          ansible.builtin.assert:
+            that: satellite_eth0.stat.exists
+        - name: Verify clean component revisions
+          ansible.builtin.shell: |
+            set -eu
+            actual="$(git -C "$SOURCE" rev-parse --verify HEAD)"
+            if [ "$actual" != "$REVISION" ]; then
+              printf 'Revision mismatch: expected %s, found %s\n' "$REVISION" "$actual" >&2
+              exit 1
+            fi
+            dirty="$(git -C "$SOURCE" status --porcelain --untracked-files=all)"
+            if [ -n "$dirty" ]; then
+              printf 'Component checkout is dirty\n' >&2
+              exit 1
+            fi
+          environment:
+            SOURCE: "{{ item.path }}"
+            REVISION: "{{ item.revision }}"
+          loop:
+            - {name: gway-remote, path: "{{ satellite_remote_checkout }}", revision: "{{ satellite_remote_revision }}"}
+            - {name: ocpp-csms, path: "{{ satellite_csms_checkout }}", revision: "{{ satellite_profile.components[0].revision }}"}
+            - {name: ocpp-reports, path: "{{ satellite_reports_checkout }}", revision: "{{ satellite_profile.components[1].revision }}"}
+          loop_control:
+            label: "{{ item.name }}"
+          changed_when: false

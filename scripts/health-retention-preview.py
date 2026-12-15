@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import pwd
 import stat
 import time
 
@@ -69,9 +70,17 @@ def preview(home, uid, quotas, artifact_days=7):
     return dict(schema=1, dry_run=True, deletion_enabled=False, entries=rows)
 
 
-if __name__ == '__main__':
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--quotas', default=json.dumps(QUOTAS))
     parser.add_argument('--artifact-days', type=int, default=7)
-    args = parser.parse_args()
-    print(json.dumps(preview(Path.home(), os.getuid(), json.loads(args.quotas), args.artifact_days)))
+    args = parser.parse_args(argv)
+    uid = os.geteuid()
+    if uid == 0 or uid != os.getuid():
+        parser.error('run as a non-root appliance account')
+    home = Path(pwd.getpwuid(uid).pw_dir)
+    print(json.dumps(preview(home, uid, json.loads(args.quotas), args.artifact_days)))
+
+
+if __name__ == '__main__':
+    main()

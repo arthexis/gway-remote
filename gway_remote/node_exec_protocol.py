@@ -14,8 +14,8 @@ import time
 
 from .node_exec_identity import require_account
 from .node_exec_internal_wire import COORDINATION_OPS, OWNER_FIELDS, OWNER_OPS
-from .node_exec_contract import (ABB_PROVIDER_READ_OPERATIONS, RELAY_ONLY_NODE,
-                                 abb_ocpp_catalog_allowed, abb_ocpp_registration,
+from .node_exec_contract import (ABB_DEPLOYMENT_OPERATIONS, ABB_PROVIDER_READ_OPERATIONS, RELAY_ONLY_NODE,
+                                 abb_provider_catalog_allowed, abb_ocpp_registration, abb_drive_registration,
                                  validate_abb_relay_request, validate_command,
                                  validate_request_id, PROFILE_PROTOCOL_VERSION,
                                  experimental_runtime_seconds)
@@ -83,7 +83,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         raise PermissionError("unapproved node")
     if host == RELAY_ONLY_NODE:
         validate_abb_relay_request(req)
-        if op in ABB_PROVIDER_READ_OPERATIONS and trusted_relay is not True:
+        if op in (ABB_PROVIDER_READ_OPERATIONS | ABB_DEPLOYMENT_OPERATIONS) and trusted_relay is not True:
             raise PermissionError("ABB provider read requires trusted relay")
     rid = validate_request_id(req["request_id"])
     if op in ("submit", "result", "cancel", "submit_profile", "result_profile", "cancel_profile"):
@@ -143,20 +143,28 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     if op == "deployment_discovery":
         from .mcp_deployment_resolver import deployment_catalog
         try:
-            result = deployment_catalog()
+            if host == RELAY_ONLY_NODE:
+                from .abb_deployment_policy import catalog
+                result = catalog()
+            else:
+                result = deployment_catalog()
         except (ValueError, PermissionError, OSError):
             return {"node": host, "request_id": rid, "error": "deployment_declaration_invalid"}
         return {"node": host, "request_id": rid, "result": result}
     if op in ("deployment_preview", "deployment_status", "deployment_run"):
         from .mcp_deployment_broker import preview, request_status, accept
         from .mcp_deployment_resolver import deployment_error_code
+        options = {}
+        if host == RELAY_ONLY_NODE:
+            from .abb_deployment_policy import resolve
+            options["resolve"] = resolve
         try:
             if op == "deployment_preview":
-                result = preview(req["application"])
+                result = preview(req["application"], **options)
             elif op == "deployment_status":
-                result = request_status(req["application"], rid)
+                result = request_status(req["application"], rid, **options)
             else:
-                result = accept(req["application"], rid, expected_revision=req["expected_revision"])
+                result = accept(req["application"], rid, expected_revision=req["expected_revision"], **options)
         except (ValueError, PermissionError, OSError) as exc:
             return {"node": host, "request_id": rid, "error": deployment_error_code(exc)}
         return {"node": host, "request_id": rid, "result": result}
@@ -173,7 +181,10 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         from .mcp_node_providers import provider_call
         scope = validate(req, host)
         reserve(req)
-        result = provider_call(discover_installed_providers(), provider=req["provider"],
+        registrations = discover_installed_providers()
+        if host == RELAY_ONLY_NODE:
+            registrations = tuple(r for r in registrations if abb_drive_registration(r))
+        result = provider_call(registrations, provider=req["provider"],
                                tool=req["tool"], arguments=req["arguments"],
                                authorized_scope=scope, verified_principal=req["principal"])
         return {"node": host, "request_id": rid, "result": result}
@@ -184,9 +195,10 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         registrations = discover_installed_providers()
         registry_ms = (time.monotonic_ns() - registry_started) // 1_000_000
         if host == RELAY_ONLY_NODE:
-            # No other installed provider, mutable mode or arbitrary argv may
-            # acquire authority through this node's read-only extension.
-            registrations = tuple(r for r in registrations if abb_ocpp_registration(r))
+            # Only exact OCPP reads or fixed Drive discovery are admitted.
+            # Drive invocation exclusively uses the owner RPC branch above.
+            registrations = tuple(r for r in registrations if abb_ocpp_registration(r) or
+                                  (op == "provider_list" and abb_drive_registration(r)))
         if op == "provider_list":
             request, scope = {"operation": "provider_list"}, "read"
         elif op == "provider_select":
@@ -226,7 +238,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         else:
             result = dispatch_node_provider_request(registrations, request, **options)
         if host == RELAY_ONLY_NODE and op == "provider_list":
-            if not all(abb_ocpp_catalog_allowed(p) for p in result["providers"]):
+            if not all(abb_provider_catalog_allowed(p) for p in result["providers"]):
                 raise PermissionError("ABB provider catalog denied")
             for provider in result["providers"]:
                 # The generic discovery helper also advertises optimizations
@@ -320,8 +332,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             raise PermissionError('probe_node_denied')
         command = nonce_command(rid)
         if op == 'health_probe_submit':
+            from .node_exec_worker import ExecutorBusy
             try:
                 jobs.submit(host, command, request_id=rid,health_probe=True)
+            except ExecutorBusy:
+                return {'node': host, 'request_id': rid, 'status': 'busy'}
             except RuntimeError as exc:
                 if str(exc) == 'executor user manager unavailable':
                     return {'node':host,'request_id':rid,'status':'rejected','failure_stage':'worker_readiness'}

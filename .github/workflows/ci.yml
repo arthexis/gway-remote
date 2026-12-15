@@ -30,15 +30,38 @@ jobs:
         run: python -m pip install 'webauthn==3.0.1'
       - name: Run subsystem tests with timings
         run: python -m pytest tests/${{ matrix.group }} -v --durations=0 --durations-min=0
+      - name: Exercise AgentOps provider and runtime contract
+        if: matrix.group == 'core'
+        run: python -m pytest tests/test_agentops_mcp_submit.py tests/test_mcp_agentops_runtime.py -v
       - name: Exercise root-level workspace inspect security suite
         if: matrix.group == 'core'
-        run: python -m pytest tests/test_workspace_inspect_mcp.py -v
+        run: python -m pytest tests/test_workspace_inspect_mcp.py tests/test_abb_deployment_policy.py -v
       - name: Exercise signed bridge response budgets and isolated HTTP gateway
         if: matrix.group == 'core'
         run: python -m pytest tests/test_mcp_bridge_gateway_dispatch.py tests/test_mcp_bridge_multinode_p2.py tests/test_mcp_bridge_transport.py -v
       - name: Exercise root-level Android MCP security and federation contracts
         if: matrix.group == 'core'
         run: python -m pytest tests/test_mcp_android_device.py -v
+
+  networkmanager-uplink:
+    name: NetworkManager uplink / isolated DHCP and routing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise real NetworkManager in a disposable container and namespaces
+        run: |
+          sudo modprobe wireguard
+          docker run --rm --privileged \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" \
+            --workdir /workspace debian:12-slim bash -ec '
+              apt-get update
+              apt-get install -y --no-install-recommends ansible-core busybox dbus iproute2 \
+                iputils-ping network-manager procps python3-websockets systemd wireguard-tools
+              bash scripts/test-nm-uplink-isolated.sh
+            '
 
   bootstrap:
     name: Bootstrap / enrollment, repair and host trust
@@ -120,6 +143,8 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/mcp-external-monitor.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
           ansible-playbook --syntax-check -i 'gway-004,' ansible/migrate-executor-004.yml
+      - name: Validate isolated satellite staging plan
+        run: python -m pytest tests/deployment/test_satellite_profile.py -v
       - name: Observe deployment E2E in disposable inventory (no deployment)
         env:
           GWAY_OBSERVE_RUN_E2E: '1'
@@ -178,7 +203,7 @@ jobs:
     name: CI
     if: always()
     # Every independent PR validation job must be required here; see tests/support/test_ci_gate.py.
-    needs: [unit, bootstrap, mcp-provider-lifecycle-ansible, webauthn-python310, validation, ansible-core-2-12, ssh-config]
+    needs: [unit, bootstrap, mcp-provider-lifecycle-ansible, webauthn-python310, validation, ansible-core-2-12, ssh-config, networkmanager-uplink]
     runs-on: ubuntu-latest
     steps:
       - name: Require all pull request checks

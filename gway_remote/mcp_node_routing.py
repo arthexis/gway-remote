@@ -1,4 +1,4 @@
-"""Canonical routing primitives; not yet wired into the active gateway."""
+"""Canonical routing and catalog projection for attested nodes."""
 from copy import deepcopy
 
 from .mcp_federated_catalog import FederationError
@@ -6,7 +6,17 @@ from .mcp_tool_scope import required_scope
 from .node_exec_contract import RELAY_ONLY_NODE
 
 
-def canonical_node_index(declarations, routes):
+class ToolContractConflict(FederationError):
+    """Carry only a validated operation, its two node IDs and field names."""
+
+    def __init__(self, tool, nodes, fields):
+        super().__init__("incompatible_tool_contract")
+        self.tool = tool
+        self.nodes = nodes
+        self.fields = fields
+
+
+def canonical_node_index(declarations, routes, *, catalog_conflicts=None):
     """Group already authenticated, validated routes by operation and node."""
     contracts = {}
     index = {}
@@ -26,9 +36,19 @@ def canonical_node_index(declarations, routes):
             raise FederationError("reserved_routing_argument")
         if scope != required_scope(declaration):
             raise FederationError("incompatible_tool_scope")
+        if catalog_conflicts is not None and name in catalog_conflicts:
+            continue
         signature = (source, operation, schema, declaration.get("annotations"), scope)
         if name in contracts and contracts[name][0] != signature:
-            raise FederationError("incompatible_tool_contract")
+            fields = ("provider", "operation", "inputSchema", "annotations", "scope")
+            differing = tuple(field for field, first, current in
+                              zip(fields, contracts[name][0], signature) if first != current)
+            conflict = ToolContractConflict(name, (next(iter(index[name])), node), differing)
+            if catalog_conflicts is None:
+                raise conflict
+            catalog_conflicts[name] = conflict
+            del contracts[name], index[name]
+            continue
         if name not in contracts:
             public = deepcopy(declaration)
             public["name"] = name
@@ -64,17 +84,21 @@ def resolve_node_route(index, name, arguments, *, legacy_read_node=None):
     return candidates[node], downstream
 
 
-def canonical_catalog(builtins, declarations, routes, *, legacy_aliases=True):
-    """Project canonical public operations and optionally pinned old aliases."""
-    from .mcp_catalog import compose_catalog
-    public, index = canonical_node_index(declarations, routes)
+def canonical_catalog(builtins, declarations, routes, *, legacy_aliases=True,
+                      catalog_conflicts=None):
+    """Project canonical names and aliases, optionally withholding conflicts."""
+    from .mcp_catalog import ToolCatalogError, compose_catalog
+    public, index = canonical_node_index(declarations, routes, catalog_conflicts=catalog_conflicts)
+    withheld = catalog_conflicts or {}
+    if withheld and any(tool.get("name") in withheld for tool in builtins):
+        raise ToolCatalogError("duplicate tool name")
     projected = {}
     for name, candidates in index.items():
         # Scope is identical for every candidate by contract validation.
         representative = candidates.get("gway-001") or next(iter(candidates.values()))
         projected[name] = (*representative, candidates)
     for alias, route in routes.items():
-        if alias in index and route[1] + "__" + route[2] != alias:
+        if (alias in index or alias in withheld) and route[1] + "__" + route[2] != alias:
             raise FederationError("ambiguous_public_alias")
     aliases = []
     if legacy_aliases:
@@ -82,7 +106,10 @@ def canonical_catalog(builtins, declarations, routes, *, legacy_aliases=True):
             name = tool["name"]
             if name not in routes:
                 continue
-            if name in index or routes[name][0] == RELAY_ONLY_NODE:
+            node, source, operation = routes[name][:3]
+            if source + "__" + operation in withheld:
+                continue  # A legacy name must not reintroduce a withheld operation.
+            if name in index or node == RELAY_ONLY_NODE:
                 # ABB has no historic aliases to preserve. Its first provider
                 # rollout exposes only canonical names with explicit routing.
                 continue

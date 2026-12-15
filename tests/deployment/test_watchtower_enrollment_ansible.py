@@ -44,6 +44,23 @@ class WatchtowerEnrollmentAnsibleTests(unittest.TestCase):
         self.assertIn("Keep the legacy service running", runbook)
         self.assertIn("Do not restart", runbook)
 
+    def test_managed_completion_has_only_required_sandbox_permissions(self):
+        role = Path("ansible/roles/watchtower_enrollment_production")
+        unit = (role / "templates/gway-remote-watchtower-enroll-production.service.j2").read_text()
+        dropin = (role / "files/managed-bootstrap.conf").read_text()
+        lines = dict(line.split("=", 1) for line in dropin.splitlines()
+                     if "=" in line and not line.startswith("#"))
+        self.assertIn("ProtectSystem=strict", unit)
+        self.assertIn("ProtectHome=true", unit)
+        self.assertIn("NoNewPrivileges=true", unit)
+        self.assertEqual(lines, {
+            "ReadWritePaths": "-/etc/gway-mcp -/var/lib/gway-mcp-exec",
+            "CapabilityBoundingSet": "CAP_CHOWN CAP_SETUID CAP_SETGID",
+        })
+        tasks = (role / "tasks/main.yml").read_text()
+        self.assertIn("src: managed-bootstrap.conf", tasks)
+        self.assertIn("watchtower_production_unit.changed or watchtower_production_managed_dropin.changed", tasks)
+
     def test_production_role_stages_token_safe_nginx_contract(self):
         tasks = Path("ansible/roles/watchtower_enrollment_production/tasks/main.yml").read_text()
         logging = Path("ansible/roles/watchtower_enrollment_production/files/gway-remote-watchtower-log.conf").read_text()

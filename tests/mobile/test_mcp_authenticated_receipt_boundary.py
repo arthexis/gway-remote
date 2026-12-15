@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 from unittest.mock import Mock
 
 from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier
+from gway_remote.watchtower_exec_transport import RequestLedger
 from gway_remote.mcp_bearer_gateway import make_server
 from gway_remote.mcp_bridge_sessions import BridgeSessions
 from gway_remote.mcp_bridge_transport import AuthenticatedBridge, BridgeUnixServer, call_unix
@@ -27,6 +28,7 @@ class AuthenticatedReceiptBoundaryTests(unittest.TestCase):
             verifier = BearerVerifier(registry.path)
             principal = verifier.execution_principal(owner)
             executor = Mock()
+            executor.ledger = RequestLedger(Path(home) / "requests.sqlite3")
             rid = "e" * 32
             executor.exec.return_value = {
                 "node": "gway-001", "request_id": rid, "status": "uncertain",

@@ -19,10 +19,6 @@ esac
 [ -f /etc/gway-mcp-gateway/link.env ] || { echo "Watchtower OAuth not provisioned" >&2; exit 2; }
 [ -f /etc/systemd/system/gway-mcp-link.service ] || exit 2
 [ -L /opt/gway-mcp/current ] || exit 2
-[ ! -e /opt/gway-mcp/.runtime-transition.json ] &&
-[ ! -L /opt/gway-mcp/.runtime-transition.json ] || {
-  echo "Unfinished Watchtower runtime transition; explicit recovery required" >&2; exit 3;
-}
 systemctl is-enabled --quiet gway-mcp-link.service || exit 2
 systemctl is-enabled --quiet gway-mcp-gateway.service || exit 2
 sudo -n true || { echo "Unattended existing Ansible sudo unavailable" >&2; exit 2; }
@@ -59,7 +55,8 @@ git -C "$tmp/source" checkout --quiet --detach "$sha"
 # This existing playbook performs staged activation, checks the OAuth/gateway
 # services and restores the previous release pointer/units on failure.
 ansible-playbook -i localhost, -c local \
-  "$tmp/source/ansible/playbooks/watchtower-mcp.yml"
+  "$tmp/source/ansible/playbooks/watchtower-mcp.yml" \
+  -e mcp_supersede_untouched_preparation=true
 
 # Enrollment is a distinct pre-provisioned Watchtower-only service. Refresh it
 # from the same reviewed SHA; never run this play on a satellite or gway-001.

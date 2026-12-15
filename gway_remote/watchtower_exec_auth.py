@@ -50,6 +50,16 @@ class AuthorizedExecution:
                 rows[0]["address"] != pinned.wireguard_address):
             raise PermissionError("current enrolled execution eligibility denied")
 
+    def _check_start_eligibility(self, node, request_id, principal):
+        try:
+            self._current_eligibility(node)
+        except PermissionError:
+            # Record the failed check at its origin, before the signed bridge
+            # can collapse the error. This is not a claim about SSH or dispatch.
+            from .watchtower_exec_failure_receipts import FailureReceipts
+            FailureReceipts(self.ledger).record(request_id, principal, "current_eligibility")
+            raise
+
     def _negotiate_profile(self, node, profile, deadline):
         from .node_exec_profile_policy import allowed_profiles
         budget = experimental_runtime_seconds(profile)
@@ -97,7 +107,7 @@ class AuthorizedExecution:
             deadline = time.monotonic() + PROFILE_START_WORK_SECONDS
             if _profile_deadline is not None:
                 deadline = min(deadline, _profile_deadline)
-        self._current_eligibility(node)
+        self._check_start_eligibility(node, request_id, principal)
         # First insertion wins. Retrying an already known request ID never
         # redispatches, even when its status is uncertain or the process restarted.
         from datetime import timedelta
@@ -148,7 +158,7 @@ class AuthorizedExecution:
                 self.ledger.expire_profile_reservation(request_id)
                 existing = self.ledger.get(request_id)
             return self._execution_start_receipt(request_id, node, existing["state"], profile)
-        self._current_eligibility(node)
+        self._check_start_eligibility(node, request_id, principal)
         if profile is not None:
             from .node_exec_profile_policy import allowed_profiles
             if allowed_profiles(node).get(profile) != experimental_runtime_seconds(profile):
@@ -161,6 +171,8 @@ class AuthorizedExecution:
         if status == "uncertain" and evidence.get("failure_stage") in (
                 "ssh_transport", "worker_readiness"):
             response["failure_stage"] = evidence["failure_stage"]
+            from .watchtower_exec_failure_receipts import FailureReceipts
+            FailureReceipts(self.ledger).record(request_id, principal, evidence["failure_stage"])
         if profile is not None:
             # Profile calls are always asynchronous: negotiation and dispatch
             # have separate bounded RPCs; no inline result RPC is started.
@@ -186,6 +198,9 @@ class AuthorizedExecution:
         from .mcp_deployment_resolver import normalize_application
         from .watchtower_exec_transport import SSHTransportFailure
         application = normalize_application(application)
+        if node == RELAY_ONLY_NODE:
+            from .node_exec_contract import validate_abb_deployment_application
+            validate_abb_deployment_application(application)
         if type(node) is not str or revision != "main":
             raise ValueError("unsupported deployment revision or target")
         try:
@@ -204,6 +219,8 @@ class AuthorizedExecution:
             response = pinned.invoke({
                 "operation": "deployment_preview", "node": node,
                 "request_id": request_id, "application": application})
+        except PermissionError:
+            raise PermissionError("deployment_permission_denied") from None
         except (SSHTransportFailure, OSError, subprocess.SubprocessError):
             raise PermissionError("deployment_ssh_unverified") from None
         except (ValueError, KeyError, TypeError):
@@ -212,7 +229,7 @@ class AuthorizedExecution:
                 response.get("request_id") == request_id and response.get("error") in {
                     "deployment_invalid_application", "deployment_unknown_application",
                     "deployment_not_enabled", "deployment_no_declaration",
-                    "deployment_declaration_invalid"}):
+                    "deployment_declaration_invalid", "deployment_permission_denied"}):
             raise PermissionError(response["error"])
         if (type(response) is not dict or response.get("node") != node or
                 response.get("request_id") != request_id or
@@ -248,6 +265,8 @@ class AuthorizedExecution:
         try:
             response = pinned.invoke({"operation": "deployment_discovery", "node": node,
                                       "request_id": request_id})
+        except PermissionError:
+            raise PermissionError("deployment_permission_denied") from None
         except (SSHTransportFailure, OSError, subprocess.SubprocessError):
             raise PermissionError("deployment_ssh_unverified") from None
         except (ValueError, KeyError, TypeError):
@@ -270,6 +289,9 @@ class AuthorizedExecution:
                     or (row["status"] == "declared" and (type(row["revision"]) is not str or not re.fullmatch(r"[0-9a-f]{40}", row["revision"])))
                     or (row["status"] != "declared" and row["revision"] is not None)):
                 raise PermissionError("deployment_node_protocol_unavailable")
+            if node == RELAY_ONLY_NODE:
+                from .node_exec_contract import validate_abb_deployment_application
+                validate_abb_deployment_application(row["application"])
             seen.add(row["application"])
         return {"node": node, "applications": response["result"]}
 
@@ -288,6 +310,9 @@ class AuthorizedExecution:
         from .mcp_deployment_resolver import normalize_application, DEPLOYMENT_NODE_ERRORS
         from .watchtower_exec_transport import _digest
         application = normalize_application(application)
+        if node == RELAY_ONLY_NODE:
+            from .node_exec_contract import validate_abb_deployment_application
+            validate_abb_deployment_application(application)
         if type(status) is not bool:
             raise ValueError("invalid deployment status")
         self._allow(principal)
