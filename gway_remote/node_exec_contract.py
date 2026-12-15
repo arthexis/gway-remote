@@ -98,14 +98,26 @@ ABB_ARTHEXIS_WEBHOOK_SCOPES = {
     "arthexis_webhook_disable": "execute",
 }
 ABB_ARTHEXIS_SCOPES = {**ABB_ARTHEXIS_PRODUCT_SCOPES, **ABB_ARTHEXIS_WEBHOOK_SCOPES}
+ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES = {
+    "arthexis_drive_release_train_bind": "execute",
+    "arthexis_drive_release_train_context": "read",
+    "arthexis_drive_release_train_checkpoint": "execute",
+    "arthexis_drive_release_train_checkpoint_reference": "read",
+    "arthexis_drive_release_train_track_effect": "execute",
+    "arthexis_drive_release_train_prepare_merge": "execute",
+    "arthexis_drive_release_train_reconcile": "read",
+    "arthexis_drive_release_train_refresh": "execute",
+}
+ABB_ARTHEXIS_CURRENT_SCOPES = {**ABB_ARTHEXIS_SCOPES, **ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES}
 ABB_ARTHEXIS_CATALOGS = (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_REVIEW_SCOPES,
-                         ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_PRODUCT_SCOPES, ABB_ARTHEXIS_SCOPES)
+                         ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_PRODUCT_SCOPES,
+                         ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_CURRENT_SCOPES)
 
 
 def abb_drive_allowed(provider, tool, scope):
     return (provider == "arthexis" and type(tool) is str
-            and tool in ABB_ARTHEXIS_SCOPES and scope in ("read", "execute")
-            and (scope == "execute" or ABB_ARTHEXIS_SCOPES[tool] == "read"))
+            and tool in ABB_ARTHEXIS_CURRENT_SCOPES and scope in ("read", "execute")
+            and (scope == "execute" or ABB_ARTHEXIS_CURRENT_SCOPES[tool] == "read"))
 
 
 def abb_drive_registration(registration):
@@ -126,6 +138,15 @@ def webhook_annotations_allowed(tool):
             and annotations.get("openWorldHint") is False)
 
 
+def release_train_annotations_allowed(tool):
+    annotations = tool.get("annotations")
+    return (type(annotations) is dict
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES[tool["name"]] == "read")
+            and annotations.get("destructiveHint") is False
+            and annotations.get("idempotentHint") is True
+            and annotations.get("openWorldHint") is False)
+
+
 def abb_provider_catalog_allowed(provider):
     if abb_ocpp_catalog_allowed(provider):
         return True
@@ -141,9 +162,11 @@ def abb_provider_catalog_allowed(provider):
             and provider.get("supports_provider_read") is True
             and len(tools) in tuple(map(len, ABB_ARTHEXIS_CATALOGS))
             and all(type(t) is dict and type(t.get("name")) is str
-                    and ABB_ARTHEXIS_SCOPES.get(t["name"]) == required_scope(t)
+                    and ABB_ARTHEXIS_CURRENT_SCOPES.get(t["name"]) == required_scope(t)
                     and (t["name"] not in ABB_ARTHEXIS_WEBHOOK_SCOPES
                          or webhook_annotations_allowed(t))
+                    and (t["name"] not in ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES
+                         or release_train_annotations_allowed(t))
                     for t in tools)
             and len({t["name"] for t in tools}) == len(tools)
             and {t["name"] for t in tools} in tuple(map(set, ABB_ARTHEXIS_CATALOGS)))
