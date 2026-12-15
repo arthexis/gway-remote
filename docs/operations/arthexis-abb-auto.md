@@ -104,3 +104,31 @@ Configuration is validated without logging values. Deployment does not
 generate, copy, rotate, delete or enable webhook credentials, change
 site.env, or provision subscriptions. Activate the scoped store only
 through separately authorized Arthexis lifecycle operations.
+
+## Reconcile the active provider without reinstalling
+
+If activation has succeeded but post-activation discovery failed, retain
+both the deployment receipt and activation backup. After correcting the
+installer contract, the owner may dispatch the existing main-only workflow
+with `reconcile_active_provider=true` and no `retry_failed_request`. This
+requires the exact admitted application main already active, a complete
+root-owned release, correct Git identity, a healthy process and loopback
+listener, and drained deployment receipts (verified cleanup for failed
+attempts of that revision). It holds the ordinary ABB reconciliation and
+deployment locks, clones the reviewed GWay main, and runs only the provider
+reconciliation playbook. The already running private socket is verified,
+not reinstalled or restarted. No release staging, migration, backup,
+application restart, broker accept or receipt rewrite is needed.
+OCPP and Arthexis process identity must remain unchanged.
+
+The installer and federated receiver accept only exact versioned catalogs.
+The 20-tool contract adds `arthexis_webhook_status` (read) and
+`arthexis_webhook_enable` / `arthexis_webhook_disable` (execute);
+their readOnlyHint, destructiveHint, idempotentHint and openWorldHint
+must be the expected boolean values. The manifest-only webhook recovery
+requires the full 20-tool catalog. Missing, duplicate, unknown or
+misannotated webhook tools fail closed before manifest publication.
+Owner binding and existing authenticated scopes still apply. No new
+OAuth grant, generic provider call or subscription is created.
+An ordinary reconciliation of an already active release refuses a stale
+manifest instead of falsely reporting full success.
