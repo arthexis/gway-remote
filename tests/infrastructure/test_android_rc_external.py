@@ -237,3 +237,83 @@ class ExternalTests(unittest.TestCase):
             archive.writestr("META-INF/TEST.RSA",b"fixture")
         with self.assertRaisesRegex(ValueError,"unexpected_v1_signature"):
             require_unsigned_apk(apk)
+
+    def signed_fixture(self):
+        from gway_remote.android_rc_external import signing_inputs
+        self.allocate()
+        built={"repository":self.c.repository,"repository_id":self.c.repository_id,
+               "candidate_id":self.c.candidate_id,"run_id":31,"artifact_id":34,
+               "unsigned_sha256":"c"*64,"workflow_sha":self.c.source_sha}
+        self.ledger.claim_dispatch(self.c.candidate_id,"built",build_inputs(self.c))
+        self.ledger.bind_dispatch(self.c.candidate_id,"built",31)
+        self.ledger.record(self.c.candidate_id,"built",built)
+        revision="f"*40
+        self.ledger.claim_dispatch(self.c.candidate_id,"signed",signing_inputs(self.c,built,revision))
+        return built,revision
+
+    def test_signed_archive_and_immutable_origin(self):
+        from gway_remote.android_rc_external import verify_signed_archive, advance_signed
+        built,revision=self.signed_fixture()
+        self.ledger.bind_dispatch(self.c.candidate_id,"signed",41)
+        apk=b"synthetic signed bytes"; cert="e"*64
+        payload={**asdict(self.c),"candidate_id":self.c.candidate_id,"build_workflow_sha":self.c.source_sha,
+                 "build_run_id":31,"unsigned_sha256":built["unsigned_sha256"],
+                 "apk_sha256":hashlib.sha256(apk).hexdigest(),"certificate_sha256":cert,
+                 "signing_workflow_sha":revision,"unsigned_artifact_id":34,"signing_run_id":41}
+        path=self.path/"signed.zip"
+        for index,change in enumerate(({},{"unsigned_artifact_id":35},{"repository_id":1},{"signing_run_id":42})):
+            with zipfile.ZipFile(path,"w") as archive:
+                archive.writestr("manifest.json",json.dumps({**payload,**change}))
+                archive.writestr("gway-remote.apk",apk)
+            output=self.path/f"apk-{index}"
+            if change:
+                with self.assertRaisesRegex(ValueError,"external_signed_manifest_mismatch"):
+                    verify_signed_archive(path,self.c,built,revision,41,44,cert,output,lambda _:cert)
+            else:
+                evidence=verify_signed_archive(path,self.c,built,revision,41,44,cert,output,lambda _:cert)
+                self.assertTrue(self.ledger.record(self.c.candidate_id,"signed",evidence))
+                self.assertFalse(self.ledger.record(self.c.candidate_id,"signed",evidence))
+                self.assertEqual(advance_signed(self.ledger,self.c,Mock(),self.path,revision=revision)["status"],
+                                 "external_signed_install_not_admitted")
+                with self.assertRaises(ValueError):
+                    self.ledger.record(self.c.candidate_id,"signed",{**evidence,"artifact_id":45})
+                with self.assertRaises(ValueError):
+                    self.ledger.record(self.c.candidate_id,"installed",{"fake":True})
+
+    def test_uncertain_sign_intent_no_replay(self):
+        from gway_remote.android_rc_external import advance_signed
+        _,revision=self.signed_fixture()
+        gate=Mock()
+        with self.assertRaisesRegex(ValueError,"dispatch_uncertain_reconcile_before_retry"):
+            advance_signed(self.ledger,self.c,gate,self.path,revision=revision)
+        gate.create_run.assert_not_called()
+
+
+    def test_upgrade_bridge_read_only(self):
+        from gway_remote.android_rc_external import upgrade_bridge_plan
+        old_digest="d"*64; certificate="e"*64
+        self.ledger.record(self.legacy.candidate_id,"built",{"run_id":10})
+        self.ledger.record(self.legacy.candidate_id,"signed",{"apk_sha256":old_digest,"certificate_sha256":certificate})
+        installed={"device":"gway-001","package":self.c.package,"version_code":819,
+                   "apk_sha256":old_digest,"certificate_sha256":certificate}
+        self.ledger.record(self.legacy.candidate_id,"installed",{"device":"gway-001","status":"installed",
+            "apk_sha256":old_digest,"certificate_sha256":certificate,"installed_after":installed})
+        built,revision=self.signed_fixture()
+        self.ledger.bind_dispatch(self.c.candidate_id,"signed",41)
+        self.ledger.record(self.c.candidate_id,"signed",{"repository":self.c.repository,
+            "repository_id":self.c.repository_id,"candidate_id":self.c.candidate_id,"run_id":41,
+            "artifact_id":44,"apk_sha256":"f"*64,"certificate_sha256":certificate,
+            "workflow_sha":revision,"unsigned_artifact_id":34,"unsigned_sha256":built["unsigned_sha256"],
+            "build_run_id":31,"signing_repository_id":1412159708})
+        before=self.ledger.read(self.c.candidate_id)
+        plan=upgrade_bridge_plan(self.ledger,self.c,installed=installed,published_version=816)
+        self.assertEqual((plan["from_version"],plan["to_version"]),(819,820))
+        self.assertFalse(plan["install_authorized"])
+        self.assertFalse(plan["publication_admission"])
+        self.assertEqual(plan["legacy_release_repository"],"arthexis/gway-remote")
+        self.assertEqual(self.ledger.read(self.c.candidate_id),before)
+        for change in ({"device":"other"},{"certificate_sha256":"c"*64},{"apk_sha256":"a"*64}):
+            with self.assertRaises(ValueError):
+                upgrade_bridge_plan(self.ledger,self.c,installed={**installed,**change},published_version=816)
+        with self.assertRaises(ValueError):
+            upgrade_bridge_plan(self.ledger,self.c,installed=installed,published_version=820)

@@ -55,10 +55,15 @@ def _candidate(row, ledger):
     require(set(stages)==set(data) and stages == list(order[:len(stages)]) and data.get("allocated") == asdict(c),
             "ledger_stage_invalid")
     if isinstance(c, RepositoryCandidate):
-        require(set(stages) <= {"allocated", "built"}, "external_candidate_signing_not_admitted")
+        require(set(stages) <= {"allocated", "built", "signed"}, "external_candidate_stage_not_admitted")
         if "built" in stages:
             from .android_rc_external import validate_built_evidence
             validate_built_evidence(payload, identifier, data["built"])
+        if "signed" in stages:
+            from .android_rc_external import validate_signed_evidence
+            row = ledger.db.execute("SELECT run_id,inputs FROM dispatch_intent WHERE candidate_id=? AND stage='signed'", (identifier,)).fetchone()
+            require(row is not None and row[0] == data["signed"]["run_id"], "external_signing_intent_mismatch")
+            validate_signed_evidence(c, data["built"], data["signed"], json.loads(row[1]))
     if "review_ready" in stages:
         r=data["review_ready"]; signed=data["signed"]
         after_lab = r.get("scope") == LAB_REVIEW_SCOPE
@@ -233,8 +238,10 @@ def _observe_release(ledger_path, api, clock, started, reads):
             # global reservation visible, but never compare its SHA to old main.
             result["candidate_state"] = "reserved" if published else "reserved_publication_unverified"
             result["active_candidate"] = {**newest, "next_stage":
-                "built" if "built" not in newest["recorded_stages"] else "signed"}
-            blockers.append("external_candidate_signer_not_admitted")
+                "installed" if "signed" in newest["recorded_stages"] else
+                "signed" if "built" in newest["recorded_stages"] else "built"}
+            blockers.append("external_upgrade_bridge_not_admitted" if "signed" in newest["recorded_stages"]
+                            else "external_candidate_signer_not_admitted")
             if any(run is None for _, run in ledger["runs"]):
                 blockers.append("dispatch_reconciliation_required")
         elif newest and newest["version_code"] > floor and "published" not in newest["recorded_stages"]:

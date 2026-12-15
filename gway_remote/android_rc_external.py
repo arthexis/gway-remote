@@ -326,6 +326,227 @@ def verify_signing_input(env, backend, external, destination):
     return c
 
 
+SIGN_WORKFLOW = "android-release-candidate-sign.yml"
+
+
+def signing_inputs(candidate, built, revision):
+    from gway_remote.android_release_candidate import SHA
+    validate_built_evidence(asdict(candidate), candidate.candidate_id, built)
+    require(isinstance(revision, str) and SHA.fullmatch(revision), "invalid_signing_revision")
+    return {"source_repository": candidate.repository, "expected_sha": candidate.source_sha,
+            "build_workflow_sha": candidate.source_sha, "workflow_sha": revision,
+            "build_run_id": str(built["run_id"]), "artifact_id": str(built["artifact_id"])}
+
+
+def external_signing_pins(candidate, built, revision):
+    from gway_remote.android_rc_coordinator import signing_pins
+    signing_inputs(candidate, built, revision)
+    return {**signing_pins(candidate, built, revision),
+            "RC_APPROVED_SOURCE_REPOSITORY": candidate.repository,
+            "RC_APPROVED_REPOSITORY_ID": str(candidate.repository_id),
+            "RC_APPROVED_SOURCE_TREE": candidate.source_tree,
+            "RC_APPROVED_CANDIDATE_ID": candidate.candidate_id}
+
+
+def validate_signed_evidence(candidate, built, evidence, inputs):
+    require(inputs == signing_inputs(candidate, built, inputs.get("workflow_sha")),
+            "external_signing_intent_mismatch")
+    require(set(evidence) == {"repository", "repository_id", "candidate_id", "run_id",
+            "artifact_id", "apk_sha256", "certificate_sha256", "workflow_sha",
+            "unsigned_artifact_id", "unsigned_sha256", "build_run_id", "signing_repository_id"}
+            and evidence["repository"] == candidate.repository
+            and evidence["repository_id"] == candidate.repository_id
+            and evidence["candidate_id"] == candidate.candidate_id
+            and evidence["signing_repository_id"] == SigningBackend.REPOSITORY_ID
+            and evidence["workflow_sha"] == inputs["workflow_sha"]
+            and evidence["unsigned_artifact_id"] == built["artifact_id"]
+            and evidence["unsigned_sha256"] == built["unsigned_sha256"]
+            and evidence["build_run_id"] == built["run_id"]
+            and all(type(evidence[k]) is int and evidence[k] > 0 for k in ("run_id", "artifact_id"))
+            and all(isinstance(evidence[k], str) and HEX.fullmatch(evidence[k])
+                    for k in ("apk_sha256", "certificate_sha256")), "external_signed_evidence_invalid")
+
+
+def verify_signed_archive(path, candidate, built, revision, run_id, artifact_id,
+                          certificate, output, inspect_certificate):
+    """Exact signed manifest and APK, retaining both repository identities."""
+    require(path.is_file() and 0 < path.stat().st_size < 110*1024*1024, "signed_archive_invalid")
+    with zipfile.ZipFile(path) as archive:
+        require(sorted(archive.namelist()) == ["gway-remote.apk", "manifest.json"],
+                "signed_archive_members_invalid")
+        apk = archive.getinfo("gway-remote.apk")
+        manifest = archive.getinfo("manifest.json")
+        require(0 < apk.file_size < 104857600 and 0 < manifest.file_size < 65536,
+                "signed_archive_size_invalid")
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                require(key not in result, "duplicate_manifest_field")
+                result[key] = value
+            return result
+        payload = json.loads(archive.read(manifest), object_pairs_hook=unique)
+        import shutil
+        with archive.open(apk) as source, output.open("xb") as dest:
+            shutil.copyfileobj(source, dest, 1024*1024)
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    expected = {**asdict(candidate), "candidate_id": candidate.candidate_id,
+                "build_workflow_sha": candidate.source_sha, "build_run_id": built["run_id"],
+                "unsigned_sha256": built["unsigned_sha256"], "apk_sha256": digest,
+                "certificate_sha256": certificate, "signing_workflow_sha": revision,
+                "unsigned_artifact_id": built["artifact_id"], "signing_run_id": run_id}
+    require(json.dumps(payload, sort_keys=True) == json.dumps(expected, sort_keys=True),
+            "external_signed_manifest_mismatch")
+    require(inspect_certificate(output) == certificate, "certificate_mismatch")
+    evidence = {"repository": candidate.repository, "repository_id": candidate.repository_id,
+                "candidate_id": candidate.candidate_id, "run_id": run_id, "artifact_id": artifact_id,
+                "apk_sha256": digest, "certificate_sha256": certificate, "workflow_sha": revision,
+                "unsigned_artifact_id": built["artifact_id"], "unsigned_sha256": built["unsigned_sha256"],
+                "build_run_id": built["run_id"], "signing_repository_id": SigningBackend.REPOSITORY_ID}
+    validate_signed_evidence(candidate, built, evidence, signing_inputs(candidate, built, revision))
+    return evidence
+
+
+def reconcile_signed(ledger, candidate, backend, artifact_dir, *, revision, run_id, certificate):
+    """Accept only the bound, successful protected signer run and its exact bytes."""
+    from gway_remote.android_rc_contracts import successful_run
+    from gway_remote.android_rc_coordinator import read_intent
+    from gway_remote.android_release_candidate import persist_private_apk
+    from gway_remote.android_canary_certificate import certificate_sha256
+    state = ledger.read(candidate.candidate_id)
+    built = state.get("built", {})
+    inputs = signing_inputs(candidate, built, revision)
+    require(state.get("allocated") == asdict(candidate)
+            and read_intent(ledger, candidate, "signed") == (run_id, inputs),
+            "external_signing_intent_mismatch")
+    require(isinstance(certificate, str) and HEX.fullmatch(certificate), "certificate_mismatch")
+    run = backend.api(f"actions/runs/{run_id}")
+    for origin in ("repository", "head_repository"):
+        require(run.get(origin, {}).get("id") == SigningBackend.REPOSITORY_ID
+                and run[origin].get("full_name") == SigningBackend.REPO, "signer_origin_mismatch")
+    successful_run(backend, SIGN_WORKFLOW, run_id, revision, "sign", run=run)
+    listing = backend.api(f"actions/runs/{run_id}/artifacts?per_page=100")
+    require(listing.get("total_count") == len(listing["artifacts"]) == 1, "signed_artifact_listing_invalid")
+    row = listing["artifacts"][0]
+    artifact_id = row["id"]
+    require(type(artifact_id) is int and artifact_id > 0, "signed_artifact_identity_invalid")
+    def check(meta):
+        ref = meta.get("workflow_run") or {}
+        require(meta.get("id") == artifact_id and meta.get("name") == f"signed-release-candidate-{run_id}"
+                and meta.get("expired") is False and ref.get("id") == run_id
+                and ref.get("repository_id") == ref.get("head_repository_id") == SigningBackend.REPOSITORY_ID
+                and ref.get("head_sha") == revision and ref.get("head_branch") == "main",
+                "signed_artifact_identity_invalid")
+    check(row)
+    meta = backend.api(f"actions/artifacts/{artifact_id}")
+    check(meta)
+    size = meta.get("size_in_bytes")
+    require(type(size) is int and 0 < size < 110*1024*1024, "signed_archive_size_invalid")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root/"artifact.zip"
+        with path.open("xb") as output:
+            subprocess.run(["gh","api",f"repos/{SigningBackend.REPO}/actions/artifacts/{artifact_id}/zip"],
+                           stdout=output, stderr=subprocess.PIPE, check=True, timeout=90)
+        require(path.stat().st_size == size, "signed_archive_size_mismatch")
+        if meta.get("digest") is not None:
+            require(meta["digest"] == "sha256:"+hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "signed_archive_digest_mismatch")
+        evidence = verify_signed_archive(path, candidate, built, revision, run_id, artifact_id,
+                                         certificate, root/"gway-remote.apk", certificate_sha256)
+        persist_private_apk(root/"gway-remote.apk", artifact_dir, candidate.candidate_id, evidence["apk_sha256"])
+    ledger.record(candidate.candidate_id, "signed", evidence)
+    return evidence
+
+
+def advance_signed(ledger, candidate, backend, artifact_dir, *, revision):
+    """Explicit continuation; no automatic grant writes, install or publication."""
+    from gway_remote.android_rc_coordinator import read_intent, verified_run, outcome, signing_snapshot, ACTIVE, list_runs
+    from gway_remote.android_rc_contracts import protected_review_main
+    state = ledger.read(candidate.candidate_id)
+    require(state.get("allocated") == asdict(candidate), "candidate_not_allocated")
+    built = state.get("built", {})
+    inputs = signing_inputs(candidate, built, revision)
+    prior = read_intent(ledger, candidate, "signed")
+    cert_pin = "RC_PRODUCTION_CERT_SHA256"
+    if "signed" in state:
+        require(prior is not None and prior[0] == state["signed"]["run_id"] and prior[1] == inputs,
+                "external_signing_intent_mismatch")
+        validate_signed_evidence(candidate, built, state["signed"], inputs)
+        return outcome("external_signed_install_not_admitted", evidence=state["signed"])
+    if prior is None:
+        pins = external_signing_pins(candidate, built, revision)
+        switches = {"ANDROID_RC_SIGNING_ENABLED": "true", "ANDROID_RC_EXTERNAL_SIGNING_ENABLED": "true"}
+        values = signing_snapshot(backend, set(pins)|set(switches)|{cert_pin})
+        require(all(values.get(k)==v for k,v in {**pins,**switches}.items())
+                and HEX.fullmatch(values.get(cert_pin,"")), "external_signing_grant_unverified")
+        require(ledger.db.execute("SELECT MAX(version) FROM candidate").fetchone()[0] == candidate.version_code,
+                "external_candidate_superseded")
+        protected_review_main(backend, candidate, revision=revision)
+        external = ExternalGate(backend)
+        reviewed_source(external, candidate)
+        require(_tree_path(external, candidate.source_sha, "app") ==
+                _tree_path(backend, revision, "android", "app"), "external_application_compatibility_unverified")
+        for status in sorted(ACTIVE):
+            rows = backend.api(f"actions/workflows/{SIGN_WORKFLOW}/runs?status={status}&per_page=100")
+            require(rows.get("total_count")==0 and rows.get("workflow_runs")==[],
+                    "another_signing_run_active")
+        require(not list_runs(backend, SIGN_WORKFLOW, revision), "existing_sign_run_requires_reconciliation")
+        created, run_id = ledger.claim_dispatch(candidate.candidate_id, "signed", inputs)
+        if created:
+            run_id = backend.create_run(SIGN_WORKFLOW, **inputs)
+            ledger.bind_dispatch(candidate.candidate_id, "signed", run_id)
+    else:
+        run_id, pinned = prior
+        require(pinned == inputs, "external_signing_intent_mismatch")
+    require(run_id is not None, "dispatch_uncertain_reconcile_before_retry")
+    run = verified_run(backend, SIGN_WORKFLOW, run_id, revision)
+    if run["status"] != "completed":
+        return outcome("waiting", stage="signed", run_id=run_id)
+    require(run.get("conclusion") == "success", "external_signing_failed_review_before_retry")
+    certificate = signing_snapshot(backend, {cert_pin}).get(cert_pin)
+    evidence = reconcile_signed(ledger, candidate, backend, artifact_dir, revision=revision,
+                                run_id=run_id, certificate=certificate)
+    return outcome("external_signed_install_not_admitted", evidence=evidence)
+
+
+def upgrade_bridge_plan(ledger, candidate, *, installed, published_version):
+    """Read-only preflight from a verified lab observation; never installs an APK."""
+    state = ledger.read(candidate.candidate_id)
+    require(state.get("allocated") == asdict(candidate), "candidate_not_allocated")
+    from gway_remote.android_rc_coordinator import read_intent
+    prior = read_intent(ledger, candidate, "signed")
+    signed = state.get("signed", {})
+    require(prior is not None and prior[0] == signed.get("run_id"),
+            "external_signing_intent_mismatch")
+    validate_signed_evidence(candidate, state.get("built", {}), signed, prior[1])
+    require(installed.get("device") == "gway-001" and installed.get("package") == candidate.package
+            and installed.get("certificate_sha256") == signed["certificate_sha256"]
+            and isinstance(installed.get("apk_sha256"), str) and HEX.fullmatch(installed["apk_sha256"]),
+            "upgrade_baseline_identity_unverified")
+    previous = ledger.db.execute("SELECT id FROM candidate WHERE version=?",
+                                 (installed.get("version_code"),)).fetchone()
+    require(previous is not None, "upgrade_baseline_receipt_missing")
+    previous_state = ledger.read(previous[0])
+    receipt = previous_state.get("installed", {})
+    require(receipt.get("device") == "gway-001" and receipt.get("status") == "installed"
+            and receipt.get("apk_sha256") == installed["apk_sha256"]
+            and receipt.get("certificate_sha256") == installed["certificate_sha256"]
+            and receipt.get("installed_after", {}).get("version_code") == installed["version_code"]
+            and receipt.get("installed_after", {}).get("package") == candidate.package
+            and previous_state.get("signed", {}).get("apk_sha256") == installed["apk_sha256"],
+            "upgrade_baseline_receipt_mismatch")
+    candidate.require_newer_than(published_version, installed["version_code"])
+    return {"candidate_id": candidate.candidate_id, "source_repository": candidate.repository,
+            "baseline_candidate_id": previous[0], "from_version": installed["version_code"],
+            "to_version": candidate.version_code, "package": candidate.package,
+            "certificate_sha256": signed["certificate_sha256"], "apk_sha256": signed["apk_sha256"],
+            "signing_run_id": signed["run_id"], "artifact_id": signed["artifact_id"],
+            "legacy_release_repository": SigningBackend.REPO,
+            "install_authorized": False, "publication_admission": False,
+            "requires": ["fresh_authenticated_lab_preflight", "incremental_install_no_reset",
+                         "post_upgrade_authenticated_receipt", "legacy_channel_compatibility"]}
+
+
 if __name__ == "__main__":
     import os
     backend = SigningBackend()

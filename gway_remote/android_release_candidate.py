@@ -182,12 +182,16 @@ class CandidateLedger:
                 return False
             state = self.read(candidate_id)
             if state.get("allocated", {}).get("schema") == 2:
-                require(stage == "built", "external_candidate_signing_not_admitted")
-                from gway_remote.android_rc_external import validate_built_evidence
-                validate_built_evidence(state["allocated"], candidate_id, evidence)
-                bound = self.db.execute("SELECT run_id FROM dispatch_intent WHERE candidate_id=? AND stage='built'",
-                                        (candidate_id,)).fetchone()
-                require(bound is not None and bound[0] == evidence["run_id"], "external_dispatch_intent_mismatch")
+                require(stage in ("built", "signed"), "external_candidate_stage_not_admitted")
+                from gway_remote.android_rc_external import validate_built_evidence, validate_signed_evidence
+                bound = self.db.execute("SELECT run_id,inputs FROM dispatch_intent WHERE candidate_id=? AND stage=?",
+                                        (candidate_id, stage)).fetchone()
+                require(bound is not None and bound[0] == evidence.get("run_id"), "external_dispatch_intent_mismatch")
+                if stage == "built":
+                    validate_built_evidence(state["allocated"], candidate_id, evidence)
+                else:
+                    validate_signed_evidence(RepositoryCandidate(**state["allocated"]),
+                                             state.get("built", {}), evidence, json.loads(bound[1]))
             if stage == "review_ready":
                 scope = evidence.get("scope")
                 after_lab = scope == LAB_REVIEW_SCOPE
@@ -347,8 +351,11 @@ class CandidateLedger:
         try:
             allocated = self.read(candidate_id).get("allocated", {})
             if allocated.get("schema") == 2:
-                from gway_remote.android_rc_external import build_inputs
-                require(stage == "built" and inputs == build_inputs(RepositoryCandidate(**allocated)),
+                from gway_remote.android_rc_external import build_inputs, signing_inputs
+                c = RepositoryCandidate(**allocated)
+                require((stage == "built" and inputs == build_inputs(c))
+                        or (stage == "signed" and inputs == signing_inputs(c,
+                            self.read(candidate_id).get("built", {}), inputs.get("workflow_sha"))),
                         "external_candidate_dispatch_not_admitted")
             require(stage != "installed" or "review_ready" not in self.read(candidate_id),
                     "owner_review_lane_conflict")

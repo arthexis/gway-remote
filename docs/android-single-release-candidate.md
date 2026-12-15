@@ -444,3 +444,38 @@ has been changed. The coordinator still stops at unsigned verification;
 external signed-receipt admission and the upgrade/publication bridge
 must be integrated before any live sign dispatch. No parallel signing
 workflow, allocation, key, publisher or production mutation.
+
+### Signed receipts and upgrade preparation
+
+The existing coordinator now has an explicit external-sign continuation for
+an allocated and verified-built v2 candidate. It does not set authorization
+variables. The existing protected signer must already have exact origin,
+source/tree, candidate, backend revision, unsigned run/artifact/digest,
+version and certificate pins plus both enabled switches. A newer allocation,
+untracked prior sign run or unresolved dispatch blocks new dispatch.
+The existing dispatch_intent reserves before mutation. Reconciliation
+verifies the exact successful backend signer run, numeric source and signing
+repository IDs, archive ID, byte digest, complete manifest, certificate
+and predecessor unsigned evidence before appending an immutable signed
+receipt and caching the APK in the existing private artifact directory.
+No second signer or allocator. An uncertain sign intent is not replayed.
+
+The upgrade_bridge_plan is a read-only preflight projection. It compares a
+fresh independently verified lab observation with the existing immutable
+installation receipt, verifies unchanged package and production certificate,
+and requires the new signed version to exceed installed and published
+versions. It does not confer installation or publication authority.
+The first physical upgrade must use the existing authorized gway-001
+incremental install mechanism without reset, verify authenticated access
+before/after, preserve application data, and retain the old stable update
+channel (arthexis/gway-remote) until coordinated cutover. The existing
+installation workflow still rejects external candidates: its origin-aware
+dispatch, physical receipt, and publication bridge remain pending.
+
+Read-only hosted cross-repository access was verified on 2026-12-15 via
+GWay Remote run 49659639879, job 152954406609, at f26a63813eeec879460bdf9bc360c3ccfc51f7f8.
+The existing hosted workflow token with contents/actions read downloaded
+the exact public Android Compose artifact 16933264054 (run 49655790370)
+and verified repository, run, size/digest and archive shape. No signing
+environment, secret or new grant was used. The temporary probe is removed
+from the delivery branch; its immutable run is retained.
