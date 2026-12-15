@@ -54,6 +54,13 @@ class ExternalGate:
                            stdout=stream, stderr=subprocess.PIPE, timeout=90, check=True)
 
 
+def require_external_build_enabled(gate):
+    """Read the actual GitHub Actions repository variable; fail closed."""
+    row = gate.api("actions/variables/ANDROID_RC_EXTERNAL_BUILD_ENABLED")
+    require(row.get("name") == "ANDROID_RC_EXTERNAL_BUILD_ENABLED"
+            and row.get("value") == "true", "external_build_disabled")
+
+
 def build_inputs(candidate):
     require(type(candidate) is RepositoryCandidate, "external_candidate_required")
     return {"expected_sha": candidate.source_sha, "expected_tree": candidate.source_tree,
@@ -190,8 +197,7 @@ def advance_unsigned(ledger, candidate, gate, *, adopt_run=None):
     if prior is None:
         require(not list_runs(gate, WORKFLOW, candidate.source_sha),
                 "existing_external_run_requires_reconciliation")
-        require(gate.api("variables/ANDROID_RC_EXTERNAL_BUILD_ENABLED").get("value") == "true",
-                "external_build_disabled")
+        require_external_build_enabled(gate)
         created, run_id = ledger.claim_dispatch(candidate.candidate_id, "built", inputs)
         if created:
             run_id = gate.create_run(WORKFLOW, **inputs)

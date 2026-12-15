@@ -1063,7 +1063,8 @@ def main(argv=None):
     external = args.repository == EXTERNAL_REPOSITORY
     candidate = (RepositoryCandidate if external else Candidate)(args.sha, args.tree, args.version, f"0.2.{args.version}")
     if external:
-        from gway_remote.android_rc_external import ExternalGate, canonical_ledger, reviewed_source
+        from gway_remote.android_rc_external import (ExternalGate, canonical_ledger, reviewed_source,
+                                                         require_external_build_enabled)
         require(args.action in ("allocate", "status", "lab-install"), "external_candidate_requires_origin_adapter")
         if args.action != "lab-install":
             canonical_ledger(args.ledger)
@@ -1073,8 +1074,7 @@ def main(argv=None):
             canonical_lab_ledger(args.ledger)
             require(not args.allow_unverified_auth, "external_install_requires_fresh_auth")
         if args.action == "allocate":
-            require(gate.api("variables/ANDROID_RC_EXTERNAL_BUILD_ENABLED").get("value") == "true",
-                    "external_build_disabled")
+            require_external_build_enabled(gate)
             reviewed_source(gate, candidate)
     os.umask(0o077)
     path = args.ledger
