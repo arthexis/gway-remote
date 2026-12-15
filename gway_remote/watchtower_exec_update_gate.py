@@ -40,7 +40,12 @@ class AuxiliaryFreezeError(ValueError):
     """An auxiliary freeze failed; the root stager must reconcile ownership."""
 
 
-def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False):
+def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False, memory_forward=False):
+    if memory_forward and (auxiliaries or not profile_aware):
+        raise ValueError("memory forward requires primary-only profile transition")
+    mode = {"profile_aware": profile_aware}
+    if memory_forward:
+        mode["memory_forward"] = True
     names=sorted(auxiliaries)
     # Separate SQLite transactions: check all ownership first, then acquire
     # auxiliary fences before the primary administrative execution fence.
@@ -55,9 +60,9 @@ def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False
                 auxiliaries[name].transition_gate("freeze",token)
             except Exception as exc:
                 raise AuxiliaryFreezeError("auxiliary freeze incomplete") from exc
-        report=ledger.freeze_for_legacy_transition(token, profile_aware=profile_aware)
+        report=ledger.freeze_for_legacy_transition(token, **mode)
     elif operation=="status":
-        report=ledger.transition_status(token, profile_aware=profile_aware)
+        report=ledger.transition_status(token, **mode)
         for aux in auxiliaries.values():
             aux.transition_gate("status",token)
     elif operation=="owner":
@@ -76,14 +81,14 @@ def transition_all(ledger, auxiliaries, operation, token, *, profile_aware=False
         for aux in auxiliaries.values():
             aux.transition_gate("owner",token)
         if gateway["frozen"]:
-            status = ledger.transition_status(token, profile_aware=profile_aware)
-            key = "profile_rollback_ready" if profile_aware else "legacy_rollback_ready"
+            status = ledger.transition_status(token, **mode)
+            key = "memory_forward_ready" if memory_forward else ("profile_rollback_ready" if profile_aware else "legacy_rollback_ready")
             if not status[key]:
                 raise RuntimeError("gateway transition evidence incomplete")
         for aux in auxiliaries.values():
             aux.transition_gate("thaw",token)
         if gateway["frozen"]:
-            ledger.thaw_admission(token, profile_aware=profile_aware)
+            ledger.thaw_admission(token, **mode)
         report={"thawed":True}
     else:
         raise ValueError("invalid transition operation")
@@ -201,6 +206,7 @@ def main():
     parser.add_argument("--cutoff")
     parser.add_argument("--profile-aware", action="store_true")
     parser.add_argument("--primary-only", action="store_true")
+    parser.add_argument("--memory-forward", action="store_true")
     args = parser.parse_args()
     if args.operation == "reconcile-abandoned":
         print(json.dumps(run_operation(args), sort_keys=True))
@@ -238,6 +244,11 @@ def run_operation(args):
     if not DEFAULT_LEDGER.is_file() or DEFAULT_LEDGER.is_symlink():
         raise RuntimeError("existing gateway ledger required")
     ledger = RequestLedger()
+    memory_forward = getattr(args, "memory_forward", False)
+    if memory_forward and (not getattr(args, "primary_only", False)
+                           or not getattr(args, "profile_aware", False)
+                           or args.operation not in ("freeze", "status", "thaw")):
+        raise ValueError("memory forward requires primary-only profile transition")
     if getattr(args, "primary_only", False):
         if args.cutoff is not None:
             raise ValueError("primary-only transition cannot reconcile claims")
@@ -248,7 +259,8 @@ def run_operation(args):
         # Only the root stager selects this lane for the exact forward
         # memory ledger adoption. The existing primary ownership and drain
         # checks remain authoritative; unrelated coordination is untouched.
-        return transition_all(ledger, {}, args.operation, args.token, profile_aware=True)
+        return transition_all(ledger, {}, args.operation, args.token, profile_aware=True,
+                              memory_forward=memory_forward)
     if args.operation == "reconcile-abandoned":
         from .node_exec_contract import validate_request_id
         from .watchtower_exec_service import load_service

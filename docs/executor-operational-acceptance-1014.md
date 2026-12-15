@@ -20,8 +20,14 @@ the reviewed ordinary forward adoption (live compatibility epoch 1 to 2).
 Use the node-local bounded drain and Watchtower primary execution fence only;
 no auxiliary coordination freeze or separate manual transition flag.
 A downgrade to a time-only gateway is refused; node capability 4 protects
-retained enlarged memory bindings. Active, uncertain, orphaned and
-inconsistent bindings block. Existing durable terminal unknown receipts
+retained enlarged memory bindings. Active, orphaned and inconsistent bindings
+block. Reconcile dispatched profiles by original request ID before adoption.
+Only the forward epoch 1 / ledger 2 to epoch 2 / ledger 3 primary gate may
+retain an uncertain v2 claim unchanged when its original digest, profile and
+128 MiB binding match, its dispatch flag is closed, and both its expiry and
+last update exceed the full profile drain window. It is never re-dispatched
+or treated as a terminal receipt. The strict rollback/legacy gates do not
+accept this exception. Existing durable terminal unknown receipts
 remain unknown, not successful or replayable. No receipt deletion,
 replay or force-thaw. Establish a compatible rollback baseline before
 production activation. Node archive installer capability 3 checks retained bindings under the

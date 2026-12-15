@@ -218,7 +218,7 @@ class RequestLedger:
                 raise RuntimeError("gateway already frozen; recovery required")
             db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
 
-    def freeze_for_legacy_transition(self, token, *, profile_aware=False):
+    def freeze_for_legacy_transition(self, token, *, profile_aware=False, memory_forward=False):
         """Atomically deny unsafe rollback before changing any pointer."""
         validate_request_id(token)
         with self.connection() as db:
@@ -227,8 +227,8 @@ class RequestLedger:
             if owner is not None and owner["token"] != token:
                 raise TransitionOwnershipMismatch("gateway already frozen; explicit recovery required")
             db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
-            report = self._transition_status(db, token, profile_aware=profile_aware)
-            if not report["profile_rollback_ready" if profile_aware else "legacy_rollback_ready"]:
+            report = self._transition_status(db, token, profile_aware=profile_aware, memory_forward=memory_forward)
+            if not report["memory_forward_ready" if memory_forward else ("profile_rollback_ready" if profile_aware else "legacy_rollback_ready")]:
                 # No transition was started. Roll back the newly inserted gate.
                 raise LegacyTransitionBlocked(report)
             return report
@@ -242,14 +242,16 @@ class RequestLedger:
                 raise TransitionOwnershipMismatch("gateway freeze ownership mismatch")
             return {"frozen":row is not None}
 
-    def transition_status(self, token, *, profile_aware=False):
+    def transition_status(self, token, *, profile_aware=False, memory_forward=False):
         validate_request_id(token)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            return self._transition_status(db, token, profile_aware=profile_aware)
+            return self._transition_status(db, token, profile_aware=profile_aware, memory_forward=memory_forward)
 
     @staticmethod
-    def _transition_status(db, token, *, profile_aware=False):
+    def _transition_status(db, token, *, profile_aware=False, memory_forward=False):
+        if memory_forward and not profile_aware:
+            raise ValueError("forward memory requires profile-aware inspection")
         row = db.execute("SELECT token FROM request_admission_gate").fetchone()
         if row is None or row["token"] != token:
             raise TransitionOwnershipMismatch("gateway freeze ownership mismatch")
@@ -276,14 +278,46 @@ class RequestLedger:
                 "((p.profile='standard' AND p.seconds=300) OR "
                 "(p.profile='extended' AND p.seconds=900))").fetchone()[0]
             report["profile_rollback_ready"] = inflight==0 and periodic==0 and unresolved==0
+            if memory_forward:
+                # An expired, non-replayable v2 uncertain claim need not be
+                # fabricated into a terminal result merely to adopt v3.
+                # Retain the exact digest, state and profile binding; refuse
+                # live, malformed, orphaned or enlarged-memory claims.
+                from .node_exec_contract import runtime_drain_budget
+                preserved = 0
+                now = datetime.now(timezone.utc)
+                rows = db.execute(
+                    "SELECT r.*,p.profile,p.seconds,p.memory_max_bytes FROM requests r "
+                    "JOIN request_runtime_profile p ON p.request_id=r.request_id "
+                    "WHERE r.state='uncertain' AND p.dispatch_allowed=0 "
+                    "AND p.memory_max_bytes=?", (DEFAULT_MEMORY_BYTES,))
+                for claim in rows:
+                    try:
+                        if experimental_runtime_seconds(claim["profile"]) != claim["seconds"]:
+                            continue
+                        if _digest(claim["node"], claim["command"], claim["principal"],
+                                   claim["host_key_sha256"], claim["profile"]) != claim["command_sha256"]:
+                            continue
+                        stamps = [datetime.fromisoformat(claim[k]) for k in ("expires_at", "updated_at")]
+                        if any(t.tzinfo is None or (now-t).total_seconds() <=
+                               runtime_drain_budget(claim["seconds"]) for t in stamps):
+                            continue
+                    except (ValueError, TypeError, OverflowError):
+                        continue
+                    preserved += 1
+                enlarged = db.execute("SELECT count(*) FROM request_runtime_profile "
+                    "WHERE memory_max_bytes != ?", (DEFAULT_MEMORY_BYTES,)).fetchone()[0]
+                report["uncertain_v2_preserved"] = preserved
+                report["memory_forward_ready"] = (inflight==0 and periodic==0
+                    and unresolved==preserved and enlarged==0)
         return report
 
-    def thaw_admission(self, token, *, profile_aware=False):
+    def thaw_admission(self, token, *, profile_aware=False, memory_forward=False):
         validate_request_id(token)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            report = self._transition_status(db, token, profile_aware=profile_aware)
-            if not report["profile_rollback_ready" if profile_aware else "legacy_rollback_ready"]:
+            report = self._transition_status(db, token, profile_aware=profile_aware, memory_forward=memory_forward)
+            if not report["memory_forward_ready" if memory_forward else ("profile_rollback_ready" if profile_aware else "legacy_rollback_ready")]:
                 raise RuntimeError("gateway transition evidence incomplete")
             db.execute("DELETE FROM request_admission_gate WHERE token=?", (token,))
 

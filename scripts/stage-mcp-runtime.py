@@ -356,6 +356,8 @@ def memory_admission_transition(prefix, record):
 
 
 def transition_ready(prefix, record, report):
+    if memory_admission_transition(prefix, record) and not record.get("auxiliary"):
+        return report.get("memory_forward_ready") is True
     key = "profile_rollback_ready" if profile_transition(prefix, record) else "legacy_rollback_ready"
     return report.get(key) is True
 
@@ -369,6 +371,8 @@ def gate_call(prefix, record, operation):
             str(helper),operation,record["token"],
             *(["--profile-aware"] if operation in ("freeze", "status", "thaw")
                and profile_transition(prefix, record) else []),
+            *(["--memory-forward"] if operation in ("freeze", "status", "thaw")
+               and memory_admission_transition(prefix, record) and not record.get("auxiliary") else []),
             *(["--primary-only"] if (operation == "owner" and record.get("phase") == "compatible")
                or (memory_admission_transition(prefix, record) and not record.get("auxiliary")) else [])],
             cwd="/",capture_output=True,text=True,check=False,timeout=15)
