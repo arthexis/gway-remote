@@ -59,9 +59,9 @@ class CollectorBootstrapTests(unittest.TestCase):
         load.side_effect = FileNotFoundError
         raw = (f'[forwarder]\nsource_id = "{DEVICE}"\nendpoint = "{FAKE_CONFIG["endpoint"]}"\n'
                f'token = "{FAKE_CONFIG["token"]}"\n').encode("ascii")
-        run.return_value = subprocess.CompletedProcess([], 0, raw)
+        run.return_value = subprocess.CompletedProcess([], 0, (FAKE_CONFIG["token"] + "\n").encode("ascii"))
         ensure_staged_config(self.ledger, DEVICE)
-        self.assertEqual(run.call_args.args[0][-3:], ["gway-collector-enrollment", "enrollment-config", DEVICE])
+        self.assertEqual(run.call_args.args[0][-3:], ["gway-collector-enrollment", "enrollment-token", DEVICE])
         stage.assert_called_once_with(self.ledger, DEVICE, raw)
 
     @patch("gway_remote.bootstrap_collector.stage_config")

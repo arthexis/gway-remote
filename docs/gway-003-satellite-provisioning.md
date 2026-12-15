@@ -31,8 +31,8 @@ of the real node's readiness.
 After exact-head CI and ordinary Watchtower deployment, the root operator
 authorizes the named appliance and its separately authorized Collector source
 in one URL issuance. If there is no staged credential, Watchtower requests the
-existing source credential over the private `gway-collector-enrollment` SSH
-route, validates the exact source and HTTPS endpoint, and stages it mode 0600.
+existing source token over the private `gway-collector-enrollment` SSH route
+and stages the forwarder config mode 0600 using the approved HTTPS endpoint.
 The Collector owner authorizes the source in Reports and in the forced-command
 allowlist. Watchtower needs a root SSH alias for the Collector's reachable
 address with its host key pinned and the approved private operator identity.
