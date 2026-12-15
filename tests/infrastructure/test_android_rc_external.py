@@ -1,0 +1,156 @@
+import hashlib
+import json
+from dataclasses import asdict, replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+import zipfile
+
+from gway_remote.android_release_candidate import Candidate, RepositoryCandidate, CandidateLedger
+from gway_remote.android_rc_external import advance_unsigned, build_inputs, verified_archive
+
+
+class ExternalTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name)
+        self.ledger = CandidateLedger(self.path / "ledger.sqlite")
+        self.addCleanup(self.ledger.close)
+        self.legacy = Candidate("a"*40, "b"*40, 819, "0.2.819")
+        self.c = RepositoryCandidate("a"*40, "b"*40, 820, "0.2.820")
+        self.ledger.allocate(self.legacy, published_version=816, installed_version=818)
+
+    def allocate(self):
+        return self.ledger.allocate(self.c, published_version=816, installed_version=818)
+
+    def test_identity_and_one_global_version_floor(self):
+        before = self.ledger.read(self.legacy.candidate_id)
+        old_digest = hashlib.sha256(json.dumps(asdict(self.legacy), sort_keys=True,
+                                               separators=(",", ":")).encode()).hexdigest()
+        self.assertEqual(old_digest, self.legacy.candidate_id)
+        self.assertNotEqual(RepositoryCandidate(**asdict(self.legacy)).candidate_id, old_digest)
+        with self.assertRaisesRegex(ValueError, "version_already_reserved"):
+            self.ledger.allocate(RepositoryCandidate(**asdict(self.legacy)),
+                                 published_version=816, installed_version=818)
+        self.assertTrue(self.allocate())
+        self.assertFalse(self.allocate())
+        with self.assertRaisesRegex(ValueError, "version_already_reserved"):
+            self.ledger.allocate(Candidate(self.c.source_sha,self.c.source_tree,820,"0.2.820"),
+                                 published_version=816, installed_version=818)
+        self.assertEqual(self.ledger.read(self.legacy.candidate_id), before)
+        with self.assertRaises(ValueError):
+            replace(self.c, repository_id=1234)
+
+    def test_unbound_intent_never_replayed_and_legacy_stages_blocked(self):
+        self.allocate()
+        self.assertEqual(self.ledger.claim_dispatch(self.c.candidate_id,"built",build_inputs(self.c)), (True,None))
+        gate = Mock()
+        with patch("gway_remote.android_rc_external.reviewed_source"):
+            with self.assertRaisesRegex(ValueError,"dispatch_uncertain_reconcile_before_retry"):
+                advance_unsigned(self.ledger,self.c,gate)
+        gate.create_run.assert_not_called()
+        for stage in ("signed","installed"):
+            with self.assertRaises(ValueError):
+                self.ledger.claim_dispatch(self.c.candidate_id,stage,{})
+            with self.assertRaises(ValueError):
+                self.ledger.record(self.c.candidate_id,stage,{"fake":True})
+
+    def fixture(self, path, **change):
+        apk = b"synthetic unsigned bytes"
+        payload = {**asdict(self.c),"candidate_id":self.c.candidate_id,
+                   "build_workflow_sha":self.c.source_sha,"build_run_id":31,
+                   "unsigned_sha256":hashlib.sha256(apk).hexdigest(),**change}
+        with zipfile.ZipFile(path,"w") as archive:
+            archive.writestr("manifest.json",json.dumps(payload))
+            archive.writestr("gway-remote-unsigned.apk",apk)
+        return payload["unsigned_sha256"]
+
+    def test_manifest_exact_binding(self):
+        path = self.path/"fixture.zip"
+        digest = self.fixture(path)
+        self.assertEqual(verified_archive(path,self.c,31),digest)
+        for change in ({"repository_id":1},{"build_run_id":32},{"source_tree":"e"*40},
+                       {"unsigned_sha256":"e"*64},{"version_code":821},{"candidate_id":"f"*64}):
+            self.fixture(path,**change)
+            with self.assertRaisesRegex(ValueError,"external_manifest_mismatch"):
+                verified_archive(path,self.c,31)
+
+    def test_artifact_metadata_and_immutable_receipt(self):
+        from gway_remote.android_rc_external import artifact_matches, reconcile_unsigned
+        self.allocate()
+        self.ledger.claim_dispatch(self.c.candidate_id,"built",build_inputs(self.c))
+        self.ledger.bind_dispatch(self.c.candidate_id,"built",31)
+        row = {"id":34,"name":"unsigned-release-candidate-31","expired":False,
+               "workflow_run":{"id":31,"repository_id":self.c.repository_id,
+               "head_repository_id":self.c.repository_id,"head_sha":self.c.source_sha,"head_branch":"main"}}
+        fixture_path = self.path/"metadata.zip"
+        self.fixture(fixture_path)
+        row["size_in_bytes"] = fixture_path.stat().st_size
+        row["digest"] = "sha256:" + hashlib.sha256(fixture_path.read_bytes()).hexdigest()
+        gate=Mock()
+        gate.api.side_effect=lambda path: {"total_count":1,"artifacts":[row]} if "runs/" in path else row
+        gate.download_artifact.side_effect=lambda aid,path: path.write_bytes(fixture_path.read_bytes())
+        with patch("gway_remote.android_rc_contracts.successful_run"):
+            result=reconcile_unsigned(self.ledger,self.c,gate,31,34)
+            self.assertEqual(result,reconcile_unsigned(self.ledger,self.c,gate,31,34))
+            self.assertEqual(self.ledger.read(self.c.candidate_id)["built"],result)
+            row["workflow_run"]["head_repository_id"]=1
+            with self.assertRaisesRegex(ValueError,"external_artifact_identity_mismatch"):
+                reconcile_unsigned(self.ledger,self.c,gate,31,34)
+        with self.assertRaises(ValueError):
+            self.ledger.record(self.c.candidate_id,"signed",{"fake":True})
+
+    def test_concurrent_origins_share_atomic_version_floor(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        barrier = Barrier(2)
+        legacy = Candidate("c"*40, "d"*40, 820, "0.2.820")
+        def reserve(c):
+            ledger = CandidateLedger(self.path / "ledger.sqlite")
+            try:
+                barrier.wait(timeout=5)
+                return ledger.allocate(c, published_version=816, installed_version=818)
+            except ValueError as exc:
+                self.assertEqual(str(exc), "version_already_reserved")
+                return False
+            finally:
+                ledger.close()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(reserve, (legacy, self.c)))
+        self.assertEqual(sorted(results), [False, True])
+        self.assertEqual(self.ledger.db.execute("SELECT count(*) FROM candidate WHERE version=820").fetchone()[0], 1)
+
+    def test_explicit_adoption_requires_unique_exact_run(self):
+        from gway_remote.android_rc_external import WORKFLOW
+        self.allocate()
+        self.ledger.claim_dispatch(self.c.candidate_id, "built", build_inputs(self.c))
+        gate = Mock()
+        title = f"Android RC build {self.c.source_sha} version {self.c.version_code}"
+        row = {"id":31,"status":"in_progress","display_title":title}
+        with patch("gway_remote.android_rc_external.reviewed_source"), \
+             patch("gway_remote.android_rc_coordinator.list_runs", return_value=[row, {**row,"id":32}]), \
+             patch("gway_remote.android_rc_coordinator.verified_run", return_value=row):
+            with self.assertRaisesRegex(ValueError, "external_adoption_ambiguous"):
+                advance_unsigned(self.ledger,self.c,gate,adopt_run=31)
+        with patch("gway_remote.android_rc_external.reviewed_source"), \
+             patch("gway_remote.android_rc_coordinator.list_runs", return_value=[row]), \
+             patch("gway_remote.android_rc_coordinator.verified_run", return_value=row):
+            result = advance_unsigned(self.ledger,self.c,gate,adopt_run=31)
+        self.assertEqual(result["run_id"],31)
+        self.assertEqual(result["status"],"waiting")
+        gate.create_run.assert_not_called()
+
+    def test_exact_run_origin(self):
+        from gway_remote.android_rc_external import ExternalGate, WORKFLOW
+        origin = {"id":self.c.repository_id, "full_name":self.c.repository}
+        run = {"id":31,"repository":origin,"head_repository":origin,
+               "path":".github/workflows/"+WORKFLOW,"event":"workflow_dispatch",
+               "head_sha":self.c.source_sha,"head_branch":"main"}
+        gate = ExternalGate(Mock())
+        gate.verify_run_identity(run,WORKFLOW,31,"workflow_dispatch",self.c.source_sha)
+        for key, value in (("repository",{**origin,"id":1}),("head_repository",{**origin,"id":1}),
+                           ("head_sha","f"*40),("event","push"),("id",32)):
+            with self.assertRaisesRegex(ValueError,"external_run_identity_mismatch"):
+                gate.verify_run_identity({**run,key:value},WORKFLOW,31,"workflow_dispatch",self.c.source_sha)

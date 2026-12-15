@@ -12,7 +12,7 @@ from pathlib import Path
 import time
 
 from gway_remote.android_release_candidate import (
-    Candidate, CandidateLedger, SHA, SignedArtifact, require, _private_artifact_dir,
+    Candidate, RepositoryCandidate, legacy_only, CandidateLedger, SHA, SignedArtifact, require, _private_artifact_dir,
     dispatch_candidate, reconcile_artifact, compatible_revision, validate_signing_revision,
 )
 from gway_remote.android_rc_contracts import (successful_run, reconcile, protected_review_main,
@@ -644,6 +644,7 @@ def recover_install(ledger,candidate,gate,*,revision,inputs,retry_run,title):
 def advance(ledger,candidate,gate,artifact_dir,*,revision,backend_run=None,ci_run=None,
             compose_run=None,revision_ci_run=None,install_run=None,acceptance_run=None,
             retry_acceptance=None,retry_install=None,review_only=False,compatible_review=False):
+    legacy_only(candidate)
     require(not review_only or all(v is None for v in (install_run, acceptance_run, retry_acceptance, retry_install)),
             "review_mode_disallows_physical_operations")
     state=ledger.read(candidate.candidate_id)
@@ -799,7 +800,37 @@ def main():
     p.add_argument("--execute",action="store_true",help="Owner authorization to advance this allocated candidate through acceptance only")
     p.add_argument("--wait-seconds",type=int,default=3600)
     p.add_argument("--require-review-ready",action="store_true",help="Return nonzero when the requested owner continuation is incomplete")
+    mode.add_argument("--external-build-only", action="store_true",
+                      help="Use the same ledger for a repository-bound unsigned build; no signing")
+    p.add_argument("--external-adopt-build-run", type=int,
+                   help="Reconcile an existing external build intent by exact run ID; never redispatch")
     args=p.parse_args()
+    require(args.external_adopt_build_run is None or (args.external_build_only and args.execute),
+            "external_adoption_requires_execution")
+    if args.external_build_only:
+        from gway_remote.android_rc_external import canonical_ledger, ExternalGate, advance_unsigned
+        canonical_ledger(args.ledger)
+        require(not any(v is not None for v in (args.recover_build_request, args.retry_install, args.retry_acceptance,
+            args.backend_run, args.ci_run, args.compose_run, args.revision_ci_run, args.install_run, args.acceptance_run))
+            and not args.require_review_ready, "external_build_options_invalid")
+        c=RepositoryCandidate(args.sha,args.tree,args.version,f"0.2.{args.version}")
+        if args.execute:
+            require(args.revision==args.sha, "external_delivery_revision_mismatch")
+            fd=os.open(args.ledger.parent/"coordinator.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+            try:
+                st=os.fstat(fd)
+                require(st.st_uid==os.getuid() and st.st_mode & 0o077==0,"insecure_coordinator_lock")
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                ledger=CandidateLedger(args.ledger)
+                try: result=advance_unsigned(ledger,c,ExternalGate(gate),adopt_run=args.external_adopt_build_run)
+                finally: ledger.close()
+            finally: os.close(fd)
+        else:
+            ledger=CandidateLedger(args.ledger,read_only=True)
+            try: result=outcome("external_unsigned_plan",evidence=ledger.read(c.candidate_id))
+            finally: ledger.close()
+        print(json.dumps(result,sort_keys=True))
+        return
     if args.execute and args.full_acceptance and not (args.compose_run and args.compose_run > 0):
         p.error("--full-acceptance needs --compose-run from a manually dispatched Android Compose UI Tests run")
     c=Candidate(args.sha,args.tree,args.version,f"0.2.{args.version}")

@@ -383,3 +383,33 @@ and exit status to its run summary, including on a Gradle failure. Compare
 with the existing cache restore bytes/timing in job logs; a restored Gradle
 home is not proof that every dependency was present. No warm-up or benchmark
 workflow runs are needed.
+
+## Repository-bound external unsigned candidates (#1067 P2)
+
+The existing ledger is still the sole version allocator. Legacy Candidate
+serialization and SHA-256 identities are unchanged. RepositoryCandidate
+schema 2 adds the exact repository name and numeric GitHub ID
+(arthexis/gway-android, 1498223820); source SHA, full source tree, package and
+version remain immutable. Both formats use the same candidate table and
+BEGIN IMMEDIATE version-floor transaction; no second database or counter.
+The new CLI origin accepts only the existing private 001 ledger and owner
+identity. Allocation and initial dispatch require the external build switch;
+do not enable it until the remaining migration gates are accepted.
+
+The existing coordinator's external-build-only mode reserves its original
+dispatch_intent before dispatch and reconciles attempt one, exact protected
+main and premerge CI, repository ID, workflow path, run identity, complete
+artifact listing, exact artifact ID, bounded archive, manifest and byte
+digest. An explicit adoption can bind a unique matching run to an existing
+uncertain intent; it never dispatches again. No artifact name-only adoption.
+Status preserves legacy release and installed evidence, identifies the new
+origin and does not query the legacy repository for external run IDs.
+
+This increment ends at unsigned_verified_signer_not_admitted. Schema 2
+cannot progress through legacy signing, installation or publication. A
+separate reviewed signer change must independently verify the external
+artifact and current backend compatibility while retaining the existing
+protected environment, key, authorization, version floors and historical
+receipts. Legacy unresolved candidates remain to be reconciled; no live
+allocation, external-build enablement, sign, install or promotion is part
+of this source increment.

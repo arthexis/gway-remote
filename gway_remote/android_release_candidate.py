@@ -44,6 +44,29 @@ class Candidate:
         require(self.version_code > max(published_version, installed_version), "version_not_increasing")
 
 
+EXTERNAL_REPOSITORY = "arthexis/gway-android"
+EXTERNAL_REPOSITORY_ID = 1498223820
+
+
+@dataclass(frozen=True)
+class RepositoryCandidate(Candidate):
+    """Version 2 identity; legacy Candidate bytes and ID stay unchanged."""
+    schema: int = 2
+    repository: str = EXTERNAL_REPOSITORY
+    repository_id: int = EXTERNAL_REPOSITORY_ID
+
+    def __post_init__(self):
+        super().__post_init__()
+        require(type(self.schema) is int and self.schema == 2
+                and self.repository == EXTERNAL_REPOSITORY
+                and type(self.repository_id) is int and self.repository_id == EXTERNAL_REPOSITORY_ID,
+                "unsupported_candidate_origin")
+
+
+def legacy_only(candidate):
+    require(type(candidate) is Candidate, "external_candidate_requires_origin_adapter")
+
+
 @dataclass(frozen=True)
 class SignedArtifact:
     candidate: Candidate
@@ -122,6 +145,7 @@ class CandidateLedger:
         self.db.close()
 
     def allocate(self, candidate, *, published_version, installed_version):
+        require(type(candidate) in (Candidate, RepositoryCandidate), "unsupported_candidate_origin")
         identifier = candidate.candidate_id
         manifest = self.encode(asdict(candidate))
         self.db.execute("BEGIN IMMEDIATE")
@@ -157,6 +181,13 @@ class CandidateLedger:
                 self.db.commit()
                 return False
             state = self.read(candidate_id)
+            if state.get("allocated", {}).get("schema") == 2:
+                require(stage == "built", "external_candidate_signing_not_admitted")
+                from gway_remote.android_rc_external import validate_built_evidence
+                validate_built_evidence(state["allocated"], candidate_id, evidence)
+                bound = self.db.execute("SELECT run_id FROM dispatch_intent WHERE candidate_id=? AND stage='built'",
+                                        (candidate_id,)).fetchone()
+                require(bound is not None and bound[0] == evidence["run_id"], "external_dispatch_intent_mismatch")
             if stage == "review_ready":
                 scope = evidence.get("scope")
                 after_lab = scope == LAB_REVIEW_SCOPE
@@ -314,6 +345,11 @@ class CandidateLedger:
         payload = self.encode(inputs)
         self.db.execute("BEGIN IMMEDIATE")
         try:
+            allocated = self.read(candidate_id).get("allocated", {})
+            if allocated.get("schema") == 2:
+                from gway_remote.android_rc_external import build_inputs
+                require(stage == "built" and inputs == build_inputs(RepositoryCandidate(**allocated)),
+                        "external_candidate_dispatch_not_admitted")
             require(stage != "installed" or "review_ready" not in self.read(candidate_id),
                     "owner_review_lane_conflict")
             prior = self.db.execute("SELECT inputs,run_id FROM dispatch_intent WHERE candidate_id=? AND stage=?",
@@ -391,6 +427,7 @@ def dispatch_candidate(ledger, candidate, stage, *, artifact_id=None, build_run_
     """
     if gate is None:
         from gway_remote import android_release_gate as gate
+    legacy_only(candidate)
     state = ledger.read(candidate.candidate_id)
     require(state.get("allocated") == asdict(candidate), "candidate_not_allocated")
     workflow_sha = candidate.source_sha if workflow_sha is None else workflow_sha
@@ -476,6 +513,7 @@ def reconcile_artifact(ledger, candidate, stage, *, pinned_certificate=None, art
     from pathlib import Path
     if gate is None:
         from gway_remote import android_release_gate as gate
+    legacy_only(candidate)
     require(stage in ("built", "signed"), "unsupported_reconciliation_stage")
     state = ledger.read(candidate.candidate_id)
     require(state.get("allocated") == asdict(candidate), "candidate_not_allocated")
@@ -948,6 +986,7 @@ def main(argv=None):
     parser.add_argument("--sha", required=True)
     parser.add_argument("--tree", required=True)
     parser.add_argument("--version", type=int, required=True)
+    parser.add_argument("--repository", choices=("arthexis/gway-remote", EXTERNAL_REPOSITORY), default="arthexis/gway-remote")
     sub = parser.add_subparsers(dest="action", required=True)
     allocate = sub.add_parser("allocate")
     allocate.add_argument("--published-version", type=int, required=True)
@@ -975,7 +1014,17 @@ def main(argv=None):
     lab.add_argument("--preflight-only", action="store_true")
     lab.add_argument("--allow-unverified-auth", action="store_true")
     args = parser.parse_args(argv)
-    candidate = Candidate(args.sha, args.tree, args.version, f"0.2.{args.version}")
+    external = args.repository == EXTERNAL_REPOSITORY
+    candidate = (RepositoryCandidate if external else Candidate)(args.sha, args.tree, args.version, f"0.2.{args.version}")
+    if external:
+        from gway_remote.android_rc_external import ExternalGate, canonical_ledger, reviewed_source
+        require(args.action in ("allocate", "status"), "external_candidate_requires_origin_adapter")
+        canonical_ledger(args.ledger)
+        gate = ExternalGate(gate)
+        if args.action == "allocate":
+            require(gate.api("variables/ANDROID_RC_EXTERNAL_BUILD_ENABLED").get("value") == "true",
+                    "external_build_disabled")
+            reviewed_source(gate, candidate)
     os.umask(0o077)
     path = args.ledger
     require(path.is_absolute() and path.parent.is_dir() and not path.is_symlink(),
@@ -984,7 +1033,7 @@ def main(argv=None):
                                   and path.stat().st_uid == os.getuid()), "insecure_ledger_path")
     if args.action == "reconciliation-status":
         require(path.is_file(), "candidate_ledger_missing")
-    ledger = CandidateLedger(path, read_only=args.action == "reconciliation-status")
+    ledger = CandidateLedger(path, read_only=args.action == "reconciliation-status" or (external and args.action == "status"))
     try:
         if args.action == "allocate":
             require(gate.api("branches/main")["commit"]["sha"] == candidate.source_sha,

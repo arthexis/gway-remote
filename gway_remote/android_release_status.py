@@ -15,7 +15,7 @@ import stat
 import subprocess
 import time
 
-from .android_release_candidate import LAB_REVIEW_SCOPE, Candidate, CandidateLedger, STAGES, SHA, HEX, PACKAGE, require
+from .android_release_candidate import LAB_REVIEW_SCOPE, Candidate, RepositoryCandidate, CandidateLedger, STAGES, SHA, HEX, PACKAGE, require
 from .android_rc_coordinator import ACTIVE
 from . import android_release_gate as gate
 
@@ -46,13 +46,19 @@ def _stage_order(stages):
 
 def _candidate(row, ledger):
     identifier, version, manifest = row
-    c = Candidate(**json.loads(manifest))
+    payload = json.loads(manifest)
+    c = (RepositoryCandidate if payload.get("schema") == 2 else Candidate)(**payload)
     require(c.candidate_id == identifier and c.version_code == version, "ledger_identity_invalid")
     data = ledger.read(identifier)
     order = _stage_order(data)
     stages = [s for s in order if s in data]
     require(set(stages)==set(data) and stages == list(order[:len(stages)]) and data.get("allocated") == asdict(c),
             "ledger_stage_invalid")
+    if isinstance(c, RepositoryCandidate):
+        require(set(stages) <= {"allocated", "built"}, "external_candidate_signing_not_admitted")
+        if "built" in stages:
+            from .android_rc_external import validate_built_evidence
+            validate_built_evidence(payload, identifier, data["built"])
     if "review_ready" in stages:
         r=data["review_ready"]; signed=data["signed"]
         after_lab = r.get("scope") == LAB_REVIEW_SCOPE
@@ -97,6 +103,8 @@ def _snapshot(path):
             c, stages, data = _candidate(row, ledger)
             entry = {"version_code": c.version_code, "version": c.version_name,
                      "source_sha": c.source_sha, "recorded_stages": stages}
+            if isinstance(c, RepositoryCandidate):
+                entry.update(repository=c.repository, repository_id=c.repository_id)
             if "review_ready" in stages:
                 entry["review_mode"]="owner_review_v1"
                 after_lab = data["review_ready"].get("scope") == LAB_REVIEW_SCOPE
@@ -220,7 +228,16 @@ def _observe_release(ledger_path, api, clock, started, reads):
         if published and local_published and all(published[k]==local_published[k] for k in ("version_code","source_sha")) and local_published.get("review_mode")=="owner_review_v1":
             published.update({"review_mode":"owner_review_v1","physical_acceptance":local_published["physical_acceptance"]})
         floor = max((x["version_code"] for x in (published, local_published) if x), default=0)
-        if newest and newest["version_code"] > floor and "published" not in newest["recorded_stages"]:
+        if newest and newest.get("repository") and newest["version_code"] > floor:
+            # Legacy status is not authority to route new-origin runs. Keep the
+            # global reservation visible, but never compare its SHA to old main.
+            result["candidate_state"] = "reserved" if published else "reserved_publication_unverified"
+            result["active_candidate"] = {**newest, "next_stage":
+                "built" if "built" not in newest["recorded_stages"] else "signed"}
+            blockers.append("external_candidate_signer_not_admitted")
+            if any(run is None for _, run in ledger["runs"]):
+                blockers.append("dispatch_reconciliation_required")
+        elif newest and newest["version_code"] > floor and "published" not in newest["recorded_stages"]:
             active = dict(newest)
             stages = active["recorded_stages"]
             order=_stage_order(stages)
