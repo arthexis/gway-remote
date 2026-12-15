@@ -412,6 +412,12 @@ def _bootstrap_failure_category(stage, exc):
         return "executor_provisioning"
     if stage == "collector":
         return "collector_provisioning"
+    if stage == "managed_completion":
+        if isinstance(exc, HTTPError):
+            return {403: "managed_completion_rejected", 400: "managed_completion_invalid_request", 404: "managed_completion_unavailable"}.get(exc.code, "managed_completion_http_error")
+        if isinstance(exc, (URLError, TimeoutError)):
+            return "managed_completion_transport"
+        return "managed_completion"
     if stage == "tunnel":
         if isinstance(exc, (HTTPError, URLError)):
             return "enrollment_transport"
@@ -576,6 +582,7 @@ def main(argv=None):
             if args.action == "collector":
                 stage = "collector"
                 public = provision_collector(args.device, token, args.relay_checkout, args.revision)
+                stage = "managed_completion"
                 complete_managed_bootstrap(args.device, token, args.profile, public)
                 return
             # A repair URL has its own server-side purpose and preserves the
