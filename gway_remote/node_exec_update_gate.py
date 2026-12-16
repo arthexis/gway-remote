@@ -104,7 +104,7 @@ def maintenance_scope_status(token, *, jobs, broker_state_dir=None):
 
 
 @contextmanager
-def owner_scope_fixture(token, *, jobs, dispatch_root, broker_state_dir=None):
+def owner_scope_fixture(token, *, jobs, dispatch_root, background_root, broker_state_dir=None):
     """Compose the candidate same-owner dispatch boundary with Remote's gate.
 
     Source-level integration only. A future authorized supervisor must verify
@@ -117,15 +117,16 @@ def owner_scope_fixture(token, *, jobs, dispatch_root, broker_state_dir=None):
     if not result["remote_scope_ready"]:
         raise ValueError("managed Remote scope not ready")
     owner = importlib.import_module("gway_agent_ops.maintenance_boundary")
-    with owner.held_dispatch_boundary(dispatch_root) as proof:
+    with owner.held_owner_boundary(dispatch_root, background_root) as proof:
         if not all(proof.get(key) is True for key in (
-                "dispatch_gate_held","known_writer_locks_held","dispatch_records_terminal")):
+                "dispatch_gate_held","known_writer_locks_held","dispatch_records_terminal",
+                "background_covered","cooperating_workspace_writers_covered")):
             raise ValueError("owner dispatch boundary unavailable")
         if not maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)["remote_scope_ready"]:
             raise ValueError("managed Remote scope changed")
-        yield {"remote_scope_ready":True,"owner_dispatch_scope_held":True,
+        yield {"remote_scope_ready":True,"owner_dispatch_scope_held":True,"owner_background_scope_held":True,
                "backup_admitted":False,
-               "uncovered":["direct_ansible","other_owner_locks","background_tasks",
+               "uncovered":["direct_ansible","other_owner_locks","detached_writer_cleanup",
                             "external_writers","customer_activity","active_schema_handoff"]}
 
 
