@@ -232,7 +232,7 @@ class Ledger:
         if repair_host_identity and replace:
             raise ValueError("replacement and host identity repair are mutually exclusive")
         if profile is not None:
-            if (profile not in ('ocpp-satellite-v1', 'ocpp-satellite-v2', 'ocpp-satellite-v3')
+            if (profile not in ('ocpp-satellite-v1', 'ocpp-satellite-v2', 'ocpp-satellite-v3', 'ocpp-satellite-v4')
                     or device not in ('gway-003', 'gway-006')
                     or (profile == 'ocpp-satellite-v1' and device != 'gway-003')
                     or repair_host_identity or replace):
@@ -425,7 +425,7 @@ class Ledger:
                 "JOIN operations o ON o.id=d.operation_id AND o.token_hash=i.token_hash "
                 "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
                 "WHERE s.session_hash=? AND s.device=? AND d.public_key=? "
-                "AND s.profile IN ('ocpp-satellite-v2','ocpp-satellite-v3','ocpp-satellite-collector-v1','ocpp-satellite-collector-v2') "
+                "AND s.profile IN ('ocpp-satellite-v2','ocpp-satellite-v3','ocpp-satellite-v4','ocpp-satellite-collector-v1','ocpp-satellite-collector-v2') "
                 "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>? "
                 "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
                 "AND d.state='active' AND o.state='committed' AND h.state='active' AND h.valid_until>?",
@@ -481,9 +481,9 @@ class Ledger:
                     raise EnrollmentRejected("bootstrap rejected")
             if row["consumed_at"]:
                 return False
-            if profile in ("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2") and row["expires_at"] <= _now():
+            if profile in ("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2") and row["expires_at"] <= _now():
                 raise EnrollmentRejected("bootstrap rejected")
-            if profile in ("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"):
+            if profile in ("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"):
                 # Completion is a privileged issuance-bound management admission,
                 # not a general-purpose grant. Commit with the session atomically.
                 from .watchtower_exec_eligibility import DDL
@@ -639,6 +639,7 @@ class Ledger:
             except ValueError:
                 raise EnrollmentRejected("enrollment rejected") from None
             invitation = connection.execute("SELECT * FROM invitations WHERE token_hash=?", (token_hash,)).fetchone()
+            managed_fresh = False
             if invitation is None:
                 session = connection.execute(
                     "SELECT * FROM bootstrap_sessions WHERE session_hash=?", (token_hash,),
@@ -651,12 +652,24 @@ class Ledger:
                     "SELECT * FROM invitations WHERE id=?", (session["invitation_id"],),
                 ).fetchone()
                 token_hash = invitation["token_hash"]
+                managed_fresh = session["profile"] == "ocpp-satellite-v4"
             if invitation is None or invitation["revoked_at"]:
                 raise EnrollmentRejected("enrollment rejected")
             if invitation["device"] != device:
                 raise EnrollmentRejected("enrollment rejected")
             if invitation["purpose"] != "enroll":
                 raise EnrollmentRejected("enrollment rejected")
+            if managed_fresh:
+                if ssh_host_key is None:
+                    raise EnrollmentRejected("enrollment rejected")
+                reset = connection.execute(
+                    "SELECT prior_state FROM provisioning_resets WHERE device=? AND state='completed' "
+                    "ORDER BY completed_at DESC, id DESC LIMIT 1", (device,)).fetchone()
+                if reset:
+                    prior = json.loads(reset["prior_state"])
+                    if (prior["peer"] and prior["peer"]["public_key"] != public_key
+                            or prior["host"] and prior["host"]["host_public_key"] != ssh_host_key):
+                        raise EnrollmentRejected("enrollment rejected")
             existing = connection.execute("SELECT * FROM devices WHERE device=?", (device,)).fetchone()
             if existing is not None:
                 if existing["public_key"] != public_key or existing["state"] == "revoked":
@@ -665,6 +678,8 @@ class Ledger:
                 if ssh_host_key is not None and (identity is None or identity["host_public_key"] != ssh_host_key):
                     raise EnrollmentRejected("enrollment rejected")
                 operation = connection.execute("SELECT * FROM operations WHERE id=?", (existing["operation_id"],)).fetchone()
+                if managed_fresh and (not operation or operation["token_hash"] != token_hash):
+                    raise EnrollmentRejected("enrollment rejected")
                 if operation and operation["state"] == "committed":
                     return Enrollment(operation["id"], device, public_key, existing["address"], True)
                 return Enrollment(existing["operation_id"], device, public_key, existing["address"])

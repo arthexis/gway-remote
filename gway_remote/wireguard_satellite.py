@@ -306,8 +306,77 @@ def persist_executor_user(user, *, policy=EXECUTOR_POLICY):
     return True
 
 
+def _managed_config(device, private, server_key, address, endpoint, gateway):
+    return (f"# GWAY Remote Device = {device}\n[Interface]\nAddress = {address}\nPrivateKey = {private}\n\n"
+            f"[Peer]\nPublicKey = {server_key}\nEndpoint = {endpoint}\n"
+            f"AllowedIPs = {gateway}/32\nPersistentKeepalive = 25\n")
+
+
+def _validate_existing_managed(content, device, private, public, server_key):
+    """Only replace the exact configuration produced by this client."""
+    match = re.fullmatch(
+        r"# GWAY Remote Device = [^\n]+\n\[Interface\]\nAddress = ([^\n]+)\n"
+        r"PrivateKey = [^\n]+\n\n\[Peer\]\nPublicKey = [^\n]+\n"
+        r"Endpoint = ([^\n]+)\nAllowedIPs = ([^\n]+)/32\nPersistentKeepalive = 25\n",
+        content,
+    )
+    if not match:
+        raise ValueError("existing tunnel differs; refusing replacement")
+    address, endpoint, gateway = _validate(
+        {"device": device, "public_key": public, "server_public_key": server_key,
+         "address": match[1], "server_endpoint": match[2], "server_tunnel_ip": match[3]},
+        device, public, server_key)
+    if content != _managed_config(device, private, server_key, address, endpoint, gateway):
+        raise ValueError("existing tunnel differs; refusing replacement")
+
+
+def _replace_managed(path, expected, desired):
+    """Atomic private file replacement, refusing a changed or unsafe source."""
+    import stat
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or path.read_text() != expected):
+        raise PermissionError("managed configuration changed")
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".gway-")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(desired)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Reading the file may itself update atime. Compare identity and
+        # mutation metadata, excluding access time, then verify content.
+        current = path.lstat()
+        if ((current.st_dev, current.st_ino, current.st_mode, current.st_uid,
+             current.st_gid, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+            != (info.st_dev, info.st_ino, info.st_mode, info.st_uid,
+                info.st_gid, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                or path.read_text() != expected):
+            raise PermissionError("managed configuration changed")
+        os.replace(temp, path)
+        directory = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def _check_active_identity(public):
+    if _run("wg", "show", "gway", "public-key") != public:
+        raise ValueError("active gway interface identity mismatch")
+
+
+def _existing_ssh_host_public_key():
+    path = Path("/etc/ssh/ssh_host_ed25519_key.pub")
+    if not path.is_file() or not path.with_suffix("").is_file():
+        raise ValueError("existing SSH host identity required")
+    return _ssh_host_public_key(path)
+
+
 def bootstrap(device, server_key, token, *, config=Path("/etc/wireguard/gway.conf"),
-              url=DEFAULT_URL, repair_host_identity=False):
+              url=DEFAULT_URL, repair_host_identity=False, managed_enrollment=False):
     if os.geteuid() != 0:
         raise PermissionError("bootstrap requires root")
     if not DEVICE_RE.fullmatch(device):
@@ -315,7 +384,30 @@ def bootstrap(device, server_key, token, *, config=Path("/etc/wireguard/gway.con
     server_key = _key(server_key)
     if Path("/sys/class/net/gway").exists() and not config.exists():
         raise ValueError("existing active gway interface; refusing ownership")
+    if managed_enrollment and repair_host_identity:
+        raise ValueError("managed enrollment cannot repair host identity")
     private, public, existing = _identity(config)
+    if managed_enrollment and existing is not None:
+        _validate_existing_managed(existing, device, private, public, server_key)
+        if Path("/sys/class/net/gway").exists():
+            _check_active_identity(public)
+        response = _enroll(url, device, public, token, ssh_host_key=_existing_ssh_host_public_key())
+        address, endpoint, gateway = _validate(response, device, public, server_key)
+        desired = _managed_config(device, private, server_key, address, endpoint, gateway)
+        changed = desired != existing
+        if changed:
+            _replace_managed(config, existing, desired)
+        try:
+            if changed:
+                _run("systemctl", "restart", "wg-quick@gway.service")
+            _run("systemctl", "enable", "--now", "wg-quick@gway.service")
+            _check_active_identity(public)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            if changed:
+                _replace_managed(config, desired, existing)
+                _run("systemctl", "restart", "wg-quick@gway.service")
+            raise
+        return {"device": device, "configured": True, "reused": True, "reenrolled": True}
     if existing is not None:
         managed = f"# GWAY Remote Device = {device}" in existing
         if f"PublicKey = {server_key}" not in existing or (not managed and not repair_host_identity):
@@ -396,12 +488,35 @@ def prepare_dormant_executor(*, run=subprocess.run,
     return {"executor_prepared": True, "execution_enabled": False}
 
 
+class CollectorStageError(RuntimeError):
+    """Fixed operational category, independent of command and response text."""
+
+    def __init__(self, category):
+        super().__init__("Collector stage failed")
+        self.category = category
+
+
+def _collector_checked(category, operation, *args, **kwargs):
+    """Report only the failed stage, never the underlying command output."""
+    try:
+        return operation(*args, **kwargs)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        raise CollectorStageError(category) from None
+
+
 def _bootstrap_failure_category(stage, exc):
     """Return a bounded operational diagnostic, never exception text or secrets.
 
     The downloaded bootstrap client is standalone; keep classification local.
     A failure category suggests where to inspect, not which identity to change.
     """
+    if isinstance(exc, CollectorStageError):
+        if exc.category in {
+            "collector_host_proof", "collector_relay", "collector_forwarder_readiness",
+            "collector_forwarder_service", "managed_completion_host_proof",
+        }:
+            return exc.category
+        return "collector_provisioning"
     if isinstance(exc, subprocess.CalledProcessError):
         return "local_command"
     if isinstance(exc, (PermissionError, FileExistsError)):
@@ -411,6 +526,10 @@ def _bootstrap_failure_category(stage, exc):
     if stage == "executor":
         return "executor_provisioning"
     if stage == "collector":
+        if isinstance(exc, HTTPError):
+            return {403: "collector_rejected", 404: "collector_session_unavailable"}.get(exc.code, "collector_http_error")
+        if isinstance(exc, (URLError, TimeoutError)):
+            return "collector_transport"
         return "collector_provisioning"
     if stage == "managed_completion":
         if isinstance(exc, HTTPError):
@@ -456,7 +575,7 @@ def provision_collector(device, token, relay_checkout, revision):
     if (existing is None or f"# GWAY Remote Device = {device}" not in existing.splitlines()
             or _run("wg", "show", "gway", "public-key") != public):
         raise ValueError("existing active tunnel required")
-    signed = _collector_signature(device, token, public)
+    signed = _collector_checked("collector_host_proof", _collector_signature, device, token, public)
     body = json.dumps({"device": device, "public_key": public, "signature": signed}).encode()
     request = Request("https://register.gelectriic.com/v1/bootstrap/" + token + "/collector",
                       data=body, headers={"Content-Type": "application/json"}, method="POST")
@@ -487,9 +606,11 @@ def provision_collector(device, token, relay_checkout, revision):
     actual = _run("runuser", "-u", operator, "--", "git", "-C", str(checkout), "rev-parse", "--verify", "HEAD")
     if actual != revision:
         raise ValueError("relay source revision mismatch")
-    subprocess.run(["runuser", "-u", operator, "--", "ansible-playbook", "-i", "localhost,",
-                    str(checkout / "ansible/playbooks/satellite-managed-relay.yml"),
-                    "-e", variables], cwd=str(checkout), check=True, timeout=180)
+    _collector_checked("collector_relay", subprocess.run,
+                       ["runuser", "-u", operator, "--", "ansible-playbook", "-i", "localhost,",
+                        str(checkout / "ansible/playbooks/satellite-managed-relay.yml"),
+                        "-e", variables], cwd=str(checkout), check=True, timeout=180,
+                       capture_output=True)
     path = Path("/etc/ocpp-reports/forwarder.toml")
     gid = grp.getgrnam("ocpp").gr_gid
     parent = path.parent.lstat()
@@ -524,10 +645,16 @@ def provision_collector(device, token, relay_checkout, revision):
         finally:
             Path(temp).unlink(missing_ok=True)
     # Existing canonical readiness command performs verified HTTPS and no writes.
-    subprocess.run(["runuser", "-u", "ocpp-reports", "--", "ocpp-reports",
-                    "forwarder", "check", "--remote", "--json"], check=True, timeout=30)
-    subprocess.run(["systemctl", "enable", "--now", "ocpp-reports-forwarder.service"], check=True, timeout=60)
-    subprocess.run(["systemctl", "is-active", "--quiet", "ocpp-reports-forwarder.service"], check=True)
+    _collector_checked("collector_forwarder_readiness", subprocess.run,
+                       ["runuser", "-u", "ocpp-reports", "--", "ocpp-reports",
+                        "forwarder", "check", "--remote", "--json"],
+                       check=True, timeout=30, capture_output=True)
+    _collector_checked("collector_forwarder_service", subprocess.run,
+                       ["systemctl", "enable", "--now", "ocpp-reports-forwarder.service"],
+                       check=True, timeout=60, capture_output=True)
+    _collector_checked("collector_forwarder_service", subprocess.run,
+                       ["systemctl", "is-active", "--quiet", "ocpp-reports-forwarder.service"],
+                       check=True, timeout=30, capture_output=True)
     print("Reports forwarder active; replication verification remains separate.")
     # The signature is purpose-separated from credential retrieval. Only this
     # completion, after relay convergence and readiness, can admit management.
@@ -535,7 +662,8 @@ def provision_collector(device, token, relay_checkout, revision):
 
 
 def complete_managed_bootstrap(device, token, profile, public):
-    signed = _collector_signature(device, token, public, completion=True)
+    signed = _collector_checked("managed_completion_host_proof", _collector_signature,
+                                device, token, public, completion=True)
     body = json.dumps({"device": device, "public_key": public, "profile": profile,
                        "signature": signed}).encode()
     request = Request("https://register.gelectriic.com/v1/bootstrap/" + token + "/complete",
@@ -557,13 +685,15 @@ def main(argv=None):
     boot.add_argument("--url", default=DEFAULT_URL)
     boot.add_argument("--repair", dest="repair_host_identity", action="store_true",
                       help="attest an existing matching tunnel without changing it")
+    boot.add_argument("--managed-enrollment", action="store_true",
+                      help="bind the full managed recipe to its fresh enrollment")
     boot.add_argument("--executor-user", help="existing non-root user (only during initial provisioning)")
     collector = sub.add_parser("collector")
     collector.add_argument("--device", required=True)
     collector.add_argument("--token-file", type=Path, required=True)
     collector.add_argument("--relay-checkout", required=True)
     collector.add_argument("--revision", required=True)
-    collector.add_argument("--profile", choices=("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"), required=True)
+    collector.add_argument("--profile", choices=("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"), required=True)
     status = sub.add_parser("status")
     status.add_argument("--config", type=Path, default=Path("/etc/wireguard/gway.conf"))
     args = parser.parse_args(argv)
@@ -596,7 +726,8 @@ def main(argv=None):
             stage = "tunnel"
             result = bootstrap(args.device, args.server_public_key, token,
                                url=args.url,
-                               repair_host_identity=args.repair_host_identity)
+                               repair_host_identity=args.repair_host_identity,
+                               managed_enrollment=args.managed_enrollment)
             if not args.repair_host_identity:
                 stage = "executor"
                 persist_executor_user(selected)

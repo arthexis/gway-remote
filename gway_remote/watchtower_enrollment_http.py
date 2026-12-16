@@ -105,6 +105,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                 if read_only_stage or provisioner is None:
                     self._send(404, {"error": "not_found"})
                     return
+                stage = "request_validation"
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
                     if not 0 < size <= 4096:
@@ -115,11 +116,17 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                     device, public_key, secret = validate_enrollment(
                         {"device": data["device"], "public_key": data["public_key"],
                          "token": collector.group(1)})
+                    stage = "session_binding"
+                    provisioner.ledger.bootstrap_session(secret)
+                    stage = "host_proof_and_credential"
                     from .bootstrap_collector import authorized_config
                     config = authorized_config(provisioner.ledger, secret, device, public_key, data["signature"])
+                    stage = "relay_key"
                     from .managed_satellite import relay_public_key
                     config["relay_public_key"] = relay_public_key()
-                except (EnrollmentRejected, ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+                except (EnrollmentRejected, ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError) as exc:
+                    logging.getLogger(__name__).warning(
+                        "collector bootstrap rejected: stage=%s category=%s", stage, type(exc).__name__)
                     self._send(403, {"error": "collector_provisioning_rejected"})
                 else:
                     self._send(200, config)
