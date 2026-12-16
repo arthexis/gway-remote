@@ -16,11 +16,11 @@ def _table(headers, rows):
 
 
 def render_status(rows):
-    headers = ("NODE", "ENROLLMENT", "HOST", "BOOTSTRAP", "PROFILE", "EXPIRES (LOCAL)", "REACHABILITY", "EXECUTION", "HISTORY")
+    headers = ("NODE", "ENROLLMENT", "HOST", "BOOTSTRAP", "PROFILE", "EXPIRES (LOCAL)", "REACHABILITY", "EXECUTION", "RESET", "HISTORY")
     return _table(headers, [
         (row["device"], row["enrollment"], row["host_attestation"], row["bootstrap"],
          row["profile"] or "-", _local_time(row["expires_at"]), row["reachability"],
-         row["execution_eligibility"], str(row["historical_count"]))
+         row["execution_eligibility"], row.get("reset", "absent"), str(row["historical_count"]))
         for row in rows
     ])
 

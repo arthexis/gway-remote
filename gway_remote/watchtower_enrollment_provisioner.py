@@ -6,6 +6,7 @@ unknown live peer or overwrite unrelated operator-managed configuration.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -49,6 +50,9 @@ class WireGuard:
     def has_peer(self, public_key: str, address: str) -> bool:
         raise NotImplementedError
 
+    def peer_addresses(self, public_key: str) -> set[str] | None:
+        raise NotImplementedError
+
     def remove_peer(self, public_key: str) -> None:
         raise NotImplementedError
 
@@ -70,6 +74,13 @@ class SubprocessWireGuard(WireGuard):
             for line in result.stdout.splitlines()
         )
 
+    def peer_addresses(self, public_key: str) -> set[str] | None:
+        result = self._run("show", self.interface, "allowed-ips")
+        matches = [line.split("\\t", 1)[1] for line in result.stdout.splitlines() if line.startswith(public_key + "\\t")]
+        if len(matches) > 1:
+            raise EnrollmentFailure("ambiguous runtime peer")
+        return {x.strip() for x in matches[0].split(",")} if matches else None
+
     def remove_peer(self, public_key: str) -> None:
         self._run("set", self.interface, "peer", public_key, "remove")
 
@@ -89,6 +100,11 @@ class Provisioner:
                 os.fsync(handle.fileno())
             os.chmod(temporary, 0o600)
             os.replace(temporary, self.config)
+            directory = os.open(self.config.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
             if self.config.read_text(encoding="utf-8") != desired:
                 raise EnrollmentFailure("Watchtower config verification failed")
         finally:
@@ -175,6 +191,65 @@ class Provisioner:
             self._resume(operation)
             recovered += 1
         return recovered
+
+    def _reset_config(self, current, device, peer, *, resuming):
+        """Remove only the exact enrollment-owned block, never a generic peer."""
+        marker = MANAGED_BEGIN + device
+        end = MANAGED_END + device
+        if peer is None:
+            if marker in current or end in current:
+                raise ValueError("unregistered managed block requires operator review")
+            return current
+        enrollment = Enrollment(peer["operation_id"], device, peer["public_key"], peer["address"])
+        block = render_managed_peer("", enrollment)
+        count = current.count(block)
+        if count != 1 and not (resuming and count == 0):
+            raise ValueError("managed configuration differs; reset refused")
+        desired = current.replace(block, "", 1) if count else current
+        if marker in desired or end in desired:
+            raise ValueError("ambiguous managed configuration")
+        if re.search(r"(?m)^\\s*PublicKey\\s*=\\s*" + re.escape(peer["public_key"]) + r"\\s*$", desired):
+            raise ValueError("peer also appears outside owned block")
+        if any(ip_network(peer["address"]).overlaps(ip_network(ip, strict=False))
+               for ip in occupied_addresses(desired)):
+            raise ValueError("peer address overlaps unrelated configuration")
+        return desired
+
+    def reset(self, device, *, dry_run=False, authorized=False, publish_inventory=None):
+        """Resume an explicitly authorized reset; all peer writes use the existing lock."""
+        if not dry_run and not authorized:
+            raise PermissionError("reset requires explicit destructive intent")
+        with self._thread_lock, self._config_lock():
+            ident, prior = self.ledger.reset_plan(device)
+            peer = prior["peer"]
+            current = self.config.read_text(encoding="utf-8")
+            desired = self._reset_config(current, device, peer, resuming=bool(ident))
+            if peer:
+                runtime = self.wireguard.peer_addresses(peer["public_key"])
+                if runtime is not None and runtime != {peer["address"]}:
+                    raise ValueError("runtime peer differs; reset refused")
+            result = {"node": device, "state": "would_reset" if dry_run else "completed",
+                      "peer_present": bool(peer), "resuming": bool(ident)}
+            if dry_run:
+                return result
+            if not peer and not ident:
+                result["revoked_sessions"] = self.ledger.revoke_node_bootstraps(device)
+                return result
+            ident = self.ledger.begin_reset(device, prior)
+            # Publish a revoked/inactive inventory before destructive peer changes.
+            if publish_inventory is not None:
+                publish_inventory()
+            if desired != current:
+                self._write(desired)
+            if peer and self.wireguard.peer_addresses(peer["public_key"]) is not None:
+                self.wireguard.remove_peer(peer["public_key"])
+            if peer and self.wireguard.peer_addresses(peer["public_key"]) is not None:
+                raise EnrollmentFailure("reset runtime peer removal not verified")
+            if self.config.read_text(encoding="utf-8") != desired:
+                raise EnrollmentFailure("reset configuration verification failed")
+            self.ledger.finish_reset(device, ident)
+            result["reset_id"] = ident
+            return result
 
     def recover(self) -> int:
         with self._thread_lock, self._config_lock():
