@@ -63,6 +63,18 @@ OPERATIONS = {
 OPERATIONS.update({op: frozenset(OWNER_FIELDS) for op in OWNER_OPS})
 OPERATIONS.update(COORDINATION_OPS)
 
+def _repo_symbols_receipt(request_id, phase, *, error=None):
+    import syslog
+
+    row = {"request_id": request_id, "operation": "repo_symbols", "phase": phase}
+    if error is not None:
+        row["category"] = error
+    try:
+        syslog.syslog(syslog.LOG_INFO, "gway_provider_relay " + json.dumps(row, separators=(",", ":")))
+    except OSError:
+        pass
+
+
 def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     """One message per process, no interactive shell or arbitrary Python calls."""
     protocol_started = time.monotonic_ns()
@@ -193,8 +205,12 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                                authorized_scope=scope, verified_principal=req["principal"])
         return {"node": host, "request_id": rid, "result": result}
     if op in ("provider_list", "provider_select", "provider_select_tool", "provider_call", "provider_read"):
-        from .mcp_node_providers import dispatch_node_provider_request
+        from .mcp_node_providers import NodeProviderError, dispatch_node_provider_request
         from .mcp_installed_providers import discover_installed_providers
+        trace_symbols = (trusted_relay is True and op in ("provider_read", "provider_call")
+                         and req["provider"] == "repo" and req["tool"] == "symbols")
+        if trace_symbols:
+            _repo_symbols_receipt(rid, "received")
         registry_started = time.monotonic_ns()
         registrations = discover_installed_providers()
         registry_ms = (time.monotonic_ns() - registry_started) // 1_000_000
@@ -240,7 +256,18 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                 timing.record("node_registry_ms", registry_ms)
                 timing.record("node_protocol_ms", timing.elapsed(protocol_started))
         else:
-            result = dispatch_node_provider_request(registrations, request, **options)
+            try:
+                result = dispatch_node_provider_request(registrations, request, **options)
+            except NodeProviderError as exc:
+                if trace_symbols:
+                    category = exc.code if exc.code in (
+                        "provider_timeout", "provider_unavailable", "permission_denied",
+                        "tool_declaration_changed", "invalid_provider", "provider_not_registered",
+                    ) else "provider_error"
+                    _repo_symbols_receipt(rid, "failed", error=category)
+                raise
+            if trace_symbols:
+                _repo_symbols_receipt(rid, "returned")
         if host == RELAY_ONLY_NODE and op == "provider_list":
             if not all(abb_provider_catalog_allowed(p) for p in result["providers"]):
                 raise PermissionError("ABB provider catalog denied")

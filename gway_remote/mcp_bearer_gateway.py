@@ -1274,12 +1274,19 @@ class Handler(BaseHTTPRequestHandler):
                 # No retry of a tool call: execution outcome may be uncertain.
                 return self.reject(503, failure_code="federation_unavailable")
             except (RuntimeError, subprocess.CalledProcessError) as exc:
-                # Remote rejection is not necessarily a transport outage.
-                detail = "ssh_exit" if isinstance(exc, subprocess.CalledProcessError) else "runtime_error"
+                from .mcp_provider_transport import ProviderSSHExit
+
+                ssh_exit = isinstance(exc, (ProviderSSHExit, subprocess.CalledProcessError))
+                context = _federated_rejection_context(
+                    rejection_stage, name, detail="ssh_exit" if ssh_exit else "runtime_error",
+                    route=rejection_route, arguments=arguments)
+                if ssh_exit:
+                    context["ssh_exit_status"] = exc.returncode
+                if isinstance(exc, ProviderSSHExit):
+                    context["target_node"] = exc.node
+                    context["relay_request_id"] = exc.request_id
                 return self.reject(403, reason="federated_transport_failure",
-                    federation_context=_federated_rejection_context(
-                        rejection_stage, name, detail=detail, route=rejection_route,
-                        arguments=arguments))
+                                   federation_context=context)
             except (ValueError, TypeError, KeyError) as exc:
                 return invalid_rejection(exc)
             finally:
