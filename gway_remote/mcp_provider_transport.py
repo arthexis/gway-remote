@@ -12,6 +12,16 @@ from .mcp_perf_profile import transport as record_transport
 from .node_exec_contract import RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS
 
 
+class ProviderSSHExit(RuntimeError):
+    """Safe correlation for a provider call whose pinned SSH process exited."""
+
+    def __init__(self, node, request_id, returncode):
+        super().__init__("provider_ssh_exit")
+        self.node = node
+        self.request_id = request_id
+        self.returncode = returncode
+
+
 class ProviderTransport:
     def __init__(self, execution_transport, *, abb_read_enabled=False):
         self.execution_transport = execution_transport
@@ -96,6 +106,9 @@ class ProviderTransport:
             if traced:
                 event("uncertain", rid, node=node, tool=request["tool"])
             if not scenario:
+                if (operation in ("provider_read", "provider_call")
+                        and isinstance(exc, subprocess.CalledProcessError)):
+                    raise ProviderSSHExit(node, rid, exc.returncode) from None
                 raise
             from .android_execution_contract import uncertain_result
             code = ("transport_timeout" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))

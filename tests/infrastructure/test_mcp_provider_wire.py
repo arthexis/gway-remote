@@ -6,6 +6,43 @@ from gway_remote.mcp_gateway_federation import FederatedProviders
 
 
 class ProviderWireTests(unittest.TestCase):
+    def test_repo_symbols_ssh_failure_correlates_with_relay_without_raw_data(self):
+        import json
+        import subprocess
+        from types import SimpleNamespace
+
+        from gway_remote.mcp_node_providers import NodeProviderError
+        from gway_remote.mcp_provider_transport import ProviderSSHExit, ProviderTransport
+
+        def send(payload):
+            with self.assertRaises(NodeProviderError):
+                serve_one(json.dumps(payload).encode(), hostname="gway-001", trusted_relay=True)
+            raise subprocess.CalledProcessError(1, ["private-command"], stderr=b"private-stderr")
+
+        with (patch("gway_remote.node_exec_protocol.require_account"),
+              patch("gway_remote.mcp_installed_providers.discover_installed_providers", return_value=[]),
+              patch("gway_remote.mcp_node_providers.dispatch_node_provider_request",
+                    side_effect=NodeProviderError("provider_timeout")),
+              patch("gway_remote.mcp_provider_transport.pinned_transport",
+                    return_value=SimpleNamespace(invoke=send)),
+              patch("syslog.syslog") as journal,
+              self.assertRaises(ProviderSSHExit) as failure):
+            ProviderTransport(object()).invoke(
+                "gway-001", {"operation": "provider_read", "provider": "repo",
+                             "tool": "symbols", "arguments": {"name": "private-symbol"}},
+                trusted_scope="read")
+
+        error = failure.exception
+        self.assertEqual((error.node, error.returncode), ("gway-001", 1))
+        messages = [call.args[1] for call in journal.call_args_list]
+        self.assertEqual([json.loads(row.split(" ", 1)[1]) for row in messages], [
+            {"request_id": error.request_id, "operation": "repo_symbols", "phase": "received"},
+            {"request_id": error.request_id, "operation": "repo_symbols", "phase": "failed",
+             "category": "provider_timeout"},
+        ])
+        for private in ("private-command", "private-stderr", "private-symbol"):
+            self.assertNotIn(private, str(error) + " ".join(messages))
+
     def test_node_receiver_lists_local_sources(self):
         request = b'{"operation":"provider_list","node":"gway-001","request_id":"0123456789abcdef0123456789abcdef"}'
         with patch("gway_remote.node_exec_protocol.require_account"), \
