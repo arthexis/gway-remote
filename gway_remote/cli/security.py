@@ -59,8 +59,10 @@ def register(subparsers, names):
                                 help="Operator-authorized first pin; never replaces a mismatched host key")
     if "register" in names:
         register_parser = subparsers.add_parser("register", help="Private Watchtower bootstrap URL issuance")
-        register_parser.add_argument("target", help="gway-NNN node, status, or revoke")
-        register_parser.add_argument("session_id", nargs="?")
+        register_parser.add_argument("target", help="gway-NNN node, status, history, or revoke")
+        register_parser.add_argument("session_id", nargs="?", help="node filter or legacy revoke session ID")
+        register_parser.add_argument("--json", action="store_true", help="machine-readable registration metadata")
+        register_parser.add_argument("--all", action="store_true", help="include historical bootstrap sessions")
         register_parser.add_argument("--minutes", type=int, default=15)
         register_parser.add_argument("--profile", choices=("ocpp-satellite", "ocpp-satellite-collector"),
                                      help="gway-003 full satellite or credential-only continuation")
@@ -150,6 +152,7 @@ def dispatch(args, parser):
         return True
     if args.command == "register":
         from ..watchtower_enrollment import Ledger
+        from ..watchtower_enrollment_ledger import FreshDeviceRequired
         from ..wireguard_enrollment_contract import DEVICE
         try:
             if os.geteuid() != 0:
@@ -163,16 +166,25 @@ def dispatch(args, parser):
             settings = json.loads(path.read_text())
             ledger = Ledger(Path(settings["ledger"]), network=settings["network"],
                             gateway=settings["gateway"])
-            if args.target == "status":
-                if args.session_id or args.repair_host_identity or args.replace or args.profile or args.collector_config_stdin:
-                    parser.error("register status takes no session ID")
-                print(json.dumps(ledger.bootstrap_status(), sort_keys=True))
+            if args.target in ("status", "history"):
+                if (args.repair_host_identity or args.replace or args.profile or args.collector_config_stdin
+                        or (args.session_id and not DEVICE.fullmatch(args.session_id))):
+                    parser.error("register inspection accepts only a node filter, --json and --all")
+                if args.target == "history" and not args.session_id:
+                    parser.error("register history requires a node")
+                from ..registration_status import render_history, render_status
+                if args.target == "history" or args.all or (args.json and not args.session_id):
+                    rows = ledger.bootstrap_status(args.session_id, all_rows=args.all or args.target == "history")
+                    print(json.dumps(rows, sort_keys=True) if args.json else render_history(rows))
+                else:
+                    rows = ledger.registration_status(args.session_id)
+                    print(json.dumps(rows, sort_keys=True) if args.json else render_status(rows))
             elif args.target == "revoke":
-                if not args.session_id or args.repair_host_identity or args.replace or args.profile or args.collector_config_stdin:
+                if not args.session_id or args.repair_host_identity or args.replace or args.profile or args.collector_config_stdin or args.all:
                     parser.error("register revoke requires a session ID")
                 print(json.dumps({"revoked": ledger.revoke_bootstrap(args.session_id)}, sort_keys=True))
             else:
-                if args.session_id or not DEVICE.fullmatch(args.target):
+                if args.session_id or args.all or args.json or not DEVICE.fullmatch(args.target):
                     parser.error("register requires exactly one valid node identifier")
                 if args.collector_config_stdin and not args.profile:
                     raise ValueError("Collector credential requires a satellite profile")
@@ -198,6 +210,9 @@ def dispatch(args, parser):
                                           repair_host_identity=args.repair_host_identity, replace=args.replace,
                                           **profile_options)["url"]
                 print(f"curl -fsSL '{url}' | sudo sh")
+        except FreshDeviceRequired:
+            parser.exit(1, "gway-remote: full-profile registration requires a fresh enrollment; "
+                        "inspect register status NODE. Revoking an unused URL is not an enrollment reset.\n")
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
             parser.exit(1, "gway-remote: Watchtower registration unavailable: "
                         + type(exc).__name__ + "\\n")

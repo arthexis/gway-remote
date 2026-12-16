@@ -30,6 +30,10 @@ class EnrollmentRejected(Exception):
     """Public-safe rejection.  Messages must not interpolate request fields."""
 
 
+class FreshDeviceRequired(ValueError):
+    """Full-profile issuance requires a clean, authorized enrollment."""
+
+
 class EnrollmentFailure(Exception):
     """Operator-visible local failure; never returned to the HTTP client."""
 
@@ -177,7 +181,7 @@ class Ledger:
         expires = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
         with self._transaction() as connection:
             if fresh_only and connection.execute("SELECT 1 FROM devices WHERE device=?", (device,)).fetchone():
-                raise ValueError("profile bootstrap requires a fresh device; review existing registration")
+                raise FreshDeviceRequired("profile bootstrap requires a fresh device; review existing registration")
             if supersede_pending:
                 # Reissuing a bootstrap URL invalidates the previous unused URL and
                 # invitation atomically; an enrolled device is never modified.
@@ -365,14 +369,80 @@ class Ledger:
                                (now, row["invitation_id"]))
         return True
 
-    def bootstrap_status(self) -> list[dict]:
-        """Metadata only: no invitation tokens, bearer values, or their hashes."""
+    def bootstrap_status(self, device: str | None = None, *, all_rows: bool = False) -> list[dict]:
+        """Metadata only; the legacy no-argument JSON contract is unchanged."""
+        if device is not None and not DEVICE.fullmatch(device):
+            raise ValueError("invalid Watchtower device")
+        sql = "SELECT id,device,expires_at,consumed_at,revoked_at,profile FROM bootstrap_sessions"
+        params = ()
+        if device is not None:
+            sql += " WHERE device=?"
+            params = (device,)
+        sql += " ORDER BY expires_at DESC, id DESC"
+        if not all_rows:
+            sql += " LIMIT 100"
         with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT id,device,expires_at,consumed_at,revoked_at,profile FROM bootstrap_sessions "
-                "ORDER BY expires_at DESC LIMIT 100"
-            )
+            rows = connection.execute(sql, params)
             return [{k: row[k] for k in row.keys() if k != "profile" or row[k] is not None} for row in rows]
+
+    def registration_status(self, device: str | None = None) -> list[dict]:
+        """Consistent, secret-free enrollment and bootstrap overview.
+
+        Ledger state is not a live network or execution-eligibility probe.
+        """
+        if device is not None and not DEVICE.fullmatch(device):
+            raise ValueError("invalid Watchtower device")
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            nodes = ([device] if device is not None else [
+                row[0] for row in connection.execute(
+                    "SELECT device FROM devices UNION SELECT device FROM bootstrap_sessions ORDER BY device"
+                )
+            ])
+            now = _now()
+            result = []
+            for node in nodes:
+                enrollment = connection.execute(
+                    "SELECT state FROM devices WHERE device=?", (node,)
+                ).fetchone()
+                host = connection.execute(
+                    "SELECT state,valid_until FROM host_identities WHERE device=?", (node,)
+                ).fetchone()
+                sessions = connection.execute(
+                    "SELECT s.expires_at,s.profile,s.consumed_at,s.revoked_at,"
+                    "i.revoked_at AS invitation_revoked,i.consumed_at AS invitation_consumed,"
+                    "i.expires_at AS invitation_expires "
+                    "FROM bootstrap_sessions s JOIN invitations i ON i.id=s.invitation_id "
+                    "WHERE s.device=? ORDER BY s.expires_at DESC,s.id DESC", (node,)
+                ).fetchall()
+                def state(row):
+                    if row["consumed_at"]:
+                        return "consumed"
+                    if row["revoked_at"] or row["invitation_revoked"]:
+                        return "revoked"
+                    if row["expires_at"] <= now or (
+                        not row["invitation_consumed"] and row["invitation_expires"] <= now
+                    ):
+                        return "expired"
+                    return "available"
+                current = next((row for row in sessions if state(row) == "available"),
+                               sessions[0] if sessions else None)
+                host_state = host["state"] if host else "absent"
+                if host_state == "active" and host["valid_until"] <= now:
+                    host_state = "expired"
+                result.append({
+                    "device": node,
+                    "enrollment": enrollment["state"] if enrollment else "absent",
+                    "host_attestation": host_state,
+                    "reachability": "unknown",
+                    "execution_eligibility": "unknown",
+                    "bootstrap": state(current) if current else "absent",
+                    "profile": current["profile"] if current else None,
+                    "expires_at": current["expires_at"] if current else None,
+                    "historical_count": max(0, len(sessions) - 1),
+                })
+            connection.execute("COMMIT")
+        return result
 
     def revoke(self, invitation_id: str) -> bool:
         with self._transaction() as connection:
