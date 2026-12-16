@@ -235,6 +235,14 @@ def test_full_managed_reenrollment_preserves_identity(tmp_path, monkeypatch, roo
     monkeypatch.setattr(satellite, "_existing_ssh_host_public_key", lambda: host)
     if changed:
         enrollment["address"] = "10.90.0.8/32"
+    # Simulated root is only needed for bootstrap's entry guard. The real
+    # filesystem owner is the unprivileged CI runner.
+    replace = satellite._replace_managed
+    def replace_as_owner(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(satellite.os, "geteuid", satellite.os.getuid)
+            return replace(*args)
+    monkeypatch.setattr(satellite, "_replace_managed", replace_as_owner)
     calls = []
     def enroll(*args, **kwargs):
         calls.append((args, kwargs))

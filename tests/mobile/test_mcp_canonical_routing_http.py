@@ -2,6 +2,7 @@
 import json
 from contextlib import redirect_stderr
 import io
+import subprocess
 from pathlib import Path
 from queue import Queue
 import tempfile
@@ -50,6 +51,54 @@ class Transport:
 
 
 class CanonicalHTTPTests(unittest.TestCase):
+    def test_transport_rejection_correlates_verified_route_without_retry(self):
+        transport = Transport()
+        federation = FederatedProviders(transport=transport,
+            nodes=lambda: ("gway-004",), canonical=True)
+        invoke = transport.invoke
+
+        def fail_read(node, request, *, trusted_scope):
+            result = invoke(node, request, trusted_scope=trusted_scope)
+            if request["operation"] == "provider_read":
+                raise subprocess.CalledProcessError(255, ["private-command"],
+                                                    stderr=b"private-stderr")
+            return result
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                transport, "invoke", side_effect=fail_read):
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            token = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                    request = bearer_post(endpoint, mcp_call(
+                        "agentops__status", {"node": "gway-004"}), token)
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr), self.assertRaises(HTTPError) as error:
+                        urlopen(request, timeout=3)
+                    with error.exception as response:
+                        self.assertEqual(response.code, 403)
+                        self.assertEqual(response.read(), b"")
+                        request_id = response.headers["X-GWAY-Request-ID"]
+                    self.assertEqual(len(transport.sent), 1)
+                    logs = stderr.getvalue()
+                    for private in (token, "private-command", "private-stderr"):
+                        self.assertNotIn(private, logs)
+                    row = next(json.loads(line.split(" ", 1)[1])
+                               for line in logs.splitlines() if line.startswith("gway_mcp_rejection "))
+                    self.assertEqual(row["request_id"], request_id)
+                    self.assertEqual(row["reason_code"], "federated_transport_failure")
+                    self.assertEqual(row["federation"], {
+                        "stage": "forwarding", "detail": "ssh_exit", "operation": "other",
+                        "tool": "agentops__status", "target_node": "gway-004",
+                    })
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
     def test_enabled_profile_logs_only_the_static_tool_and_phases(self):
         from gway_remote import mcp_perf_profile as perf
         transport = Transport()
