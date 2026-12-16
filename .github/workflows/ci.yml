@@ -53,16 +53,10 @@ jobs:
           persist-credentials: false
       - name: Exercise real NetworkManager in a disposable container and namespaces
         run: |
-          set -euo pipefail
-          # Public images must not inherit a hosted runner's stale registry login.
-          export DOCKER_CONFIG="$(mktemp -d)"
-          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
-          printf '{}\n' > "$DOCKER_CONFIG/config.json"
-          docker pull docker.io/library/debian:12-slim
-          image="$(docker image inspect --format '{{index .RepoDigests 0}}' docker.io/library/debian:12-slim)"
-          [[ "$image" == debian@sha256:* || "$image" == docker.io/library/debian@sha256:* ]]
           sudo modprobe wireguard
-          docker run --pull=never --rm --privileged \
+          # Docker Official Image mirrored by ECR Public, pinned to the same manifest.
+          image=public.ecr.aws/docker/library/debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          docker run --rm --privileged \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" \
             --workdir /workspace "$image" bash -ec '
               apt-get update
@@ -197,18 +191,16 @@ jobs:
       - name: Validate generated relay configuration on real Debian OpenSSH
         run: |
           set -euo pipefail
-          export DOCKER_CONFIG="$(mktemp -d)"
-          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
-          printf '{}\n' > "$DOCKER_CONFIG/config.json"
-          for release in bookworm trixie; do
+          # Docker Official Images mirrored by ECR Public, pinned to the same manifests.
+          for image in \
+            bookworm@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75 \
+            trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2; do
+            release=${image%%@*}
             echo "::group::Debian ${release} sshd -t and sshd -T"
-            docker pull "docker.io/library/debian:${release}"
-            image="$(docker image inspect --format '{{index .RepoDigests 0}}' "docker.io/library/debian:${release}")"
-            [[ "$image" == debian@sha256:* || "$image" == docker.io/library/debian@sha256:* ]]
-            docker run --pull=never --rm --network=bridge \
+            docker run --rm --network=bridge \
               --mount type=bind,src="$PWD",dst=/repo,readonly \
               --workdir /repo \
-              "$image" \
+              "public.ecr.aws/docker/library/debian:${image}" \
               sh -ec 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server python3 python3-yaml >/dev/null && python3 scripts/validate-ssh-relay.py'
             echo "::endgroup::"
           done
