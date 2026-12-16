@@ -692,6 +692,22 @@ class Jobs:
                 "outcome_staged": record["outcome"] is not None,
                 "capacity_retained": True}
 
+    @staticmethod
+    def _maintenance_ledger_idle(db):
+        return not (
+            db.execute("SELECT 1 FROM jobs WHERE status NOT IN ('succeeded','failed','cancelled','timed_out') LIMIT 1").fetchone()
+            or db.execute("SELECT 1 FROM job_cleanup LIMIT 1").fetchone()
+            or db.execute("SELECT 1 FROM job_tombstones WHERE status NOT IN ('succeeded','failed','cancelled','timed_out') LIMIT 1").fetchone()
+        )
+
+    def maintenance_gate_idle(self, token):
+        """Recheck the exact owned gate and known ledger idleness together."""
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT token FROM job_admission_gate").fetchone()
+            return row is not None and row["token"] == token and self._maintenance_ledger_idle(db)
+
     def try_freeze_idle_for_maintenance(self, token):
         """Acquire the existing local admission gate only when the ledger is idle.
 
@@ -704,12 +720,8 @@ class Jobs:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
                 return False
-            if db.execute("SELECT 1 FROM jobs WHERE status NOT IN ('succeeded','failed','cancelled','timed_out') LIMIT 1").fetchone():
-                return False
-            if db.execute("SELECT 1 FROM job_cleanup LIMIT 1").fetchone():
-                return False
             # Unknown compacted receipts do not prove quiescence either.
-            if db.execute("SELECT 1 FROM job_tombstones WHERE status NOT IN ('succeeded','failed','cancelled','timed_out') LIMIT 1").fetchone():
+            if not self._maintenance_ledger_idle(db):
                 return False
             db.execute("INSERT INTO job_admission_gate VALUES (1,?)", (token,))
             return True
