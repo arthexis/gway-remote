@@ -33,3 +33,9 @@ No deploy, merge, node access or activation in this PR. Tests are disposable
 SQLite fixture tests and verify the existing broker admission path.
 
 The candidate also adds `maintenance_broker_idle`, an observation under the exact owned existing gate. It checks existing provider/request locks and requires terminal, cleanup-verified receipts, with no pending cleanup. It does not invoke the existing receipt reconciler, create a lock or automatically thaw. This is conservative: missing broker state or unverified legacy receipts block. It remains a partial proof, not the full producer boundary, and is not wired to a live caller.
+
+## Managed scope evidence and explicit gaps
+
+`maintenance_scope_status` rechecks ledger idleness under the owned gate, existing systemd/cgroup drain evidence, typed broker lock/receipt evidence and legacy dispatcher scan. It reports the limited Remote scope and never admits backup. Direct installer `deploy.sh` has independent staging/deployment locks and can run with a different UID than the selected executor (see `node_exec_identity.py`); a ledger read from the wrong account must not grant admission. External local work and repository leases must adopt a compatible producer protocol through their source owners, not by copying private reservation code or changing UID permissions. Charging/customer writers cannot be considered quiescent on the basis of process status; require a source-owned application consistency boundary with no customer impact, or defer. Unknown states remain blockers. The existing maintenance gate is the only candidate for managed Remote admission; no new coordinator is introduced. This draft does not change the runtime or grant a backup caller authority.
+
+The isolated NetworkManager lab also now binds its post-DHCP source checks to the actual lease, not the removed static fallback address. The existing route and OCPP exchange assertions remain mandatory; no runtime network-policy change.
