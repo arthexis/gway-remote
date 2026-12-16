@@ -151,7 +151,8 @@ class MaintenanceAdmissionTests(unittest.TestCase):
             try:
                 yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
                        "dispatch_records_terminal":True,"background_covered":True,
-                       "cooperating_workspace_writers_covered":True}
+                       "cooperating_workspace_writers_covered":True,
+                       "known_background_unit_cleanup_verified":True}
             finally:
                 held.clear()
         with patch.object(gate,"maintenance_scope_status",return_value={"remote_scope_ready":True}), patch.object(
@@ -172,7 +173,8 @@ class MaintenanceAdmissionTests(unittest.TestCase):
             try:
                 yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
                        "dispatch_records_terminal":True,"background_covered":True,
-                       "cooperating_workspace_writers_covered":True}
+                       "cooperating_workspace_writers_covered":True,
+                       "known_background_unit_cleanup_verified":True}
             finally:
                 held.clear()
         with patch.object(gate,"maintenance_scope_status",side_effect=[
