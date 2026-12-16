@@ -6,6 +6,7 @@ client artifact stays in this package directory without importing it.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -127,6 +128,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                 r"/v1/bootstrap/([A-Za-z0-9_-]{32,128})/complete", self.path,
             )
             if completion and not read_only_stage and provisioner is not None:
+                stage = "request_validation"
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
                     if not 0 < size <= 4096:
@@ -142,13 +144,17 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         if data["profile"] not in (SATELLITE_PROFILE, *MANAGED_PROFILES):
                             raise ValueError("bad profile")
                         if data["profile"] in MANAGED_PROFILES:
+                            stage = "session_binding"
                             if provisioner.ledger.bootstrap_session(_session).get("profile") != data["profile"]:
                                 raise EnrollmentRejected("managed bootstrap profile mismatch")
                             from .bootstrap_collector import verify_host_proof
                             from .managed_satellite import prepare_transport
+                            stage = "host_proof"
                             host_key = verify_host_proof(provisioner.ledger, _session, device, public_key,
                                                          data.get("signature"), completion=True)
+                            stage = "restricted_transport"
                             prepare_transport(provisioner.ledger, _session, device, public_key, host_key)
+                            stage = "ledger_commit"
                             provisioner.ledger.complete_bootstrap(_session, device, public_key,
                                                                   profile=data["profile"], managed_host_key=host_key)
                         else:
@@ -159,7 +165,10 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         provisioner.ledger.complete_bootstrap(completion.group(1), device, public_key)
                 except (ValueError, TypeError, KeyError):
                     self._send(400, {"error": "invalid_request"})
-                except (EnrollmentRejected, OSError, subprocess.SubprocessError, RuntimeError):
+                except (EnrollmentRejected, OSError, subprocess.SubprocessError, RuntimeError) as exc:
+                    # Never log the URL, bearer, body, signature, exception text or subprocess output.
+                    logging.getLogger(__name__).warning(
+                        "bootstrap completion rejected: stage=%s category=%s", stage, type(exc).__name__)
                     self._send(403, {"error": "enrollment_rejected"})
                 else:
                     self._send(200, {"complete": True})
