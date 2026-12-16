@@ -75,6 +75,31 @@ def deployments_drained():
     return drain() and legacy_dispatchers_drained()
 
 
+def maintenance_scope_status(token, *, jobs, broker_state_dir=None):
+    """Observe existing local Remote producers while the exact gate is held.
+
+    This is a partial source-level contract, not a live backup entrypoint.
+    No gate acquisition, cleanup, service stop, thaw or other effects here.
+    """
+    from .mcp_deployment_broker import maintenance_broker_idle, STATE_DIR
+    checks = {"ledger": False, "executor_units": False,
+              "typed_broker": False, "legacy_dispatchers": False}
+    try:
+        checks["ledger"] = jobs.maintenance_gate_idle(token)
+        if checks["ledger"]:
+            checks["executor_units"] = units_drained() is True
+            checks["typed_broker"] = maintenance_broker_idle(
+                token, jobs=jobs, state_dir=STATE_DIR if broker_state_dir is None else broker_state_dir) is True
+            checks["legacy_dispatchers"] = legacy_dispatchers_drained() is True
+            checks["ledger"] = jobs.maintenance_gate_idle(token)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        # An unavailable observation is not evidence of inactivity.
+        checks["ledger"] = False
+    return {"remote_scope_ready": all(checks.values()), "checks": checks,
+            "backup_admitted": False,
+            "uncovered": ["direct_installers", "external_local_work", "customer_activity"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("freeze", "drain", "thaw", "status", "profile-status"))
