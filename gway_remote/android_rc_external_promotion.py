@@ -30,6 +30,26 @@ SCOPE = "external_owner_review_v1"
 TAG = re.compile(r"android-v0[.]2[.]([1-9][0-9]*)\Z")
 
 
+REPAIR_PATHS = frozenset({
+    "gway_remote/android_rc_external_promotion.py",
+    "tests/infrastructure/test_android_rc_external_promotion.py",
+})
+
+
+def validate_draft_repair(gate, approved_revision, revision):
+    """Permit a single protected delivery-only fix, never a new approval."""
+    require(SHA.fullmatch(approved_revision or "") and SHA.fullmatch(revision or ""),
+            "repair_revision_invalid")
+    compare = gate.api(f"compare/{approved_revision}...{revision}")
+    files = compare.get("files", [])
+    require(compare.get("status") == "ahead" and compare.get("total_commits") == 1
+            and compare.get("merge_base_commit", {}).get("sha") == approved_revision
+            and len(files) == len(REPAIR_PATHS)
+            and {f["filename"] for f in files} == REPAIR_PATHS
+            and all(f["status"] == "modified" for f in files),
+            "publication_repair_not_admitted")
+
+
 def bridge_receipts(ledger):
     """Never infer channel activation from an unowned GitHub release."""
     rows = ledger.db.execute("SELECT candidate_id,payload FROM evidence WHERE stage='published'")
@@ -105,8 +125,15 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     from gway_remote.android_rc_contracts import protected_review_main, premerge_review, successful_run
     from gway_remote.android_rc_coordinator import local_artifact
     from gway_remote.android_rc_promotion import workflow_source
-    plan = binding(ledger, candidate, destination, revision)
     state = ledger.read(candidate.candidate_id)
+    prior = state.get("approved")
+    original_revision = prior["publication_revision"] if prior else revision
+    repair = original_revision != revision
+    if repair:
+        require(state.get("accepted") == prior,
+                "publication_repair_requires_original_approval")
+        validate_draft_repair(gate, original_revision, revision)
+    plan = binding(ledger, candidate, destination, original_revision)
     require(ledger.db.execute("SELECT MAX(version) FROM candidate").fetchone()[0] ==
             candidate.version_code, "external_candidate_superseded")
     backend = json.loads(gate.gh("api", f"repos/{LEGACY}"))
@@ -144,6 +171,12 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     artifact = local_artifact(ledger, candidate, artifact_dir)
     require(artifact.apk_sha256 == plan["apk_sha256"], "local_candidate_mismatch")
     match = verify_channel(ledger, candidate, plan, gate)
+    if repair:
+        require(match is not None, "publication_repair_requires_existing_release")
+        verify_release(prior, match, draft=match.get("draft") is True)
+        if "published" in state:
+            require(state["published"] == {**prior, "release_id": match["id"]}
+                    and match["draft"] is False, "publication_repair_receipt_mismatch")
     for stage in ("accepted", "approved"):
         if stage in state:
             prior = state[stage]
@@ -222,12 +255,23 @@ def verify_release(plan, release, *, draft):
     require((release.get("body") or "").splitlines() == release_notes(plan).splitlines(),
             "external_release_notes_mismatch")
     assets = release.get("assets", [])
-    require(len(assets) == 1 and assets[0].get("name") == "gway-remote.apk"
-            and assets[0].get("state") == "uploaded"
-            and assets[0].get("digest") == "sha256:" + plan["apk_sha256"]
-            and assets[0].get("browser_download_url") ==
-            f"https://github.com/{plan['destination']}/releases/download/{tag}/gway-remote.apk",
+    require(len(assets) == 1, "external_release_asset_mismatch")
+    asset = assets[0]
+    prefix = f"https://github.com/{plan['destination']}/releases/download/"
+    url = asset.get("browser_download_url", "")
+    temporary = re.fullmatch(re.escape(prefix) + r"untagged-[0-9a-f]{20}/gway-remote[.]apk", url)
+    require(asset.get("name") == "gway-remote.apk"
+            and asset.get("state") == "uploaded"
+            and asset.get("digest") == "sha256:" + plan["apk_sha256"]
+            and (url == prefix + tag + "/gway-remote.apk" or (draft and temporary)),
             "external_release_asset_mismatch")
+    if draft:
+        aid = asset.get("id")
+        require(type(aid) is int and aid > 0
+                and asset.get("url") == f"https://api.github.com/repos/{plan['destination']}/releases/assets/{aid}",
+                "external_draft_asset_identity_mismatch")
+
+
 def verify_channel(ledger, candidate, plan, gate):
     all_rows = {repo: releases(gate, repo) for repo in (LEGACY, EXTRACTED)}
     state = ledger.read(candidate.candidate_id)
@@ -343,9 +387,17 @@ def verify_tag(gate, plan, *, required):
 def verify_download(gate, plan, release, *, draft):
     verify_release(plan, release, draft=draft)
     with tempfile.TemporaryDirectory() as tmp:
-        gate.gh("release", "download", tag_for(plan), "-R", plan["destination"],
-                "--pattern", "gway-remote.apk", "--dir", tmp)
         path = Path(tmp)/"gway-remote.apk"
+        if draft:
+            import subprocess
+            asset = release["assets"][0]
+            with path.open("xb") as stream:
+                subprocess.run(["gh", "api", f"repos/{plan['destination']}/releases/assets/{asset['id']}",
+                                "-H", "Accept: application/octet-stream"],
+                               stdout=stream, stderr=subprocess.PIPE, timeout=90, check=True)
+        else:
+            gate.gh("release", "download", tag_for(plan), "-R", plan["destination"],
+                    "--pattern", "gway-remote.apk", "--dir", tmp)
         require(path.is_file() and not path.is_symlink()
                 and hashlib.sha256(path.read_bytes()).hexdigest() == plan["apk_sha256"],
                 "external_published_bytes_mismatch")
@@ -394,12 +446,20 @@ def publish_exact(ledger, candidate, *, destination, revision, artifact_dir, gat
                     "--target", plan["target_commit"], "--title", "GWay Android " + tag,
                     "--notes", release_notes(plan))
     row = release_row()
+    rid = row["id"]
+    require(match is None or match["id"] == rid, "external_release_identity_mismatch")
     if row.get("draft") is True:
         verify_download(gate, plan, row, draft=True)
         fresh()
         verify_tag(gate, plan, required=False)
-        gate.gh("release", "edit", tag, "-R", repo, "--draft=false", "--latest")
+        current = release_row()
+        verify_release(plan, current, draft=True)
+        require(current["id"] == rid and current["assets"][0]["id"] == row["assets"][0]["id"],
+                "external_draft_changed_before_publication")
+        gate.gh("api", f"repos/{repo}/releases/{rid}", "-X", "PATCH",
+                "-F", "draft=false", "-f", "make_latest=true")
     row = release_row()
+    require(row["id"] == rid, "external_release_identity_mismatch")
     verify_tag(gate, plan, required=True)
     verify_download(gate, plan, row, draft=False)
     latest = json.loads(gate.gh("api", f"repos/{repo}/releases/latest"))
