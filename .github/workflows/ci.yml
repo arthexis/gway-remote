@@ -215,7 +215,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/gway-agent-ops
-          ref: 7fb093465ab0dbbac9364376ed1ac26be3b153a5
+          ref: 3bac8104014532d0e8384b5159ac60b369ee8aab
           path: owner-contract-fixture
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -230,7 +230,7 @@ jobs:
           "$RUNNER_TEMP/owner-fixture-venv/bin/python" -m pip install ./csms-contract-fixture
       - name: Verify exact public owner sources and exercise held locks without network
         run: |
-          test "$(git -C owner-contract-fixture rev-parse HEAD)" = 7fb093465ab0dbbac9364376ed1ac26be3b153a5
+          test "$(git -C owner-contract-fixture rev-parse HEAD)" = 3bac8104014532d0e8384b5159ac60b369ee8aab
           test "$(git -C csms-contract-fixture rev-parse HEAD)" = 087a793eb0ce50b76b6402c8efb2c739925e4188
           PYTHON="$RUNNER_TEMP/owner-fixture-venv/bin/python"
           sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$PWD:$PWD/owner-contract-fixture:$PWD/csms-contract-fixture/src" "$PYTHON" -B scripts/test-owner-maintenance-boundary.py
