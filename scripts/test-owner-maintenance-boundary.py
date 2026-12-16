@@ -77,6 +77,12 @@ def main():
             except ValueError as exc:
                 assert "legacy_identity_unproven" in str(exc)
             assert orphan.read_bytes()==original
+            try:
+                with workspace_access.writer("arthexis/fixture",actor="terminal",root=dispatch):
+                    raise AssertionError("orphan record overwritten by a new writer")
+            except ValueError as exc:
+                assert "workspace_writer_reconciliation_required" in str(exc)
+            assert orphan.read_bytes()==original
             # Fixture teardown only; never remove real writer evidence.
             orphan.unlink()
             storage=root/"storage"
