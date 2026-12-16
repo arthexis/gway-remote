@@ -1,0 +1,66 @@
+"""Source-owner boundary integration on disposable state only.
+
+No AgentOps CLI, dispatch, process launch, service or installed node access.
+Both owner modules come from explicit reviewed Git revisions in CI.
+"""
+from contextlib import contextmanager
+import fcntl
+import os
+from pathlib import Path
+import socket
+import tempfile
+from unittest.mock import patch
+
+from gway_remote.node_exec_worker import Jobs
+from gway_remote import node_exec_update_gate as gate
+from gway_agent_ops import background, workspace_access
+
+
+def main():
+    assert os.geteuid()!=0 and {name for _,name in socket.if_nameindex()}=={"lo"}
+    with tempfile.TemporaryDirectory(prefix="owner-boundary-") as tmp:
+        root=Path(tmp)
+        dispatch=root/"dispatch"
+        tasks=root/"background"
+        broker=root/"broker"
+        for folder in (dispatch,tasks,broker):
+            folder.mkdir(mode=0o700)
+        (dispatch/"requests").mkdir(mode=0o700)
+        for path in (dispatch/"requests/submission.lock",tasks/"registry.lock",tasks/"worker.lock"):
+            path.touch(mode=0o600)
+        jobs=Jobs(root/"jobs.sqlite3",max_active=1)
+        token="b"*32
+        assert jobs.try_freeze_idle_for_maintenance(token)
+        # Only runtime manager/process observations are simulated; the
+        # SQLite admission gate, broker and owner file locks are real.
+        with patch.object(gate,"units_drained",return_value=True), patch.object(
+                gate,"legacy_dispatchers_drained",return_value=True):
+            with gate.owner_scope_fixture(token,jobs=jobs,dispatch_root=dispatch,
+                    background_root=tasks,broker_state_dir=broker) as proof:
+                assert proof["owner_background_scope_held"]
+                assert not proof["backup_admitted"]
+                # Existing cooperative entrypoints must not cross the
+                # boundary. Do not execute a command or worker.
+                try:
+                    with workspace_access.writer("arthexis/fixture",actor="terminal",root=dispatch):
+                        raise AssertionError("workspace writer crossed held admission")
+                except BlockingIOError:
+                    pass
+                for path in (tasks/"registry.lock",tasks/"worker.lock"):
+                    try:
+                        with background._lock(path,nonblocking=True):
+                            raise AssertionError("background writer crossed held admission")
+                    except BlockingIOError:
+                        pass
+                assert jobs.maintenance_gate_idle(token)
+            # Owner contexts released original descriptors; Remote gate
+            # is still owned and only the fixture owner may thaw it.
+            with background._lock(tasks/"registry.lock",nonblocking=True):
+                pass
+            assert jobs.maintenance_gate_idle(token)
+            jobs.thaw_admission(token)
+        print("Exact owner modules: real Remote gate, workspace and background lock exclusion passed")
+
+
+if __name__=="__main__":
+    main()
