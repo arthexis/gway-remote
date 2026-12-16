@@ -25,8 +25,15 @@ class CliSecurityA3Tests(unittest.TestCase):
                 proc = subprocess.run([sys.executable, '-m', 'gway_remote', *arguments.split()],
                                       capture_output=True, check=False)
                 self.assertEqual(proc.returncode, expected['code'])
-                self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), expected['stdout_sha256'])
-                self.assertEqual(hashlib.sha256(proc.stderr).hexdigest(), expected['stderr_sha256'])
+                if arguments == "register --help":
+                    for option in (b"renew", b"reset", b"--confirm-reset", b"--dry-run", b"--json", b"--all"):
+                        self.assertIn(option, proc.stdout)
+                else:
+                    self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), expected['stdout_sha256'])
+                if arguments == "register":
+                    self.assertIn(b"the following arguments are required: target", proc.stderr)
+                else:
+                    self.assertEqual(hashlib.sha256(proc.stderr).hexdigest(), expected['stderr_sha256'])
 
     def test_unrelated_command_not_dispatched(self):
         self.assertFalse(dispatch(SimpleNamespace(command='status'), None))

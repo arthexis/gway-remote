@@ -31,6 +31,10 @@ class EnrollmentRejected(Exception):
     """Public-safe rejection.  Messages must not interpolate request fields."""
 
 
+class RegistrationLifecycleError(ValueError):
+    """Static operator-safe lifecycle diagnostic, never includes request values."""
+
+
 class FreshDeviceRequired(ValueError):
     """Full-profile issuance requires a clean, authorized enrollment."""
 
@@ -182,7 +186,7 @@ class Ledger:
     def _check_reset(db, device):
         if db.execute("SELECT 1 FROM provisioning_resets WHERE device=? AND state='pending'",
                       (device,)).fetchone():
-            raise ValueError("provisioning reset pending; repeat register reset NODE")
+            raise RegistrationLifecycleError("provisioning reset pending; repeat register reset NODE")
 
     def _invite_locked(self, db, device, *, minutes=15, purpose="enroll",
                        replace=False, supersede_pending=False, fresh_only=False):
@@ -297,16 +301,17 @@ class Ledger:
                 "SELECT s.*,i.purpose,i.replace_authorized,i.revoked_at AS invitation_revoked,"
                 "i.consumed_at AS invitation_consumed FROM bootstrap_sessions s "
                 "JOIN invitations i ON i.id=s.invitation_id WHERE s.device=? "
+                "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND i.revoked_at IS NULL "
                 "ORDER BY s.expires_at DESC,s.id DESC LIMIT 1", (device,)).fetchone()
             if (row is None or row["consumed_at"] or row["revoked_at"] or row["invitation_revoked"]
                     or row["purpose"] != "enroll" or row["replace_authorized"]):
-                raise ValueError("no renewable bootstrap; inspect history and explicitly register the node")
+                raise RegistrationLifecycleError("no renewable bootstrap; inspect history and explicitly register the node")
             profile = row["profile"]
             if profile in ("ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"):
                 return self._register_collector_locked(db, device, minutes=minutes,
                     public_url=public_url, profile=profile)
             if row["invitation_consumed"]:
-                raise ValueError("enrollment already committed; use authorized Collector continuation or inspect status")
+                raise RegistrationLifecycleError("enrollment already committed; use authorized Collector continuation or inspect status")
             return self._register_locked(db, device, minutes=minutes, public_url=public_url, profile=profile)
 
     @staticmethod
@@ -338,14 +343,14 @@ class Ledger:
         grant = get("execution_eligibility") if db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_eligibility'").fetchone() else None
         if (peer and peer["state"] != "active") or (host and host["state"] != "active"):
-            raise ValueError("pending or revoked identity requires separate operator review")
+            raise RegistrationLifecycleError("pending or revoked identity requires separate operator review")
         if grant and not grant["enabled"]:
-            raise ValueError("explicit execution hold; reset cannot clear it")
+            raise RegistrationLifecycleError("explicit execution hold; reset cannot clear it")
         if db.execute("SELECT 1 FROM operations WHERE device=? AND state NOT IN ('committed','rolled_back')",
                       (device,)).fetchone():
-            raise ValueError("incomplete enrollment operation; reconcile before reset")
+            raise RegistrationLifecycleError("incomplete enrollment operation; reconcile before reset")
         if not peer and (host or grant):
-            raise ValueError("orphaned security authority; operator review required")
+            raise RegistrationLifecycleError("orphaned security authority; operator review required")
         return None, {"peer": peer, "host": host, "grant": grant}
 
     def reset_plan(self, device):
@@ -357,7 +362,7 @@ class Ledger:
         with self._transaction() as db:
             ident, prior = self._reset_plan_locked(db, device)
             if prior != expected:
-                raise ValueError("reset authority changed; inspect and retry")
+                raise RegistrationLifecycleError("reset authority changed; inspect and retry")
             if ident:
                 return ident
             ident = secrets.token_hex(16)
@@ -373,8 +378,19 @@ class Ledger:
             pending = db.execute("SELECT prior_state FROM provisioning_resets WHERE id=? AND device=? "
                                  "AND state='pending'", (ident, device)).fetchone()
             if not pending:
-                raise ValueError("reset journal unavailable")
+                raise RegistrationLifecycleError("reset journal unavailable")
             prior = json.loads(pending["prior_state"])
+            if prior["peer"] is not None:
+                current = db.execute("SELECT * FROM devices WHERE device=?", (device,)).fetchone()
+                if not current or dict(current) != {**prior["peer"], "state": "revoked"}:
+                    raise RegistrationLifecycleError("reset identity changed; operator review required")
+            host = db.execute("SELECT * FROM host_identities WHERE device=?", (device,)).fetchone()
+            if (dict(host) if host else None) != prior["host"]:
+                raise RegistrationLifecycleError("reset host authority changed; operator review required")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_eligibility'").fetchone():
+                grant = db.execute("SELECT * FROM execution_eligibility WHERE device=?", (device,)).fetchone()
+                if (dict(grant) if grant else None) != prior["grant"]:
+                    raise RegistrationLifecycleError("reset execution authority changed; operator review required")
             # Preserve every former authority in the journal and every operation/invitation receipt.
             if prior["grant"] is not None:
                 db.execute("DELETE FROM execution_eligibility WHERE device=?", (device,))
@@ -552,7 +568,7 @@ class Ledger:
                 host_state = host["state"] if host else "absent"
                 if host_state == "active" and host["valid_until"] <= now:
                     host_state = "expired"
-                reset = connection.execute("SELECT state FROM provisioning_resets WHERE device=? ORDER BY created_at DESC LIMIT 1", (node,)).fetchone()
+                reset = connection.execute("SELECT state FROM provisioning_resets WHERE device=? ORDER BY created_at DESC,id DESC LIMIT 1", (node,)).fetchone()
                 eligible = "unknown"
                 if enrollment and enrollment["state"] == "active":
                     eligible = "not eligible"
@@ -589,7 +605,7 @@ class Ledger:
                 continue
             if item.version == 4:
                 reserved.update(item.hosts() if item.prefixlen < 32 else [item.network_address])
-        reserved.update(IPv4Address(row[0].split("/", 1)[0]) for row in connection.execute("SELECT address FROM devices WHERE state != 'revoked'"))
+        reserved.update(IPv4Address(row[0].split("/", 1)[0]) for row in connection.execute("SELECT address FROM devices"))
         for candidate in self.network.hosts():
             if candidate not in reserved:
                 return f"{candidate}/32"
@@ -744,6 +760,7 @@ class Ledger:
         if not isinstance(device, str) or not DEVICE.fullmatch(device):
             raise ValueError("invalid device")
         with self._transaction() as db:
+            self._check_reset(db, device)
             result = db.execute(
                 "UPDATE host_identities SET state='revoked' "
                 "WHERE device=? AND state='active'", (device,))

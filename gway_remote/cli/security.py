@@ -154,7 +154,8 @@ def dispatch(args, parser):
         return True
     if args.command == "register":
         from ..watchtower_enrollment import Ledger
-        from ..watchtower_enrollment_ledger import FreshDeviceRequired
+        from ..watchtower_enrollment_ledger import FreshDeviceRequired, RegistrationLifecycleError, EnrollmentFailure
+        import sqlite3
         from ..wireguard_enrollment_contract import DEVICE
         try:
             if os.geteuid() != 0:
@@ -191,10 +192,12 @@ def dispatch(args, parser):
             elif args.target == "revoke":
                 if not args.session_id or args.repair_host_identity or args.replace or args.profile or args.collector_config_stdin or args.all:
                     parser.error("register revoke requires a session ID")
-                if DEVICE.fullmatch(args.session_id):
+                if re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", args.session_id):
+                    print(json.dumps({"revoked": ledger.revoke_bootstrap(args.session_id)}, sort_keys=True))
+                elif DEVICE.fullmatch(args.session_id):
                     print(json.dumps({"node": args.session_id, "revoked_sessions": ledger.revoke_node_bootstraps(args.session_id)}, sort_keys=True))
                 else:
-                    print(json.dumps({"revoked": ledger.revoke_bootstrap(args.session_id)}, sort_keys=True))
+                    parser.error("register revoke requires a node or session ID")
             elif args.target in ("renew", "reset"):
                 if (not args.session_id or not DEVICE.fullmatch(args.session_id) or args.all
                         or args.profile or args.replace or args.repair_host_identity or args.collector_config_stdin):
@@ -213,6 +216,8 @@ def dispatch(args, parser):
                     from ..watchtower_settings import adopt_settings
                     from ..node_registry_inventory import build, publish
                     config = Path(adopt_settings(path)["config"])
+                    if config.is_symlink() or not config.is_file() or config.stat().st_uid != 0 or config.stat().st_mode & 0o077:
+                        raise PermissionError("unsafe Watchtower configuration")
                     provisioner = Provisioner(ledger, config, ledger.path.parent / "backups", SubprocessWireGuard())
                     result = provisioner.reset(args.session_id, dry_run=args.dry_run,
                         authorized=args.confirm_reset,
@@ -248,9 +253,13 @@ def dispatch(args, parser):
         except FreshDeviceRequired:
             parser.exit(1, "gway-remote: full-profile registration requires a fresh enrollment; "
                         "inspect register status NODE. Revoking an unused URL is not an enrollment reset.\n")
-        except (OSError, ValueError, KeyError, RuntimeError, __import__("sqlite3").Error, __import__("gway_remote.watchtower_enrollment_ledger", fromlist=["EnrollmentFailure"]).EnrollmentFailure, subprocess.SubprocessError) as exc:
+        except RegistrationLifecycleError as exc:
+            parser.exit(1, "gway-remote: " + str(exc) + "\n")
+        except EnrollmentFailure:
+            parser.exit(1, "gway-remote: enrollment reconciliation incomplete; inspect register status NODE and retry the authorized reset if pending\n")
+        except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
             parser.exit(1, "gway-remote: Watchtower registration unavailable: "
-                        + type(exc).__name__ + "\\n")
+                        + type(exc).__name__ + "\n")
         return True
     if args.command == "bearer":
         if args.bearer_action == "install-observer":

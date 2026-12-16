@@ -15,7 +15,7 @@ from ipaddress import ip_network
 from pathlib import Path
 from typing import Callable
 
-from .watchtower_enrollment_ledger import Enrollment, EnrollmentFailure, Ledger
+from .watchtower_enrollment_ledger import Enrollment, EnrollmentFailure, Ledger, RegistrationLifecycleError
 
 MANAGED_BEGIN = "# BEGIN gway-remote enrollment: "
 MANAGED_END = "# END gway-remote enrollment: "
@@ -76,10 +76,18 @@ class SubprocessWireGuard(WireGuard):
 
     def peer_addresses(self, public_key: str) -> set[str] | None:
         result = self._run("show", self.interface, "allowed-ips")
-        matches = [line.split("\\t", 1)[1] for line in result.stdout.splitlines() if line.startswith(public_key + "\\t")]
+        matches = []
+        for line in result.stdout.splitlines():
+            fields = line.split("\t", 1)
+            if len(fields) != 2 or not fields[0] or not fields[1]:
+                raise EnrollmentFailure("malformed runtime peer evidence")
+            if fields[0] == public_key:
+                matches.append(fields[1])
         if len(matches) > 1:
             raise EnrollmentFailure("ambiguous runtime peer")
-        return {x.strip() for x in matches[0].split(",")} if matches else None
+        if not matches:
+            return None
+        return set(re.split(r"[,\s]+", matches[0].strip()))
 
     def remove_peer(self, public_key: str) -> None:
         self._run("set", self.interface, "peer", public_key, "remove")
@@ -197,22 +205,26 @@ class Provisioner:
         marker = MANAGED_BEGIN + device
         end = MANAGED_END + device
         if peer is None:
-            if marker in current or end in current:
-                raise ValueError("unregistered managed block requires operator review")
+            if marker in current.splitlines() or end in current.splitlines():
+                raise RegistrationLifecycleError("unregistered managed block requires operator review")
             return current
         enrollment = Enrollment(peer["operation_id"], device, peer["public_key"], peer["address"])
         block = render_managed_peer("", enrollment)
         count = current.count(block)
+        if count == 1 and current.index(block) > 0 and current[current.index(block) - 1] != "\n":
+            raise RegistrationLifecycleError("managed block is not line aligned")
         if count != 1 and not (resuming and count == 0):
-            raise ValueError("managed configuration differs; reset refused")
+            raise RegistrationLifecycleError("managed configuration differs; reset refused")
         desired = current.replace(block, "", 1) if count else current
-        if marker in desired or end in desired:
-            raise ValueError("ambiguous managed configuration")
-        if re.search(r"(?m)^\\s*PublicKey\\s*=\\s*" + re.escape(peer["public_key"]) + r"\\s*$", desired):
-            raise ValueError("peer also appears outside owned block")
+        if marker in desired.splitlines() or end in desired.splitlines():
+            raise RegistrationLifecycleError("ambiguous managed configuration")
+        for line in desired.splitlines():
+            field, sep, value = line.split("#", 1)[0].partition("=")
+            if sep and field.strip() == "PublicKey" and value.strip() == peer["public_key"]:
+                raise RegistrationLifecycleError("peer also appears outside owned block")
         if any(ip_network(peer["address"]).overlaps(ip_network(ip, strict=False))
                for ip in occupied_addresses(desired)):
-            raise ValueError("peer address overlaps unrelated configuration")
+            raise RegistrationLifecycleError("peer address overlaps unrelated configuration")
         return desired
 
     def reset(self, device, *, dry_run=False, authorized=False, publish_inventory=None):
@@ -227,7 +239,7 @@ class Provisioner:
             if peer:
                 runtime = self.wireguard.peer_addresses(peer["public_key"])
                 if runtime is not None and runtime != {peer["address"]}:
-                    raise ValueError("runtime peer differs; reset refused")
+                    raise RegistrationLifecycleError("runtime peer differs; reset refused")
             result = {"node": device, "state": "would_reset" if dry_run else "completed",
                       "peer_present": bool(peer), "resuming": bool(ident)}
             if dry_run:
