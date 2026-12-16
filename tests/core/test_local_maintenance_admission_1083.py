@@ -2,6 +2,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sqlite3
+from contextlib import contextmanager
+from types import SimpleNamespace
 import json
 import fcntl
 import os
@@ -140,6 +142,43 @@ class MaintenanceAdmissionTests(unittest.TestCase):
             db.execute("INSERT INTO job_cleanup(id,cgroup,boot,namespace) VALUES (?,?,?,?)",
                        ("a"*32,"fixture","boot","ns"))
         self.assertFalse(self.jobs.maintenance_gate_idle(token))
+
+    def test_owner_boundary_is_retained_and_never_admits_backup(self):
+        held = []
+        @contextmanager
+        def owner(root):
+            held.append(root)
+            try:
+                yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
+                       "dispatch_records_terminal":True}
+            finally:
+                held.clear()
+        with patch.object(gate,"maintenance_scope_status",return_value={"remote_scope_ready":True}), patch.object(
+                gate.importlib,"import_module",return_value=SimpleNamespace(held_dispatch_boundary=owner)):
+            with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=self.path.parent) as report:
+                self.assertEqual(held,[self.path.parent])
+                self.assertTrue(report["owner_dispatch_scope_held"])
+                self.assertFalse(report["backup_admitted"])
+                self.assertIn("customer_activity",report["uncovered"])
+            self.assertEqual(held,[])
+
+    def test_owner_scope_change_defers_and_releases_fixture_context(self):
+        held = []
+        @contextmanager
+        def owner(root):
+            held.append(root)
+            try:
+                yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
+                       "dispatch_records_terminal":True}
+            finally:
+                held.clear()
+        with patch.object(gate,"maintenance_scope_status",side_effect=[
+                {"remote_scope_ready":True},{"remote_scope_ready":False}]), patch.object(
+                gate.importlib,"import_module",return_value=SimpleNamespace(held_dispatch_boundary=owner)):
+            with self.assertRaises(ValueError):
+                with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=self.path.parent):
+                    self.fail("scope changed")
+        self.assertEqual(held,[])
 
 
 if __name__ == "__main__":
