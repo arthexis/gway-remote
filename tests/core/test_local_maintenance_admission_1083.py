@@ -146,18 +146,20 @@ class MaintenanceAdmissionTests(unittest.TestCase):
     def test_owner_boundary_is_retained_and_never_admits_backup(self):
         held = []
         @contextmanager
-        def owner(root):
+        def owner(root, background_root):
             held.append(root)
             try:
                 yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
-                       "dispatch_records_terminal":True}
+                       "dispatch_records_terminal":True,"background_covered":True,
+                       "cooperating_workspace_writers_covered":True}
             finally:
                 held.clear()
         with patch.object(gate,"maintenance_scope_status",return_value={"remote_scope_ready":True}), patch.object(
-                gate.importlib,"import_module",return_value=SimpleNamespace(held_dispatch_boundary=owner)):
-            with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=self.path.parent) as report:
+                gate.importlib,"import_module",return_value=SimpleNamespace(held_owner_boundary=owner)):
+            with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=self.path.parent,background_root=self.path.parent/'background') as report:
                 self.assertEqual(held,[self.path.parent])
                 self.assertTrue(report["owner_dispatch_scope_held"])
+                self.assertTrue(report["owner_background_scope_held"])
                 self.assertFalse(report["backup_admitted"])
                 self.assertIn("customer_activity",report["uncovered"])
             self.assertEqual(held,[])
@@ -165,18 +167,19 @@ class MaintenanceAdmissionTests(unittest.TestCase):
     def test_owner_scope_change_defers_and_releases_fixture_context(self):
         held = []
         @contextmanager
-        def owner(root):
+        def owner(root, background_root):
             held.append(root)
             try:
                 yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
-                       "dispatch_records_terminal":True}
+                       "dispatch_records_terminal":True,"background_covered":True,
+                       "cooperating_workspace_writers_covered":True}
             finally:
                 held.clear()
         with patch.object(gate,"maintenance_scope_status",side_effect=[
                 {"remote_scope_ready":True},{"remote_scope_ready":False}]), patch.object(
-                gate.importlib,"import_module",return_value=SimpleNamespace(held_dispatch_boundary=owner)):
+                gate.importlib,"import_module",return_value=SimpleNamespace(held_owner_boundary=owner)):
             with self.assertRaises(ValueError):
-                with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=self.path.parent):
+                with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=self.path.parent,background_root=self.path.parent/'background'):
                     self.fail("scope changed")
         self.assertEqual(held,[])
 
