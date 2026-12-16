@@ -8,6 +8,10 @@ if [ "$#" -ne 4 ] || { [ "$1" != --apply ] && [ "$1" != --apply-read-provider ];
 fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 mode=$1
+inventory=ansible/inventory/satellite-staging.yml
+if [ "$mode" = --apply-read-provider ]; then
+    inventory=ansible/inventory/satellite-staging-v2.yml
+fi
 revision=$2
 node=$(hostname -s)
 case "$node" in gway-003|gway-006) ;; *) echo 'Unsupported satellite' >&2; exit 2;; esac
@@ -20,7 +24,7 @@ export PYTHONDONTWRITEBYTECODE=1
 vars=$(python3 -c 'import json,sys; print(json.dumps(dict(satellite_action="preflight", satellite_console_approved=True, satellite_remote_revision=sys.argv[1], satellite_csms_checkout=sys.argv[2], satellite_reports_checkout=sys.argv[3])))' "$revision" "$csms" "$reports")
 (
     cd "$root"
-    ansible-playbook -i ansible/inventory/satellite-staging.yml \
+    ansible-playbook -i "$inventory" \
         ansible/playbooks/provision-satellite.yml --limit "$node" -e "$vars"
 )
 
