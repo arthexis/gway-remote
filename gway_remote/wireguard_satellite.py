@@ -488,12 +488,35 @@ def prepare_dormant_executor(*, run=subprocess.run,
     return {"executor_prepared": True, "execution_enabled": False}
 
 
+class CollectorStageError(RuntimeError):
+    """Fixed operational category, independent of command and response text."""
+
+    def __init__(self, category):
+        super().__init__("Collector stage failed")
+        self.category = category
+
+
+def _collector_checked(category, operation, *args, **kwargs):
+    """Report only the failed stage, never the underlying command output."""
+    try:
+        return operation(*args, **kwargs)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        raise CollectorStageError(category) from None
+
+
 def _bootstrap_failure_category(stage, exc):
     """Return a bounded operational diagnostic, never exception text or secrets.
 
     The downloaded bootstrap client is standalone; keep classification local.
     A failure category suggests where to inspect, not which identity to change.
     """
+    if isinstance(exc, CollectorStageError):
+        if exc.category in {
+            "collector_host_proof", "collector_relay", "collector_forwarder_readiness",
+            "collector_forwarder_service", "managed_completion_host_proof",
+        }:
+            return exc.category
+        return "collector_provisioning"
     if isinstance(exc, subprocess.CalledProcessError):
         return "local_command"
     if isinstance(exc, (PermissionError, FileExistsError)):
@@ -552,7 +575,7 @@ def provision_collector(device, token, relay_checkout, revision):
     if (existing is None or f"# GWAY Remote Device = {device}" not in existing.splitlines()
             or _run("wg", "show", "gway", "public-key") != public):
         raise ValueError("existing active tunnel required")
-    signed = _collector_signature(device, token, public)
+    signed = _collector_checked("collector_host_proof", _collector_signature, device, token, public)
     body = json.dumps({"device": device, "public_key": public, "signature": signed}).encode()
     request = Request("https://register.gelectriic.com/v1/bootstrap/" + token + "/collector",
                       data=body, headers={"Content-Type": "application/json"}, method="POST")
@@ -583,9 +606,11 @@ def provision_collector(device, token, relay_checkout, revision):
     actual = _run("runuser", "-u", operator, "--", "git", "-C", str(checkout), "rev-parse", "--verify", "HEAD")
     if actual != revision:
         raise ValueError("relay source revision mismatch")
-    subprocess.run(["runuser", "-u", operator, "--", "ansible-playbook", "-i", "localhost,",
-                    str(checkout / "ansible/playbooks/satellite-managed-relay.yml"),
-                    "-e", variables], cwd=str(checkout), check=True, timeout=180)
+    _collector_checked("collector_relay", subprocess.run,
+                       ["runuser", "-u", operator, "--", "ansible-playbook", "-i", "localhost,",
+                        str(checkout / "ansible/playbooks/satellite-managed-relay.yml"),
+                        "-e", variables], cwd=str(checkout), check=True, timeout=180,
+                       capture_output=True)
     path = Path("/etc/ocpp-reports/forwarder.toml")
     gid = grp.getgrnam("ocpp").gr_gid
     parent = path.parent.lstat()
@@ -620,10 +645,16 @@ def provision_collector(device, token, relay_checkout, revision):
         finally:
             Path(temp).unlink(missing_ok=True)
     # Existing canonical readiness command performs verified HTTPS and no writes.
-    subprocess.run(["runuser", "-u", "ocpp-reports", "--", "ocpp-reports",
-                    "forwarder", "check", "--remote", "--json"], check=True, timeout=30)
-    subprocess.run(["systemctl", "enable", "--now", "ocpp-reports-forwarder.service"], check=True, timeout=60)
-    subprocess.run(["systemctl", "is-active", "--quiet", "ocpp-reports-forwarder.service"], check=True)
+    _collector_checked("collector_forwarder_readiness", subprocess.run,
+                       ["runuser", "-u", "ocpp-reports", "--", "ocpp-reports",
+                        "forwarder", "check", "--remote", "--json"],
+                       check=True, timeout=30, capture_output=True)
+    _collector_checked("collector_forwarder_service", subprocess.run,
+                       ["systemctl", "enable", "--now", "ocpp-reports-forwarder.service"],
+                       check=True, timeout=60, capture_output=True)
+    _collector_checked("collector_forwarder_service", subprocess.run,
+                       ["systemctl", "is-active", "--quiet", "ocpp-reports-forwarder.service"],
+                       check=True, timeout=30, capture_output=True)
     print("Reports forwarder active; replication verification remains separate.")
     # The signature is purpose-separated from credential retrieval. Only this
     # completion, after relay convergence and readiness, can admit management.
@@ -631,7 +662,8 @@ def provision_collector(device, token, relay_checkout, revision):
 
 
 def complete_managed_bootstrap(device, token, profile, public):
-    signed = _collector_signature(device, token, public, completion=True)
+    signed = _collector_checked("managed_completion_host_proof", _collector_signature,
+                                device, token, public, completion=True)
     body = json.dumps({"device": device, "public_key": public, "profile": profile,
                        "signature": signed}).encode()
     request = Request("https://register.gelectriic.com/v1/bootstrap/" + token + "/complete",
