@@ -1,0 +1,78 @@
+"""Existing executor gate is reused; tests never touch installed state."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from gway_remote.node_exec_worker import Jobs
+from gway_remote.mcp_deployment_broker import _admission
+
+
+class MaintenanceAdmissionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "jobs.sqlite3"
+        self.jobs = Jobs(self.path, max_active=1)
+        with self.jobs.connection():
+            pass
+
+    def insert(self, state):
+        with self.jobs.connection() as db:
+            db.execute("INSERT INTO jobs(id,node,command,status,created_at) VALUES (?,?,?,?,?)",
+                       ("a"*32, "fixture", "fixture", state, "2026-12-16T00:00:00Z"))
+
+    def test_gate_blocks_existing_executor_and_broker(self):
+        token = "b"*32
+        self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(token))
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "admission closed"):
+            self.insert("queued")
+        with self.assertRaises(PermissionError):
+            with _admission(self.jobs):
+                self.fail("broker admitted")
+        reopened = Jobs(self.path, max_active=1)
+        self.assertFalse(reopened.try_freeze_idle_for_maintenance(token))
+        self.assertFalse(reopened.try_freeze_idle_for_maintenance("c"*32))
+        with self.assertRaises(RuntimeError):
+            reopened.thaw_admission("c"*32)
+        reopened.thaw_admission(token)
+        self.insert("queued")
+
+    def test_busy_or_unknown_never_freezes(self):
+        for state in ("queued", "running", "unknown"):
+            with self.subTest(state=state):
+                self.insert(state)
+                self.assertFalse(self.jobs.try_freeze_idle_for_maintenance("b"*32))
+                with self.jobs.connection() as db:
+                    self.assertIsNone(db.execute("SELECT 1 FROM job_admission_gate").fetchone())
+                    db.execute("DELETE FROM jobs")
+
+    def test_cleanup_and_unknown_compacted_receipt(self):
+        with self.jobs.connection() as db:
+            db.execute("INSERT INTO job_cleanup(id,cgroup,boot,namespace) VALUES (?,?,?,?)",
+                       ("a"*32,"fixture","boot","ns"))
+        self.assertFalse(self.jobs.try_freeze_idle_for_maintenance("b"*32))
+        with self.jobs.connection() as db:
+            db.execute("DELETE FROM job_cleanup")
+            db.execute("INSERT INTO job_tombstones VALUES (?,?,?,?)", ("a"*32,"fixture","0"*64,"unknown"))
+        self.assertFalse(self.jobs.try_freeze_idle_for_maintenance("b"*32))
+
+    def test_concurrent_claim(self):
+        barrier = threading.Barrier(2)
+        def claim(token):
+            barrier.wait()
+            return Jobs(self.path,max_active=1).try_freeze_idle_for_maintenance(token)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            result = list(pool.map(claim, ["b"*32,"c"*32]))
+        self.assertEqual(sum(result),1)
+
+    def test_legacy_gate_not_taken_over(self):
+        self.jobs.freeze_admission("b"*32)
+        self.assertFalse(self.jobs.try_freeze_idle_for_maintenance("c"*32))
+
+
+if __name__ == "__main__":
+    unittest.main()
