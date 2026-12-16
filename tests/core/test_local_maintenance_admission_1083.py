@@ -185,6 +185,50 @@ class MaintenanceAdmissionTests(unittest.TestCase):
                     self.fail("scope changed")
         self.assertEqual(held,[])
 
+    def test_owner_snapshot_not_published_after_gate_changes(self):
+        parent=self.path.parent/"private-stage"
+        parent.mkdir(mode=0o700)
+        destination=parent/"evidence.db"
+        @contextmanager
+        def scope(*args,**kwargs):
+            yield {"remote_scope_ready":True,"backup_admitted":False}
+        def snapshot(storage,path):
+            path.write_bytes(b"fixture")
+            path.chmod(0o600)
+            return {"bytes":7,"single_database_consistent":True,
+                    "canonical_deploy_lock_held_during_capture":True,
+                    "active_schema_rechecked":True,"active_schema_handoff_verified":True}
+        with patch.object(gate,"owner_scope_fixture",side_effect=scope), patch.object(
+                gate.importlib,"import_module",return_value=SimpleNamespace(snapshot_active_evidence=snapshot)), patch.object(
+                gate,"maintenance_scope_status",return_value={"remote_scope_ready":False}):
+            with self.assertRaisesRegex(ValueError,"scope changed during capture"):
+                gate.capture_owner_schema_fixture("b"*32,jobs=self.jobs,storage_root=self.path.parent,
+                    destination=destination,dispatch_root=self.path.parent,background_root=parent)
+        self.assertFalse(destination.exists())
+        self.assertEqual(list(parent.iterdir()),[])
+
+    def test_cooperating_gate_cannot_prove_arbitrary_file_writer_exclusion(self):
+        state=self.path.parent/"broker"
+        state.mkdir(mode=0o700)
+        token="b"*32
+        self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(token))
+        @contextmanager
+        def owner(root,background_root):
+            yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
+                   "dispatch_records_terminal":True,"background_covered":True,
+                   "cooperating_workspace_writers_covered":True,
+                   "known_background_unit_cleanup_verified":True}
+        with patch.object(gate,"units_drained",return_value=True), patch.object(
+                gate,"legacy_dispatchers_drained",return_value=True), patch.object(
+                gate.importlib,"import_module",return_value=SimpleNamespace(held_owner_boundary=owner)):
+            with gate.owner_scope_fixture(token,jobs=self.jobs,dispatch_root=self.path.parent,
+                    background_root=self.path.parent,broker_state_dir=state) as proof:
+                raw=self.path.parent/"uncooperative-fixture"
+                raw.write_bytes(b"raw write outside advisory locks")
+                self.assertTrue(raw.exists())
+                self.assertFalse(proof["external_writer_exclusion_verified"])
+                self.assertFalse(proof["backup_admitted"])
+
 
 if __name__ == "__main__":
     unittest.main()
