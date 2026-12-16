@@ -205,11 +205,30 @@ jobs:
             echo "::endgroup::"
           done
 
+  owner-maintenance-boundary:
+    name: Exact owner maintenance boundary / disposable offline fixture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/gway-agent-ops
+          ref: 3c9760a88e33af0c4e86b2f3517a662b23a89518
+          path: owner-contract-fixture
+          persist-credentials: false
+      - name: Verify exact public owner source and exercise held locks without network
+        run: |
+          test "$(git -C owner-contract-fixture rev-parse HEAD)" = 3c9760a88e33af0c4e86b2f3517a662b23a89518
+          PYTHON="$(command -v python3)"
+          sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$PWD:$PWD/owner-contract-fixture" "$PYTHON" -B scripts/test-owner-maintenance-boundary.py
+
   ci:
     name: CI
     if: always()
     # Every independent PR validation job must be required here; see tests/support/test_ci_gate.py.
-    needs: [unit, bootstrap, mcp-provider-lifecycle-ansible, webauthn-python310, validation, ansible-core-2-12, ssh-config, networkmanager-uplink]
+    needs: [unit, bootstrap, mcp-provider-lifecycle-ansible, webauthn-python310, validation, ansible-core-2-12, ssh-config, networkmanager-uplink, owner-maintenance-boundary]
     runs-on: ubuntu-latest
     steps:
       - name: Require all pull request checks
