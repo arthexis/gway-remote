@@ -3,6 +3,8 @@
 No network, services, privilege escalation, cancellation or replay.
 """
 import argparse
+from contextlib import contextmanager
+import importlib
 import json
 import os
 from pathlib import Path
@@ -99,6 +101,32 @@ def maintenance_scope_status(token, *, jobs, broker_state_dir=None):
     return {"remote_scope_ready": all(checks.values()), "checks": checks,
             "backup_admitted": False,
             "uncovered": ["direct_installers", "external_local_work", "customer_activity"]}
+
+
+@contextmanager
+def owner_scope_fixture(token, *, jobs, dispatch_root, broker_state_dir=None):
+    """Compose the candidate same-owner dispatch boundary with Remote's gate.
+
+    Source-level integration only. A future authorized supervisor must verify
+    package provenance, owner/root identity, lock ordering and all other
+    writers. Never import from an operator-supplied checkout or execute work.
+    CSMS snapshot consistency is a data guarantee, not admission; do not
+    count it as customer quiescence. No production caller or new CLI exists.
+    """
+    result = maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)
+    if not result["remote_scope_ready"]:
+        raise ValueError("managed Remote scope not ready")
+    owner = importlib.import_module("gway_agent_ops.maintenance_boundary")
+    with owner.held_dispatch_boundary(dispatch_root) as proof:
+        if not all(proof.get(key) is True for key in (
+                "dispatch_gate_held","known_writer_locks_held","dispatch_records_terminal")):
+            raise ValueError("owner dispatch boundary unavailable")
+        if not maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)["remote_scope_ready"]:
+            raise ValueError("managed Remote scope changed")
+        yield {"remote_scope_ready":True,"owner_dispatch_scope_held":True,
+               "backup_admitted":False,
+               "uncovered":["direct_ansible","other_owner_locks","background_tasks",
+                            "external_writers","customer_activity","active_schema_handoff"]}
 
 
 def main():
