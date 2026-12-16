@@ -367,7 +367,7 @@ def _federated_rejection_context(stage, name, exc=None, *, detail=None,
     from .mcp_federated_catalog import FederationError
     # Only exact, reviewed exception codes survive. Other exceptions get a
     # fixed classification, including subclasses with arbitrary messages.
-    if detail not in ("invalid_node_argument", "resolver_unavailable"):
+    if detail not in ("invalid_node_argument", "resolver_unavailable", "ssh_exit", "runtime_error"):
         if isinstance(exc, FederationError):
             candidate = exc.args[0] if len(exc.args) == 1 else None
             detail = (candidate if type(candidate) is str
@@ -422,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
             "route": route, "origin": "watchtower_gateway",
             "reason_code": reason,
         }
-        if reason == "federated_invalid_request" and federation_context is not None:
+        if reason in {"federated_invalid_request", "federated_transport_failure"} and federation_context is not None:
             record["federation"] = federation_context
         print("gway_mcp_rejection " + json.dumps(record, separators=(",", ":")),
               file=sys.stderr, flush=True)
@@ -1273,9 +1273,13 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, subprocess.TimeoutExpired):
                 # No retry of a tool call: execution outcome may be uncertain.
                 return self.reject(503, failure_code="federation_unavailable")
-            except (RuntimeError, subprocess.CalledProcessError):
+            except (RuntimeError, subprocess.CalledProcessError) as exc:
                 # Remote rejection is not necessarily a transport outage.
-                return self.reject(403, reason="federated_transport_failure")
+                detail = "ssh_exit" if isinstance(exc, subprocess.CalledProcessError) else "runtime_error"
+                return self.reject(403, reason="federated_transport_failure",
+                    federation_context=_federated_rejection_context(
+                        rejection_stage, name, detail=detail, route=rejection_route,
+                        arguments=arguments))
             except (ValueError, TypeError, KeyError) as exc:
                 return invalid_rejection(exc)
             finally:
