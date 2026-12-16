@@ -517,3 +517,26 @@ Native status was No Android changes at that head. Repeated historical
 pull_request_target startup_failure runs had no jobs, no check annotations,
 and their root cause remains unverified. The new bridge app changes require
 their own native CI; never reuse the old classification as their acceptance.
+
+### Origin-aware promotion during extraction (#1067)
+
+Schema-2 candidates keep their Android source repository and original signing
+revision. The canonical owner coordinator previews promotion using
+`python -m gway_remote.android_rc_external_promotion`, the existing ledger and
+private artifact directory, exact SHA/tree/version/candidate ID/digest,
+current protected backend revision and fixed destination. Preview never grants
+publication authority. An explicit owner dispatch of the existing promotion
+workflow with `APPROVE_EXACT_EXTERNAL_APK` creates an exact read-only approval
+run; the legacy writer is skipped. A subsequent canonical owner invocation
+with its run ID and `PUBLISH_EXACT_EXTERNAL_APK` revalidates the plan, records
+immutable intent, creates a draft, verifies bytes/tag, then publishes.
+The existing owner credential is used only by the writer; no new credentials
+or cross-repository permissions are introduced.
+
+The first schema-2 release goes to the legacy repository using the trusted
+signing commit as tag target and preserving external source metadata. It
+requires authenticated incremental upgrade evidence. After that bridge, only
+higher-version extracted candidates may use the new destination; the legacy
+publisher is closed. Routine extracted candidates do not acquire a recurring
+physical gate. Reconcile uncertain creation rather than creating another
+draft. Preview, build, signing, install and merge never authorize publication.

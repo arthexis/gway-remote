@@ -100,6 +100,7 @@ class PromotionTests(unittest.TestCase):
 
     def test_draft_verify_publish_and_reconcile_without_reupload(self):
         gate, ledger = Mock(), Mock()
+        ledger.db.execute.return_value = []
         gate.OWNER = "arthexis"
         gate.REPO = "arthexis/gway-remote"
         state = {}
@@ -167,6 +168,7 @@ class PromotionTests(unittest.TestCase):
 
     def check_owner_review_exact_publish_and_resume(self, *, lab_run=None):
         gate,ledger=Mock(),Mock()
+        ledger.db.execute.return_value = []
         gate.OWNER="arthexis"; gate.REPO="arthexis/gway-remote"
         state={}; rows=[]; writes=[]
         ledger.read.side_effect=lambda _:dict(state)
