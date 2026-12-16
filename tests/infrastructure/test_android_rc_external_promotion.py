@@ -39,8 +39,10 @@ class ExternalPromotionTests(unittest.TestCase):
     def release(self, draft=True):
         return dict(id=71, tag_name=self.tag, target_commitish=self.plan["target_commit"],
             draft=draft, prerelease=False, body=p.release_notes(self.approved),
-            assets=[dict(name="gway-remote.apk", state="uploaded", digest="sha256:"+self.digest,
-                browser_download_url=f"https://github.com/{self.plan['destination']}/releases/download/{self.tag}/gway-remote.apk")])
+            assets=[dict(id=72, name="gway-remote.apk", state="uploaded", digest="sha256:"+self.digest,
+                url=f"https://api.github.com/repos/{self.plan['destination']}/releases/assets/72",
+                browser_download_url=f"https://github.com/{self.plan['destination']}/releases/download/"
+                + ("untagged-"+"a"*20 if draft else self.tag) + "/gway-remote.apk")])
 
     def publish(self, **kw):
         args = dict(destination=self.plan["destination"], revision="e"*40, artifact_dir=self.root,
@@ -87,10 +89,10 @@ class ExternalPromotionTests(unittest.TestCase):
                 self.assertIn(repo,args)
                 (Path(args[args.index("--dir")+1])/"gway-remote.apk").write_bytes(self.apk)
                 self.writes.append("download")
-            elif args[:2]==("release","edit"):
+            elif args[0]=="api" and "PATCH" in args:
                 self.assertEqual(self.writes[-1],"download")
-                self.assertIn(repo,args)
-                self.rows[0]["draft"]=False
+                self.assertEqual(args[1],f"repos/{repo}/releases/71")
+                self.rows[0]=self.release(draft=False)
                 self.writes.append("publish")
             elif args[0]=="api":
                 if "matching-refs" in args[1]:
@@ -101,8 +103,13 @@ class ExternalPromotionTests(unittest.TestCase):
                     return json.dumps(self.rows[0])
             else:
                 raise AssertionError(args)
+        def download(argv, **kw):
+            self.assertEqual(argv, ["gh","api",f"repos/{self.plan['destination']}/releases/assets/72",
+                                    "-H","Accept: application/octet-stream"])
+            kw["stdout"].write(self.apk)
+            self.writes.append("download")
         self.gate.gh.side_effect=gh
-        with patch.object(p,"preflight",side_effect=lambda *a:(dict(self.plan),self.rows[0] if self.rows else None)), \
+        with patch("subprocess.run",side_effect=download), patch.object(p,"preflight",side_effect=lambda *a:(dict(self.plan),self.rows[0] if self.rows else None)), \
              patch.object(p,"releases",side_effect=lambda *a:list(self.rows)), \
              patch.object(p,"verify_approval"):
             result=self.publish()
@@ -123,3 +130,33 @@ class ExternalPromotionTests(unittest.TestCase):
                     dict(row, assets=[dict(row["assets"][0],digest="sha256:"+"0"*64)])):
             with self.assertRaises(ValueError):
                 p.verify_release(self.approved,bad,draft=True)
+
+    def test_temporary_url_is_draft_only_and_repository_bound(self):
+        row = self.release()
+        p.verify_release(self.approved, row, draft=True)
+        asset = row["assets"][0]
+        for url in ("https://evil.example/gway-remote.apk",
+                    asset["browser_download_url"].replace("arthexis/gway-remote", "arthexis/gway-android"),
+                    asset["browser_download_url"] + "?x=1"):
+            with patch.dict(asset, {"browser_download_url":url}), self.assertRaises(ValueError):
+                p.verify_release(self.approved, row, draft=True)
+        with patch.dict(asset, {"url":asset["url"].replace("/72", "/73")}), self.assertRaises(ValueError):
+            p.verify_release(self.approved, row, draft=True)
+        with patch.dict(row, {"draft":False}), self.assertRaises(ValueError):
+            p.verify_release(self.approved, row, draft=False)
+        p.verify_release(self.approved, self.release(draft=False), draft=False)
+
+    def test_repair_is_exactly_one_reviewed_delivery_only_revision(self):
+        old, new = "e"*40, "f"*40
+        compare = {"status":"ahead", "total_commits":1,
+                   "merge_base_commit":{"sha":old},
+                   "files":[{"filename":name,"status":"modified"} for name in sorted(p.REPAIR_PATHS)]}
+        self.gate.api.return_value = compare
+        p.validate_draft_repair(self.gate, old, new)
+        self.gate.api.assert_called_once_with(f"compare/{old}...{new}")
+        for change in ({"total_commits":2},{"status":"diverged"},
+                       {"merge_base_commit":{"sha":"0"*40}},
+                       {"files":compare["files"]+[{"filename":"gway_remote/api.py","status":"modified"}]},
+                       {"files":compare["files"][:-1]}):
+            with patch.dict(compare, change), self.assertRaisesRegex(ValueError,"publication_repair_not_admitted"):
+                p.validate_draft_repair(self.gate, old, new)
