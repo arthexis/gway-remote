@@ -120,14 +120,39 @@ def owner_scope_fixture(token, *, jobs, dispatch_root, background_root, broker_s
     with owner.held_owner_boundary(dispatch_root, background_root) as proof:
         if not all(proof.get(key) is True for key in (
                 "dispatch_gate_held","known_writer_locks_held","dispatch_records_terminal",
-                "background_covered","cooperating_workspace_writers_covered")):
+                "background_covered","cooperating_workspace_writers_covered",
+                "known_background_unit_cleanup_verified")):
             raise ValueError("owner dispatch boundary unavailable")
         if not maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)["remote_scope_ready"]:
             raise ValueError("managed Remote scope changed")
         yield {"remote_scope_ready":True,"owner_dispatch_scope_held":True,"owner_background_scope_held":True,
+               "known_background_unit_cleanup_verified":True,
                "backup_admitted":False,
                "uncovered":["direct_ansible","other_owner_locks","detached_writer_cleanup",
                             "external_writers","customer_activity","active_schema_handoff"]}
+
+
+def capture_owner_schema_fixture(token, *, jobs, storage_root, destination,
+                                 dispatch_root, background_root, broker_state_dir=None):
+    """Source-level composition; never grants production admission.
+
+    Only the exact owner API can establish canonical schema handoff coverage.
+    Uncooperative cutovers, non-CSMS writers and external processes remain
+    outside this proof. Staging is disposable; no publication to last-good.
+    """
+    with owner_scope_fixture(token,jobs=jobs,dispatch_root=dispatch_root,
+            background_root=background_root,broker_state_dir=broker_state_dir) as scope:
+        owner = importlib.import_module("ocpp_csms.evidence.backup")
+        proof = owner.snapshot_active_evidence(storage_root,destination)
+        if not all(proof.get(key) is True for key in (
+                "single_database_consistent","canonical_deploy_lock_held_during_capture",
+                "active_schema_rechecked","active_schema_handoff_verified")):
+            raise ValueError("owner schema capture proof unavailable")
+        if not maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)["remote_scope_ready"]:
+            raise ValueError("managed Remote scope changed during capture")
+        return {**scope,"owner_schema_snapshot":proof,
+                "canonical_schema_handoff_capture_verified":True,
+                "backup_admitted":False,"production_last_good":False}
 
 
 def main():
