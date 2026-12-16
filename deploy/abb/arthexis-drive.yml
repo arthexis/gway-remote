@@ -81,14 +81,18 @@
                          "track_effect", "prepare_merge", "reconcile", "refresh")}
         webhook_catalog = {**product, **webhook}
         train_catalog = {**webhook_catalog, **release_train}
+        issue_drive = {"arthexis_drive_issue_lookup": False,
+                       "arthexis_drive_issue_preview": True,
+                       "arthexis_drive_issue_start": False}
+        issue_catalog = {**train_catalog, **issue_drive}
         assert len(actual) == len(tools) and actual in (
-            legacy, review, current, product, webhook_catalog, train_catalog)
+            legacy, review, current, product, webhook_catalog, train_catalog, issue_catalog)
         if sys.argv[2] == "webhook":
-            assert actual in (webhook_catalog, train_catalog)
+            assert actual in (webhook_catalog, train_catalog, issue_catalog)
         for tool in tools:
             annotations = tool["annotations"]
             assert type(annotations["readOnlyHint"]) is bool
-            strict = {**webhook, **release_train}
+            strict = {**webhook, **release_train, **issue_drive}
             if tool["name"] in strict:
                 assert annotations["readOnlyHint"] is strict[tool["name"]]
                 assert annotations.get("destructiveHint") is False
