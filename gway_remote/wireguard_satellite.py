@@ -394,17 +394,19 @@ def bootstrap(device, server_key, token, *, config=Path("/etc/wireguard/gway.con
         response = _enroll(url, device, public, token, ssh_host_key=_existing_ssh_host_public_key())
         address, endpoint, gateway = _validate(response, device, public, server_key)
         desired = _managed_config(device, private, server_key, address, endpoint, gateway)
-        if desired != existing:
+        changed = desired != existing
+        if changed:
             _replace_managed(config, existing, desired)
-            try:
+        try:
+            if changed:
                 _run("systemctl", "restart", "wg-quick@gway.service")
-                _check_active_identity(public)
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            _run("systemctl", "enable", "--now", "wg-quick@gway.service")
+            _check_active_identity(public)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            if changed:
                 _replace_managed(config, desired, existing)
                 _run("systemctl", "restart", "wg-quick@gway.service")
-                raise
-        _run("systemctl", "enable", "--now", "wg-quick@gway.service")
-        _check_active_identity(public)
+            raise
         return {"device": device, "configured": True, "reused": True, "reenrolled": True}
     if existing is not None:
         managed = f"# GWAY Remote Device = {device}" in existing

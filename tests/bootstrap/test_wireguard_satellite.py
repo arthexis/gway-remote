@@ -266,3 +266,33 @@ def test_managed_reenrollment_rejects_noncanonical_config(tmp_path, monkeypatch,
     with pytest.raises(ValueError, match="existing tunnel differs"):
         satellite.bootstrap(DEVICE, OTHER, TOKEN, config=config, managed_enrollment=True)
     assert config.read_text() == original
+
+
+def test_managed_reenrollment_rolls_back_on_enable_failure(tmp_path, monkeypatch, root, commands, enrollment):
+    import subprocess
+    config = tmp_path / "gway.conf"
+    original = satellite._managed_config(DEVICE, "private", OTHER, "10.90.0.4/32", ENDPOINT, "10.90.0.1")
+    satellite._atomic_new(config, original)
+    monkeypatch.setattr(satellite, "_existing_ssh_host_public_key", satellite._ssh_host_public_key)
+    enrollment["address"] = "10.90.0.8/32"
+    monkeypatch.setattr(satellite, "_enroll", lambda *args, **kwargs: enrollment)
+    replace = satellite._replace_managed
+
+    def replace_as_owner(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(satellite.os, "geteuid", satellite.os.getuid)
+            return replace(*args)
+
+    monkeypatch.setattr(satellite, "_replace_managed", replace_as_owner)
+    run = satellite._run
+
+    def fail_enable(*args, **kwargs):
+        if args == ("systemctl", "enable", "--now", "wg-quick@gway.service"):
+            raise subprocess.CalledProcessError(1, args)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(satellite, "_run", fail_enable)
+    with pytest.raises(subprocess.CalledProcessError):
+        satellite.bootstrap(DEVICE, OTHER, TOKEN, config=config, managed_enrollment=True)
+    assert config.read_text() == original
+    assert [args for args, _ in commands].count(("systemctl", "restart", "wg-quick@gway.service")) == 2
