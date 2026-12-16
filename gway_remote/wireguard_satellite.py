@@ -306,8 +306,70 @@ def persist_executor_user(user, *, policy=EXECUTOR_POLICY):
     return True
 
 
+def _managed_config(device, private, server_key, address, endpoint, gateway):
+    return (f"# GWAY Remote Device = {device}\n[Interface]\nAddress = {address}\nPrivateKey = {private}\n\n"
+            f"[Peer]\nPublicKey = {server_key}\nEndpoint = {endpoint}\n"
+            f"AllowedIPs = {gateway}/32\nPersistentKeepalive = 25\n")
+
+
+def _validate_existing_managed(content, device, private, public, server_key):
+    """Only replace the exact configuration produced by this client."""
+    match = re.fullmatch(
+        r"# GWAY Remote Device = [^\n]+\n\[Interface\]\nAddress = ([^\n]+)\n"
+        r"PrivateKey = [^\n]+\n\n\[Peer\]\nPublicKey = [^\n]+\n"
+        r"Endpoint = ([^\n]+)\nAllowedIPs = ([^\n]+)/32\nPersistentKeepalive = 25\n",
+        content,
+    )
+    if not match:
+        raise ValueError("existing tunnel differs; refusing replacement")
+    address, endpoint, gateway = _validate(
+        {"device": device, "public_key": public, "server_public_key": server_key,
+         "address": match[1], "server_endpoint": match[2], "server_tunnel_ip": match[3]},
+        device, public, server_key)
+    if content != _managed_config(device, private, server_key, address, endpoint, gateway):
+        raise ValueError("existing tunnel differs; refusing replacement")
+
+
+def _replace_managed(path, expected, desired):
+    """Atomic private file replacement, refusing a changed or unsafe source."""
+    import stat
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or path.read_text() != expected):
+        raise PermissionError("managed configuration changed")
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".gway-")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(desired)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.lstat() != info or path.read_text() != expected:
+            raise PermissionError("managed configuration changed")
+        os.replace(temp, path)
+        directory = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def _check_active_identity(public):
+    if _run("wg", "show", "gway", "public-key") != public:
+        raise ValueError("active gway interface identity mismatch")
+
+
+def _existing_ssh_host_public_key():
+    path = Path("/etc/ssh/ssh_host_ed25519_key.pub")
+    if not path.is_file() or not path.with_suffix("").is_file():
+        raise ValueError("existing SSH host identity required")
+    return _ssh_host_public_key(path)
+
+
 def bootstrap(device, server_key, token, *, config=Path("/etc/wireguard/gway.conf"),
-              url=DEFAULT_URL, repair_host_identity=False):
+              url=DEFAULT_URL, repair_host_identity=False, managed_enrollment=False):
     if os.geteuid() != 0:
         raise PermissionError("bootstrap requires root")
     if not DEVICE_RE.fullmatch(device):
@@ -315,7 +377,28 @@ def bootstrap(device, server_key, token, *, config=Path("/etc/wireguard/gway.con
     server_key = _key(server_key)
     if Path("/sys/class/net/gway").exists() and not config.exists():
         raise ValueError("existing active gway interface; refusing ownership")
+    if managed_enrollment and repair_host_identity:
+        raise ValueError("managed enrollment cannot repair host identity")
     private, public, existing = _identity(config)
+    if managed_enrollment and existing is not None:
+        _validate_existing_managed(existing, device, private, public, server_key)
+        if Path("/sys/class/net/gway").exists():
+            _check_active_identity(public)
+        response = _enroll(url, device, public, token, ssh_host_key=_existing_ssh_host_public_key())
+        address, endpoint, gateway = _validate(response, device, public, server_key)
+        desired = _managed_config(device, private, server_key, address, endpoint, gateway)
+        if desired != existing:
+            _replace_managed(config, existing, desired)
+            try:
+                _run("systemctl", "restart", "wg-quick@gway.service")
+                _check_active_identity(public)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                _replace_managed(config, desired, existing)
+                _run("systemctl", "restart", "wg-quick@gway.service")
+                raise
+        _run("systemctl", "enable", "--now", "wg-quick@gway.service")
+        _check_active_identity(public)
+        return {"device": device, "configured": True, "reused": True, "reenrolled": True}
     if existing is not None:
         managed = f"# GWAY Remote Device = {device}" in existing
         if f"PublicKey = {server_key}" not in existing or (not managed and not repair_host_identity):
@@ -411,6 +494,10 @@ def _bootstrap_failure_category(stage, exc):
     if stage == "executor":
         return "executor_provisioning"
     if stage == "collector":
+        if isinstance(exc, HTTPError):
+            return {403: "collector_rejected", 404: "collector_session_unavailable"}.get(exc.code, "collector_http_error")
+        if isinstance(exc, (URLError, TimeoutError)):
+            return "collector_transport"
         return "collector_provisioning"
     if stage == "managed_completion":
         if isinstance(exc, HTTPError):
@@ -557,13 +644,15 @@ def main(argv=None):
     boot.add_argument("--url", default=DEFAULT_URL)
     boot.add_argument("--repair", dest="repair_host_identity", action="store_true",
                       help="attest an existing matching tunnel without changing it")
+    boot.add_argument("--managed-enrollment", action="store_true",
+                      help="bind the full managed recipe to its fresh enrollment")
     boot.add_argument("--executor-user", help="existing non-root user (only during initial provisioning)")
     collector = sub.add_parser("collector")
     collector.add_argument("--device", required=True)
     collector.add_argument("--token-file", type=Path, required=True)
     collector.add_argument("--relay-checkout", required=True)
     collector.add_argument("--revision", required=True)
-    collector.add_argument("--profile", choices=("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"), required=True)
+    collector.add_argument("--profile", choices=("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"), required=True)
     status = sub.add_parser("status")
     status.add_argument("--config", type=Path, default=Path("/etc/wireguard/gway.conf"))
     args = parser.parse_args(argv)
@@ -596,7 +685,8 @@ def main(argv=None):
             stage = "tunnel"
             result = bootstrap(args.device, args.server_public_key, token,
                                url=args.url,
-                               repair_host_identity=args.repair_host_identity)
+                               repair_host_identity=args.repair_host_identity,
+                               managed_enrollment=args.managed_enrollment)
             if not args.repair_host_identity:
                 stage = "executor"
                 persist_executor_user(selected)

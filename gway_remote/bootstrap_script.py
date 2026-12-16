@@ -13,11 +13,12 @@ import shlex
 SATELLITE_PROFILE = "ocpp-satellite-v1"
 SATELLITE_PROFILE_V2 = "ocpp-satellite-v2"
 SATELLITE_PROFILE_V3 = "ocpp-satellite-v3"
+SATELLITE_PROFILE_V4 = "ocpp-satellite-v4"
 COLLECTOR_CONTINUATION = "ocpp-satellite-collector-v1"
 COLLECTOR_CONTINUATION_V2 = "ocpp-satellite-collector-v2"
-SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3)
+SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4)
 COLLECTOR_CONTINUATIONS = (COLLECTOR_CONTINUATION, COLLECTOR_CONTINUATION_V2)
-MANAGED_PROFILES = (SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, *COLLECTOR_CONTINUATIONS)
+MANAGED_PROFILES = (SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, *COLLECTOR_CONTINUATIONS)
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
 SATELLITE_REMOTE_V2 = "bc3cd572fd3b21fca1bebf369387b47ef63a6d14"
 SATELLITE_REMOTE_V3 = "ccf8882918804a183bdc4e032b8cfa8958fe2f91"
@@ -29,7 +30,7 @@ SATELLITE_REPORTS = "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
 def remote_revision(profile: str) -> str:
     if profile == SATELLITE_PROFILE:
         return SATELLITE_REMOTE
-    if profile in (SATELLITE_PROFILE_V3, COLLECTOR_CONTINUATION_V2):
+    if profile in (SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, COLLECTOR_CONTINUATION_V2):
         return SATELLITE_REMOTE_V3
     return SATELLITE_REMOTE_V2
 
@@ -41,7 +42,7 @@ def satellite_install_script(profile: str = SATELLITE_PROFILE, device: str = 'gw
             or (profile == SATELLITE_PROFILE and device != "gway-003")):
         raise ValueError("unsupported satellite profile")
     remote = remote_revision(profile)
-    reports = SATELLITE_REPORTS_V3 if profile == SATELLITE_PROFILE_V3 else SATELLITE_REPORTS
+    reports = SATELLITE_REPORTS_V3 if profile in (SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4) else SATELLITE_REPORTS
     # Legacy v1 keeps its existing checkout check; v2 verifies once in the
     # canonical installation preflight, shared with manual commissioning.
     verify_checkout = '\n    [ "$(git -C "$work/$1" rev-parse HEAD)" = "$2" ]' if profile == SATELLITE_PROFILE else ''
@@ -119,11 +120,18 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
             collector_install = (f'python3 "$temp/client.py" collector --device \'{device}\' '
                                  f'--token-file "$temp/session" --relay-checkout "$workspace/source/gway-remote" '
                                  f'--revision {remote_revision(profile)} --profile {profile}\n')
+    if profile == SATELLITE_PROFILE_V4:
+        # The existing authenticated artifact HEAD route checks live session lifetime.
+        # Do not start expensive owner installers on an expired or revoked session.
+        profile_install = ("curl -fsSI --proto '=https' --max-redirs 0 "
+                           + "'https://register.gelectriic.com/v1/bootstrap/" + secret
+                           + "/client.py' >/dev/null 2>&1 || { echo 'bootstrap session unavailable or expired' >&2; exit 1; }\n"
+                           + profile_install)
     if continuation:
         stage_one = ""
         dependencies = ""
     else:
-        stage_one = f"""python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''} "$@"
+        stage_one = f"""python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''}{' --managed-enrollment' if profile == SATELLITE_PROFILE_V4 else ''} "$@"
 """
         dependencies = """export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq

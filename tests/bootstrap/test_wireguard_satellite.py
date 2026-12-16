@@ -224,3 +224,37 @@ def test_live_interface_identity_mismatch_blocks_completion(tmp_path, monkeypatc
     with pytest.raises(ValueError, match="interface identity mismatch"):
         satellite.bootstrap(DEVICE, OTHER, TOKEN, config=config)
     assert config.exists()  # fail-forward: preserve evidence for operator inspection
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_full_managed_reenrollment_preserves_identity(tmp_path, monkeypatch, root, commands, enrollment, changed):
+    config = tmp_path / "gway.conf"
+    original = satellite._managed_config(DEVICE, "private", OTHER, "10.90.0.4/32", ENDPOINT, "10.90.0.1")
+    satellite._atomic_new(config, original)
+    host = satellite._ssh_host_public_key()
+    monkeypatch.setattr(satellite, "_existing_ssh_host_public_key", lambda: host)
+    if changed:
+        enrollment["address"] = "10.90.0.8/32"
+    calls = []
+    def enroll(*args, **kwargs):
+        calls.append((args, kwargs))
+        return enrollment
+    monkeypatch.setattr(satellite, "_enroll", enroll)
+    result = satellite.bootstrap(DEVICE, OTHER, TOKEN, config=config, managed_enrollment=True)
+    assert result["reenrolled"]
+    assert calls == [((satellite.DEFAULT_URL, DEVICE, KEY, TOKEN), {"ssh_host_key": host})]
+    assert config.read_text() == satellite._managed_config(
+        DEVICE, "private", OTHER, enrollment["address"], ENDPOINT, "10.90.0.1")
+    assert not any(args == ("wg", "genkey") for args, _ in commands)
+    assert config.stat().st_mode & 0o777 == 0o600
+
+
+def test_managed_reenrollment_rejects_noncanonical_config(tmp_path, monkeypatch, root, commands):
+    config = tmp_path / "gway.conf"
+    original = satellite._managed_config(DEVICE, "private", OTHER, "10.90.0.4/32", ENDPOINT, "10.90.0.1")
+    original += "PostUp = unexpected\n"
+    satellite._atomic_new(config, original)
+    monkeypatch.setattr(satellite, "_enroll", lambda *a, **k: pytest.fail("unexpected enrollment"))
+    with pytest.raises(ValueError, match="existing tunnel differs"):
+        satellite.bootstrap(DEVICE, OTHER, TOKEN, config=config, managed_enrollment=True)
+    assert config.read_text() == original
