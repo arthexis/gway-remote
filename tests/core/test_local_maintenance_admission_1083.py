@@ -2,13 +2,16 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sqlite3
+import json
+import fcntl
+import os
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
 from gway_remote.node_exec_worker import Jobs
-from gway_remote.mcp_deployment_broker import _admission
+from gway_remote.mcp_deployment_broker import _admission, maintenance_broker_idle
 
 
 class MaintenanceAdmissionTests(unittest.TestCase):
@@ -72,6 +75,42 @@ class MaintenanceAdmissionTests(unittest.TestCase):
     def test_legacy_gate_not_taken_over(self):
         self.jobs.freeze_admission("b"*32)
         self.assertFalse(self.jobs.try_freeze_idle_for_maintenance("c"*32))
+
+    def test_broker_observation_requires_owned_gate_and_clean_receipts(self):
+        state = self.path.parent / "broker"
+        state.mkdir(mode=0o700)
+        token = "b"*32
+        self.assertFalse(maintenance_broker_idle(token,jobs=self.jobs,state_dir=state))
+        self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(token))
+        self.assertTrue(maintenance_broker_idle(token,jobs=self.jobs,state_dir=state))
+        self.assertFalse(maintenance_broker_idle("c"*32,jobs=self.jobs,state_dir=state))
+        path = state / ("request-" + "a"*32 + ".json")
+        for value in ("accepted","running","uncertain","failed","succeeded"):
+            row = {"request_id":"a"*32,"state":value}
+            path.write_text(json.dumps(row))
+            path.chmod(0o600)
+            before = path.read_bytes()
+            self.assertFalse(maintenance_broker_idle(token,jobs=self.jobs,state_dir=state))
+            self.assertEqual(path.read_bytes(),before)
+        row["cleanup_verified"] = True
+        path.write_text(json.dumps(row))
+        self.assertTrue(maintenance_broker_idle(token,jobs=self.jobs,state_dir=state))
+        (state / "pending-cleanup.json").touch()
+        self.assertFalse(maintenance_broker_idle(token,jobs=self.jobs,state_dir=state))
+
+    def test_broker_active_lock_blocks(self):
+        state = self.path.parent / "broker"
+        state.mkdir(mode=0o700)
+        token = "b"*32
+        self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(token))
+        path = state / ".managed-provider.lock"
+        fd = os.open(path,os.O_CREAT | os.O_RDWR,0o600)
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertFalse(maintenance_broker_idle(token,jobs=self.jobs,state_dir=state))
+        finally:
+            os.close(fd)
+        self.assertTrue(maintenance_broker_idle(token,jobs=self.jobs,state_dir=state))
 
 
 if __name__ == "__main__":
