@@ -186,7 +186,8 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
         # Combined PR context has independent live sections. Allow it to
         # finish under a modest read-only budget rather than misreporting the
         # ordinary stdio deadline as a gateway authorization failure.
-        if registration.source_id == "repo" and tool == "context" and authorized_scope == "read":
+        if registration.source_id == "repo" and (
+                tool == "symbols" or (tool == "context" and authorized_scope == "read")):
             options["timeout"] = 18
         if registration.source_id == "android" and tool == "scenario_run":
             from .android_execution_contract import STDIO_SECONDS

@@ -684,6 +684,11 @@ class SSHTransport:
                 self.node.wireguard_address, "gway-exec-protocol-v1"]
         timeout = PROFILE_RPC_SECONDS if payload["operation"] in (
             "runtime_profiles", "submit_profile", "result_profile", "cancel_profile") else 15
+        # Repo symbols has an 18s provider stdio deadline. Leave room for
+        # pinned SSH setup and receiver cleanup within the public proxy budget.
+        if (payload["operation"] in ("provider_read", "provider_call")
+                and payload.get("provider") == "repo" and payload.get("tool") == "symbols"):
+            timeout = 25
         if payload['operation'] == 'observer_provision_install':
             timeout = 70
         # The node's 30s PDF stdio budget includes initialization; allow

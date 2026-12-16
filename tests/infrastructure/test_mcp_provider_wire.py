@@ -6,6 +6,42 @@ from gway_remote.mcp_gateway_federation import FederatedProviders
 
 
 class ProviderWireTests(unittest.TestCase):
+    def test_repo_symbols_provider_timeout_is_correlated_without_raw_data(self):
+        import json
+        from types import SimpleNamespace
+
+        from gway_remote.mcp_node_providers import NodeProviderError
+        from gway_remote.mcp_provider_transport import ProviderTransport
+
+        requests = []
+
+        def send(payload):
+            requests.append(payload)
+            return serve_one(json.dumps(payload).encode(), hostname="gway-001", trusted_relay=True)
+
+        with (patch("gway_remote.node_exec_protocol.require_account"),
+              patch("gway_remote.mcp_installed_providers.discover_installed_providers", return_value=[]),
+              patch("gway_remote.mcp_node_providers.dispatch_node_provider_request",
+                    side_effect=NodeProviderError("provider_timeout")),
+              patch("gway_remote.mcp_provider_transport.pinned_transport",
+                    return_value=SimpleNamespace(invoke=send)),
+              patch("syslog.syslog") as journal,
+              self.assertRaisesRegex(TimeoutError, "^repo_symbols_provider_timeout$")):
+            ProviderTransport(object()).invoke(
+                "gway-001", {"operation": "provider_read", "provider": "repo",
+                             "tool": "symbols", "arguments": {"name": "private-symbol"}},
+                trusted_scope="read")
+
+        self.assertEqual(len(requests), 1)
+        request_id = requests[0]["request_id"]
+        messages = [call.args[1] for call in journal.call_args_list]
+        self.assertEqual([json.loads(row.split(" ", 1)[1]) for row in messages], [
+            {"request_id": request_id, "operation": "repo_symbols", "phase": "received"},
+            {"request_id": request_id, "operation": "repo_symbols", "phase": "failed",
+             "category": "provider_timeout"},
+        ])
+        self.assertNotIn("private-symbol", " ".join(messages))
+
     def test_repo_symbols_ssh_failure_correlates_with_relay_without_raw_data(self):
         import json
         import subprocess
@@ -22,7 +58,7 @@ class ProviderWireTests(unittest.TestCase):
         with (patch("gway_remote.node_exec_protocol.require_account"),
               patch("gway_remote.mcp_installed_providers.discover_installed_providers", return_value=[]),
               patch("gway_remote.mcp_node_providers.dispatch_node_provider_request",
-                    side_effect=NodeProviderError("provider_timeout")),
+                    side_effect=NodeProviderError("provider_unavailable")),
               patch("gway_remote.mcp_provider_transport.pinned_transport",
                     return_value=SimpleNamespace(invoke=send)),
               patch("syslog.syslog") as journal,
@@ -38,7 +74,7 @@ class ProviderWireTests(unittest.TestCase):
         self.assertEqual([json.loads(row.split(" ", 1)[1]) for row in messages], [
             {"request_id": error.request_id, "operation": "repo_symbols", "phase": "received"},
             {"request_id": error.request_id, "operation": "repo_symbols", "phase": "failed",
-             "category": "provider_timeout"},
+             "category": "provider_unavailable"},
         ])
         for private in ("private-command", "private-stderr", "private-symbol"):
             self.assertNotIn(private, str(error) + " ".join(messages))

@@ -90,6 +90,10 @@ class ProviderTransport:
             if operation in ("provider_read", "provider_call"):
                 record_transport("ssh")
             response = transport.invoke(payload)
+            if (operation in ("provider_read", "provider_call")
+                    and request["provider"] == "repo" and request["tool"] == "symbols"
+                    and response == {"node": node, "request_id": rid, "error": "provider_timeout"}):
+                raise TimeoutError("repo_symbols_provider_timeout")
             if type(response) is not dict or "result" not in response:
                 raise ValueError("invalid provider response")
             if (scenario or traced) and (response.get("request_id") != payload["request_id"]

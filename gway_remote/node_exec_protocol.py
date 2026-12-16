@@ -265,6 +265,8 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                         "tool_declaration_changed", "invalid_provider", "provider_not_registered",
                     ) else "provider_error"
                     _repo_symbols_receipt(rid, "failed", error=category)
+                    if category == "provider_timeout":
+                        return {"node": host, "request_id": rid, "error": "provider_timeout"}
                 raise
             if trace_symbols:
                 _repo_symbols_receipt(rid, "returned")
