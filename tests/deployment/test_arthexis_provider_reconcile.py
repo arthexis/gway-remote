@@ -43,7 +43,7 @@ class ProviderReconcileTests(unittest.TestCase):
         for scopes in ABB_ARTHEXIS_CATALOGS:
             with self.subTest(count=len(scopes)):
                 validate_discovery(declarations(scopes))
-                if len(scopes) not in (20, 28):
+                if len(scopes) not in (20, 28, 31):
                     with self.assertRaises(AssertionError):
                         validate_discovery(declarations(scopes), "webhook")
         validate_discovery(declarations(ABB_ARTHEXIS_SCOPES), "webhook")
@@ -74,7 +74,7 @@ class ProviderReconcileTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 validate_discovery(bad)
         for tool in tools:
-            if not tool["name"].startswith("arthexis_drive_release_train_"):
+            if not tool["name"].startswith(("arthexis_drive_release_train_", "arthexis_drive_issue_")):
                 continue
             for key, value in tool["annotations"].items():
                 bad = copy.deepcopy(tools)
