@@ -156,3 +156,29 @@ class TestSatelliteProfileBootstrap(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_v5_uses_immutable_reviewed_composition_and_preserves_v4():
+    from gway_remote.bootstrap_script import (
+        SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, SATELLITE_REMOTE_V5,
+        SATELLITE_CSMS_V5, SATELLITE_REPORTS_V3, remote_revision,
+    )
+    for node in ("gway-003", "gway-006"):
+        old = render_bootstrap_script(SECRET, node, KEY, profile=SATELLITE_PROFILE_V4).decode()
+        new = render_bootstrap_script(SECRET, node, KEY, profile=SATELLITE_PROFILE_V5).decode()
+        subprocess.run(["sh", "-n"], input=new, text=True, check=True)
+        assert "--apply-read-provider" not in old
+        assert SATELLITE_CSMS_V5 not in old and SATELLITE_REMOTE_V5 not in old
+        assert "--apply-read-provider" in new
+        assert "--managed-enrollment" in new
+        assert "--profile ocpp-satellite-v5" in new
+        assert SATELLITE_CSMS_V5 in new and SATELLITE_REPORTS_V3 in new
+        assert remote_revision(SATELLITE_PROFILE_V5) == SATELLITE_REMOTE_V5
+        assert SATELLITE_REMOTE_V5 in new
+        assert new.index("curl -fsSI") < new.index("--apply-read-provider")
+        assert "ocpp_csms_mcp_deployment_checkout" not in new
+    with tempfile.TemporaryDirectory() as folder:
+        ledger = Ledger(Path(folder) / "ledger.sqlite", network="10.90.0.0/24", gateway="10.90.0.1")
+        issued = ledger.register(DEVICE, public_url=ORIGIN, profile=SATELLITE_PROFILE_V5)
+        secret = urlsplit(issued["url"]).path.rsplit("/", 1)[1]
+        assert ledger.bootstrap_session(secret)["profile"] == SATELLITE_PROFILE_V5

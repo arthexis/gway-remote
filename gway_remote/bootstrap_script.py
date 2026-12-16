@@ -14,14 +14,17 @@ SATELLITE_PROFILE = "ocpp-satellite-v1"
 SATELLITE_PROFILE_V2 = "ocpp-satellite-v2"
 SATELLITE_PROFILE_V3 = "ocpp-satellite-v3"
 SATELLITE_PROFILE_V4 = "ocpp-satellite-v4"
+SATELLITE_PROFILE_V5 = "ocpp-satellite-v5"
 COLLECTOR_CONTINUATION = "ocpp-satellite-collector-v1"
 COLLECTOR_CONTINUATION_V2 = "ocpp-satellite-collector-v2"
-SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4)
+SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5)
 COLLECTOR_CONTINUATIONS = (COLLECTOR_CONTINUATION, COLLECTOR_CONTINUATION_V2)
-MANAGED_PROFILES = (SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, *COLLECTOR_CONTINUATIONS)
+MANAGED_PROFILES = (SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, *COLLECTOR_CONTINUATIONS)
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
 SATELLITE_REMOTE_V2 = "bc3cd572fd3b21fca1bebf369387b47ef63a6d14"
 SATELLITE_REMOTE_V3 = "ccf8882918804a183bdc4e032b8cfa8958fe2f91"
+SATELLITE_REMOTE_V5 = "0f6da1916e5aada2e43573a13ae8306755e8a99d"
+SATELLITE_CSMS_V5 = "507da1da1601959590bcf02c7437c775617e698d"
 SATELLITE_REPORTS_V3 = "da178f27c4231d2fbc83b28bde104d707e13e9e9"
 SATELLITE_CSMS = "ed787d8908a3cb4c95e514aa974fecb3999dba4d"
 SATELLITE_REPORTS = "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
@@ -30,6 +33,8 @@ SATELLITE_REPORTS = "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
 def remote_revision(profile: str) -> str:
     if profile == SATELLITE_PROFILE:
         return SATELLITE_REMOTE
+    if profile == SATELLITE_PROFILE_V5:
+        return SATELLITE_REMOTE_V5
     if profile in (SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, COLLECTOR_CONTINUATION_V2):
         return SATELLITE_REMOTE_V3
     return SATELLITE_REMOTE_V2
@@ -42,19 +47,22 @@ def satellite_install_script(profile: str = SATELLITE_PROFILE, device: str = 'gw
             or (profile == SATELLITE_PROFILE and device != "gway-003")):
         raise ValueError("unsupported satellite profile")
     remote = remote_revision(profile)
-    reports = SATELLITE_REPORTS_V3 if profile in (SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4) else SATELLITE_REPORTS
+    reports = SATELLITE_REPORTS_V3 if profile in (SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5) else SATELLITE_REPORTS
+    csms = SATELLITE_CSMS_V5 if profile == SATELLITE_PROFILE_V5 else SATELLITE_CSMS
     # Legacy v1 keeps its existing checkout check; v2 verifies once in the
     # canonical installation preflight, shared with manual commissioning.
     verify_checkout = '\n    [ "$(git -C "$work/$1" rev-parse HEAD)" = "$2" ]' if profile == SATELLITE_PROFILE else ''
     checkout_ref = "FETCH_HEAD" if profile == SATELLITE_PROFILE else '"$2"'
     if profile == SATELLITE_PROFILE:
         install_command = f'''ansible-playbook -i ansible/inventory/satellite-staging.yml ansible/playbooks/provision-satellite.yml --limit gway-003 -e satellite_action=apply -e satellite_console_approved=true -e satellite_remote_revision={remote} -e "satellite_csms_checkout=$work/ocpp-csms" -e "satellite_reports_checkout=$work/ocpp-reports"'''
+    elif profile == SATELLITE_PROFILE_V5:
+        install_command = f'sh scripts/provision-satellite.sh --apply-read-provider {remote} "$work/ocpp-csms" "$work/ocpp-reports"'
     else:
         install_command = f'sh scripts/provision-satellite.sh --apply {remote} "$work/ocpp-csms" "$work/ocpp-reports"'
     if profile in COLLECTOR_CONTINUATIONS:
         owner_install = ""
     else:
-        owner_install = f'''checkout ocpp-csms {SATELLITE_CSMS}
+        owner_install = f'''checkout ocpp-csms {csms}
 checkout ocpp-reports {reports}
 cd "$work/gway-remote"
 {install_command}
@@ -120,7 +128,7 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
             collector_install = (f'python3 "$temp/client.py" collector --device \'{device}\' '
                                  f'--token-file "$temp/session" --relay-checkout "$workspace/source/gway-remote" '
                                  f'--revision {remote_revision(profile)} --profile {profile}\n')
-    if profile == SATELLITE_PROFILE_V4:
+    if profile in (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5):
         # The existing authenticated artifact HEAD route checks live session lifetime.
         # Do not start expensive owner installers on an expired or revoked session.
         profile_install = ("curl -fsSI --proto '=https' --max-redirs 0 "
@@ -131,7 +139,7 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
         stage_one = ""
         dependencies = ""
     else:
-        stage_one = f"""python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''}{' --managed-enrollment' if profile == SATELLITE_PROFILE_V4 else ''} "$@"
+        stage_one = f"""python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''}{' --managed-enrollment' if profile in (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5) else ''} "$@"
 """
         dependencies = """export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
