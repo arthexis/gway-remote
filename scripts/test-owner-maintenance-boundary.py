@@ -5,6 +5,7 @@ Both owner modules come from explicit reviewed Git revisions in CI.
 """
 from contextlib import contextmanager
 import fcntl
+import json
 import os
 from pathlib import Path
 import socket
@@ -13,7 +14,7 @@ from unittest.mock import patch
 
 from gway_remote.node_exec_worker import Jobs
 from gway_remote import node_exec_update_gate as gate
-from gway_agent_ops import background, workspace_access
+from gway_agent_ops import background, workspace_access, capacity
 from ocpp_csms.evidence import backup as csms_backup
 from ocpp_csms.evidence.store import EventStore
 
@@ -60,6 +61,24 @@ def main():
             with background._lock(tasks/"registry.lock",nonblocking=True):
                 pass
             assert jobs.maintenance_gate_idle(token)
+            # An orphan record with no boot/start identity cannot be
+            # reconciled just because its wrapper PID no longer exists.
+            writers=dispatch/"workspace-writers"
+            writers.mkdir(exist_ok=True,mode=0o700)
+            orphan=writers/(capacity.repo_lock(dispatch,"arthexis/fixture").stem+".json")
+            orphan.write_text(json.dumps({"schema":1,"repository":"arthexis/fixture",
+                                          "actor":"terminal","pid":123}))
+            orphan.chmod(0o600)
+            original=orphan.read_bytes()
+            try:
+                with gate.owner_scope_fixture(token,jobs=jobs,dispatch_root=dispatch,
+                        background_root=tasks,broker_state_dir=broker):
+                    raise AssertionError("orphan writer incorrectly admitted")
+            except ValueError as exc:
+                assert "legacy_identity_unproven" in str(exc)
+            assert orphan.read_bytes()==original
+            # Fixture teardown only; never remove real writer evidence.
+            orphan.unlink()
             storage=root/"storage"
             active=storage/"schemas"/str(csms_backup.CURRENT_SCHEMA_VERSION)
             store=EventStore(active)
