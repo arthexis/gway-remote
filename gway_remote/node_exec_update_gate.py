@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
+import tempfile
 import subprocess
 
 from . import node_exec_worker as w
@@ -127,7 +129,7 @@ def owner_scope_fixture(token, *, jobs, dispatch_root, background_root, broker_s
             raise ValueError("managed Remote scope changed")
         yield {"remote_scope_ready":True,"owner_dispatch_scope_held":True,"owner_background_scope_held":True,
                "known_background_unit_cleanup_verified":True,
-               "backup_admitted":False,
+               "backup_admitted":False,"external_writer_exclusion_verified":False,
                "uncovered":["direct_ansible","other_owner_locks","detached_writer_cleanup",
                             "external_writers","customer_activity","active_schema_handoff"]}
 
@@ -140,18 +142,44 @@ def capture_owner_schema_fixture(token, *, jobs, storage_root, destination,
     Uncooperative cutovers, non-CSMS writers and external processes remain
     outside this proof. Staging is disposable; no publication to last-good.
     """
+    destination = Path(destination)
+    parent = destination.parent.lstat()
+    if (not destination.is_absolute() or not stat.S_ISDIR(parent.st_mode)
+            or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
+        raise ValueError("private disposable staging required")
+    if os.path.lexists(destination):
+        raise FileExistsError("snapshot destination protected")
     with owner_scope_fixture(token,jobs=jobs,dispatch_root=dispatch_root,
             background_root=background_root,broker_state_dir=broker_state_dir) as scope:
         owner = importlib.import_module("ocpp_csms.evidence.backup")
-        proof = owner.snapshot_active_evidence(storage_root,destination)
-        if not all(proof.get(key) is True for key in (
-                "single_database_consistent","canonical_deploy_lock_held_during_capture",
-                "active_schema_rechecked","active_schema_handoff_verified")):
-            raise ValueError("owner schema capture proof unavailable")
-        if not maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)["remote_scope_ready"]:
-            raise ValueError("managed Remote scope changed during capture")
+        # Never expose the candidate at the requested destination until all
+        # cooperating owner observations have been rechecked.
+        with tempfile.TemporaryDirectory(dir=destination.parent,prefix=".owner-schema-") as tmp:
+            candidate = Path(tmp)/"evidence.db"
+            proof = owner.snapshot_active_evidence(storage_root,candidate)
+            if not all(proof.get(key) is True for key in (
+                    "single_database_consistent","canonical_deploy_lock_held_during_capture",
+                    "active_schema_rechecked","active_schema_handoff_verified")):
+                raise ValueError("owner schema capture proof unavailable")
+            if not maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)["remote_scope_ready"]:
+                raise ValueError("managed Remote scope changed during capture")
+            info=candidate.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid()
+                    or info.st_nlink!=1 or info.st_mode&0o077
+                    or info.st_size!=proof.get("bytes")):
+                raise ValueError("invalid staged owner snapshot")
+            if any(os.path.lexists(str(destination)+suffix) for suffix in ("-wal","-shm","-journal")):
+                raise ValueError("unsafe snapshot destination sidecar")
+            os.link(candidate,destination,follow_symlinks=False)
+            candidate.unlink()
+            fd=os.open(destination.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         return {**scope,"owner_schema_snapshot":proof,
                 "canonical_schema_handoff_capture_verified":True,
+                "external_writer_exclusion_verified":False,
                 "backup_admitted":False,"production_last_good":False}
 
 
