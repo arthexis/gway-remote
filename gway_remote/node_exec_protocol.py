@@ -63,14 +63,22 @@ OPERATIONS = {
 OPERATIONS.update({op: frozenset(OWNER_FIELDS) for op in OWNER_OPS})
 OPERATIONS.update(COORDINATION_OPS)
 
-def _repo_symbols_receipt(request_id, phase, *, error=None):
+def _provider_relay_receipt(request_id, operation, phase, *, started, error=None):
     import syslog
 
-    row = {"request_id": request_id, "operation": "repo_symbols", "phase": phase}
+    row = {"request_id": request_id, "operation": operation, "phase": phase}
+    if phase != "received":
+        row["elapsed_ms"] = (time.monotonic_ns() - started) // 1_000_000
     if error is not None:
-        row["category"] = error
+        row["category"] = error.code if error.code in (
+            "provider_timeout", "provider_unavailable", "permission_denied",
+            "tool_declaration_changed", "invalid_provider", "provider_not_registered",
+        ) else "provider_error"
+        if error.stage in ("initialize", "catalog", "call"):
+            row["provider_phase"] = error.stage
+    priority = syslog.LOG_WARNING if row.get("category") == "provider_timeout" else syslog.LOG_INFO
     try:
-        syslog.syslog(syslog.LOG_INFO, "gway_provider_relay " + json.dumps(row, separators=(",", ":")))
+        syslog.syslog(priority, "gway_provider_relay " + json.dumps(row, separators=(",", ":")))
     except OSError:
         pass
 
@@ -207,10 +215,13 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     if op in ("provider_list", "provider_select", "provider_select_tool", "provider_call", "provider_read"):
         from .mcp_node_providers import NodeProviderError, dispatch_node_provider_request
         from .mcp_installed_providers import discover_installed_providers
-        trace_symbols = (trusted_relay is True and op in ("provider_read", "provider_call")
-                         and req["provider"] == "repo" and req["tool"] == "symbols")
-        if trace_symbols:
-            _repo_symbols_receipt(rid, "received")
+        from .mcp_provider_deadlines import ssh_read_deadline
+
+        deadline = (ssh_read_deadline(req["provider"], req["tool"])
+                    if trusted_relay is True and op in ("provider_read", "provider_call") else None)
+        if deadline is not None:
+            operation = req["provider"] + "_" + req["tool"]
+            _provider_relay_receipt(rid, operation, "received", started=protocol_started)
         registry_started = time.monotonic_ns()
         registrations = discover_installed_providers()
         registry_ms = (time.monotonic_ns() - registry_started) // 1_000_000
@@ -239,6 +250,8 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             request = {key: req[key] for key in ("provider", "tool", "arguments")}
             request["operation"] = "provider_call"
         options = {"node_id": host, "trusted_scope": scope}
+        if deadline is not None:
+            options["ssh_deadline"] = deadline
         android_call = request.get("provider") == "android"
         started = time.monotonic_ns()
         if android_call or request.get("provider") == "agentops":
@@ -259,17 +272,14 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             try:
                 result = dispatch_node_provider_request(registrations, request, **options)
             except NodeProviderError as exc:
-                if trace_symbols:
-                    category = exc.code if exc.code in (
-                        "provider_timeout", "provider_unavailable", "permission_denied",
-                        "tool_declaration_changed", "invalid_provider", "provider_not_registered",
-                    ) else "provider_error"
-                    _repo_symbols_receipt(rid, "failed", error=category)
-                    if category == "provider_timeout":
+                if deadline is not None:
+                    _provider_relay_receipt(rid, operation, "failed",
+                                            started=protocol_started, error=exc)
+                    if exc.code == "provider_timeout":
                         return {"node": host, "request_id": rid, "error": "provider_timeout"}
                 raise
-            if trace_symbols:
-                _repo_symbols_receipt(rid, "returned")
+            if deadline is not None:
+                _provider_relay_receipt(rid, operation, "returned", started=protocol_started)
         if host == RELAY_ONLY_NODE and op == "provider_list":
             if not all(abb_provider_catalog_allowed(p) for p in result["providers"]):
                 raise PermissionError("ABB provider catalog denied")

@@ -9,6 +9,7 @@ import time
 
 from .watchtower_exec_transport import pinned_transport
 from .mcp_perf_profile import transport as record_transport
+from .mcp_provider_deadlines import ssh_read_deadline
 from .node_exec_contract import RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS
 
 
@@ -91,9 +92,9 @@ class ProviderTransport:
                 record_transport("ssh")
             response = transport.invoke(payload)
             if (operation in ("provider_read", "provider_call")
-                    and request["provider"] == "repo" and request["tool"] == "symbols"
+                    and ssh_read_deadline(request["provider"], request["tool"]) is not None
                     and response == {"node": node, "request_id": rid, "error": "provider_timeout"}):
-                raise TimeoutError("repo_symbols_provider_timeout")
+                raise TimeoutError("provider_stdio_timeout")
             if type(response) is not dict or "result" not in response:
                 raise ValueError("invalid provider response")
             if (scenario or traced) and (response.get("request_id") != payload["request_id"]
