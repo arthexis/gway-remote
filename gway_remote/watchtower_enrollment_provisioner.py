@@ -6,6 +6,7 @@ unknown live peer or overwrite unrelated operator-managed configuration.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -14,7 +15,7 @@ from ipaddress import ip_network
 from pathlib import Path
 from typing import Callable
 
-from .watchtower_enrollment_ledger import Enrollment, EnrollmentFailure, Ledger
+from .watchtower_enrollment_ledger import Enrollment, EnrollmentFailure, Ledger, RegistrationLifecycleError
 
 MANAGED_BEGIN = "# BEGIN gway-remote enrollment: "
 MANAGED_END = "# END gway-remote enrollment: "
@@ -49,6 +50,9 @@ class WireGuard:
     def has_peer(self, public_key: str, address: str) -> bool:
         raise NotImplementedError
 
+    def peer_addresses(self, public_key: str) -> set[str] | None:
+        raise NotImplementedError
+
     def remove_peer(self, public_key: str) -> None:
         raise NotImplementedError
 
@@ -70,6 +74,21 @@ class SubprocessWireGuard(WireGuard):
             for line in result.stdout.splitlines()
         )
 
+    def peer_addresses(self, public_key: str) -> set[str] | None:
+        result = self._run("show", self.interface, "allowed-ips")
+        matches = []
+        for line in result.stdout.splitlines():
+            fields = line.split("\t", 1)
+            if len(fields) != 2 or not fields[0] or not fields[1]:
+                raise EnrollmentFailure("malformed runtime peer evidence")
+            if fields[0] == public_key:
+                matches.append(fields[1])
+        if len(matches) > 1:
+            raise EnrollmentFailure("ambiguous runtime peer")
+        if not matches:
+            return None
+        return set(re.split(r"[,\s]+", matches[0].strip()))
+
     def remove_peer(self, public_key: str) -> None:
         self._run("set", self.interface, "peer", public_key, "remove")
 
@@ -89,6 +108,11 @@ class Provisioner:
                 os.fsync(handle.fileno())
             os.chmod(temporary, 0o600)
             os.replace(temporary, self.config)
+            directory = os.open(self.config.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
             if self.config.read_text(encoding="utf-8") != desired:
                 raise EnrollmentFailure("Watchtower config verification failed")
         finally:
@@ -175,6 +199,72 @@ class Provisioner:
             self._resume(operation)
             recovered += 1
         return recovered
+
+    def _reset_config(self, current, device, peer, *, resuming):
+        """Remove only the exact enrollment-owned block, never a generic peer."""
+        marker = MANAGED_BEGIN + device
+        end = MANAGED_END + device
+        if peer is None:
+            if marker in current.splitlines() or end in current.splitlines():
+                raise RegistrationLifecycleError("unregistered managed block requires operator review")
+            return current
+        enrollment = Enrollment(peer["operation_id"], device, peer["public_key"], peer["address"])
+        block = render_managed_peer("", enrollment)
+        count = current.count(block)
+        if count == 1 and current.index(block) > 0 and current[current.index(block) - 1] != "\n":
+            raise RegistrationLifecycleError("managed block is not line aligned")
+        if count != 1 and not (resuming and count == 0):
+            raise RegistrationLifecycleError("managed configuration differs; reset refused")
+        desired = current.replace(block, "", 1) if count else current
+        if marker in desired.splitlines() or end in desired.splitlines():
+            raise RegistrationLifecycleError("ambiguous managed configuration")
+        for line in desired.splitlines():
+            field, sep, value = line.split("#", 1)[0].partition("=")
+            if sep and field.strip() == "PublicKey" and value.strip() == peer["public_key"]:
+                raise RegistrationLifecycleError("peer also appears outside owned block")
+        if any(ip_network(peer["address"]).overlaps(ip_network(ip, strict=False))
+               for ip in occupied_addresses(desired)):
+            raise RegistrationLifecycleError("peer address overlaps unrelated configuration")
+        return desired
+
+    def reset(self, device, *, dry_run=False, authorized=False, publish_inventory=None):
+        """Resume an explicitly authorized reset; all peer writes use the existing lock."""
+        if not dry_run and not authorized:
+            raise PermissionError("reset requires explicit destructive intent")
+        with self._thread_lock, self._config_lock():
+            ident, prior = self.ledger.reset_plan(device)
+            peer = prior["peer"]
+            current = self.config.read_text(encoding="utf-8")
+            desired = self._reset_config(current, device, peer, resuming=bool(ident))
+            if peer:
+                runtime = self.wireguard.peer_addresses(peer["public_key"])
+                if runtime is not None and runtime != {peer["address"]}:
+                    raise RegistrationLifecycleError("runtime peer differs; reset refused")
+            result = {"node": device, "state": "would_reset" if dry_run else "completed",
+                      "peer_present": bool(peer), "host_attestation_present": bool(prior["host"]),
+                      "execution_eligibility_present": bool(prior["grant"]), "resuming": bool(ident)}
+            if dry_run:
+                return result
+            if not peer and not ident:
+                result["revoked_sessions"] = self.ledger.reset_unenrolled(device)
+                return result
+            ident = self.ledger.begin_reset(device, prior)
+            # Publish a revoked/inactive inventory before destructive peer changes.
+            if publish_inventory is not None:
+                publish_inventory()
+            if desired != current:
+                self._write(desired)
+            if peer and self.wireguard.peer_addresses(peer["public_key"]) is not None:
+                self.wireguard.remove_peer(peer["public_key"])
+            if peer and self.wireguard.peer_addresses(peer["public_key"]) is not None:
+                raise EnrollmentFailure("reset runtime peer removal not verified")
+            if self.config.read_text(encoding="utf-8") != desired:
+                raise EnrollmentFailure("reset configuration verification failed")
+            if publish_inventory is not None:
+                publish_inventory()
+            self.ledger.finish_reset(device, ident)
+            result["reset_id"] = ident
+            return result
 
     def recover(self) -> int:
         with self._thread_lock, self._config_lock():
