@@ -692,6 +692,28 @@ class Jobs:
                 "outcome_staged": record["outcome"] is not None,
                 "capacity_retained": True}
 
+    def try_freeze_idle_for_maintenance(self, token):
+        """Acquire the existing local admission gate only when the ledger is idle.
+
+        This is the executor-side primitive, not node-wide backup authority.
+        Never take over an existing freeze (even with a repeated token),
+        cancel jobs, discard cleanup evidence or automatically release a gate.
+        """
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
+                return False
+            if db.execute("SELECT 1 FROM jobs WHERE status NOT IN ('succeeded','failed','cancelled','timed_out') LIMIT 1").fetchone():
+                return False
+            if db.execute("SELECT 1 FROM job_cleanup LIMIT 1").fetchone():
+                return False
+            # Unknown compacted receipts do not prove quiescence either.
+            if db.execute("SELECT 1 FROM job_tombstones WHERE status NOT IN ('succeeded','failed','cancelled','timed_out') LIMIT 1").fetchone():
+                return False
+            db.execute("INSERT INTO job_admission_gate VALUES (1,?)", (token,))
+            return True
+
     def freeze_admission(self, token):
         validate_request_id(token)
         with self.connection() as db:
