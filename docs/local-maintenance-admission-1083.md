@@ -47,3 +47,7 @@ The archive installer now factors its existing root-owned .package-install.lock 
 ## CI registry isolation (#1088)
 
 The two Debian labs use a temporary empty DOCKER_CONFIG, pull only official docker.io/library/debian images and run the acquired repository digest with --pull=never. No registry credential, permission, alternate image or validation change. CI 49898493122 demonstrated successful acquisition and the real SSH checks for Debian 12/13. The NetworkManager fixture then exposed that a DHCP profile may carry both a direct static address and a lease; select the DHCP default route's source and preserve the configured direct address assertion. The actual route, ping, OCPP and WireGuard assertions remain required.
+
+## Operator entrypoint coverage
+
+All ordinary, stage-only and Watchtower paths through deploy.sh now hold the same preexisting ~/.local/state/gway-remote/deploy.lock from before Ansible to receipt publication. Compatible updates do not acquire an executor freeze. A disposable shell fixture proves that a held lock blocks all three invocation forms before Ansible effects. This covers the shell entrypoint only, not arbitrary direct Ansible invocations or other UIDs. The root package lock, operator lock and executor gate must remain independently held by their existing authorized owners; do not infer exclusion from reading a lockfile. No new permission or live supervisor is introduced. Other repositories' producers and charging/customer state still require owner-side admission contracts; no backup admission is enabled.
