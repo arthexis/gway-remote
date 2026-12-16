@@ -401,6 +401,25 @@ class ExternalTests(unittest.TestCase):
             self.assertEqual(sum(x[3:5]==["install","-r"] for x in commands),1)
             row=(self.c.candidate_id,820,json.dumps(asdict(self.c)))
             self.assertIn("installed",_candidate(row,self.ledger)[1])
+            from gway_remote.android_rc_external_promotion import (
+                binding, legacy_publisher_open, LEGACY, EXTRACTED, verify_release, release_notes)
+            plan = binding(self.ledger, self.c, LEGACY, "1"*40)
+            self.assertEqual(plan["target_commit"], revision)
+            self.assertEqual(plan["lab_install_run"], 51)
+            with self.assertRaisesRegex(ValueError, "legacy_bridge_not_published"):
+                binding(self.ledger, self.c, EXTRACTED, "1"*40)
+            with self.assertRaises(ValueError):
+                self.ledger.record(self.c.candidate_id, "accepted", {**plan, "approval_run": 61, "apk_sha256": "0"*64})
+            legacy_publisher_open(self.ledger)
+            approved = {**plan, "approval_run": 61}
+            self.ledger.record(self.c.candidate_id, "accepted", approved)
+            self.ledger.record(self.c.candidate_id, "approved", approved)
+            with self.assertRaisesRegex(ValueError, "legacy_publisher_retired"):
+                legacy_publisher_open(self.ledger)
+            self.ledger.record(self.c.candidate_id, "published", {**approved, "release_id": 71})
+            self.assertIn("published", _candidate(row, self.ledger)[1])
+            with self.assertRaises(ValueError):
+                self.ledger.record(self.c.candidate_id, "published", {**approved, "release_id": 72})
             from gway_remote.android_rc_external import advance_install
             from gway_remote.android_rc_coordinator import local_artifact
             with patch("gway_remote.android_rc_coordinator.workflow_step",return_value=(51,None)) as step:
@@ -416,3 +435,27 @@ class ExternalTests(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 self.ledger.record(self.c.candidate_id,"accepted",{"fake":True})
+            from gway_remote.android_rc_external import signing_inputs
+            later = RepositoryCandidate("2"*40, "3"*40, 821, "0.2.821")
+            self.ledger.allocate(later, published_version=820, installed_version=820)
+            new_built = {**built, "candidate_id":later.candidate_id, "run_id":81,
+                         "artifact_id":82, "workflow_sha":later.source_sha}
+            self.ledger.claim_dispatch(later.candidate_id,"built",build_inputs(later))
+            self.ledger.bind_dispatch(later.candidate_id,"built",81)
+            self.ledger.record(later.candidate_id,"built",new_built)
+            new_signed = {**signed, "candidate_id":later.candidate_id, "run_id":83,
+                          "artifact_id":84, "build_run_id":81, "unsigned_artifact_id":82}
+            self.ledger.claim_dispatch(later.candidate_id,"signed",signing_inputs(later,new_built,revision))
+            self.ledger.bind_dispatch(later.candidate_id,"signed",83)
+            self.ledger.record(later.candidate_id,"signed",new_signed)
+            next_plan = binding(self.ledger,later,EXTRACTED,"1"*40)
+            self.assertEqual(next_plan["bridge_candidate_id"],self.c.candidate_id)
+            self.assertEqual(next_plan["target_commit"],later.source_sha)
+            self.assertIsNone(next_plan["lab_install_run"])
+            approved_next = {**next_plan,"approval_run":85}
+            self.ledger.record(later.candidate_id,"accepted",approved_next)
+            self.ledger.record(later.candidate_id,"approved",approved_next)
+            self.ledger.record(later.candidate_id,"published",{**approved_next,"release_id":86})
+            later_row=(later.candidate_id,821,json.dumps(asdict(later)))
+            self.assertEqual(_candidate(later_row,self.ledger)[1],
+                             ["allocated","built","signed","accepted","approved","published"])

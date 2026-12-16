@@ -51,11 +51,13 @@ def _candidate(row, ledger):
     require(c.candidate_id == identifier and c.version_code == version, "ledger_identity_invalid")
     data = ledger.read(identifier)
     order = _stage_order(data)
+    if isinstance(c, RepositoryCandidate) and "accepted" in data and "installed" not in data:
+        order = tuple(stage for stage in order if stage != "installed")
     stages = [s for s in order if s in data]
     require(set(stages)==set(data) and stages == list(order[:len(stages)]) and data.get("allocated") == asdict(c),
             "ledger_stage_invalid")
     if isinstance(c, RepositoryCandidate):
-        require(set(stages) <= {"allocated", "built", "signed", "installed"}, "external_candidate_stage_not_admitted")
+        require("review_ready" not in stages, "external_candidate_stage_not_admitted")
         if "built" in stages:
             from .android_rc_external import validate_built_evidence
             validate_built_evidence(payload, identifier, data["built"])
@@ -73,6 +75,11 @@ def _candidate(row, ledger):
             if health is not None:
                 require(health == ledger._upgrade_health_evidence(c, run_id=health["run_id"],
                         post_authenticated=health["authenticated_after"]), "upgrade_health_evidence_mismatch")
+
+        from .android_rc_external_promotion import validate_stage
+        for stage in ("accepted", "approved", "published"):
+            if stage in stages:
+                validate_stage(ledger, c, stage, data[stage])
 
     if "review_ready" in stages:
         r=data["review_ready"]; signed=data["signed"]
@@ -124,6 +131,8 @@ def _snapshot(path):
                 entry["review_mode"]="owner_review_v1"
                 after_lab = data["review_ready"].get("scope") == LAB_REVIEW_SCOPE
                 entry["physical_acceptance"]="owner_tested" if after_lab else "not_run"
+            if key == "published" and isinstance(c, RepositoryCandidate):
+                entry["promotion"] = data["published"]
             if key == "installed":
                 receipt = data["installed"]
                 require(receipt.get("candidate_id") == c.candidate_id and receipt.get("device") == "gway-001",
@@ -205,6 +214,27 @@ def _observe_release(ledger_path, api, clock, started, reads):
 
     errors = (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError)
     def read_published():
+        local = ledger["published"] if ledger else None
+        if local and local.get("promotion"):
+            from .android_rc_external_promotion import verify_release, EXTRACTED
+            plan = local["promotion"]
+            def get_release(path):
+                if plan["destination"] != EXTRACTED:
+                    return get(path)
+                remaining = 12 - (clock() - started)
+                require(remaining > 0.5, "read_budget_exhausted")
+                return json.loads(gate.gh("api", f"repos/{EXTRACTED}/{path}",
+                                          timeout=min(2.5, remaining)))
+            release = get_release("releases/latest")
+            verify_release(plan, release, draft=False)
+            require(release["id"] == plan["release_id"]
+                    and get_release("commits/"+release["tag_name"])["sha"] == plan["target_commit"],
+                    "external_publication_mismatch")
+            return {"version": local["version"], "version_code": local["version_code"],
+                    "tag": release["tag_name"], "source_sha": local["source_sha"],
+                    "repository": plan["destination"], "target_commit": plan["target_commit"],
+                    "evidence": "github_release_tag", "review_mode": plan["scope"],
+                    "physical_acceptance": "authenticated_upgrade_only" if plan["lab_install_run"] else "not_run"}
         release = get("releases/latest")
         m = TAG.fullmatch(release["tag_name"])
         require(m is not None and release.get("draft") is False
@@ -231,7 +261,8 @@ def _observe_release(ledger_path, api, clock, started, reads):
     published = result["published"]
     main = result["main_sha"]
     policy_read = reads.submit(get, f"contents/.github/workflows/android.yml?ref={main}") if main else None
-    base = published["source_sha"] if published else None
+    base = (published.get("target_commit", published["source_sha"])
+            if published and published.get("repository", gate.REPO) == gate.REPO else None)
     diff_read = (reads.submit(get, f"compare/{base}...{main}?per_page=1")
                  if base and main and base != main else None)
     if ledger is not None:
@@ -248,10 +279,12 @@ def _observe_release(ledger_path, api, clock, started, reads):
             # global reservation visible, but never compare its SHA to old main.
             result["candidate_state"] = "reserved" if published else "reserved_publication_unverified"
             result["active_candidate"] = {**newest, "next_stage":
+                "published" if "approved" in newest["recorded_stages"] else
+                "approved" if "accepted" in newest["recorded_stages"] else
                 "accepted" if "installed" in newest["recorded_stages"] else
                 "installed" if "signed" in newest["recorded_stages"] else
                 "signed" if "built" in newest["recorded_stages"] else "built"}
-            blockers.append("external_publication_bridge_not_admitted" if "installed" in newest["recorded_stages"]
+            blockers.append("external_publication_approval_pending" if "installed" in newest["recorded_stages"]
                             else "external_upgrade_bridge_not_admitted" if "signed" in newest["recorded_stages"]
                             else "external_candidate_signer_not_admitted")
             if any(run is None for _, run in ledger["runs"]):
@@ -313,7 +346,7 @@ def _observe_release(ledger_path, api, clock, started, reads):
         except errors:
             blockers.append("publication_policy_unverified")
 
-    if published and main:
+    if published and main and base:
         try:
             row = (diff_read.result() if diff_read is not None else
                    {"status": "identical", "ahead_by": 0, "behind_by": 0, "files": []})

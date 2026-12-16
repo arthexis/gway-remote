@@ -182,19 +182,25 @@ class CandidateLedger:
                 return False
             state = self.read(candidate_id)
             if state.get("allocated", {}).get("schema") == 2:
-                require(stage in ("built", "signed", "installed"), "external_candidate_stage_not_admitted")
-                from gway_remote.android_rc_external import validate_built_evidence, validate_signed_evidence, validate_external_install
-                bound = self.db.execute("SELECT run_id,inputs FROM dispatch_intent WHERE candidate_id=? AND stage=?",
-                                        (candidate_id, stage)).fetchone()
-                require(bound is not None and bound[0] == evidence.get("install_run_id" if stage == "installed" else "run_id"), "external_dispatch_intent_mismatch")
-                if stage == "built":
-                    validate_built_evidence(state["allocated"], candidate_id, evidence)
-                elif stage == "signed":
-                    validate_signed_evidence(RepositoryCandidate(**state["allocated"]),
-                                             state.get("built", {}), evidence, json.loads(bound[1]))
+                if stage in ("accepted", "approved", "published"):
+                    from gway_remote.android_rc_external_promotion import validate_stage
+                    validate_stage(self, RepositoryCandidate(**state["allocated"]), stage, evidence)
                 else:
-                    validate_external_install(self, RepositoryCandidate(**state["allocated"]), evidence, json.loads(bound[1]))
-            if stage == "review_ready":
+                    require(stage in ("built", "signed", "installed"), "external_candidate_stage_not_admitted")
+                    from gway_remote.android_rc_external import validate_built_evidence, validate_signed_evidence, validate_external_install
+                    bound = self.db.execute("SELECT run_id,inputs FROM dispatch_intent WHERE candidate_id=? AND stage=?",
+                                            (candidate_id, stage)).fetchone()
+                    require(bound is not None and bound[0] == evidence.get("install_run_id" if stage == "installed" else "run_id"), "external_dispatch_intent_mismatch")
+                    if stage == "built":
+                        validate_built_evidence(state["allocated"], candidate_id, evidence)
+                    elif stage == "signed":
+                        validate_signed_evidence(RepositoryCandidate(**state["allocated"]),
+                                                 state.get("built", {}), evidence, json.loads(bound[1]))
+                    else:
+                        validate_external_install(self, RepositoryCandidate(**state["allocated"]), evidence, json.loads(bound[1]))
+            if state.get("allocated", {}).get("schema") == 2 and stage == "accepted":
+                predecessor = "installed" if evidence["lab_install_run"] is not None else "signed"
+            elif stage == "review_ready":
                 scope = evidence.get("scope")
                 after_lab = scope == LAB_REVIEW_SCOPE
                 expected = {"allocated", "built", "signed"} | ({"installed"} if after_lab else set())

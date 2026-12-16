@@ -307,6 +307,8 @@ def publish_exact(ledger, candidate, *, revision, acceptance_run, artifact_dir, 
     """Owner-only workflow; draft first, verify download, then publish exact bytes."""
     expected_confirm = LAB_CONFIRM if lab_install_run is not None else (CONFIRM if review_sign_run is None else OWNER_CONFIRM)
     require(confirm == expected_confirm, "explicit_publication_authorization_required")
+    from gway_remote.android_rc_external_promotion import legacy_publisher_open
+    legacy_publisher_open(ledger)
     extra = {"lab_install_run": lab_install_run} if lab_install_run is not None else {}
     require((review_sign_run is None) != (acceptance_run is None), "publication_evidence_mode_conflict")
     require(type(publish_run) is int and publish_run > 0, "invalid_publication_run")
