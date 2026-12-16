@@ -93,6 +93,7 @@ class CanonicalHTTPTests(unittest.TestCase):
                     self.assertEqual(row["reason_code"], "federated_transport_failure")
                     self.assertEqual(row["federation"], {
                         "stage": "forwarding", "detail": "ssh_exit", "operation": "other",
+                        "ssh_exit_status": 255,
                         "tool": "agentops__status", "target_node": "gway-004",
                     })
                 finally:
