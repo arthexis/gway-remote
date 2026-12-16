@@ -215,14 +215,25 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/gway-agent-ops
-          ref: 3c9760a88e33af0c4e86b2f3517a662b23a89518
+          ref: 7fb093465ab0dbbac9364376ed1ac26be3b153a5
           path: owner-contract-fixture
           persist-credentials: false
-      - name: Verify exact public owner source and exercise held locks without network
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/ocpp-csms
+          ref: 087a793eb0ce50b76b6402c8efb2c739925e4188
+          path: csms-contract-fixture
+          persist-credentials: false
+      - name: Acquire CSMS fixture dependencies before network isolation
         run: |
-          test "$(git -C owner-contract-fixture rev-parse HEAD)" = 3c9760a88e33af0c4e86b2f3517a662b23a89518
-          PYTHON="$(command -v python3)"
-          sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$PWD:$PWD/owner-contract-fixture" "$PYTHON" -B scripts/test-owner-maintenance-boundary.py
+          python3 -m venv "$RUNNER_TEMP/owner-fixture-venv"
+          "$RUNNER_TEMP/owner-fixture-venv/bin/python" -m pip install ./csms-contract-fixture
+      - name: Verify exact public owner sources and exercise held locks without network
+        run: |
+          test "$(git -C owner-contract-fixture rev-parse HEAD)" = 7fb093465ab0dbbac9364376ed1ac26be3b153a5
+          test "$(git -C csms-contract-fixture rev-parse HEAD)" = 087a793eb0ce50b76b6402c8efb2c739925e4188
+          PYTHON="$RUNNER_TEMP/owner-fixture-venv/bin/python"
+          sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$PWD:$PWD/owner-contract-fixture:$PWD/csms-contract-fixture/src" "$PYTHON" -B scripts/test-owner-maintenance-boundary.py
 
   ci:
     name: CI
