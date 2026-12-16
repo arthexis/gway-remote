@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import secrets
 import stat
 import subprocess
@@ -23,6 +24,9 @@ from .host_identity import validate_public_key
 from .watchtower_enrollment_ledger import EnrollmentRejected
 from .watchtower_exec_service import CONFIG
 from .watchtower_relay_public_key import _config_nodes, export_public_key
+
+
+GATEWAY_ROOT = Path("/opt/gway-mcp")
 
 
 def relay_public_key():
@@ -52,6 +56,36 @@ def _atomic_write(path, raw, info, *, create=False):
         Path(name).unlink(missing_ok=True)
 
 
+def _gateway_probe_source():
+    """Resolve the existing root-managed gateway release, not enrollment code.
+
+    The enrollment installer deliberately restricts its files to root. The
+    gateway service must execute its own readable, reviewed runtime instead.
+    Resolve the activation symlink once to avoid mixing releases in a probe.
+    """
+    releases = GATEWAY_ROOT / "releases"
+    current = GATEWAY_ROOT / "current"
+    for directory in (GATEWAY_ROOT, releases):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError("unsafe gateway release directory")
+    link = current.lstat()
+    if not stat.S_ISLNK(link.st_mode) or link.st_uid != 0:
+        raise PermissionError("unsafe gateway release activation")
+    release = current.resolve(strict=True)
+    if release.parent != releases or not re.fullmatch(r"[0-9a-f]{40}", release.name):
+        raise PermissionError("unsafe gateway release target")
+    for directory in (release, release / "gway_remote"):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError("unsafe gateway runtime directory")
+    for filename in ("__init__.py", "watchtower_exec_service.py", "watchtower_exec_transport.py"):
+        info = (release / "gway_remote" / filename).lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError("unsafe gateway runtime module")
+    return release
+
+
 def _probe(entry, uid):
     """Run the canonical limits RPC as the actual gateway identity, not root."""
     account = pwd.getpwuid(uid)
@@ -61,7 +95,7 @@ def _probe(entry, uid):
     ).stdout.strip()
     if service_user != account.pw_name or uid == 0:
         raise PermissionError("relay identity does not belong to gateway service")
-    source = str(Path(__file__).resolve().parents[1])
+    source = str(_gateway_probe_source())
     script = (
         "import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
         "from gway_remote.watchtower_exec_service import CheckedNodeTransport; "

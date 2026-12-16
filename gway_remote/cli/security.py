@@ -495,7 +495,6 @@ def dispatch(args, parser):
         from ..deployment_policy import INVENTORY
         from ..host_trust import pin_from_watchtower
         try:
-            import subprocess
             proc = subprocess.run(
                 ["ansible-inventory", "-i", str(INVENTORY), "--host", args.node],
                 check=True, capture_output=True, text=True, timeout=15,
