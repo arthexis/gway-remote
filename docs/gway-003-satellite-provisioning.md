@@ -177,3 +177,17 @@ installer invocation itself is not a measured changed=0 guarantee.
 
 The full profile catalogue, bootstrap-session binding, cross-component
 receipts and physical validation remain follow-up work under #1012/#641.
+
+
+## Read-provider composition preparation (#1089)
+
+The separate `--apply-read-provider` mode requests the CSMS owner's
+`ocpp_csms_mcp_default_read=true` option (requires a reviewed CSMS revision
+implementing that option). It leaves an existing saved provider policy
+authoritative, and does not register a deployment declaration, change
+enrollment or enable wired discovery by itself. Do not use it with the
+old component pin until the updated inventory and new versioned managed
+recipe have passed CI. Existing issued v1–v4 recipes and their pins are
+unchanged. The new default recipe will be activated only after the owner
+CSMS change is integrated and exact pins are reviewed. Existing gway-003
+requires separate local owner publication and wired configuration.
