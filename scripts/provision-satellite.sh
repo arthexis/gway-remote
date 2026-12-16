@@ -2,11 +2,12 @@
 # Local console composition. Owner installers retain their native stdout,
 # stderr, locking, rollback and verification. No enrollment or authority grant.
 set -eu
-if [ "$#" -ne 4 ] || [ "$1" != --apply ]; then
-    echo "Usage: sh scripts/provision-satellite.sh --apply REMOTE_REVISION CSMS_CHECKOUT REPORTS_CHECKOUT" >&2
+if [ "$#" -ne 4 ] || { [ "$1" != --apply ] && [ "$1" != --apply-read-provider ]; }; then
+    echo "Usage: sh scripts/provision-satellite.sh [--apply|--apply-read-provider] REMOTE_REVISION CSMS_CHECKOUT REPORTS_CHECKOUT" >&2
     exit 2
 fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+mode=$1
 revision=$2
 node=$(hostname -s)
 case "$node" in gway-003|gway-006) ;; *) echo 'Unsupported satellite' >&2; exit 2;; esac
@@ -31,7 +32,14 @@ printf '\n=== GWay Remote ===\n'
 printf '\n=== OCPP CSMS ===\n'
 (
     cd "$csms"
-    ./deploy.sh --no-private-diag-probe -- -e '{"ocpp_discover_dhcp_enabled":false,"ocpp_discover_wired_auto":false,"ocpp_discover_direct_pair":[],"ocpp_discover_wired_scope":[],"ocpp_discover_duplicate_recovery":[]}'
+    # The new profile selects read-only only when there is no durable policy.
+    # Older issued bootstrap artifacts continue to use --apply and their
+    # immutable checkout. This does not publish a deployment declaration.
+    if [ "$mode" = --apply-read-provider ]; then
+        ./deploy.sh --no-private-diag-probe -- -e '{"ocpp_discover_dhcp_enabled":false,"ocpp_discover_wired_auto":false,"ocpp_discover_direct_pair":[],"ocpp_discover_wired_scope":[],"ocpp_discover_duplicate_recovery":[],"ocpp_csms_mcp_default_read":true}'
+    else
+        ./deploy.sh --no-private-diag-probe -- -e '{"ocpp_discover_dhcp_enabled":false,"ocpp_discover_wired_auto":false,"ocpp_discover_direct_pair":[],"ocpp_discover_wired_scope":[],"ocpp_discover_duplicate_recovery":[]}'
+    fi
 )
 printf '\n=== OCPP Reports ===\n'
 (
