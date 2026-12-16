@@ -203,7 +203,8 @@ def test_runtime_peer_presence_is_exact_and_malformed_output_fails_closed():
         wireguard.peer_addresses(key)
 
 
-def test_v4_reset_reenrollment_is_bound_to_fresh_invitation(ledger, tmp_path):
+@pytest.mark.parametrize("profile", ["ocpp-satellite-v4", "ocpp-satellite-v5"])
+def test_managed_reset_reenrollment_is_bound_to_fresh_invitation(ledger, tmp_path, profile):
     import base64
     from gway_remote.bootstrap_script import render_bootstrap_script
     from gway_remote.watchtower_enrollment_ledger import EnrollmentRejected
@@ -217,7 +218,7 @@ def test_v4_reset_reenrollment_is_bound_to_fresh_invitation(ledger, tmp_path):
     old = provisioner.enroll("gway-003", key, old_secret, ssh_host_key=host)
     assert ledger.complete_bootstrap(old_secret, "gway-003", key, profile="ocpp-satellite-v3", managed_host_key=host)
     provisioner.reset("gway-003", authorized=True, publish_inventory=lambda: None)
-    new = ledger.register("gway-003", public_url=ORIGIN, profile="ocpp-satellite-v4")
+    new = ledger.register("gway-003", public_url=ORIGIN, profile=profile)
     secret = new["url"].rsplit("/", 1)[-1]
     with pytest.raises(EnrollmentRejected):
         provisioner.enroll("gway-003", key, secret, ssh_host_key=other_host)
@@ -227,12 +228,12 @@ def test_v4_reset_reenrollment_is_bound_to_fresh_invitation(ledger, tmp_path):
     assert peer.operation_id != old.operation_id
     assert ledger.collector_session_identity(secret, "gway-003", key) == host
     assert ledger.registration_status("gway-003")[0]["execution_eligibility"] == "not eligible"
-    assert ledger.complete_bootstrap(secret, "gway-003", key, profile="ocpp-satellite-v4", managed_host_key=host)
+    assert ledger.complete_bootstrap(secret, "gway-003", key, profile=profile, managed_host_key=host)
     assert ledger.registration_status("gway-003")[0]["execution_eligibility"] == "eligible"
     with ledger._connect() as db:
         assert db.execute("SELECT state FROM operations WHERE id=?", (old.operation_id,)).fetchone()[0] == "committed"
     old_script = render_bootstrap_script("a" * 43, "gway-003", key, profile="ocpp-satellite-v3").decode()
-    new_script = render_bootstrap_script("a" * 43, "gway-003", key, profile="ocpp-satellite-v4").decode()
+    new_script = render_bootstrap_script("a" * 43, "gway-003", key, profile=profile).decode()
     assert "--managed-enrollment" not in old_script
     assert "--managed-enrollment" in new_script
     assert new_script.index("curl -fsSI") < new_script.index("scripts/provision-satellite.sh")

@@ -177,3 +177,34 @@ installer invocation itself is not a measured changed=0 guarantee.
 
 The full profile catalogue, bootstrap-session binding, cross-component
 receipts and physical validation remain follow-up work under #1012/#641.
+
+
+## Read-provider composition preparation (#1089)
+
+The separate `--apply-read-provider` mode requests the CSMS owner's
+`ocpp_csms_mcp_default_read=true` option (requires a reviewed CSMS revision
+implementing that option). It leaves an existing saved provider policy
+authoritative, and does not register a deployment declaration, change
+enrollment or enable wired discovery by itself. Do not use it with the
+old component pin until the updated inventory and new versioned managed
+recipe have passed CI. Existing issued v1–v4 recipes and their pins are
+unchanged. The new default recipe will be activated only after the owner
+CSMS change is integrated and exact pins are reviewed. Existing gway-003
+requires separate local owner publication and wired configuration.
+
+
+## Managed bootstrap v5 (#1089)
+
+The `ocpp-satellite` alias now issues v5; previously issued v1–v4 sessions
+retain their exact recipes. V5 uses the reviewed immutable GWay Remote
+composition commit `0f6da1916e5aada2e43573a13ae8306755e8a99d` with the separate
+`satellite-staging-v2.yml` inventory, CSMS `507da1da1601959590bcf02c7437c775617e698d`, and the unchanged Reports pin.
+The composition selects the existing `--apply-read-provider` mode, defaults
+to the read-only OCPP provider if no saved policy exists, and keeps explicit
+operator policy authoritative. No deployment declaration is inferred from
+the profile. DHCP, automatic wired discovery and AgentOps stay disabled
+in the generic bootstrap; existing 003's wired-auto configuration and
+explicit broker declaration require independent owner approval and publication.
+Managed fresh enrollment and expiration protection remain identical to v4.
+The older credential-only continuation remains unchanged. Do not issue a
+new bootstrap URL for already enrolled 003 to perform this update.

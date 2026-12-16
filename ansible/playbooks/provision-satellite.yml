@@ -19,7 +19,9 @@
           - inventory_hostname in ['gway-003', 'gway-006']
           - satellite_action in ['plan', 'preflight'] or (ansible_check_mode and satellite_action == 'apply')
           - satellite_profile.id == 'ocpp-satellite'
-          - satellite_profile.version == 1
+          - satellite_profile.version in [1, 2]
+          - (satellite_profile.version == 1 and not (satellite_profile.mcp_default_read | default(false))) or
+            (satellite_profile.version == 2 and satellite_profile.mcp_default_read == true)
           - satellite_profile.architecture == 'aarch64'
           - satellite_profile.collector_node == 'ocpp-abb-1'
           - satellite_profile.reports_role == 'satellite'

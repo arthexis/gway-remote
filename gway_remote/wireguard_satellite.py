@@ -693,7 +693,7 @@ def main(argv=None):
     collector.add_argument("--token-file", type=Path, required=True)
     collector.add_argument("--relay-checkout", required=True)
     collector.add_argument("--revision", required=True)
-    collector.add_argument("--profile", choices=("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"), required=True)
+    collector.add_argument("--profile", choices=("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-v5", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"), required=True)
     status = sub.add_parser("status")
     status.add_argument("--config", type=Path, default=Path("/etc/wireguard/gway.conf"))
     args = parser.parse_args(argv)

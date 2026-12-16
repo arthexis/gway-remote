@@ -244,7 +244,7 @@ def dispatch(args, parser):
                         args.target, minutes=args.minutes, public_url=settings["public_url"],
                         profile="ocpp-satellite-collector-v2")["url"]
                 else:
-                    profile_options = {"profile": "ocpp-satellite-v4"} if args.profile else {}
+                    profile_options = {"profile": "ocpp-satellite-v5"} if args.profile else {}
                     url = ledger.register(args.target, minutes=args.minutes,
                                           public_url=settings["public_url"],
                                           repair_host_identity=args.repair_host_identity, replace=args.replace,

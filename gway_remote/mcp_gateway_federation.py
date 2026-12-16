@@ -460,7 +460,7 @@ class FederatedProviders:
             return False
         return True
 
-    def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None, financial_receipt_reader=None):
+    def call(self, name, arguments, *, authorized_scope, routes=None, verified_principal=None, financial_receipt_reader=None, observation_read_principal=None):
         """Dispatch a route already authenticated and classified by the gateway.
 
         The HTTP gateway may pass the exact routes snapshot used for public OAuth
@@ -469,6 +469,11 @@ class FederatedProviders:
         """
         if routes is None:
             _, routes = self.discover()
+        from .arthexis_observation_relay import TOOL as observation_tool, refresh
+        if name in routes and routes[name][1:3] == ("arthexis", observation_tool):
+            if authorized_scope != "execute":
+                raise PermissionError("observation_refresh_denied")
+            return refresh(self, name, arguments, routes, verified_principal, observation_read_principal)
         from .financial_receipt import TOOL as financial_tool
         if name in routes and routes[name][1:3] == ("arthexis", financial_tool):
             from .mcp_node_routing import selected_route

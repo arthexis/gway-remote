@@ -1207,6 +1207,12 @@ class Handler(BaseHTTPRequestHandler):
                             options["verified_principal"] = verify_admission(
                                 self.server.registry, token, scope)
                         provider = routes[name][1]
+                        from .arthexis_observation_relay import TOOL as observation_tool
+                        if routes[name][1:3] == ("arthexis", observation_tool):
+                            if not has_read or not has_exec or scope != "execute":
+                                return self.reject(401, scope="gway:execute" if not has_exec else "gway:read")
+                            options["observation_read_principal"] = verify_admission(
+                                self.server.registry, token, "read")
                         from .financial_receipt import TOOL as financial_tool
                         if routes[name][1:3] == ("arthexis", financial_tool):
                             if not has_exec or scope != "execute" or self.server.execution is None:
