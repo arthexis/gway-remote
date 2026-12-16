@@ -31,3 +31,5 @@ GWay Box #3 owns offline recovery, GWay Remote owns online operations.
 Do not wire the candidate to a production backup or add new permissions.
 No deploy, merge, node access or activation in this PR. Tests are disposable
 SQLite fixture tests and verify the existing broker admission path.
+
+The candidate also adds `maintenance_broker_idle`, an observation under the exact owned existing gate. It checks existing provider/request locks and requires terminal, cleanup-verified receipts, with no pending cleanup. It does not invoke the existing receipt reconciler, create a lock or automatically thaw. This is conservative: missing broker state or unverified legacy receipts block. It remains a partial proof, not the full producer boundary, and is not wired to a live caller.
