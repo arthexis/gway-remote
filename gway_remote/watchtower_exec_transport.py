@@ -684,6 +684,12 @@ class SSHTransport:
                 self.node.wireguard_address, "gway-exec-protocol-v1"]
         timeout = PROFILE_RPC_SECONDS if payload["operation"] in (
             "runtime_profiles", "submit_profile", "result_profile", "cancel_profile") else 15
+        if payload["operation"] in ("provider_read", "provider_call"):
+            from .mcp_provider_deadlines import ssh_read_deadline
+
+            policy = ssh_read_deadline(payload.get("provider"), payload.get("tool"))
+            if policy is not None:
+                timeout = policy.ssh_seconds
         if payload['operation'] == 'observer_provision_install':
             timeout = 70
         # The node's 30s PDF stdio budget includes initialization; allow

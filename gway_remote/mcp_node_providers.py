@@ -108,7 +108,8 @@ def provider_list(registrations, *, node_id, selection=None, requested_tool=None
 
 
 def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
-                  invocation_id=None, verified_principal=None, android_single_session=False):
+                  invocation_id=None, verified_principal=None, android_single_session=False,
+                  ssh_deadline=None):
     """Revalidate a declaration and enforce permissions on the owning node."""
     if authorized_scope not in ("read", "execute"):
         raise NodeProviderError("permission_denied", provider=provider)
@@ -188,6 +189,8 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
         # ordinary stdio deadline as a gateway authorization failure.
         if registration.source_id == "repo" and tool == "context" and authorized_scope == "read":
             options["timeout"] = 18
+        if ssh_deadline is not None:
+            options["timeout"] = ssh_deadline.stdio_seconds
         if registration.source_id == "android" and tool == "scenario_run":
             from .android_execution_contract import STDIO_SECONDS
             options["timeout"] = STDIO_SECONDS
@@ -210,7 +213,7 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
                                 stage="execution", retryable=True) from exc
 
 def dispatch_node_provider_request(registrations, request, *, node_id, trusted_scope,
-                                   invocation_id=None):
+                                   invocation_id=None, ssh_deadline=None):
     """RPC entrypoint for an authenticated node transport.
 
     The transport MUST derive trusted_scope from its authenticated peer and
@@ -240,6 +243,8 @@ def dispatch_node_provider_request(registrations, request, *, node_id, trusted_s
         if set(request) != {"operation", "provider", "tool", "arguments"}:
             raise NodeProviderError("invalid_request")
         options = {"authorized_scope": trusted_scope}
+        if ssh_deadline is not None:
+            options["ssh_deadline"] = ssh_deadline
         if node_id == "gway-001" and request["provider"] == "android":
             options["android_single_session"] = True
         if invocation_id is not None and request["provider"] in ("android", "agentops"):
