@@ -10,7 +10,7 @@ from gway_remote.mcp_source_registry import SourceRegistration
 from gway_remote.node_exec_contract import (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_PRODUCT_SCOPES, ABB_ARTHEXIS_WEBHOOK_SCOPES, ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_DEPENDENCY_SCOPES, abb_drive_allowed, abb_drive_registration,
     abb_provider_catalog_allowed, validate_abb_relay_request)
 from gway_remote.node_exec_protocol import serve_one
-from gway_remote.node_exec_contract import ABB_ARTHEXIS_CURRENT_SCOPES, ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES, ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG
+from gway_remote.node_exec_contract import ABB_ARTHEXIS_CURRENT_SCOPES, ABB_ARTHEXIS_OBSERVATION_SCOPES, ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES, ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG
 
 NODE = "ocpp-abb-1"
 REV = "b"*40
@@ -146,11 +146,11 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
              "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False,
                              "idempotentHint": True, "openWorldHint": False}}
             for name, scope in ABB_ARTHEXIS_CURRENT_SCOPES.items()]
-        self.assertEqual(len(full["tools"]), 31)
+        self.assertEqual(len(full["tools"]), 33)
         self.assertTrue(abb_provider_catalog_allowed(full))
         tools, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [full]}})
-        self.assertEqual(len(tools), 31)
-        for name, scope in {**ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES}.items():
+        self.assertEqual(len(tools), 33)
+        for name, scope in {**ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES, **ABB_ARTHEXIS_OBSERVATION_SCOPES}.items():
             route = "ocpp_abb_1_arthexis__" + name
             self.assertEqual(routes[route][3], scope)
             self.assertEqual(abb_drive_allowed("arthexis", name, "read"), scope == "read")

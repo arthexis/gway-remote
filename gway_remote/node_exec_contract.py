@@ -140,10 +140,12 @@ ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES = {
     "arthexis_drive_issue_preview": "read",
     "arthexis_drive_issue_start": "execute",
 }
-ABB_ARTHEXIS_CURRENT_SCOPES = {**ABB_ARTHEXIS_TRAIN_CATALOG, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES}
+ABB_ARTHEXIS_ISSUE_CATALOG = {**ABB_ARTHEXIS_TRAIN_CATALOG, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES}
+ABB_ARTHEXIS_OBSERVATION_SCOPES = {"arthexis_observation_plan": "read", "arthexis_observation_refresh": "execute"}
+ABB_ARTHEXIS_CURRENT_SCOPES = {**ABB_ARTHEXIS_ISSUE_CATALOG, **ABB_ARTHEXIS_OBSERVATION_SCOPES}
 ABB_ARTHEXIS_CATALOGS = (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_REVIEW_SCOPES,
                          ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_PRODUCT_SCOPES,
-                         ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG, ABB_ARTHEXIS_CURRENT_SCOPES)
+                         ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG, ABB_ARTHEXIS_ISSUE_CATALOG, ABB_ARTHEXIS_CURRENT_SCOPES)
 
 
 def abb_drive_allowed(provider, tool, scope):
@@ -188,6 +190,15 @@ def issue_drive_annotations_allowed(tool):
             and annotations.get("openWorldHint") is False)
 
 
+def observation_annotations_allowed(tool):
+    annotations = tool.get("annotations")
+    return (type(annotations) is dict
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_OBSERVATION_SCOPES[tool["name"]] == "read")
+            and annotations.get("destructiveHint") is False
+            and annotations.get("idempotentHint") is True
+            and annotations.get("openWorldHint") is False)
+
+
 def abb_provider_catalog_allowed(provider):
     if abb_ocpp_catalog_allowed(provider):
         return True
@@ -210,6 +221,8 @@ def abb_provider_catalog_allowed(provider):
                          or release_train_annotations_allowed(t))
                     and (t["name"] not in ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES
                          or issue_drive_annotations_allowed(t))
+                    and (t["name"] not in ABB_ARTHEXIS_OBSERVATION_SCOPES
+                         or observation_annotations_allowed(t))
                     for t in tools)
             and len({t["name"] for t in tools}) == len(tools)
             and {t["name"] for t in tools} in tuple(map(set, ABB_ARTHEXIS_CATALOGS)))
