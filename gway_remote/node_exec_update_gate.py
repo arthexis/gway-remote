@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 
 from . import node_exec_worker as w
@@ -92,7 +93,7 @@ def maintenance_scope_status(token, *, jobs, broker_state_dir=None):
                 token, jobs=jobs, state_dir=STATE_DIR if broker_state_dir is None else broker_state_dir) is True
             checks["legacy_dispatchers"] = legacy_dispatchers_drained() is True
             checks["ledger"] = jobs.maintenance_gate_idle(token)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError):
         # An unavailable observation is not evidence of inactivity.
         checks["ledger"] = False
     return {"remote_scope_ready": all(checks.values()), "checks": checks,
