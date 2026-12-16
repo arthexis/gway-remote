@@ -14,6 +14,8 @@ from unittest.mock import patch
 from gway_remote.node_exec_worker import Jobs
 from gway_remote import node_exec_update_gate as gate
 from gway_agent_ops import background, workspace_access
+from ocpp_csms.evidence import backup as csms_backup
+from ocpp_csms.evidence.store import EventStore
 
 
 def main():
@@ -58,8 +60,35 @@ def main():
             with background._lock(tasks/"registry.lock",nonblocking=True):
                 pass
             assert jobs.maintenance_gate_idle(token)
+            storage=root/"storage"
+            active=storage/"schemas"/str(csms_backup.CURRENT_SCHEMA_VERSION)
+            store=EventStore(active)
+            stage=root/"snapshots"
+            stage.mkdir(mode=0o700)
+            lock=root/"csms-deploy.lock"
+            lock.touch(mode=0o600)
+            def live(**kwargs):
+                for held in (dispatch/"requests/submission.lock",tasks/"registry.lock",lock):
+                    with held.open("r+") as stream:
+                        try:
+                            fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            pass
+                        else:
+                            raise AssertionError("owner lock not held during schema capture")
+                return store.data_dir
+            with patch.object(csms_backup,"_owner_deploy_lock",return_value=lock), patch.object(
+                    csms_backup,"active_storage",side_effect=live):
+                result=gate.capture_owner_schema_fixture(token,jobs=jobs,storage_root=storage,
+                    destination=stage/"evidence.db",dispatch_root=dispatch,background_root=tasks,
+                    broker_state_dir=broker)
+            assert result["canonical_schema_handoff_capture_verified"]
+            assert result["owner_schema_snapshot"]["single_database_consistent"]
+            assert not result["backup_admitted"] and not result["production_last_good"]
+            assert (stage/"evidence.db").is_file()
+            assert jobs.maintenance_gate_idle(token)
             jobs.thaw_admission(token)
-        print("Exact owner modules: real Remote gate, workspace and background lock exclusion passed")
+        print("Exact owner modules: real Remote gate, workspace/background exclusion and CSMS schema capture passed")
 
 
 if __name__=="__main__":
