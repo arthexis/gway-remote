@@ -315,13 +315,21 @@ class Ledger:
             return self._register_locked(db, device, minutes=minutes, public_url=public_url, profile=profile)
 
     @staticmethod
-    def _revoke_node_locked(db, device):
+    def _revoke_node_locked(db, device, *, reset=False):
         now = _now()
-        sessions = db.execute("UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
-                              "AND consumed_at IS NULL AND revoked_at IS NULL", (now, device)).rowcount
-        db.execute("UPDATE invitations SET revoked_at=? WHERE device=? "
-                   "AND consumed_at IS NULL AND revoked_at IS NULL", (now, device))
-        return sessions
+        if reset:
+            # A reset explicitly ends all outstanding enrollment authorizations.
+            db.execute("UPDATE invitations SET revoked_at=? WHERE device=? "
+                       "AND consumed_at IS NULL AND revoked_at IS NULL", (now, device))
+        else:
+            # URL revocation is narrower: an independent invitation may authorize
+            # host rotation, and must not be cancelled by an unrelated URL revoke.
+            db.execute("UPDATE invitations SET revoked_at=? WHERE device=? "
+                       "AND consumed_at IS NULL AND revoked_at IS NULL AND id IN "
+                       "(SELECT invitation_id FROM bootstrap_sessions WHERE device=? "
+                       "AND consumed_at IS NULL AND revoked_at IS NULL)", (now, device, device))
+        return db.execute("UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
+                          "AND consumed_at IS NULL AND revoked_at IS NULL", (now, device)).rowcount
 
     def revoke_node_bootstraps(self, device):
         if not DEVICE.fullmatch(device):
@@ -358,6 +366,14 @@ class Ledger:
             db.execute("BEGIN")
             return self._reset_plan_locked(db, device)
 
+    def reset_unenrolled(self, device):
+        """Revoke all outstanding authorization when no managed identity exists."""
+        with self._transaction() as db:
+            ident, prior = self._reset_plan_locked(db, device)
+            if ident or prior["peer"] is not None:
+                raise RegistrationLifecycleError("reset authority changed; inspect and retry")
+            return self._revoke_node_locked(db, device, reset=True)
+
     def begin_reset(self, device, expected):
         with self._transaction() as db:
             ident, prior = self._reset_plan_locked(db, device)
@@ -366,7 +382,7 @@ class Ledger:
             if ident:
                 return ident
             ident = secrets.token_hex(16)
-            self._revoke_node_locked(db, device)
+            self._revoke_node_locked(db, device, reset=True)
             db.execute("INSERT INTO provisioning_resets(id,device,state,prior_state,created_at) "
                        "VALUES(?,?,'pending',?,?)", (ident, device, json.dumps(prior), _now()))
             # Remove the node from newly generated inventory before touching its peer.

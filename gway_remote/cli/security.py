@@ -191,7 +191,7 @@ def dispatch(args, parser):
                     print(json.dumps(rows, sort_keys=True) if args.json else render_status(rows))
             elif args.target == "revoke":
                 if not args.session_id or args.repair_host_identity or args.replace or args.profile or args.collector_config_stdin or args.all:
-                    parser.error("register revoke requires a session ID")
+                    parser.error("register revoke requires a node or session ID")
                 if re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", args.session_id):
                     print(json.dumps({"revoked": ledger.revoke_bootstrap(args.session_id)}, sort_keys=True))
                 elif DEVICE.fullmatch(args.session_id):
@@ -221,7 +221,7 @@ def dispatch(args, parser):
                     provisioner = Provisioner(ledger, config, ledger.path.parent / "backups", SubprocessWireGuard())
                     result = provisioner.reset(args.session_id, dry_run=args.dry_run,
                         authorized=args.confirm_reset,
-                        publish_inventory=lambda: publish(build(ledger.path)))
+                        publish_inventory=lambda: publish(build(ledger.path, probe=True)))
                     print(json.dumps(result, sort_keys=True))
             else:
                 if args.session_id or args.all or args.json or not DEVICE.fullmatch(args.target):

@@ -16,7 +16,7 @@ into issue comments or logs.
   Committed full-profile enrollment requires the separately authorized continuation
   or an explicit reviewed reset. No credential is minted by renewal.
 - `gway-remote register revoke NODE`: invalidate outstanding bootstrap URLs for only
-  this node. Existing session-ID revocation remains supported.
+  this node. Standalone invitations are unchanged; existing session-ID revocation remains supported.
 - `gway-remote register reset NODE --dry-run`: inspect before any destructive action.
 - `gway-remote register reset NODE --confirm-reset`: explicit destructive intent;
   invalidates unused URLs, removes only an exact enrollment-owned WireGuard block

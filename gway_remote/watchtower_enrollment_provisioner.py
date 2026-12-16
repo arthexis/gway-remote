@@ -241,11 +241,12 @@ class Provisioner:
                 if runtime is not None and runtime != {peer["address"]}:
                     raise RegistrationLifecycleError("runtime peer differs; reset refused")
             result = {"node": device, "state": "would_reset" if dry_run else "completed",
-                      "peer_present": bool(peer), "resuming": bool(ident)}
+                      "peer_present": bool(peer), "host_attestation_present": bool(prior["host"]),
+                      "execution_eligibility_present": bool(prior["grant"]), "resuming": bool(ident)}
             if dry_run:
                 return result
             if not peer and not ident:
-                result["revoked_sessions"] = self.ledger.revoke_node_bootstraps(device)
+                result["revoked_sessions"] = self.ledger.reset_unenrolled(device)
                 return result
             ident = self.ledger.begin_reset(device, prior)
             # Publish a revoked/inactive inventory before destructive peer changes.
@@ -259,6 +260,8 @@ class Provisioner:
                 raise EnrollmentFailure("reset runtime peer removal not verified")
             if self.config.read_text(encoding="utf-8") != desired:
                 raise EnrollmentFailure("reset configuration verification failed")
+            if publish_inventory is not None:
+                publish_inventory()
             self.ledger.finish_reset(device, ident)
             result["reset_id"] = ident
             return result
