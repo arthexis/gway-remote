@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from gway_remote.node_exec_worker import Jobs
+from gway_remote import node_exec_update_gate as gate
 from gway_remote.mcp_deployment_broker import _admission, maintenance_broker_idle
 
 
@@ -111,6 +112,34 @@ class MaintenanceAdmissionTests(unittest.TestCase):
         finally:
             os.close(fd)
         self.assertTrue(maintenance_broker_idle(token,jobs=self.jobs,state_dir=state))
+
+    def test_managed_scope_never_claims_global_backup_admission(self):
+        state = self.path.parent / "broker"
+        state.mkdir(mode=0o700)
+        token = "b"*32
+        with patch.object(gate, "units_drained", return_value=True), patch.object(
+                gate, "legacy_dispatchers_drained", return_value=True):
+            self.assertFalse(gate.maintenance_scope_status(token,jobs=self.jobs,
+                             broker_state_dir=state)["remote_scope_ready"])
+            self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(token))
+            result = gate.maintenance_scope_status(token,jobs=self.jobs,broker_state_dir=state)
+            self.assertTrue(result["remote_scope_ready"])
+            self.assertFalse(result["backup_admitted"])
+            self.assertIn("customer_activity",result["uncovered"])
+        with patch.object(gate,"units_drained",side_effect=OSError("fixture unavailable")):
+            self.assertFalse(gate.maintenance_scope_status(token,jobs=self.jobs,
+                             broker_state_dir=state)["remote_scope_ready"])
+        self.assertTrue(self.jobs.maintenance_gate_idle(token))
+
+    def test_gate_recheck_rejects_unresolved_legacy_cleanup(self):
+        token = "b"*32
+        self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(token))
+        self.assertTrue(self.jobs.maintenance_gate_idle(token))
+        self.assertFalse(self.jobs.maintenance_gate_idle("c"*32))
+        with self.jobs.connection() as db:
+            db.execute("INSERT INTO job_cleanup(id,cgroup,boot,namespace) VALUES (?,?,?,?)",
+                       ("a"*32,"fixture","boot","ns"))
+        self.assertFalse(self.jobs.maintenance_gate_idle(token))
 
 
 if __name__ == "__main__":
