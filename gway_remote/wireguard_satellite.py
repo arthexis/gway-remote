@@ -344,7 +344,14 @@ def _replace_managed(path, expected, desired):
             handle.write(desired)
             handle.flush()
             os.fsync(handle.fileno())
-        if path.lstat() != info or path.read_text() != expected:
+        # Reading the file may itself update atime. Compare identity and
+        # mutation metadata, excluding access time, then verify content.
+        current = path.lstat()
+        if ((current.st_dev, current.st_ino, current.st_mode, current.st_uid,
+             current.st_gid, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+            != (info.st_dev, info.st_ino, info.st_mode, info.st_uid,
+                info.st_gid, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                or path.read_text() != expected):
             raise PermissionError("managed configuration changed")
         os.replace(temp, path)
         directory = os.open(path.parent, os.O_DIRECTORY)
