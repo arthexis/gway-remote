@@ -18,13 +18,15 @@ windows. To renew a single configured identity immediately, use for example
 uncertain receipt or identity-binding checks. Each configured identity is
 checked independently; a blocked identity does not prevent other checks.
 
-* Legacy execute preserves the old service's private state and waiting-for-reconnect
-  behavior until explicit unified operator initialization (#725). At that boundary
-  it stops without reissuing, changing state or broadening scheduler privileges.
-  Use the existing authorized console/passkey operator issuance; a full-operator
-  automated renewal policy needs separate approval. It sends the replacement using the already configured secure mail
-  route. The operator must reconnect the ChatGPT application; issuance and SMTP
-  acceptance do not prove reconnection.
+* Execute retains the existing private state and waiting-for-reconnect behavior.
+  After single-owner migration the legacy policy stops. The owner may explicitly
+  set `operator = true` in the existing private `[execute]` policy after a
+  separately authorized operator issuance and state reconciliation. The current
+  private credential must already be an active unified operator parent; the
+  replacement must have the same stable principal. No legacy credential or
+  scheduler is silently elevated. Use the existing pinned SSH and sudo route;
+  if it does not admit the new command, report a blocker, never add a grant.
+  The operator must reconnect; mail acceptance is not proof of reconnection.
 * Observer issuance occurs under the Watchtower auth identity, with private
   pinned delivery to the node. Its installer checks execution-scope denial and
   authenticated read before atomically changing the local file.
