@@ -1,9 +1,9 @@
 # Browser bearer linking — legacy compatibility and unified operator
 
 The unified operator contract in [MCP authentication](mcp-authentication.md)
-supersedes the legacy screen after explicit identity initialization. The new
+supersedes the legacy screen after the first unified operator issuance. The new
 screen accepts one operator bearer and Connect, with no scope selector. The
-legacy flow below remains available before migration; existing legacy OAuth
+legacy flow below remains available before first operator issuance; existing legacy OAuth
 refreshes never acquire broader scopes. The wire scope names remain compatible.
 
 When the ChatGPT private connector supports pre-registered OAuth authorization
