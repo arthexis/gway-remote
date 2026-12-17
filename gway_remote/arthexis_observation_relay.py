@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from .mcp_federated_catalog import route_provider_call
 from .mcp_node_routing import selected_route
-from .mcp_principal_admission import validate_principal
+from .mcp_principal_admission import validate_principal, verify_admission
 
 PLAN = "arthexis_observation_plan"
 TOOL = "arthexis_observation_refresh"
@@ -66,6 +66,28 @@ def _call(federation, routes, name, args, scope, principal=None):
 
 def refresh(federation, name, arguments, routes, principal, read_principal):
     """Caller may supply only a local execution ID, never a task or receipt."""
+    return _admitted_refresh(federation, name, arguments, routes, principal, read_principal)
+
+
+def refresh_hint(federation, routes, hint, *, verifier, credential):
+    """Private lifecycle adapter; a persisted hint is never an admission grant.
+
+    Only a presently authenticated context may use this seam. Recheck both
+    scopes using the existing verifier, never cache a bearer or reconstruct
+    authorization from an owner ID. A stale event must not perform a read.
+    """
+    require(type(hint) is dict and set(hint) == {"execution_id", "expected_tail"}
+            and type(hint["execution_id"]) is int and 0 < hint["execution_id"] <= 2**53-1
+            and _hex(hint["expected_tail"], 64))
+    principal = verify_admission(verifier, credential, "execute")
+    read_principal = verify_admission(verifier, credential, "read")
+    return _admitted_refresh(federation, "arthexis__" + TOOL,
+                             {"node": NODE, "execution_id": hint["execution_id"]},
+                             routes, principal, read_principal,
+                             expected_tail=hint["expected_tail"])
+
+
+def _admitted_refresh(federation, name, arguments, routes, principal, read_principal, *, expected_tail=None):
     validate_principal(principal)
     require(principal == read_principal and type(arguments) is dict
             and set(arguments) == {"node", "execution_id"} and arguments["node"] == NODE)
@@ -75,12 +97,12 @@ def refresh(federation, name, arguments, routes, principal, read_principal):
     if not _LOCK.acquire(blocking=False):
         raise PermissionError("observation_refresh_busy")
     try:
-        return _refresh(federation, name, arguments, routes, principal, execution_id)
+        return _refresh(federation, name, arguments, routes, principal, execution_id, expected_tail=expected_tail)
     finally:
         _LOCK.release()
 
 
-def _refresh(federation, name, arguments, routes, principal, execution_id):
+def _refresh(federation, name, arguments, routes, principal, execution_id, *, expected_tail=None):
     plan_name = "arthexis__" + PLAN
     _route(routes, plan_name, arguments, (NODE, "arthexis", PLAN, "read"))
     value = _decode(_call(federation, routes, plan_name, arguments, "read", principal))
@@ -98,6 +120,11 @@ def _refresh(federation, name, arguments, routes, principal, execution_id):
             and plan["operation"] == "agentops.task_status" and plan["timeout_seconds"] == 15
             and type(plan["repository"]) is str
             and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", plan["repository"]))
+    if expected_tail is not None and plan["expected_tail"] != expected_tail:
+        value = dict(outcome="stale_hint", execution_id=execution_id, sequence=None,
+                     digest=None, replayed=False, provider_authority=False)
+        return dict(content=[dict(type="text", text=json.dumps(value))],
+                    structuredContent=value, isError=False)
     return _read_and_append(federation, name, arguments, routes, principal, plan)
 
 
