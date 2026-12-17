@@ -197,7 +197,7 @@ class BearerRegistry:
                         (key_id, _digest(secret), COMBINED_SCOPE, int(time.time()) + lifetime))
         return TOKEN_PREFIX + key_id + "_" + secret
 
-    def issue_oauth_pair(self, *, parent_id, scope, client_id):
+    def issue_oauth_pair(self, *, parent_id, scope, client_id, expected_operator_mode=None):
         """Mint access and rotating refresh tokens bound to a hidden revocable family."""
         if scope not in SCOPES | {COMBINED_SCOPE} or not isinstance(client_id, str) or not client_id or client_id == PROBE_CLIENT:
             raise ValueError("invalid_grant")
@@ -207,6 +207,15 @@ class BearerRegistry:
             raise ValueError("invalid_grant")
         with self._db() as con:
             con.execute("BEGIN IMMEDIATE")
+            if expected_operator_mode is not None:
+                identity = con.execute(
+                    "SELECT principal FROM operator_identity WHERE singleton=1").fetchone()
+                if bool(identity) != expected_operator_mode:
+                    raise ValueError("invalid_grant")
+                if expected_operator_mode and (scope != COMBINED_SCOPE or not con.execute(
+                        "SELECT 1 FROM operator_credentials WHERE key_id=? AND principal=?",
+                        (parent_id, identity[0])).fetchone()):
+                    raise ValueError("invalid_grant")
             parent = _lookup(self.path, parent_id)
             if not parent or not _scope_grants(parent[1], scope) or parent[2] <= now or parent[3] is not None:
                 raise ValueError("invalid_grant")
