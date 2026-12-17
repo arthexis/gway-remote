@@ -107,7 +107,7 @@ class BearerIdentityTests(unittest.TestCase):
                 def create(path):
                     self.assertEqual(self.state, {"uid": 995, "gid": 999})
                     self.assertEqual(path, "/var/lib/gway-mcp-auth/credentials.sqlite3")
-                    return Mock(issue_operator=Mock(return_value="unit-test-token"), revoke=Mock(return_value=True))
+                    return Mock(issue_operator=Mock(return_value="unit-test-token"), operator_identity=Mock(return_value=("a"*24, "")), revoke=Mock(return_value=True))
 
                 with self.cli(*args) as output, \
                         patch("gway_remote.mcp_bearer.BearerRegistry", side_effect=create) as registry:
@@ -128,6 +128,7 @@ class BearerIdentityTests(unittest.TestCase):
                         patch("gway_remote.mcp_bearer.BearerRegistry") as registry:
                     registry.return_value.issue = issued if scope is not None else Mock()
                     registry.return_value.issue_operator = issued if scope is None else Mock()
+                    registry.return_value.operator_identity.return_value = ("a"*24, "")
                     main()
                 self.assertIn("unit-test-token", output.getvalue())
                 days = 7 if "7" in flags else 30
