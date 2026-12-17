@@ -65,12 +65,15 @@ OAUTH_PAGE_STYLE = ("<style>body{font:1rem system-ui;background:#111827;color:#f
             "border:0;border-radius:.5rem;cursor:pointer}</style>")
 
 
-def _html(form_token, *, requested_scope="gway:read", selectable=False, connect_path="/connect"):
+def _html(form_token, *, requested_scope="gway:read", selectable=False, connect_path="/connect",
+          unified=False):
     """Show the requested scope. Only missing client scope permits user selection."""
     if connect_path not in ("/connect", ANDROID_CONNECT):
         raise ValueError("invalid_connect_path")
     scope_text = escape(requested_scope, quote=True)
     scope_choice = (
+        "<p>Connect with your operator bearer. This authorizes ordinary GWay Remote operations.</p>"
+        if unified else
         "<p>Client requested: <strong>" + scope_text + "</strong>.</p>"
         "<fieldset><legend>Authorize this connection</legend>"
         "<label><input type='radio' name='scope' value='gway:read' checked>"
@@ -106,9 +109,9 @@ def _connect_error(scope):
             "<title>GWA Remote connection denied</title>" + OAUTH_PAGE_STYLE
             + "</head><body><main><h1>Connection not authorized</h1>"
             "<p>The requested permission was <strong>" + requested + "</strong>. "
-            "Use a valid bearer with that scope. For command execution, reconnect "
-            "from ChatGPT requesting <code>gway:execute</code> and enter an "
-            "execute-scoped bearer issued on Watchtower.</p>"
+            "Use a valid Watchtower bearer for the connection. After operator migration, "
+            "use an operator bearer issued by the trusted administrator; legacy tokens "
+            "do not gain privileges.</p>"
             "<p>Start a new connection from ChatGPT; this form cannot be reused. "
             "No token information is displayed.</p></main></body></html>")
 
@@ -170,12 +173,13 @@ class LinkFlow:
         # Explicit operator consent can grant a broader scope than a read-only
         # client requested (RFC 6749 section 3.3). The token response carries
         # the actual scope; no implicit escalation is permitted.
-        selectable = scope in (None, "gway:read") or combined_request
-        requested_scope = "gway:read" if combined_request else scope or "gway:read"
+        unified = self.registry.operator_identity() is not None
+        selectable = not unified and (scope in (None, "gway:read") or combined_request)
+        requested_scope = COMBINED_SCOPE if unified else ("gway:read" if combined_request else scope or "gway:read")
         self.pending[session] = (csrf, code_challenge, state, time.monotonic() + 300,
                                  requested_scope, selectable)
         return session, _html(csrf, requested_scope=scope or "gway:read", selectable=selectable,
-                              connect_path=self.connect_path)
+                              connect_path=self.connect_path, unified=unified)
 
     @_serialized
     def connect(self, session, csrf, bearer, *, selected_scope=None):
@@ -191,7 +195,10 @@ class LinkFlow:
             if not pending[5] or selected_scope not in ("gway:read", "gway:execute"):
                 raise ValueError("scope_selection_denied")
             scope = selected_scope
-        if not self.registry.verify(bearer, required_scope=scope):
+        if scope == COMBINED_SCOPE:
+            if not self.registry.is_operator_parent(bearer):
+                raise ValueError("invalid_bearer")
+        elif not self.registry.verify(bearer, required_scope=scope):
             raise ValueError("invalid_bearer")
         # The UI explicitly labels execute as "Read and execute". A combined
         # parent may grant BOTH on that selection; old execute-only parents
