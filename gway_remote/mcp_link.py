@@ -190,6 +190,11 @@ class LinkFlow:
             raise ValueError("expired_session")
         if not isinstance(csrf, str) or not hmac.compare_digest(csrf, pending[0]):
             raise ValueError("csrf_denied")
+        unified = self.registry.operator_identity() is not None
+        if unified != (pending[4] == COMBINED_SCOPE):
+            # A consent page rendered before enrollment is not the new operator
+            # consent. Discard it rather than reinterpreting a legacy proof.
+            raise ValueError("session_unavailable")
         scope = pending[4]
         if selected_scope is not None:
             if not pending[5] or selected_scope not in ("gway:read", "gway:execute"):
@@ -207,7 +212,8 @@ class LinkFlow:
                 self.registry.verify(bearer, required_scope="gway:read")):
             scope = COMBINED_SCOPE
         code = secrets.token_urlsafe(40)
-        self.codes[hashlib.sha256(code.encode()).digest()] = (pending[1], time.monotonic() + 60, bearer.split("_", 2)[1], scope)
+        self.codes[hashlib.sha256(code.encode()).digest()] = (
+            pending[1], time.monotonic() + 60, bearer.split("_", 2)[1], scope, unified)
         return self.redirect_uri + ("&" if "?" in self.redirect_uri else "?") + urlencode(
             {"code": code, "state": pending[2], "iss": ISSUER})
 
@@ -236,6 +242,8 @@ class LinkFlow:
             raise ValueError("invalid_grant")
         stored = self.codes.pop(hashlib.sha256(code.encode()).digest(), None)
         if stored is None or time.monotonic() > stored[1] or not hmac.compare_digest(stored[0], _challenge(code_verifier) or ""):
+            raise ValueError("invalid_grant")
+        if stored[4] != (self.registry.operator_identity() is not None):
             raise ValueError("invalid_grant")
         # The requested scope must match the pre-issued operator credential.
         # The derived credential cannot outlive or exceed its parent.
