@@ -6,7 +6,7 @@
   },
   "bearer --help": {
     "code": 0,
-    "stdout_sha256": "e4c7cafe3f0664e6c5d8531faea2640bddc7f19f34667cde3831987aa5e65708",
+    "stdout_sha256": "4a327f9226ce785e4bdebc0610e38c35e15807180920da550959b7625c5b9606",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "exec --help": {
@@ -46,7 +46,7 @@
   },
   "bearer issue --help": {
     "code": 0,
-    "stdout_sha256": "4ac67498604fa8c5a01d810a646c828b222711fd724799c8c06ac78e64945a5b",
+    "stdout_sha256": "7ff5c7428b547b2b352423c18ab171584f976275964836780c8b830aab1d3447",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "bearer revoke --help": {
