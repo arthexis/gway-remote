@@ -149,8 +149,14 @@ class WatchtowerBearerIssuer:
         receipt_id = self.receipts.reserve_combined(
             principal=principal, credential_id=assertion.credential_id,
             request_id=intent["request_id"])
-        bearer = self.registry.issue_combined(
-            lifetime=intent["lifetime_seconds"], operator_approved=True)
+        identity = self.registry.operator_identity()
+        if identity is not None:
+            bearer = self.registry.issue_operator(
+                lifetime=intent["lifetime_seconds"], operator_approved=True,
+                passkey_principal=principal)
+        else:
+            bearer = self.registry.issue_combined(
+                lifetime=intent["lifetime_seconds"], operator_approved=True)
         key_id = bearer.split("_", 2)[1]
         try:
             self.receipts.record(receipt_id=receipt_id, bearer_id=key_id)
