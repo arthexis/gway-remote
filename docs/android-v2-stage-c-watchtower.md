@@ -1,5 +1,11 @@
 # Watchtower WebAuthn Stage C — combined MCP bearer issuer
 
+The unified operator migration in [MCP authentication](mcp-authentication.md)
+retains this issuer's passkey verification, signed intent, receipt, rate limit
+and revocation contract. After migration it issues full operator credentials
+bound to the enrolled stable principal, only for the independently enrolled
+passkey administrator. Existing legacy rows remain unchanged.
+
 Tracking: [#378](https://github.com/arthexis/gway-remote/issues/378), follow-up Android UI stage D and secrets [#381](https://github.com/arthexis/gway-remote/issues/381).
 
 ## Implementation boundaries
