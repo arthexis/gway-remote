@@ -1,4 +1,10 @@
-# M2.1 browser bearer linking — Classic-style UX
+# Browser bearer linking — legacy compatibility and unified operator
+
+The unified operator contract in [MCP authentication](mcp-authentication.md)
+supersedes the legacy screen after explicit identity initialization. The new
+screen accepts one operator bearer and Connect, with no scope selector. The
+legacy flow below remains available before migration; existing legacy OAuth
+refreshes never acquire broader scopes. The wire scope names remain compatible.
 
 When the ChatGPT private connector supports pre-registered OAuth authorization
 code with PKCE S256, selecting **Connect** can redirect the browser to
