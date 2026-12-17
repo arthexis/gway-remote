@@ -103,18 +103,56 @@ class BearerRegistry:
                         (principal, passkey_principal))
 
     def issue_operator(self, *, lifetime=DEFAULT_LIFETIME, operator_approved=False,
-                       passkey_principal=None):
-        """Mint a replaceable full operator credential, atomically bound to its stable ID."""
+                       passkey_principal=None, adopt_existing_root=None):
+        """Issue the single operator credential; initialize its identity if needed.
+
+        An existing unique execute root is preserved automatically. Multiple
+        historical roots are ambiguous: never combine their receipt ownership.
+        A trusted local operator can select the existing owner-associated root
+        during first issuance only. No passkey is required at the local console.
+        """
         if operator_approved is not True:
             raise PermissionError("direct_administrator_approval_required")
         if type(lifetime) is not int or not 60 <= lifetime <= 30 * 86400:
             raise ValueError("invalid_lifetime")
+        if adopt_existing_root is not None and (type(adopt_existing_root) is not str
+                or re.fullmatch(r"[0-9a-f]{24}", adopt_existing_root) is None):
+            raise ValueError("invalid_operator_anchor")
+        if passkey_principal is not None and (type(passkey_principal) is not str
+                or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", passkey_principal) is None):
+            raise ValueError("invalid_passkey_principal")
         with self._db() as con:
             con.execute("BEGIN IMMEDIATE")
             identity = con.execute(
                 "SELECT principal,passkey_principal FROM operator_identity WHERE singleton=1").fetchone()
-            if not identity or (passkey_principal is not None and passkey_principal != identity[1]):
-                raise PermissionError("operator_identity_unavailable")
+            if identity is None:
+                candidates = con.execute(
+                    "SELECT c.key_id FROM credentials c WHERE c.scope IN (?,?) "
+                    "AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=c.key_id) "
+                    "ORDER BY c.key_id LIMIT 2", ("gway:execute", COMBINED_SCOPE)).fetchall()
+                if adopt_existing_root is not None:
+                    if not con.execute(
+                        "SELECT 1 FROM credentials c WHERE c.key_id=? AND c.scope IN (?,?) "
+                        "AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=c.key_id)",
+                        (adopt_existing_root, "gway:execute", COMBINED_SCOPE)).fetchone():
+                        raise ValueError("operator_anchor_not_execute_root")
+                    principal = adopt_existing_root
+                elif len(candidates) > 1:
+                    raise ValueError("operator_history_ambiguous")
+                else:
+                    principal = candidates[0][0] if candidates else secrets.token_hex(12)
+                identity = (principal, passkey_principal or "")
+                con.execute("INSERT INTO operator_identity VALUES (1, ?, ?)", identity)
+            elif adopt_existing_root is not None:
+                raise ValueError("operator_identity_already_initialized")
+            elif passkey_principal is not None:
+                if identity[1] and passkey_principal != identity[1]:
+                    raise PermissionError("operator_identity_unavailable")
+                if not identity[1]:
+                    # Only the already-authorized signed issuer invokes this
+                    # path. Console issuance never needs an enrolled passkey.
+                    con.execute("UPDATE operator_identity SET passkey_principal=? WHERE singleton=1",
+                                (passkey_principal,))
             key_id = secrets.token_hex(12)
             secret = secrets.token_urlsafe(32)
             con.execute("INSERT INTO credentials VALUES (?, ?, ?, ?, NULL)",
