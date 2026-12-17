@@ -23,3 +23,23 @@ application-authorized triggering identity. Do not install another timer,
 reuse a ChatGPT bearer or issue a service credential. Automatic delivery
 requires a separately verified existing event and owner admission path.
 Keep both changes staged until paired CI and approved ordinary activation.
+
+
+## Private lifecycle hint contract
+
+An existing authorized lifecycle may pass a bounded Arthexis hint containing
+only `execution_id` and `expected_tail` to `refresh_hint`. This is an
+internal adapter, not an exposed MCP tool or new transport. It calls the
+existing verifier for both scopes on the current credential, requires the
+same stable principal, reuses the one-shot serialization lock, re-reads the
+owner-bound due plan and checks its tail. Stale/terminal hints perform no
+AgentOps read or ledger append; live races remain fenced by the consumer.
+Never persist the bearer, infer admission from a public root/owner
+association, accept a supplied receipt, or reuse a machine feed credential.
+
+Arthexis's existing outbox and minute repository collector are scheduling
+and hint sources, not evidence of this dual admission. This source increment
+does not install a subscriber, timer, service or new credential. A verified
+existing authorized autonomous delivery context is still needed before
+connecting either trigger. Preserve the one-shot public operation and
+historical receipts; do not deploy these changes as autonomous acceptance.
