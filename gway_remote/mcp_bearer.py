@@ -6,6 +6,7 @@ operation resolution is exposed. Production routing remains separately gated.
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -59,11 +60,74 @@ class BearerRegistry:
                 family_id TEXT NOT NULL, client_id TEXT NOT NULL,
                 scope TEXT NOT NULL, expires_at INTEGER NOT NULL,
                 consumed_at INTEGER)""")
+            con.execute("""CREATE TABLE IF NOT EXISTS operator_identity (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                principal TEXT NOT NULL UNIQUE, passkey_principal TEXT NOT NULL)""")
+            con.execute("""CREATE TABLE IF NOT EXISTS operator_credentials (
+                key_id TEXT PRIMARY KEY, principal TEXT NOT NULL,
+                FOREIGN KEY(key_id) REFERENCES credentials(key_id),
+                FOREIGN KEY(principal) REFERENCES operator_identity(principal))""")
             con.commit()
         except Exception:
             con.close()
             raise
         return con
+
+    def operator_identity(self):
+        """Read-only discovery of the explicitly enrolled human operator."""
+        return _operator_identity(self.path)
+
+    def initialize_operator(self, *, principal, passkey_principal, operator_approved=False):
+        """One-time trusted-console migration anchored to an existing execute root.
+
+        The administrator independently verifies historical receipt ownership and
+        the Arthexis owner association before enrollment. This does not modify
+        the anchor, grant scopes, or remap any existing credential.
+        """
+        if operator_approved is not True:
+            raise PermissionError("direct_administrator_approval_required")
+        if (type(principal) is not str or re.fullmatch(r"[0-9a-f]{24}", principal) is None
+                or type(passkey_principal) is not str
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}", passkey_principal) is None):
+            raise ValueError("invalid_operator_identity")
+        with self._db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if con.execute("SELECT 1 FROM operator_identity").fetchone():
+                raise ValueError("operator_identity_already_initialized")
+            anchor = con.execute(
+                "SELECT scope FROM credentials WHERE key_id=? AND NOT EXISTS "
+                "(SELECT 1 FROM delegations WHERE key_id=?)", (principal, principal)).fetchone()
+            if not anchor or anchor[0] not in ("gway:execute", COMBINED_SCOPE):
+                raise ValueError("operator_anchor_not_execute_root")
+            con.execute("INSERT INTO operator_identity VALUES (1, ?, ?)",
+                        (principal, passkey_principal))
+
+    def issue_operator(self, *, lifetime=DEFAULT_LIFETIME, operator_approved=False,
+                       passkey_principal=None):
+        """Mint a replaceable full operator credential, atomically bound to its stable ID."""
+        if operator_approved is not True:
+            raise PermissionError("direct_administrator_approval_required")
+        if type(lifetime) is not int or not 60 <= lifetime <= 30 * 86400:
+            raise ValueError("invalid_lifetime")
+        with self._db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            identity = con.execute(
+                "SELECT principal,passkey_principal FROM operator_identity WHERE singleton=1").fetchone()
+            if not identity or (passkey_principal is not None and passkey_principal != identity[1]):
+                raise PermissionError("operator_identity_unavailable")
+            key_id = secrets.token_hex(12)
+            secret = secrets.token_urlsafe(32)
+            con.execute("INSERT INTO credentials VALUES (?, ?, ?, ?, NULL)",
+                        (key_id, _digest(secret), COMBINED_SCOPE, int(time.time()) + lifetime))
+            con.execute("INSERT INTO operator_credentials VALUES (?, ?)", (key_id, identity[0]))
+        return TOKEN_PREFIX + key_id + "_" + secret
+
+    def is_operator_parent(self, credential):
+        if not (self.verify(credential, required_scope="gway:read")
+                and self.verify(credential, required_scope="gway:execute")):
+            return False
+        key_id = credential.split("_", 2)[1]
+        return _operator_principal(self.path, key_id) is not None
 
     def issue(self, *, scope="gway:read", lifetime=DEFAULT_LIFETIME, parent_id=None, operator_approved=False):
         if scope not in SCOPES | REQUEST_SCOPES or not isinstance(lifetime, int) or not 60 <= lifetime <= 90 * 86400:
@@ -272,6 +336,34 @@ def _lookup(path, key_id):
                 return None
 
 
+def _operator_identity(path):
+    if not path.exists():
+        return None
+    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o007:
+        raise ValueError("unsafe_registry_permissions")
+    with sqlite3.connect("file:" + str(path.resolve()) + "?mode=ro", uri=True, timeout=3) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_identity'").fetchone():
+            return None
+        return db.execute("SELECT principal,passkey_principal FROM operator_identity WHERE singleton=1").fetchone()
+
+
+def _operator_principal(path, root):
+    """Only new, explicitly issued full roots acquire the stable identity."""
+    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o007:
+        raise ValueError("unsafe_registry_permissions")
+    with sqlite3.connect("file:" + str(path.resolve()) + "?mode=ro", uri=True, timeout=3) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_credentials'").fetchone():
+            return None
+        row = db.execute(
+            "SELECT o.principal FROM operator_credentials o "
+            "JOIN operator_identity i ON i.principal=o.principal "
+            "JOIN credentials c ON c.key_id=o.key_id "
+            "WHERE o.key_id=? AND c.scope=? AND NOT EXISTS "
+            "(SELECT 1 FROM delegations d WHERE d.key_id=o.key_id)",
+            (root, COMBINED_SCOPE)).fetchone()
+        return row[0] if row else None
+
+
 class BearerVerifier:
     """Gateway-side capability: verify only; no issue, revoke, or schema creation."""
     def __init__(self, path):
@@ -366,25 +458,12 @@ class BearerVerifier:
             return self.execution_principal(credential)
         if scope != "read" or not self.verify(credential, required_scope="gway:read"):
             raise PermissionError("read credential required")
-        return self._feed_root(credential)
+        root = self._feed_root(credential)
+        return _operator_principal(self.path, root) or root
 
     def execution_principal(self, credential):
-        """Stable parent identity across OAuth reconnects; requires valid execute scope."""
+        """Verify the actual credential lineage, then resolve the stable operator ID."""
         if not self.verify(credential, required_scope="gway:execute"):
             raise PermissionError("execute credential required")
-        key_id = credential.split("_", 2)[1]
-        with sqlite3.connect("file:" + str(self.path.resolve()) + "?mode=ro",
-                             uri=True, timeout=3) as db:
-            seen = set()
-            current = key_id
-            for _ in range(32):
-                if current in seen:
-                    raise PermissionError("credential delegation cycle")
-                seen.add(current)
-                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delegations'").fetchone():
-                    return current
-                row = db.execute("SELECT parent_id FROM delegations WHERE key_id=?", (current,)).fetchone()
-                if row is None:
-                    return current
-                current = row[0]
-            raise PermissionError("credential delegation depth exceeded")
+        root = self._feed_root(credential)
+        return _operator_principal(self.path, root) or root
