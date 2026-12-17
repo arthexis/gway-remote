@@ -29,11 +29,11 @@ class CliSecurityA3Tests(unittest.TestCase):
                     for option in (b"renew", b"reset", b"--confirm-reset", b"--dry-run", b"--json", b"--all"):
                         self.assertIn(option, proc.stdout)
                 elif arguments == "bearer --help":
-                    for option in (b"initialize-operator", b"issue", b"revoke", b"issue-health-probe",
+                    for option in (b"issue", b"revoke", b"issue-health-probe",
                                    b"install-observer", b"bind-requests"):
                         self.assertIn(option, proc.stdout)
                 elif arguments == "bearer issue --help":
-                    for option in (b"--days", b"--scope", b"gway:read", b"gway:execute",
+                    for option in (b"--days", b"--scope", b"--adopt-existing-root", b"gway:read", b"gway:execute",
                                    b"Legacy or dedicated credential compatibility only"):
                         self.assertIn(option, proc.stdout)
                 else:
