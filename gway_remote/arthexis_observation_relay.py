@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from .mcp_federated_catalog import route_provider_call
 from .mcp_node_routing import selected_route
-from .mcp_principal_admission import validate_principal
+from .mcp_principal_admission import validate_principal, verify_admission
 
 PLAN = "arthexis_observation_plan"
 TOOL = "arthexis_observation_refresh"
@@ -66,6 +66,28 @@ def _call(federation, routes, name, args, scope, principal=None):
 
 def refresh(federation, name, arguments, routes, principal, read_principal):
     """Caller may supply only a local execution ID, never a task or receipt."""
+    return _admitted_refresh(federation, name, arguments, routes, principal, read_principal)
+
+
+def refresh_hint(federation, routes, hint, *, verifier, credential):
+    """Private lifecycle adapter; a persisted hint is never an admission grant.
+
+    Only a presently authenticated context may use this seam. Recheck both
+    scopes using the existing verifier, never cache a bearer or reconstruct
+    authorization from an owner ID. A stale event must not perform a read.
+    """
+    require(type(hint) is dict and set(hint) == {"execution_id", "expected_tail"}
+            and type(hint["execution_id"]) is int and 0 < hint["execution_id"] <= 2**53-1
+            and _hex(hint["expected_tail"], 64))
+    principal = verify_admission(verifier, credential, "execute")
+    read_principal = verify_admission(verifier, credential, "read")
+    return _admitted_refresh(federation, "arthexis__" + TOOL,
+                             {"node": NODE, "execution_id": hint["execution_id"]},
+                             routes, principal, read_principal,
+                             expected_tail=hint["expected_tail"])
+
+
+def _admitted_refresh(federation, name, arguments, routes, principal, read_principal, *, expected_tail=None):
     validate_principal(principal)
     require(principal == read_principal and type(arguments) is dict
             and set(arguments) == {"node", "execution_id"} and arguments["node"] == NODE)
@@ -75,12 +97,12 @@ def refresh(federation, name, arguments, routes, principal, read_principal):
     if not _LOCK.acquire(blocking=False):
         raise PermissionError("observation_refresh_busy")
     try:
-        return _refresh(federation, name, arguments, routes, principal, execution_id)
+        return _refresh(federation, name, arguments, routes, principal, execution_id, expected_tail=expected_tail)
     finally:
         _LOCK.release()
 
 
-def _refresh(federation, name, arguments, routes, principal, execution_id):
+def _refresh(federation, name, arguments, routes, principal, execution_id, *, expected_tail=None):
     plan_name = "arthexis__" + PLAN
     _route(routes, plan_name, arguments, (NODE, "arthexis", PLAN, "read"))
     value = _decode(_call(federation, routes, plan_name, arguments, "read", principal))
@@ -91,6 +113,16 @@ def _refresh(federation, name, arguments, routes, principal, execution_id):
                      digest=None, replayed=False, provider_authority=False)
         return dict(content=[dict(type="text", text=json.dumps(value))],
                     structuredContent=value, isError=False)
+    _validate_plan(plan, execution_id)
+    if expected_tail is not None and plan["expected_tail"] != expected_tail:
+        value = dict(outcome="stale_hint", execution_id=execution_id, sequence=None,
+                     digest=None, replayed=False, provider_authority=False)
+        return dict(content=[dict(type="text", text=json.dumps(value))],
+                    structuredContent=value, isError=False)
+    return _read_and_append(federation, name, arguments, routes, principal, plan)
+
+
+def _validate_plan(plan, execution_id):
     require(type(plan) is dict and set(plan) == {"execution_id", "expected_tail", "node",
             "task_id", "repository", "operation", "timeout_seconds"})
     require(plan["execution_id"] == execution_id and plan["node"] == SOURCE
@@ -98,7 +130,6 @@ def _refresh(federation, name, arguments, routes, principal, execution_id):
             and plan["operation"] == "agentops.task_status" and plan["timeout_seconds"] == 15
             and type(plan["repository"]) is str
             and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", plan["repository"]))
-    return _read_and_append(federation, name, arguments, routes, principal, plan)
 
 
 def _read_and_append(federation, name, arguments, routes, principal, plan):
@@ -115,6 +146,13 @@ def _read_and_append(federation, name, arguments, routes, principal, plan):
         availability = "unreachable"
     else:
         status = _decode(result)
+    raw = _receipt_json(plan, availability, status)
+    enriched = {**arguments, "expected_tail": plan["expected_tail"], "receipt_json": raw}
+    return _call(federation, routes, name, enriched, "execute", principal)
+
+
+def _receipt_json(plan, availability, status):
+    if availability == "observed":
         require(status.get("task_id") == plan["task_id"]
                 and status.get("compute_repository") == plan["repository"]
                 and status.get("operation") == "compute")
@@ -135,5 +173,41 @@ def _read_and_append(federation, name, arguments, routes, principal, plan):
                    availability=availability, status=status)
     raw = json.dumps(receipt, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
     require(len(raw) <= MAX_BYTES)
-    enriched = {**arguments, "expected_tail": plan["expected_tail"], "receipt_json": raw}
-    return _call(federation, routes, name, enriched, "execute", principal)
+    return raw
+
+
+def collector_receipt(plan):
+    """Fixed local collector read; no OAuth identity or generic tool invocation.
+
+    This is called only in the existing gway-001 node service account, from
+    the reviewed owner-local collector. ABB independently admits the plan and
+    append under its existing local OS trust and owner-epoch fence.
+    """
+    import os
+    import pwd
+    import socket
+
+    from .mcp_installed_providers import discover_installed_providers
+    from .mcp_source_stdio import SourceProtocolError, call_source_tool
+
+    require(socket.gethostname().split(".")[0] == SOURCE
+            and os.geteuid() != 0 and pwd.getpwuid(os.geteuid()).pw_name == "arthe")
+    require(type(plan) is dict and type(plan.get("execution_id")) is int
+            and 0 < plan["execution_id"] <= 2**53-1)
+    _validate_plan(plan, plan["execution_id"])
+    registrations = [r for r in discover_installed_providers()
+                     if r.source_id == "agentops" and r.enabled]
+    require(len(registrations) == 1)
+    availability, status = "observed", None
+    try:
+        result = call_source_tool(
+            registrations[0], "task_status", {"task_id": plan["task_id"]}, None,
+            authorized_scope="read", live_catalog=True, expected_scope="read",
+            timeout=15)
+    except SourceProtocolError as exc:
+        if exc.code != "provider_timeout":
+            raise
+        availability = "unreachable"
+    else:
+        status = _decode(result)
+    return json.loads(_receipt_json(plan, availability, status))
