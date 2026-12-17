@@ -110,6 +110,18 @@ class CombinedIssuerTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.issuer.begin_combined(principal="other", intent=self.intent())
 
+    def test_console_initialization_does_not_require_passkey_but_existing_signed_issuer_works(self):
+        console = self.registry.issue_operator(operator_approved=True)
+        stable = BearerVerifier(self.registry.path).execution_principal(console)
+        self.assertEqual(self.registry.operator_identity(), (stable, ""))
+        self.issuer.admins = frozenset({"admin", "other"})
+        with self.assertRaises(PermissionError):
+            self.issuer.begin_combined(principal="admin", intent=self.intent())
+        self.issuer.admins = frozenset({"admin"})
+        signed = self.signed_issue()
+        self.assertEqual(BearerVerifier(self.registry.path).execution_principal(signed["bearer"]), stable)
+        self.assertEqual(self.registry.operator_identity(), (stable, "admin"))
+
     def test_wrong_intent_and_replay_never_mint(self):
         intent = self.intent()
         options = self.issuer.begin_combined(principal="admin", intent=intent)
@@ -228,14 +240,9 @@ class CombinedIssuerTests(unittest.TestCase):
             resource=RESOURCE, response_type="code",
             code_challenge=challenge, code_challenge_method="S256",
             state="valid-state-legacy", scope="gway:execute")
-        callback = flow.connect(session, flow.pending[session][0], legacy)
-        code = parse_qs(urlsplit(callback).query)["code"][0]
-        old_tokens = flow.redeem(
-            client_id="chatgpt", code=code, redirect_uri=flow.redirect_uri,
-            code_verifier=verifier, grant_type="authorization_code", resource=RESOURCE)
-        self.assertEqual(old_tokens["scope"], "gway:execute")
-        self.assertFalse(self.registry.verify(old_tokens["access_token"],
-                                              required_scope="gway:read"))
+        with self.assertRaises(ValueError):
+            flow.connect(session, flow.pending[session][0], legacy)
+        self.assertFalse(self.registry.verify(legacy, required_scope="gway:read"))
 
     def test_explicit_signed_revoke_is_single_use_and_bound_to_id(self):
         issued = self.signed_issue()
