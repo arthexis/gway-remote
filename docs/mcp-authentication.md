@@ -1,52 +1,88 @@
-# MCP authentication and bearer provisioning
+# MCP operator authentication (#725)
 
-This document describes the existing operator authentication workflow for GWay Remote. It is not a deployment or enrollment runbook. Follow the currently installed CLI and runtime declarations for supported commands, scopes, and operational behavior.
+## Target
 
-## Existing authorization model
+One human operator, one bearer type, one stable operator identity. Operator
+bearers authorize ordinary read and execute MCP operations. Tool effect
+classification, node admission, host trust, execution limits, receipt ownership,
+OAuth PKCE/client/redirect/resource validation, expiry and revocation remain
+enforced. Machine credentials (observer, probe, feed, LCD and requests) retain
+their exact existing grants. Legacy read and execute credentials are never
+upgraded. The two existing OAuth scope strings remain wire compatibility
+metadata; new operator consent has no scope picker and grants both only after
+proof of a newly issued operator parent.
 
-- The public OAuth/MCP boundary distinguishes `gway:read` and `gway:execute`. Read-only access must not dispatch execute operations.
-- An authorized operator's execute-scoped connection can use read and execute tools without a second bearer or per-command approval. Scope enforcement, node eligibility, pinned identity, and existing execution safeguards remain in effect.
-- No separate authentication step, approval workflow, new service account, or new MCP tool is introduced by these instructions.
-- Do not interpret credential issuance as permission to enable nodes, change SSH trust, or deploy services.
+## One-time migration (not automatic)
 
-## Issuing and protecting an operator bearer
+Before any production activation, verify the existing Arthexis ExternalAccount
+subject and historical Watchtower execute root using independent authorized
+operator administration. The anchor must be an existing root with execute or
+combined scope, not an OAuth child, read-only root or machine credential.
+An expired/revoked historical execute root can identify history but is not
+reactivated. Verify the existing passkey administrator identity independently.
+If Arthexis's subject differs, stop: review an explicitly authorized one-time
+owner association migration through existing governance, never silently
+rewrite receipts or transfer another root's identity. No new association is
+needed when the anchor matches the existing owner.
 
-Use the existing canonical CLI from an appropriately authorized Watchtower session:
+After reviewed rollout and explicit migration authorization, at the trusted
+Watchtower root console only:
 
 ```sh
-sudo gway-remote bearer issue --scope gway:execute --days 90
+sudo gway-remote bearer initialize-operator EXISTING_EXECUTE_ROOT --passkey-principal EXISTING_ADMIN
 ```
 
-For a deliberately read-only client, use `--scope gway:read` instead. Choose the scope and lifetime appropriate for the client; the example is not a requirement to issue or rotate a token for an already-authorized connection.
+Confirm the exact independently verified identity when prompted. This writes a
+singleton identity record, not a credential or grant. It cannot be overwritten
+by a second initialization. Existing roots, descendants, receipts and account
+rows remain unchanged. Newly issued full operator roots map to that persistent
+historical principal, independent of their own expiry. Their access/refresh
+descendants must still validate the actual credential lineage. Revoking one
+root invalidates its descendants but not the operator or another root. The
+historical anchor's revocation does not reactivate or invalidate new roots.
 
-The current issuance CLI requires TTY input and output. Authorized automation or an operator may use a **protected pseudoterminal** to transfer the one-time credential directly into an owner-only secret destination. This is an implementation detail of the *existing* issuance path, not an extra approval or credential mechanism.
-
-Never place bearer plaintext in shell logs, CI logs, issues, chat or agent transcripts, URLs, or repository files. Do not display a credential merely to prove a deployment. Keep existing credentials until their normal expiration or revocation; no new token is needed per command.
-
-Revoke a bearer using its public key identifier, **not** its secret:
+## Ordinary operator use (after migration)
 
 ```sh
-sudo gway-remote bearer revoke <key-id>
+sudo gway-remote bearer issue --days 30
 ```
 
-## OAuth connection behavior
+The existing trusted console/TTY boundary issues one full operator credential;
+the passkey issuer uses the same registry identity only for the enrolled
+administrator after its existing signed assertion and receipt checks. No scope
+selection is needed. The operator screen accepts the bearer and Connect.
+A legacy parent cannot create a new operator OAuth session; existing legacy
+OAuth refreshes retain their exact scope until expiry or revocation. Dedicated
+machine credentials and explicit legacy CLI scope flags remain supported
+during migration. Before initialization the old linking flow still works and
+bare operator issuance fails closed rather than issuing or elevating a legacy
+token.
 
-Use the existing OAuth browser-link flow and the operator bearer of the appropriate scope. An execute-scoped operator connection covers ordinary read and execute operations; do not create a redundant read-only connection solely for discovery. A deliberately read-only connection must remain read-only and must not be silently elevated.
+Never paste bearer plaintext into chat, logs, issues, URLs or source. Revoke by
+the actual credential's public key ID, not the stable principal. No automatic
+revocation of old credentials. No second operator identity or arbitrary root
+alias API. Do not reset Arthexis's owner epoch for bearer renewal.
 
-Refreshing tool discovery is not credential issuance or a permission change. Reconnection, where required by the existing OAuth access-token lifetime, reuses a still-valid operator bearer; it does not create a new per-command approval.
+The existing automated legacy execute-only renewal stops on explicit operator
+initialization, preserving its state and all other renewal policies. Full
+operator automatic renewal needs separate reviewed configuration and authority
+acceptance; do not silently widen the old scheduler's privileges. Ordinary
+operator renewal uses the existing console or passkey flow and reconnects
+without changing the Arthexis association.
 
-## Acceptance boundary
+## Acceptance and rollback
 
-OAuth and scope isolation are centralized gateway contracts. Revalidate live
-independent OAuth authorization when that boundary changes (including token
-validation, scope classification/enforcement or authorization transport).
-Ordinary feature changes inherit the existing authorization contract and must
-pass applicable gateway and provider scope regression tests, authenticated
-functional acceptance and receipt reconciliation when relevant. Do not require
-new credentials, manual token export or a separate live OAuth acceptance client
-for each feature merely because it consumes the shared authorization path.
-This policy does not relax scope enforcement or release/publication gates.
+Hermetic tests must verify initial migration fencing, both scope checks, old
+read/execute isolation, legacy refresh, dedicated machine scope isolation,
+new-root/refresh/reconnect/restart identity stability and revocation of one
+root without affecting another. Correlate actual caller admission separately
+from catalog classification. Verify historical receipt ownership and actual
+Arthexis observation plan, then refresh only under separate live authorization.
+No deployment, issuance, live migration or production association change is
+authorized by this source PR.
 
-## Historical implementation material
-
-The retired `docs/m3-b2b3-activation.md` described an M3 milestone, early gway-001-specific relay setup, and field acceptance steps. Its original contents remain in Git history and **must not** be treated as current deployment instructions. For node enrollment, relay configuration, identity and deploy operations, consult the relevant current implementation and dedicated operational guidance rather than reviving milestone-specific steps.
+Roll back application code only with a reviewed compatibility plan; the old
+verifier does not understand new root-to-identity mapping. Preserve registry
+tables and history. Do not delete rows, remap principals or reset the owner
+epoch. A rollback after issuance requires independent owner review and
+explicit revocation/reconnection decisions.
