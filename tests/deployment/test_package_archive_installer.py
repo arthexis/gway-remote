@@ -46,6 +46,42 @@ class ArchiveInstallerTests(unittest.TestCase):
         return module.install(self.repo, self.root,
                               expected_uid=self.uid, **kwargs)
 
+    def test_maintenance_reuses_existing_root_transaction_lock(self):
+        lock = self.root / ".package-install.lock"
+        with self.assertRaises(FileNotFoundError):
+            with module.package_installation_lock(self.root, expected_uid=self.uid,
+                                                  existing_only=True):
+                self.fail("created missing lock")
+        self.assertFalse(lock.exists())
+        with module.package_installation_lock(self.root, expected_uid=self.uid):
+            inode = lock.stat().st_ino
+            with self.assertRaises(BlockingIOError):
+                with module.package_installation_lock(self.root, expected_uid=self.uid,
+                                                      existing_only=True):
+                    self.fail("maintenance raced installer")
+        with module.package_installation_lock(self.root, expected_uid=self.uid,
+                                              existing_only=True):
+            with self.assertRaises(BlockingIOError):
+                with module.package_installation_lock(self.root, expected_uid=self.uid):
+                    self.fail("installer raced maintenance")
+        self.assertEqual(lock.stat().st_ino, inode)
+
+    def test_maintenance_rejects_alias_and_unsafe_mode(self):
+        lock = self.root / ".package-install.lock"
+        lock.touch(mode=0o600)
+        alias = self.root / "alias"
+        os.link(lock, alias)
+        with self.assertRaises(PermissionError):
+            with module.package_installation_lock(self.root, expected_uid=self.uid,
+                                                  existing_only=True):
+                self.fail("hardlinked lock accepted")
+        alias.unlink()
+        lock.chmod(0o644)
+        with self.assertRaises(PermissionError):
+            with module.package_installation_lock(self.root, expected_uid=self.uid,
+                                                  existing_only=True):
+                self.fail("public lock accepted")
+
     def test_guarded_fresh_install_under_private_umask(self):
         from gway_remote import node_exec_worker as w
         package = self.repo / "gway_remote"

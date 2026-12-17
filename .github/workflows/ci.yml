@@ -205,11 +205,41 @@ jobs:
             echo "::endgroup::"
           done
 
+  owner-maintenance-boundary:
+    name: Exact owner maintenance boundary / disposable offline fixture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/gway-agent-ops
+          ref: c3c5b28e3fd7aeb86b50be3a5f7e9434c2b1540c
+          path: owner-contract-fixture
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/ocpp-csms
+          ref: 819a5313b146b935cc6a9c11d87eba399b730d0c
+          path: csms-contract-fixture
+          persist-credentials: false
+      - name: Acquire CSMS fixture dependencies before network isolation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/owner-fixture-venv"
+          "$RUNNER_TEMP/owner-fixture-venv/bin/python" -m pip install ./csms-contract-fixture
+      - name: Verify exact public owner sources and exercise held locks without network
+        run: |
+          test "$(git -C owner-contract-fixture rev-parse HEAD)" = c3c5b28e3fd7aeb86b50be3a5f7e9434c2b1540c
+          test "$(git -C csms-contract-fixture rev-parse HEAD)" = 819a5313b146b935cc6a9c11d87eba399b730d0c
+          PYTHON="$RUNNER_TEMP/owner-fixture-venv/bin/python"
+          sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$PWD:$PWD/owner-contract-fixture:$PWD/csms-contract-fixture/src" "$PYTHON" -B scripts/test-owner-maintenance-boundary.py
+
   ci:
     name: CI
     if: always()
     # Every independent PR validation job must be required here; see tests/support/test_ci_gate.py.
-    needs: [unit, bootstrap, mcp-provider-lifecycle-ansible, webauthn-python310, validation, ansible-core-2-12, ssh-config, networkmanager-uplink]
+    needs: [unit, bootstrap, mcp-provider-lifecycle-ansible, webauthn-python310, validation, ansible-core-2-12, ssh-config, networkmanager-uplink, owner-maintenance-boundary]
     runs-on: ubuntu-latest
     steps:
       - name: Require all pull request checks

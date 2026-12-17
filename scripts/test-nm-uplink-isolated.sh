@@ -177,10 +177,24 @@ nmcli -g IP4.DNS device show eth0 | grep -Fx "192.0.2.1"
 echo 'PASS: after carrier loss the DHCP profile reclaimed Ethernet from static fallback'
 nmcli con add type ethernet ifname wlan1 con-name preferred     ipv4.method manual ipv4.addresses 198.51.100.2/24 ipv4.gateway 198.51.100.1     ipv4.route-metric 50 ipv6.method disabled
 nmcli con up preferred
+# The DHCP profile can also retain the configured direct address.
+# Select the DHCP route's actual source, not the static address or an
+# unordered list of all addresses. Keep the direct profile contract.
+eth_lease=$(ip -4 route show default dev eth0 proto dhcp | awk '{for(i=1;i<NF;i++) if($i=="src") print $(i+1)}')
+[[ "$eth_lease" =~ ^192[.]0[.]2[.]10[0-9]$|^192[.]0[.]2[.]110$ ]]
+ip -4 -o addr show dev eth0 | grep -F " $eth_lease/24 "
+[[ "$(nmcli -g ipv4.addresses con show uuid "$primary")" = '192.0.2.2/24' ]]
+for _ in {1..20}; do
+    if ip -4 route get 203.0.113.2 | grep -qF 'dev wlan1' &&
+       ip -4 route get 203.0.113.1 from "$eth_lease" | grep -qF 'dev eth0'; then
+        break
+    fi
+    sleep .2
+done
 ip -4 route show default | grep -E 'dev eth0.*metric 200'
 ip -4 route get 203.0.113.2 | grep -F 'dev wlan1'
-ip -4 route get 203.0.113.1 from 192.0.2.2 | grep -F 'dev eth0'
-ping -I 192.0.2.2 -c1 -W2 203.0.113.1
+ip -4 route get 203.0.113.1 from "$eth_lease" | grep -F 'dev eth0'
+ping -I "$eth_lease" -c1 -W2 203.0.113.1
 ocpp_exchange() {
     rm -f /run/ocpp-ready
     OCPP_ADDRESS="$1" python3 - <<'PYTEST' &
@@ -247,7 +261,7 @@ asyncio.run(main())
 PYTEST
     wait "$listener"
 }
-ocpp_exchange 192.0.2.2
+ocpp_exchange "$eth_lease"
 nmcli con down preferred
 ip -4 route get 203.0.113.2 | grep -F 'dev eth0'
 echo 'PASS: DHCP default, preferred uplink, routed OCPP BootNotification on eth0 and link-loss fallback'
