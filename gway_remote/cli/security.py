@@ -19,10 +19,8 @@ def register(subparsers, names):
         from ..mcp_bearer import REQUEST_SCOPES
         bearer_issue.add_argument("--scope", choices=("gway:read", "gway:execute", *sorted(REQUEST_SCOPES)),
                                   default=None, help="Legacy or dedicated credential compatibility only.")
-        identity = bearer_ops.add_parser("initialize-operator", help="One-time operator identity migration")
-        identity.add_argument("principal", help="Independently verified historical execute root ID")
-        identity.add_argument("--passkey-principal", required=True,
-                              help="Existing independently verified Watchtower passkey administrator")
+        bearer_issue.add_argument("--adopt-existing-root", metavar="PUBLIC_ID",
+                                  help="First issuance only, if historical owner identity is ambiguous.")
         bind = bearer_ops.add_parser("bind-requests", help="Bind existing request producer and responder principals")
         bind.add_argument("producer_id")
         bind.add_argument("responder_id", help="Dedicated public ID or mobile for existing mobile inbox")
@@ -272,7 +270,7 @@ def dispatch(args, parser):
         # CLI-exclusive operator action. Never registered in MCP, mobile API, or
         # Agent Ops adapters. Issue requires an interactive console to avoid
         # leaking the one-time plaintext token to CI, log capture, or agents.
-        if args.bearer_action in ("issue", "initialize-operator", "issue-health-probe", "bind-requests") and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        if args.bearer_action in ("issue", "issue-health-probe", "bind-requests") and not (sys.stdin.isatty() and sys.stdout.isatty()):
             parser.exit(1, "gway-remote: issuing a bearer requires an interactive console\\n")
         from ..mcp_bearer import REQUEST_SCOPES
         if args.bearer_action == "bind-requests":
@@ -295,11 +293,11 @@ def dispatch(args, parser):
                 parser.error("probe lifetime must be 1..30 days")
             if input("Type gway-001 to authorize an isolated health probe: ") != "gway-001":
                 parser.exit(1, "probe issuance cancelled\n")
-        if args.bearer_action == "initialize-operator":
+        if args.bearer_action == "issue" and args.adopt_existing_root is not None:
+            if args.scope is not None:
+                parser.error("historical adoption is for first operator issuance only")
             if os.geteuid() != 0:
-                parser.exit(1, "gway-remote: operator migration requires root on Watchtower\n")
-            if input("Type initialize-operator to confirm the verified identity: ") != "initialize-operator":
-                parser.exit(1, "operator migration cancelled\n")
+                parser.exit(1, "gway-remote: historical adoption requires root on Watchtower\n")
         from ..mcp_bearer_cli import assume_auth_identity, BearerAdminError
         try:
             assume_auth_identity()
@@ -314,15 +312,16 @@ def dispatch(args, parser):
                 if args.scope is None:
                     if args.days > 30:
                         parser.error("operator bearer lifetime must be 1..30 days")
-                    print(registry.issue_operator(lifetime=args.days * 86400, operator_approved=True))
+                    options = ({"adopt_existing_root": args.adopt_existing_root}
+                               if args.adopt_existing_root is not None else {})
+                    token = registry.issue_operator(lifetime=args.days * 86400,
+                                                    operator_approved=True, **options)
+                    print(token)
+                    print("Persistent operator ID: " + registry.operator_identity()[0], file=sys.stderr)
                 else:
                     print(registry.issue(scope=args.scope, lifetime=args.days * 86400,
                                          operator_approved=(args.scope == "gway:execute" or args.scope in REQUEST_SCOPES)))
                 print("Save the credential securely; this value will not be shown again.", file=sys.stderr)
-            elif args.bearer_action == "initialize-operator":
-                registry.initialize_operator(principal=args.principal, passkey_principal=args.passkey_principal,
-                                             operator_approved=True)
-                print("Operator identity initialized. No credential issued.")
             elif args.bearer_action == "issue-health-probe":
                 print(json.dumps(registry.issue_health_probe_pair(lifetime=args.days*86400,operator_approved=True)))
                 print("Install privately on gway-001; revoke using parent_id. Never paste credentials into chat.",file=sys.stderr)
@@ -331,6 +330,9 @@ def dispatch(args, parser):
             else:
                 print("Bearer revoked")
         except (OSError, ValueError, PermissionError) as exc:
+            if str(exc) == "operator_history_ambiguous":
+                parser.exit(1, "gway-remote: multiple historical execute roots; no bearer issued. "
+                            "Use the existing owner-associated public ID with --adopt-existing-root once.\n")
             parser.exit(1, "gway-remote: local bearer administration unavailable: " + type(exc).__name__ + "\\n")
         return True
     if args.command == "watchtower":
