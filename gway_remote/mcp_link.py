@@ -76,7 +76,7 @@ def _html(form_token, *, requested_scope="gway:read", selectable=False, connect_
         "<label><input type='radio' name='scope' value='gway:read' checked>"
         " Read-only (read bearer)</label>"
         "<label><input type='radio' name='scope' value='gway:execute'>"
-        " Execute access (legacy execute bearer; a combined bearer grants both scopes)</label>"
+        " Execute access (explicitly grants broader access; legacy execute bearer grants execute only; a combined bearer grants both scopes)</label>"
         "<label><input type='radio' name='scope' value='gway:execute gway:read'>"
         " Read and execute (requires an administrator-issued combined bearer)"
         "</label></fieldset>"
