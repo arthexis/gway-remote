@@ -806,6 +806,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.federation is not None):
             try:
                 selected = federated_source_status(self.server.federation, artifact_api=getattr(self.server, "artifact_api", None))
+                # Classification counts are not caller admission. Report only verified
+                # capability booleans, without revealing the credential or principal.
+                selected["caller_admission"] = {"read": has_read, "execute": has_exec}
                 result = {"content": [{"type": "text",
                                       "text": json.dumps(selected, separators=(",", ":"))}]}
                 if version == "2026-07-28":

@@ -269,7 +269,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(403, "This sign-in form expired or was already submitted. "
                                         "Return to ChatGPT and start Connect again.")
                 # Do not reveal bearer validity; show scope guidance only.
-                return self.respond(403, _connect_error("gway:read or gway:execute"),
+                return self.respond(403, _connect_error("operator access" if self.flow.registry.operator_identity() is not None
+                                                       else "gway:read or gway:execute"),
                                     "text/html; charset=utf-8")
             # Respond with a document, not a cross-origin 303 chained to
             # the POST. Chromium may suppress the latter under form-action CSP,
