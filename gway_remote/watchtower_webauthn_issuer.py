@@ -121,7 +121,8 @@ class WatchtowerBearerIssuer:
 
     def begin_combined(self, *, principal, intent):
         """Challenge the exact, canonical action parameters; no token yet."""
-        if principal not in self.admins:
+        identity = self.registry.operator_identity()
+        if principal not in self.admins or (identity is not None and principal != identity[1]):
             raise PermissionError("administrator_required")
         canonical_admin_intent(intent)
         if intent["action"] != "issue_mcp_bearer":
@@ -134,7 +135,8 @@ class WatchtowerBearerIssuer:
 
     def issue_combined(self, *, principal, intent, challenge, credential):
         """Signed UV assertion bound to *all* requested token parameters."""
-        if principal not in self.admins:
+        identity = self.registry.operator_identity()
+        if principal not in self.admins or (identity is not None and principal != identity[1]):
             raise PermissionError("administrator_required")
         canonical_admin_intent(intent)
         if intent["action"] != "issue_mcp_bearer":
