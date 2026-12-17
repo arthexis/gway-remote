@@ -27,3 +27,17 @@ The existing periodic inventory publisher projects changes; no additional
 timer or grants. No MCP write tool, no new source of identity or permissions,
 no Ansible targeting groups. Operator must review labels and reconfirm after
 identity changes. No real node classifications are committed by this PR.
+
+## Authenticated MCP updates (#1100)
+
+`node_metadata_set` accepts `node` and `declaration` (the complete object above,
+or explicit null to clear). It requires the existing owner-associated combined
+OAuth lineage with `gway:execute`; legacy unassociated execute roots and
+read-only tokens cannot mutate declarations. The gateway forwards only this
+fixed request to the existing loopback enrollment owner, which independently
+revalidates the bearer before using the root-owned ledger operation. The
+public enrollment routes do not expose the internal endpoint. No shell,
+additional grant, passkey prompt, new credential, or second approval is used.
+The response acknowledges persisted metadata; `node_list` and
+`node_capabilities` reflect it after the existing snapshot refresh. It never
+changes execution eligibility or remote service state.

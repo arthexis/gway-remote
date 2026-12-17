@@ -29,14 +29,17 @@ ALLOWED_METHODS = frozenset({"server/discover", "initialize", "notifications/ini
 ALLOWED_TOOLS = frozenset({"mcp_source_status",
     "node_list", "node_capabilities", "node_file_download", "node_exec_preview",
     "node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status",
-    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic"})
+    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic", "node_metadata_set"})
 
-EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic"})
+EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set"})
 from .watchtower_exec_failure_receipts import FailureReceipts, ExecutionStageError, REQUEST_ID
 EXEC_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:execute"]}]}
 READ_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:read"]}]}
 
+from .node_metadata_mcp import METADATA_TOOL, call_owner_metadata
+
 EXEC_TOOLS = (
+    METADATA_TOOL,
     {"name": "node_exec_diagnostic", "_meta": EXEC_SECURITY,
      "description": "Read owned ledger state and bounded failure evidence; never executes.",
      "annotations": {"readOnlyHint": True},
@@ -914,6 +917,9 @@ class Handler(BaseHTTPRequestHandler):
                     if set(args) != {"request_id"}:
                         raise ValueError("invalid diagnostic arguments")
                     selected = failures.inspect(args["request_id"], principal)
+                elif name == "node_metadata_set":
+                    self.server.registry.owner_execution_principal(token)
+                    selected = call_owner_metadata(token, args)
                 elif self.server.bridge_transport is not None:
                     selected = self._bridge_node_tool(name, args, token)
                 elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds","profile"}):
