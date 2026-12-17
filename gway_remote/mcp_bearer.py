@@ -88,7 +88,7 @@ class BearerRegistry:
             raise PermissionError("direct_administrator_approval_required")
         if (type(principal) is not str or re.fullmatch(r"[0-9a-f]{24}", principal) is None
                 or type(passkey_principal) is not str
-                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}", passkey_principal) is None):
+                or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", passkey_principal) is None):
             raise ValueError("invalid_operator_identity")
         with self._db() as con:
             con.execute("BEGIN IMMEDIATE")
