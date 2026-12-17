@@ -334,7 +334,8 @@ class UnifiedOperatorTests(unittest.TestCase):
 
     def test_migration_does_not_elevate_legacy_or_machine_credentials(self):
         with self.assertRaises(PermissionError):
-            self.registry.issue_operator(operator_approved=True)
+            self.registry.issue_operator()
+        self.assertIsNone(self.registry.operator_identity())
         with self.assertRaises(PermissionError):
             self.registry.initialize_operator(principal=self.root, passkey_principal="owner")
         with self.assertRaises(ValueError):
@@ -361,6 +362,34 @@ class UnifiedOperatorTests(unittest.TestCase):
         self.assertTrue(self.verifier.verify(probe, required_scope="gway:health-probe"))
         self.assertFalse(self.verifier.verify(feed, required_scope="gway:execute"))
         self.assertFalse(self.verifier.verify(probe, required_scope="gway:execute"))
+
+    def test_first_issue_automatically_adopts_unique_legacy_root_without_passkey(self):
+        token = self.registry.issue_operator(operator_approved=True)
+        self.assertEqual(self.registry.operator_identity(), (self.root, ""))
+        self.assertEqual(self.verifier.execution_principal(token), self.root)
+        replacement = self.registry.issue_operator(operator_approved=True)
+        self.assertEqual(self.verifier.execution_principal(replacement), self.root)
+        self.assertFalse(self.verifier.verify(self.old_read, required_scope="gway:execute"))
+        self.assertFalse(self.verifier.verify(self.anchor))
+        with self.assertRaises(ValueError):
+            self.registry.issue_operator(operator_approved=True, adopt_existing_root=self.root)
+
+    def test_fresh_registry_and_ambiguous_history(self):
+        fresh = BearerRegistry(self.registry.path.with_name("fresh.sqlite"))
+        first = fresh.issue_operator(operator_approved=True)
+        identity = fresh.operator_identity()[0]
+        self.assertEqual(BearerVerifier(fresh.path).execution_principal(first), identity)
+        self.assertNotEqual(identity, first.split("_", 2)[1])
+        other = self.registry.issue(scope="gway:execute", operator_approved=True)
+        with self.assertRaisesRegex(ValueError, "operator_history_ambiguous"):
+            self.registry.issue_operator(operator_approved=True)
+        self.assertIsNone(self.registry.operator_identity())
+        with self.assertRaises(ValueError):
+            self.registry.issue_operator(operator_approved=True,
+                                         adopt_existing_root=self.old_read.split("_", 2)[1])
+        token = self.registry.issue_operator(operator_approved=True, adopt_existing_root=self.root)
+        self.assertEqual(self.verifier.execution_principal(token), self.root)
+        self.assertEqual(self.verifier.execution_principal(other), other.split("_", 2)[1])
 
     def test_migration_invalidates_unredeemed_legacy_consent_and_code(self):
         from gway_remote.mcp_bearer import COMBINED_SCOPE
