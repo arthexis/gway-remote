@@ -14,10 +14,14 @@ def register(subparsers, names):
     if "bearer" in names:
         bearer_parser = subparsers.add_parser("bearer", help="Local MCP bearer administration")
         bearer_ops = bearer_parser.add_subparsers(dest="bearer_action", required=True)
-        bearer_issue = bearer_ops.add_parser("issue", help="Generate a scoped MCP bearer at the local console")
+        bearer_issue = bearer_ops.add_parser(
+            "issue", help="Generate a legacy single-scope MCP bearer at the local console",
+            description="Issue one single-scope credential. gway:execute does not include gway:read. "
+                        "Use the existing Watchtower passkey administrator issuer for combined access.")
         bearer_issue.add_argument("--days", type=int, default=30)
         from ..mcp_bearer import REQUEST_SCOPES
-        bearer_issue.add_argument("--scope", choices=("gway:read", "gway:execute", *sorted(REQUEST_SCOPES)), default="gway:read")
+        bearer_issue.add_argument("--scope", choices=("gway:read", "gway:execute", *sorted(REQUEST_SCOPES)),
+                                  default="gway:read", help="Exact single scope; execute is not read plus execute.")
         bind = bearer_ops.add_parser("bind-requests", help="Bind existing request producer and responder principals")
         bind.add_argument("producer_id")
         bind.add_argument("responder_id", help="Dedicated public ID or mobile for existing mobile inbox")

@@ -230,6 +230,48 @@ class OAuthInteropTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(next(reversed(self.flow.codes.values()))[3], 'gway:read')
 
+    def test_explicit_combined_consent_requires_both_scopes_and_preserves_principal(self):
+        from gway_remote.mcp_bearer import COMBINED_SCOPE
+        parents = (
+            (self.registry.issue(), False),
+            (self.registry.issue(scope="gway:execute", operator_approved=True), False),
+            (self.registry.issue_combined(operator_approved=True), True),
+        )
+        for proof, allowed in parents:
+            with self.subTest(allowed=allowed):
+                status, headers, page = self.authorize(
+                    {**self.params, "scope": "gway:read gway:execute"})
+                self.assertEqual(status, 200)
+                self.assertIn(b"value='gway:execute gway:read'", page)
+                cookie = headers["Set-Cookie"].split(";", 1)[0]
+                session = cookie.split("=", 1)[1]
+                body = urlencode({"csrf": self.flow.pending[session][0],
+                                  "bearer": proof, "scope": COMBINED_SCOPE})
+                status, _, page = self.request(
+                    "POST", "/connect", body,
+                    {"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie})
+                self.assertEqual(status, 200 if allowed else 403)
+                if not allowed:
+                    self.assertEqual(self.flow.codes, {})
+                    continue
+                import html
+                import re
+                callback = html.unescape(re.search(rb"href='([^']+)'", page).group(1).decode())
+                code = parse_qs(urlsplit(callback).query)["code"][0]
+                result = self.flow.redeem(
+                    client_id=CLIENT, code=code, redirect_uri=CALLBACK,
+                    code_verifier=self.verifier, grant_type="authorization_code", resource=RESOURCE)
+                self.assertEqual(result["scope"], COMBINED_SCOPE)
+                verifier = BearerVerifier(self.registry.path)
+                principal = verifier.federated_principal(proof, scope="read")
+                for token in (result["access_token"], self.flow.refresh(
+                        client_id=CLIENT, refresh_token=result["refresh_token"],
+                        grant_type="refresh_token", resource=RESOURCE)["access_token"]):
+                    self.assertEqual(verifier.federated_principal(token, scope="read"), principal)
+                    self.assertEqual(verifier.federated_principal(token, scope="execute"), principal)
+                other = self.registry.issue_combined(operator_approved=True)
+                self.assertNotEqual(verifier.federated_principal(other, scope="read"), principal)
+
     def test_unknown_scopes_are_denied_without_logging_their_values(self):
         output = io.StringIO()
         with patch('sys.stderr', output), patch.object(mcp_link_http, 'AUDIT', mcp_link_http.OAuthAudit()), patch.dict('os.environ', {'GWAY_MCP_OAUTH_DIAGNOSTICS': '1'}):

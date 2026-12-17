@@ -66,7 +66,7 @@ OAUTH_PAGE_STYLE = ("<style>body{font:1rem system-ui;background:#111827;color:#f
 
 
 def _html(form_token, *, requested_scope="gway:read", selectable=False, connect_path="/connect"):
-    """Show the requested scope. Only missing client scope permits user selection."""
+    """Show exact consent options without implying legacy execute grants read."""
     if connect_path not in ("/connect", ANDROID_CONNECT):
         raise ValueError("invalid_connect_path")
     scope_text = escape(requested_scope, quote=True)
@@ -76,7 +76,9 @@ def _html(form_token, *, requested_scope="gway:read", selectable=False, connect_
         "<label><input type='radio' name='scope' value='gway:read' checked>"
         " Read-only (read bearer)</label>"
         "<label><input type='radio' name='scope' value='gway:execute'>"
-        " Read and execute commands (execute bearer; explicitly grants broader access)"
+        " Execute access (legacy execute bearer; a combined bearer grants both scopes)</label>"
+        "<label><input type='radio' name='scope' value='gway:execute gway:read'>"
+        " Read and execute (requires an administrator-issued combined bearer)"
         "</label></fieldset>"
         if selectable else
         "<p>Requested permission: <strong>" + scope_text + "</strong></p>"
@@ -106,9 +108,9 @@ def _connect_error(scope):
             "<title>GWA Remote connection denied</title>" + OAUTH_PAGE_STYLE
             + "</head><body><main><h1>Connection not authorized</h1>"
             "<p>The requested permission was <strong>" + requested + "</strong>. "
-            "Use a valid bearer with that scope. For command execution, reconnect "
-            "from ChatGPT requesting <code>gway:execute</code> and enter an "
-            "execute-scoped bearer issued on Watchtower.</p>"
+            "Use a valid bearer with that scope. Legacy console execute bearers grant "
+            "execute only. For both permissions, select Read and execute and use a "
+            "combined bearer issued through the existing Watchtower administrator flow.</p>"
             "<p>Start a new connection from ChatGPT; this form cannot be reused. "
             "No token information is displayed.</p></main></body></html>")
 
@@ -188,10 +190,16 @@ class LinkFlow:
             raise ValueError("csrf_denied")
         scope = pending[4]
         if selected_scope is not None:
-            if not pending[5] or selected_scope not in ("gway:read", "gway:execute"):
+            if not pending[5] or selected_scope not in ("gway:read", "gway:execute", COMBINED_SCOPE):
                 raise ValueError("scope_selection_denied")
             scope = selected_scope
-        if not self.registry.verify(bearer, required_scope=scope):
+        if scope == COMBINED_SCOPE:
+            # Explicit combined consent must never silently downscope or
+            # elevate a legacy parent. Both checks resolve the same bearer.
+            if not (self.registry.verify(bearer, required_scope="gway:read") and
+                    self.registry.verify(bearer, required_scope="gway:execute")):
+                raise ValueError("invalid_bearer")
+        elif not self.registry.verify(bearer, required_scope=scope):
             raise ValueError("invalid_bearer")
         # The UI explicitly labels execute as "Read and execute". A combined
         # parent may grant BOTH on that selection; old execute-only parents
