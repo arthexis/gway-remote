@@ -1,5 +1,5 @@
 """Fixed owner-authenticated operational metadata RPC; no generic administration."""
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 import json
 
 from .node_registry_inventory import (
@@ -95,5 +95,9 @@ def call_owner_metadata(token, args):
               or {key: metadata[key] for key in METADATA_FIELDS} != checked["declaration"]):
             raise ValueError("uncorrelated declaration reply")
         return result
+    except (HTTPException, OSError):
+        # A lost response does not establish whether persistence occurred.
+        # Never replay a write automatically.
+        raise ValueError("metadata outcome unavailable") from None
     finally:
         conn.close()

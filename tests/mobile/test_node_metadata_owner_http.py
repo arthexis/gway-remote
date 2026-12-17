@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from gway_remote import node_metadata_mcp as metadata, node_registry_inventory as inventory
-from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier
+from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier, COMBINED_SCOPE
 from gway_remote.mcp_bearer_gateway import make_server
 from gway_remote.watchtower_enrollment_http import make_handler
 
@@ -37,7 +37,10 @@ class OwnerMetadataHTTPTests(unittest.TestCase):
                        ("gway-005","wg","host-key","binding","active",now.isoformat(),
                         (now + timedelta(days=1)).isoformat()))
         self.registry = BearerRegistry(root / "auth.sqlite")
-        self.owner = self.registry.issue_operator(operator_approved=True)
+        self.owner_root = self.registry.issue_operator(operator_approved=True)
+        self.owner = self.registry.issue_oauth_pair(
+            parent_id=self.owner_root.split("_", 2)[1], scope=COMBINED_SCOPE,
+            client_id="metadata-test-client", expected_operator_mode=True)["access_token"]
         self.read = self.registry.issue()
         self.legacy = self.registry.issue(scope="gway:execute", operator_approved=True)
         self.verifier = BearerVerifier(self.registry.path)
@@ -72,7 +75,8 @@ class OwnerMetadataHTTPTests(unittest.TestCase):
             headers = {"Authorization":"Bearer "+token,"Content-Type":"application/json",**(extra or {})}
             conn.request("POST",path,json.dumps(body),headers)
             result = conn.getresponse()
-            return result.status, json.loads(result.read())
+            raw = result.read()
+            return result.status, json.loads(raw) if raw else None
         finally:
             conn.close()
 
@@ -105,6 +109,6 @@ class OwnerMetadataHTTPTests(unittest.TestCase):
         self.gateway.execution.exec.assert_not_called()
         cleared = self.call(self.owner,{"node":"gway-005","declaration":None})[1]
         self.assertEqual(json.loads(cleared["result"]["content"][0]["text"])["operational_metadata"]["status"],"unclassified")
-        self.assertTrue(self.registry.revoke(self.owner.split("_",2)[1]))
+        self.assertTrue(self.registry.revoke(self.owner_root.split("_",2)[1]))
         self.assertEqual(self.call(self.owner,args)[0],401)
         self.assertEqual(self.post(self.owner_server.server_port,metadata.INTERNAL_PATH,self.owner,args)[0],403)
