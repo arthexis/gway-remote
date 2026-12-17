@@ -248,7 +248,8 @@ class LinkFlow:
         # The requested scope must match the pre-issued operator credential.
         # The derived credential cannot outlive or exceed its parent.
         return self.registry.issue_oauth_pair(
-            parent_id=stored[2], scope=stored[3], client_id=client_id)
+            parent_id=stored[2], scope=stored[3], client_id=client_id,
+            expected_operator_mode=stored[4])
 
     @_serialized
     def refresh(self, *, client_id, refresh_token, grant_type, resource=None):
