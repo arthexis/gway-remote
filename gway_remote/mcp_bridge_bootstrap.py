@@ -35,23 +35,10 @@ def start_bridge(verifier, execution=None):
     if len(key) < 32:
         raise ValueError("weak bridge key")
 
-    def principal(token):
-        if not (verifier.verify(token, required_scope="gway:read")
-                or verifier.verify(token, required_scope="gway:execute")):
-            raise PermissionError("invalid bearer")
-        parts = token.split("_", 2)
-        if len(parts) != 3 or parts[0] != "gwr" or len(parts[1]) != 24:
-            raise PermissionError("invalid principal format")
-        try:
-            int(parts[1], 16)
-        except ValueError as exc:
-            raise PermissionError("invalid principal format") from exc
-        return parts[1]
-
     sessions = BridgeSessions(
         verifier=verifier, execution=execution,
         allowed_node=lambda token, node: bridge_node_allowed(execution, node),
-        read_principal=principal)
+        read_principal=verifier.bridge_read_principal)
     # The managed socket authenticates a session-bound audience for each call,
     # rather than pinning the entire gateway to gway-001.
     service = serve_managed_sessions(

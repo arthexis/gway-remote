@@ -25,6 +25,32 @@ class RenewalTests(unittest.TestCase):
             self.assertEqual(issue.call_count,1); self.assertEqual(send.call_count,1)
             state=json.loads(r.STATE.read_text()); self.assertEqual(state['phase'],'waiting')
             self.assertEqual(r.read_token(Path(state['pending'])),self.new)
+    def test_unified_renewal_requires_explicit_policy_and_current_stable_operator(self):
+        def status(token):
+            return {**self.status(token), 'scope':'gway:execute gway:read',
+                    'unified_operator':True, 'operator_principal':'c'*24}
+        with patch.object(r,'remote_status',side_effect=status),patch.object(r,'issue',return_value=self.new) as issue,patch.object(r,'send') as send:
+            with patch.object(r,'OPERATOR_MODE',False):
+                with self.assertRaises(RuntimeError): r.main()
+                issue.assert_not_called()
+            with patch.object(r,'OPERATOR_MODE',True):
+                r.main(); r.main()
+                issue.assert_called_once_with(scope=None)
+                send.assert_called_once()
+                self.assertEqual(json.loads(r.STATE.read_text())['operator_principal'],'c'*24)
+
+    def test_operator_policy_cannot_upgrade_legacy_or_change_principal(self):
+        with patch.object(r,'OPERATOR_MODE',True),patch.object(r,'remote_status',side_effect=self.status),patch.object(r,'issue') as issue:
+            with self.assertRaises(RuntimeError): r.main()
+            issue.assert_not_called()
+        def status(token):
+            return {**self.status(token), 'scope':'gway:execute gway:read',
+                    'unified_operator':True, 'operator_principal':('c' if token==self.old else 'd')*24}
+        with patch.object(r,'OPERATOR_MODE',True),patch.object(r,'remote_status',side_effect=status),patch.object(r,'issue',return_value=self.new),patch.object(r,'send') as send:
+            with self.assertRaises(RuntimeError): r.main()
+            send.assert_not_called()
+            self.assertEqual(json.loads(r.STATE.read_text())['phase'],'sending')
+
     def test_uncertain_send_blocks_retry(self):
         with patch.object(r,'remote_status',side_effect=self.status),patch.object(r,'issue',return_value=self.new) as issue,patch.object(r,'send',side_effect=OSError):
             with self.assertRaises(OSError): r.main()
@@ -56,10 +82,18 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_valid_policy_sets_recipient_and_lead(self):
         self.write_policy('[execute]\nrecipient="user@example.com"\nlead_days=5\n')
-        with patch.object(r, 'RECIPIENT', None), patch.object(r, 'LEAD', 1):
+        with patch.object(r, 'RECIPIENT', None), patch.object(r, 'LEAD', 1), patch.object(r,'OPERATOR_MODE',False):
             r.configure(self.path)
             self.assertEqual(r.RECIPIENT, 'user@example.com')
             self.assertEqual(r.LEAD, 5 * 86400)
+
+    def test_operator_mode_is_explicit_boolean(self):
+        with patch.object(r,'OPERATOR_MODE',False):
+            self.write_policy('[execute]\nrecipient="user@example.com"\nlead_days=5\noperator=true\n')
+            r.configure(self.path)
+            self.assertTrue(r.OPERATOR_MODE)
+            self.write_policy('[execute]\nrecipient="user@example.com"\nlead_days=5\noperator="true"\n')
+            with self.assertRaises(ValueError): r.configure(self.path)
 
     def test_permissions_and_unknown_identity_fail_closed(self):
         self.write_policy('[execute]\nrecipient="user@example.com"\nlead_days=5\n', 0o644)

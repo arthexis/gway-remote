@@ -25,6 +25,14 @@ class CliRegistryA5Tests(unittest.TestCase):
                 if arguments == "register --help":
                     for option in (b"renew", b"reset", b"--confirm-reset", b"--dry-run", b"--json", b"--all"):
                         self.assertIn(option, proc.stdout)
+                elif arguments == "bearer --help":
+                    for option in (b"issue", b"revoke", b"issue-health-probe",
+                                   b"install-observer", b"bind-requests"):
+                        self.assertIn(option, proc.stdout)
+                elif arguments == "bearer issue --help":
+                    for option in (b"--days", b"--scope", b"--adopt-existing-root", b"gway:read", b"gway:execute",
+                                   b"Legacy or dedicated credential compatibility only"):
+                        self.assertIn(option, proc.stdout)
                 else:
                     self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), expected['stdout_sha256'])
                 self.assertEqual(hashlib.sha256(proc.stderr).hexdigest(), expected['stderr_sha256'])

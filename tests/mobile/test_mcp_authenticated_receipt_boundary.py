@@ -35,7 +35,7 @@ class AuthenticatedReceiptBoundaryTests(unittest.TestCase):
                 "failure_stage": "worker_readiness"}
             sessions = BridgeSessions(
                 verifier=verifier, allowed_node=lambda token, node: node == "gway-001",
-                read_principal=lambda token: "reader", execution=executor)
+                read_principal=verifier.bridge_read_principal, execution=executor)
             key = b"k" * 32
             path = Path(home) / "bridge.sock"
             bridge = AuthenticatedBridge(
@@ -99,6 +99,34 @@ class AuthenticatedReceiptBoundaryTests(unittest.TestCase):
                         self.assertEqual(executor.exec.call_count, 1)
                         own = call(owner, "node_exec_diagnostic", {"request_id": rid})
                         self.assertEqual(json.loads(own["content"][0]["text"])["stage"],
+                                         "worker_readiness")
+                        outsider = call(other, "node_exec_diagnostic", {"request_id": rid})
+                        self.assertEqual(json.loads(outsider["content"][0]["text"])["status"],
+                                         "unknown")
+                        self.assertEqual(executor.exec.call_count, 1)
+                        # The historical request is still owned by its original
+                        # execute root, not a newly issued bearer identifier.
+                        registry.initialize_operator(principal=principal,
+                            passkey_principal="owner", operator_approved=True)
+                        first = registry.issue_operator(operator_approved=True)
+                        second = registry.issue_operator(operator_approved=True)
+                        from gway_remote.mcp_bearer import COMBINED_SCOPE
+                        pair = registry.issue_oauth_pair(
+                            parent_id=first.split("_", 2)[1],
+                            scope=COMBINED_SCOPE, client_id="chatgpt")
+                        first_access = pair["access_token"]
+                        self.assertEqual(verifier.bridge_read_principal(first_access), principal)
+                        self.assertEqual(verifier.execution_principal(first_access), principal)
+                        for current in (first_access, second):
+                            observed = call(current, "node_exec_diagnostic", {"request_id": rid})
+                            self.assertEqual(json.loads(observed["content"][0]["text"])["stage"],
+                                             "worker_readiness")
+                        registry.revoke(first.split("_", 2)[1])
+                        registry.revoke(principal)
+                        self.assertFalse(verifier.verify(first_access))
+                        self.assertEqual(verifier.execution_principal(second), principal)
+                        observed = call(second, "node_exec_diagnostic", {"request_id": rid})
+                        self.assertEqual(json.loads(observed["content"][0]["text"])["stage"],
                                          "worker_readiness")
                         outsider = call(other, "node_exec_diagnostic", {"request_id": rid})
                         self.assertEqual(json.loads(outsider["content"][0]["text"])["status"],
