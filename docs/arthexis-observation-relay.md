@@ -43,3 +43,29 @@ does not install a subscriber, timer, service or new credential. A verified
 existing authorized autonomous delivery context is still needed before
 connecting either trigger. Preserve the one-shot public operation and
 historical receipts; do not deploy these changes as autonomous acceptance.
+
+
+## Approved existing machine collector policy
+
+The owner authorized a narrow alternative to interactive OAuth: the existing
+gway-001 arthe collector service reads the exact due plan from ABB over its
+already pinned SSH/OS trust route. GWay's local `collector_receipt` function
+checks hostname and non-root service account, validates the closed plan
+schema, discovers the existing root-managed AgentOps provider registration,
+and uses the existing bounded stdio adapter with live read-only declaration
+validation for **only** task_status. The same normalization, identity and
+response bounds are shared with the gateway relay; a timeout can record
+unreachable, while denial/malformed responses fail closed. No generic tool
+selection, OAuth credential, SSH key or new execution grant is introduced.
+
+The existing ABB management-command service-user boundary authenticates
+the machine via the established SSH/sudo route, pins the configured owner
+epoch and association version, and appends using distinct
+`collector-owned-agentops-v1` provenance and a local audit. It does not
+impersonate an OAuth operator or assert that the read passed through
+Watchtower. The owner ID/epoch alone are not credentials. Existing authorized
+OS shell operators remain trusted, as in the catalog collector. Public
+gateway observation refresh still requires verified dual scope; no public
+MCP declaration changes. The existing collector's explicit disabled-by-default
+opt-in and deployment must be reviewed separately. No new scheduler or
+production activation is part of these PRs.
