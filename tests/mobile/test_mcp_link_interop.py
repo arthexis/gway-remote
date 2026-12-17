@@ -230,6 +230,38 @@ class OAuthInteropTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(next(reversed(self.flow.codes.values()))[3], 'gway:read')
 
+    def test_unified_operator_http_connect_has_no_scope_picker(self):
+        import html
+        import re
+
+        anchor = self.registry.issue(scope="gway:execute", operator_approved=True)
+        root = anchor.split("_", 2)[1]
+        self.registry.initialize_operator(principal=root, passkey_principal="admin",
+                                          operator_approved=True)
+        proof = self.registry.issue_operator(operator_approved=True)
+        status, headers, page = self.authorize({**self.params, "scope": "gway:read gway:execute"})
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"name='scope'", page)
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        session = cookie.split("=", 1)[1]
+        form = {"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie}
+        status, _, page = self.request("POST", "/connect",
+            urlencode({"csrf": self.flow.pending[session][0], "bearer": proof}), form)
+        self.assertEqual(status, 200)
+        self.assertNotIn(proof.encode(), page)
+        callback = html.unescape(re.search(rb"href='([^']+)'", page).group(1).decode())
+        code = parse_qs(urlsplit(callback).query)["code"][0]
+        exchange = dict(client_id=CLIENT, redirect_uri=CALLBACK, resource=RESOURCE,
+                        grant_type="authorization_code", code=code, code_verifier=self.verifier)
+        status, _, body = self.request("POST", "/oauth/token", urlencode(exchange),
+                                      {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual(result["scope"], "gway:execute gway:read")
+        verifier = BearerVerifier(self.registry.path)
+        self.assertEqual(verifier.federated_principal(result["access_token"], scope="read"), root)
+        self.assertEqual(verifier.execution_principal(result["access_token"]), root)
+
     def test_unknown_scopes_are_denied_without_logging_their_values(self):
         output = io.StringIO()
         with patch('sys.stderr', output), patch.object(mcp_link_http, 'AUDIT', mcp_link_http.OAuthAudit()), patch.dict('os.environ', {'GWAY_MCP_OAUTH_DIAGNOSTICS': '1'}):
