@@ -24,6 +24,7 @@ STATE = STATE_DIR / 'state.json'
 INITIAL = HOME / 'gway-mcp-execute-bearer.txt'
 NOTIFIER = str(HOME / '.local/bin/gway-system-notify')
 RECIPIENT = None
+OPERATOR_MODE = False
 SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10', 'watchtower']
 CONFIG = HOME / '.config/gway-remote/bearer-renewal.toml'
 TOKEN = re.compile(rb'\bgwr_[0-9a-f]{24}_[A-Za-z0-9_-]+\b')
@@ -38,12 +39,17 @@ if p is None: print(json.dumps({"found":False})); raise SystemExit()
 n=int(time.time())
 f=c.execute("select count(*) from delegations d join credentials x on x.key_id=d.key_id join oauth_refresh r on r.family_id=x.key_id where d.parent_id=? and x.revoked_at is null and x.expires_at>? and r.consumed_at is null and r.expires_at>?",(k,n,n)).fetchone()[0]
 unified=bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_identity'").fetchone() and c.execute("SELECT 1 FROM operator_identity WHERE singleton=1").fetchone())
-print(json.dumps({"found":True,"scope":p[0],"expires_at":p[1],"active":p[2] is None and p[1]>n,"linked":f>0,"unified_operator":unified}))'''
+op=None
+if unified:
+    row=c.execute("SELECT o.principal FROM operator_credentials o JOIN operator_identity i ON i.principal=o.principal WHERE o.key_id=? AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=o.key_id)",(k,)).fetchone()
+    if row: op=row[0]
+print(json.dumps({"found":True,"scope":p[0],"expires_at":p[1],"active":p[2] is None and p[1]>n,"linked":f>0,"unified_operator":unified,"operator_principal":op}))'''
 
 
 def configure(path=CONFIG):
     """Read operator-owned policy; credentials remain in their existing files."""
-    global RECIPIENT, LEAD
+    global RECIPIENT, LEAD, OPERATOR_MODE
+    OPERATOR_MODE = False
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
@@ -55,8 +61,11 @@ def configure(path=CONFIG):
         raise ValueError('invalid renewal configuration')
     config = doc.get('execute')
     if config is not None:
-        if type(config) is not dict or set(config) != {'recipient', 'lead_days'}:
+        if (type(config) is not dict or not {'recipient', 'lead_days'} <= set(config)
+                or not set(config) <= {'recipient', 'lead_days', 'operator'}
+                or type(config.get('operator', False)) is not bool):
             raise ValueError('invalid execute renewal policy')
+        OPERATOR_MODE = config.get('operator', False)
         recipient, days = config['recipient'], config['lead_days']
         if (not isinstance(recipient, str) or not re.fullmatch(r'[^\s@]+@[^\s@]+', recipient)
                 or type(days) is not int or not 1 <= days <= 29):
@@ -126,7 +135,8 @@ def remote_status(token):
 
 def issue(scope="gway:execute", days=30):
     master, slave = pty.openpty()
-    proc = subprocess.Popen(SSH[:-1] + ['-tt', SSH[-1], 'sudo', '-n', 'gway-remote', 'bearer', 'issue', '--scope', scope, '--days', str(days)],
+    args = ['--scope', scope] if scope is not None else []
+    proc = subprocess.Popen(SSH[:-1] + ['-tt', SSH[-1], 'sudo', '-n', 'gway-remote', 'bearer', 'issue', *args, '--days', str(days)],
                             stdin=slave, stdout=slave, stderr=slave, close_fds=True)
     os.close(slave); data = b''
     try:
@@ -168,12 +178,29 @@ def mail_context():
 def send(token, expires):
     mail, values = mail_context()
     date = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(expires))
-    body = ('Your new GWay Remote execute-only bearer expires '+date+'.\n\n'
+    kind = 'operator' if OPERATOR_MODE else 'execute-only'
+    guidance = ('Enter the operator bearer and select Connect. ' if OPERATOR_MODE else
+                'Choose execute explicitly. This bearer does not grant read access. ')
+    body = ('Your new GWay Remote '+kind+' bearer expires '+date+'.\n\n'
             'Reconnect GWay Remote in ChatGPT and enter the bearer below on the GWay consent page. '
-            'Choose execute explicitly. This bearer does not grant read access. '
-            'The existing connection does not automatically switch to this bearer.\n\n'
+            + guidance + 'The existing connection does not automatically switch to this bearer.\n\n'
             + token.decode() + '\n')
     mail['send_message'](values, channel='primary', subject='GWay Remote bearer renewal', body=body, attachments=[])
+
+
+def validate_renewal_parent(status):
+    """Do not let an old execute policy or credential bootstrap full authority."""
+    if OPERATOR_MODE:
+        if (not status.get('active') or status.get('scope') != 'gway:execute gway:read'
+                or not status.get('unified_operator')
+                or not re.fullmatch(r'[0-9a-f]{24}', status.get('operator_principal') or '')):
+            raise RuntimeError('operator renewal requires an existing valid operator credential')
+        return status['operator_principal']
+    if status.get('unified_operator'):
+        raise RuntimeError('legacy execute renewal retired; explicit operator policy required')
+    if not status.get('active') or status.get('scope') != 'gway:execute':
+        raise RuntimeError('legacy execute parent is invalid or expired')
+    return None
 
 
 def main(*, force=False):
@@ -199,31 +226,30 @@ def main(*, force=False):
         if state['phase'] == 'waiting':
             pending = read_token(Path(state['pending']))
             status = remote_status(pending)
-            if status.get('unified_operator'):
-                raise RuntimeError('legacy execute renewal retired; reconcile existing state without reissuing')
-            if not status.get('active') or status.get('scope') != 'gway:execute':
-                raise RuntimeError('replacement parent is invalid or expired')
+            principal = validate_renewal_parent(status)
+            if OPERATOR_MODE and state.get('operator_principal') != principal:
+                raise RuntimeError('replacement operator identity differs; reconcile existing state')
             if not status.get('linked'):
                 print('replacement emailed; awaiting operator reconnect'); return
             state = {'phase':'current', 'current':state['pending']}; save(state)
         if state['phase'] != 'current': raise RuntimeError('unknown schedule state')
         current = read_token(Path(state['current']))
         status = remote_status(current)
-        if status.get('unified_operator'):
-            raise RuntimeError('legacy execute renewal retired; use authorized operator issuance')
-        if not status.get('active') or status.get('scope') != 'gway:execute':
-            raise RuntimeError('current parent is invalid or expired')
+        principal = validate_renewal_parent(status)
         if not force and status['expires_at'] - int(time.time()) > LEAD:
             print('current bearer is not yet due for renewal'); return
         mail_context()
         state['phase']='issuing'; save(state)
-        new = issue()
+        new = issue(scope=None) if OPERATOR_MODE else issue()
         pending_path = STATE_DIR/('bearer-'+uuid.uuid4().hex)
         atomic_bytes(pending_path, new+b'\n')
-        state.update(phase='sending', pending=str(pending_path)); save(state)
+        state.update(phase='sending', pending=str(pending_path))
+        if OPERATOR_MODE:
+            state['operator_principal'] = principal
+        save(state)
         new_status = remote_status(new)
-        if not new_status.get('active') or new_status.get('scope') != 'gway:execute':
-            raise RuntimeError('new bearer failed validation')
+        if validate_renewal_parent(new_status) != principal:
+            raise RuntimeError('new bearer operator identity differs')
         send(new, new_status['expires_at'])
         state['phase']='waiting'; save(state)
         print('replacement submitted to mail server; awaiting operator reconnect')
