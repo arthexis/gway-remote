@@ -87,3 +87,59 @@ class ObservationRelayTests(unittest.TestCase):
         receipt = json.loads(args["receipt_json"])
         self.assertEqual(receipt["availability"], "unreachable")
         self.assertIsNone(receipt["status"])
+
+
+    def test_lifecycle_hint_requires_current_dual_admission(self):
+        verifier = Mock()
+        verifier.federated_principal.return_value = P
+        credential = object()
+        hint = {"execution_id": 42, "expected_tail": TAIL}
+        reply = relay.refresh_hint(self.fed, self.routes, hint,
+                                   verifier=verifier, credential=credential)
+        self.assertEqual(reply["structuredContent"]["outcome"], "recorded")
+        self.assertEqual(verifier.federated_principal.call_count, 2)
+        verifier.federated_principal.assert_any_call(credential, scope="execute")
+        verifier.federated_principal.assert_any_call(credential, scope="read")
+        self.transport.invoke.assert_called_once()
+        self.assertEqual(self.transport.invoke_principal.call_count, 2)
+
+    def test_lifecycle_stale_hint_does_not_read_or_append(self):
+        verifier = Mock()
+        verifier.federated_principal.return_value = P
+        reply = relay.refresh_hint(self.fed, self.routes,
+                                   {"execution_id": 42, "expected_tail": "d"*64},
+                                   verifier=verifier, credential=object())
+        self.assertEqual(reply["structuredContent"]["outcome"], "stale_hint")
+        self.transport.invoke.assert_not_called()
+        self.assertEqual(self.transport.invoke_principal.call_count, 1)
+
+    def test_lifecycle_denial_or_injected_identity_never_reaches_provider(self):
+        verifier = Mock()
+        hint = {"execution_id": 42, "expected_tail": TAIL}
+        for invalid in (hint | {"principal": P}, hint | {"task_id": TASK},
+                        hint | {"receipt_json": "{}"}, hint | {"execution_id": True}):
+            with self.assertRaises(PermissionError):
+                relay.refresh_hint(self.fed, self.routes, invalid,
+                                   verifier=verifier, credential=object())
+        verifier.federated_principal.assert_not_called()
+        verifier.federated_principal.side_effect = PermissionError("expired")
+        with self.assertRaises(PermissionError):
+            relay.refresh_hint(self.fed, self.routes, hint,
+                               verifier=verifier, credential=object())
+        verifier.federated_principal.side_effect = [P, "d"*24]
+        with self.assertRaises(PermissionError):
+            relay.refresh_hint(self.fed, self.routes, hint,
+                               verifier=verifier, credential=object())
+        self.transport.invoke.assert_not_called()
+        self.transport.invoke_principal.assert_not_called()
+
+    def test_lifecycle_terminal_plan_does_not_repeat_read(self):
+        verifier = Mock()
+        verifier.federated_principal.return_value = P
+        self.transport.invoke_principal.side_effect = [result({"plan": None})]
+        reply = relay.refresh_hint(self.fed, self.routes,
+                                   {"execution_id": 42, "expected_tail": TAIL},
+                                   verifier=verifier, credential=object())
+        self.assertEqual(reply["structuredContent"]["outcome"], "not_due")
+        self.transport.invoke.assert_not_called()
+        self.assertEqual(self.transport.invoke_principal.call_count, 1)
