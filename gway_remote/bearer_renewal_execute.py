@@ -37,7 +37,8 @@ p=c.execute("select scope,expires_at,revoked_at from credentials where key_id=?"
 if p is None: print(json.dumps({"found":False})); raise SystemExit()
 n=int(time.time())
 f=c.execute("select count(*) from delegations d join credentials x on x.key_id=d.key_id join oauth_refresh r on r.family_id=x.key_id where d.parent_id=? and x.revoked_at is null and x.expires_at>? and r.consumed_at is null and r.expires_at>?",(k,n,n)).fetchone()[0]
-print(json.dumps({"found":True,"scope":p[0],"expires_at":p[1],"active":p[2] is None and p[1]>n,"linked":f>0}))'''
+unified=bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_identity'").fetchone() and c.execute("SELECT 1 FROM operator_identity WHERE singleton=1").fetchone())
+print(json.dumps({"found":True,"scope":p[0],"expires_at":p[1],"active":p[2] is None and p[1]>n,"linked":f>0,"unified_operator":unified}))'''
 
 
 def configure(path=CONFIG):
@@ -198,6 +199,8 @@ def main(*, force=False):
         if state['phase'] == 'waiting':
             pending = read_token(Path(state['pending']))
             status = remote_status(pending)
+            if status.get('unified_operator'):
+                raise RuntimeError('legacy execute renewal retired; reconcile existing state without reissuing')
             if not status.get('active') or status.get('scope') != 'gway:execute':
                 raise RuntimeError('replacement parent is invalid or expired')
             if not status.get('linked'):
@@ -206,6 +209,8 @@ def main(*, force=False):
         if state['phase'] != 'current': raise RuntimeError('unknown schedule state')
         current = read_token(Path(state['current']))
         status = remote_status(current)
+        if status.get('unified_operator'):
+            raise RuntimeError('legacy execute renewal retired; use authorized operator issuance')
         if not status.get('active') or status.get('scope') != 'gway:execute':
             raise RuntimeError('current parent is invalid or expired')
         if not force and status['expires_at'] - int(time.time()) > LEAD:
