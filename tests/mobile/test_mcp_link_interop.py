@@ -381,6 +381,16 @@ class UnifiedOperatorTests(unittest.TestCase):
                              code_verifier=self.pkce, grant_type="authorization_code",
                              resource=RESOURCE)
         self.assertEqual(self.flow.codes, {})
+        # Simulate initialization between the browser's mode check and the
+        # registry's final token exchange. The write lock is the final fence.
+        with self.assertRaises(ValueError):
+            self.registry.issue_oauth_pair(
+                parent_id=combined.split("_", 2)[1], scope=COMBINED_SCOPE,
+                client_id=CLIENT, expected_operator_mode=False)
+        with self.assertRaises(ValueError):
+            self.registry.issue_oauth_pair(
+                parent_id=combined.split("_", 2)[1], scope=COMBINED_SCOPE,
+                client_id=CLIENT, expected_operator_mode=True)
 
     def test_one_operator_screen_and_rotation_stable_principal(self):
         from gway_remote.mcp_bearer import COMBINED_SCOPE
