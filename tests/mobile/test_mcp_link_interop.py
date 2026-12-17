@@ -266,3 +266,99 @@ class OAuthAuditTests(unittest.TestCase):
         with patch.dict('os.environ', {'GWAY_MCP_OAUTH_DIAGNOSTICS': '0'}), patch('sys.stderr', output):
             mcp_link_http.OAuthAudit().emit('token', 'issued', 200)
         self.assertEqual(output.getvalue(), '')
+
+
+class UnifiedOperatorTests(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.registry = BearerRegistry(Path(home.name) / "registry.sqlite")
+        self.verifier = BearerVerifier(self.registry.path)
+        self.old_read = self.registry.issue()
+        self.anchor = self.registry.issue(scope="gway:execute", operator_approved=True)
+        self.root = self.anchor.split("_", 2)[1]
+        self.flow = LinkFlow(self.registry, client_id=CLIENT, redirect_uri=CALLBACK)
+        self.pkce = "v"*43
+        self.challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(self.pkce.encode()).digest()).rstrip(b"=").decode()
+
+    def initialize(self):
+        self.registry.initialize_operator(principal=self.root, passkey_principal="owner",
+                                          operator_approved=True)
+
+    def begin(self, scope=None):
+        return self.flow.begin(client_id=CLIENT, redirect_uri=CALLBACK, resource=RESOURCE,
+                               response_type="code", code_challenge=self.challenge,
+                               code_challenge_method="S256", state="fixture-state", scope=scope)
+
+    def connect(self, token, scope=None, selected_scope=None):
+        session, page = self.begin(scope)
+        destination = self.flow.connect(session, self.flow.pending[session][0], token,
+                                        selected_scope=selected_scope)
+        code = parse_qs(urlsplit(destination).query)["code"][0]
+        return self.flow.redeem(client_id=CLIENT, code=code, redirect_uri=CALLBACK,
+                                code_verifier=self.pkce, grant_type="authorization_code",
+                                resource=RESOURCE)
+
+    def test_migration_does_not_elevate_legacy_or_machine_credentials(self):
+        with self.assertRaises(PermissionError):
+            self.registry.issue_operator(operator_approved=True)
+        with self.assertRaises(PermissionError):
+            self.registry.initialize_operator(principal=self.root, passkey_principal="owner")
+        with self.assertRaises(ValueError):
+            self.registry.initialize_operator(principal=self.old_read.split("_", 2)[1],
+                                              passkey_principal="owner", operator_approved=True)
+        feed = self.registry.issue(scope="gway:feed-publish", operator_approved=True)
+        probe = self.registry.issue_health_probe(operator_approved=True)
+        old_access = self.connect(self.old_read)
+        self.initialize()
+        with self.assertRaises(ValueError):
+            self.initialize()
+        self.assertTrue(self.verifier.verify(self.old_read))
+        self.assertFalse(self.verifier.verify(self.old_read, required_scope="gway:execute"))
+        self.assertFalse(self.verifier.verify(self.anchor, required_scope="gway:read"))
+        refreshed = self.flow.refresh(client_id=CLIENT, refresh_token=old_access["refresh_token"],
+                                      grant_type="refresh_token", resource=RESOURCE)
+        self.assertEqual(refreshed["scope"], "gway:read")
+        self.assertFalse(self.verifier.verify(refreshed["access_token"], required_scope="gway:execute"))
+        for legacy in (self.old_read, self.anchor, feed, probe,
+                       self.registry.issue_combined(operator_approved=True)):
+            with self.assertRaises(ValueError):
+                self.connect(legacy)
+        self.assertTrue(self.verifier.verify(feed, required_scope="gway:feed-publish"))
+        self.assertTrue(self.verifier.verify(probe, required_scope="gway:health-probe"))
+        self.assertFalse(self.verifier.verify(feed, required_scope="gway:execute"))
+        self.assertFalse(self.verifier.verify(probe, required_scope="gway:execute"))
+
+    def test_one_operator_screen_and_rotation_stable_principal(self):
+        from gway_remote.mcp_bearer import COMBINED_SCOPE
+        self.initialize()
+        with self.assertRaises(PermissionError):
+            self.registry.issue_operator(operator_approved=True, passkey_principal="other")
+        first = self.registry.issue_operator(operator_approved=True)
+        second = self.registry.issue_operator(operator_approved=True, passkey_principal="owner")
+        self.assertNotEqual(first, second)
+        for scope in (None, "gway:read", "gway:execute", "gway:read gway:execute"):
+            session, page = self.begin(scope)
+            self.assertNotIn("name='scope'", page)
+            self.assertIn("operator bearer", page)
+            with self.assertRaises(ValueError):
+                self.flow.connect(session, self.flow.pending[session][0], first,
+                                  selected_scope="gway:read")
+            result = self.connect(first, scope)
+            self.assertEqual(result["scope"], COMBINED_SCOPE)
+            for s in ("read", "execute"):
+                self.assertEqual(self.verifier.federated_principal(result["access_token"], scope=s), self.root)
+        next_pair = self.connect(second)
+        renewed = self.flow.refresh(client_id=CLIENT, refresh_token=next_pair["refresh_token"],
+                                    grant_type="refresh_token", resource=RESOURCE)
+        self.registry.revoke(first.split("_", 2)[1])
+        self.registry.revoke(self.root)
+        self.assertFalse(self.verifier.verify(first, required_scope="gway:execute"))
+        self.assertFalse(self.verifier.verify(result["access_token"]))
+        restarted = BearerVerifier(self.registry.path)
+        self.assertEqual(restarted.execution_principal(renewed["access_token"]), self.root)
+        self.assertEqual(restarted.federated_principal(renewed["access_token"], scope="read"), self.root)
+        self.assertFalse(restarted.verify(second, required_scope="gway:feed-publish"))
+        with self.assertRaises(ValueError):
+            self.connect(renewed["access_token"])
