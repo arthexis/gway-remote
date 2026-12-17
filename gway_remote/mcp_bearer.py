@@ -515,6 +515,16 @@ class BearerVerifier:
         root = self._feed_root(credential)
         return _operator_principal(self.path, root) or credential.split("_", 2)[1]
 
+    def owner_execution_principal(self, credential):
+        """Require the already enrolled operator lineage, not a legacy execute root."""
+        if not (self.verify(credential, required_scope="gway:read")
+                and self.verify(credential, required_scope="gway:execute")):
+            raise PermissionError("owner execution credential required")
+        principal = _operator_principal(self.path, self._feed_root(credential))
+        if principal is None:
+            raise PermissionError("owner execution credential required")
+        return principal
+
     def execution_principal(self, credential):
         """Verify the actual credential lineage, then resolve the stable operator ID."""
         if not self.verify(credential, required_scope="gway:execute"):

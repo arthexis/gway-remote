@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, Mock
 
 from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier
 from gway_remote.mcp_bearer_gateway import (
-    NODE_TOOLS, effective_catalog, make_server,
+    NODE_TOOLS, EXEC_TOOLS, effective_catalog, make_server,
 )
 from tests.helpers.mcp_federation import FederationCatalogFixture, fixture_tool
 
@@ -49,7 +49,7 @@ class EffectiveCatalogTests(unittest.TestCase):
                 local = [t["name"] for t in NODE_TOOLS]
                 self.assertEqual([t["name"] for t in tools[-len(local):]]
                                  if execution is None else
-                                 [t["name"] for t in tools[-len(local)-6:-6]], local)
+                                 [t["name"] for t in tools[-len(local)-len(EXEC_TOOLS):-len(EXEC_TOOLS)]], local)
                 self.assertEqual("node_exec" in rows, execution is not None)
 
     def test_upstream_shadow_and_duplicate_denied_equally(self):

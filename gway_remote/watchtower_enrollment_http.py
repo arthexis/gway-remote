@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import subprocess
+import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from .wireguard_enrollment_contract import (
 
 
 def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_endpoint: str,
-                 read_only_stage: bool = False):
+                 read_only_stage: bool = False, metadata_verifier=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "gway-remote-watchtower"
         sys_version = ""
@@ -97,7 +98,46 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
 
         do_HEAD = do_GET
 
+        def _owner_metadata(self):
+            # Independently verify the original bearer inside the root owner.
+            from .node_metadata_mcp import MAX_METADATA_BYTES, apply_owner_metadata, decode_json
+            from .mcp_bearer import BearerVerifier
+            if read_only_stage or provisioner is None:
+                self._send(404, {"error": "not_found"})
+                return
+            try:
+                self.connection.settimeout(8)
+                if (self.client_address[0] != "127.0.0.1"
+                        or self.headers.get("Transfer-Encoding") is not None
+                        or len(self.headers.get_all("Content-Length", [])) != 1
+                        or len(self.headers.get_all("Authorization", [])) != 1
+                        or len(self.headers.get_all("Content-Type", [])) != 1
+                        or self.headers.get("Content-Type") != "application/json"
+                        or any(self.headers.get(key) is not None for key in
+                               ("Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Real-IP"))):
+                    raise PermissionError("invalid internal request")
+                supplied = self.headers["Authorization"]
+                if not supplied.startswith("Bearer ") or len(supplied) > 512:
+                    raise PermissionError("owner credential required")
+                size = int(self.headers["Content-Length"])
+                if not 0 < size <= MAX_METADATA_BYTES:
+                    raise ValueError("invalid size")
+                verifier = metadata_verifier or BearerVerifier("/var/lib/gway-mcp-auth/credentials.sqlite3")
+                verifier.owner_execution_principal(supplied[7:])
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    raise ValueError("truncated request")
+                result = apply_owner_metadata(verifier, supplied[7:], decode_json(raw),
+                                              ledger=provisioner.ledger.path)
+            except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, RecursionError):
+                self._send(403, {"error": "metadata_update_rejected"})
+            else:
+                self._send(200, result)
+
         def do_POST(self) -> None:
+            from .node_metadata_mcp import INTERNAL_PATH
+            if self.path == INTERNAL_PATH:
+                return self._owner_metadata()
             collector = re.fullmatch(
                 r"/v1/bootstrap/([A-Za-z0-9_-]{32,128})/collector", self.path,
             )
