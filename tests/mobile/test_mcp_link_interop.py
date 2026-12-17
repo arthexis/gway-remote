@@ -362,6 +362,26 @@ class UnifiedOperatorTests(unittest.TestCase):
         self.assertFalse(self.verifier.verify(feed, required_scope="gway:execute"))
         self.assertFalse(self.verifier.verify(probe, required_scope="gway:execute"))
 
+    def test_migration_invalidates_unredeemed_legacy_consent_and_code(self):
+        from gway_remote.mcp_bearer import COMBINED_SCOPE
+        # Include the old combined proof so matching scope text alone cannot
+        # substitute for a post-migration consent decision.
+        combined = self.registry.issue_combined(operator_approved=True)
+        old_session, _ = self.begin("gway:read")
+        old_csrf = self.flow.pending[old_session][0]
+        session, _ = self.begin("gway:execute")
+        callback = self.flow.connect(session, self.flow.pending[session][0], combined)
+        code = parse_qs(urlsplit(callback).query)["code"][0]
+        self.assertEqual(next(iter(self.flow.codes.values()))[3], COMBINED_SCOPE)
+        self.initialize()
+        with self.assertRaises(ValueError):
+            self.flow.connect(old_session, old_csrf, self.old_read)
+        with self.assertRaises(ValueError):
+            self.flow.redeem(client_id=CLIENT, code=code, redirect_uri=CALLBACK,
+                             code_verifier=self.pkce, grant_type="authorization_code",
+                             resource=RESOURCE)
+        self.assertEqual(self.flow.codes, {})
+
     def test_one_operator_screen_and_rotation_stable_principal(self):
         from gway_remote.mcp_bearer import COMBINED_SCOPE
         self.initialize()
@@ -391,6 +411,11 @@ class UnifiedOperatorTests(unittest.TestCase):
         restarted = BearerVerifier(self.registry.path)
         self.assertEqual(restarted.execution_principal(renewed["access_token"]), self.root)
         self.assertEqual(restarted.federated_principal(renewed["access_token"], scope="read"), self.root)
+        self.assertEqual(restarted.bridge_read_principal(renewed["access_token"]), self.root)
+        self.assertEqual(restarted.bridge_read_principal(self.old_read),
+                         self.old_read.split("_", 2)[1])
+        with self.assertRaises(PermissionError):
+            restarted.bridge_read_principal(result["access_token"])
         self.assertFalse(restarted.verify(second, required_scope="gway:feed-publish"))
         with self.assertRaises(ValueError):
             self.connect(renewed["access_token"])
