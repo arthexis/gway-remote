@@ -86,6 +86,30 @@ class CombinedIssuerTests(unittest.TestCase):
         self.assertNotIn(token["bearer"].encode(), self.receipts.path.read_bytes())
         self.assertNotIn(token["bearer"].encode(), self.ledger.path.read_bytes())
 
+    def test_signed_operator_issuance_preserves_enrolled_identity(self):
+        anchor = self.registry.issue(scope="gway:execute", operator_approved=True)
+        root = anchor.split("_", 2)[1]
+        self.registry.initialize_operator(principal=root, passkey_principal="admin",
+                                          operator_approved=True)
+        first, second = self.signed_issue(), self.signed_issue()
+        verifier = BearerVerifier(self.registry.path)
+        self.assertNotEqual(first["bearer_id"], second["bearer_id"])
+        for token in (first, second):
+            self.assertEqual(token["scopes"], BOTH)
+            self.assertEqual(verifier.execution_principal(token["bearer"]), root)
+            self.assertEqual(verifier.federated_principal(token["bearer"], scope="read"), root)
+        self.registry.revoke(first["bearer_id"])
+        self.assertFalse(verifier.verify(first["bearer"]))
+        self.assertTrue(verifier.verify(second["bearer"]))
+        self.assertEqual(verifier.execution_principal(second["bearer"]), root)
+        with sqlite3.connect(self.receipts.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM receipts").fetchone()[0], 2)
+        # An allowlisted administrator who is not the enrolled operator cannot
+        # start the unified issuer ceremony.
+        self.issuer.admins = frozenset({"admin", "other"})
+        with self.assertRaises(PermissionError):
+            self.issuer.begin_combined(principal="other", intent=self.intent())
+
     def test_wrong_intent_and_replay_never_mint(self):
         intent = self.intent()
         options = self.issuer.begin_combined(principal="admin", intent=intent)
