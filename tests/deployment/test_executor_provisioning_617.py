@@ -92,14 +92,17 @@ class ProvisioningIdentityTests(unittest.TestCase):
     def test_ansible_uses_verified_account_primary_group_not_username(self):
         from pathlib import Path
         root = Path(__file__).resolve().parents[2]
-        for path in ("node-exec-select.yml", "node-mcp-deploy.yml"):
+        for path in ("node-exec-selected-prerequisites.yml", "node-mcp-deploy.yml"):
             source = (root / "ansible/roles/gway_remote/tasks" / path).read_text()
             self.assertIn('group: "{{ getent_passwd[gway_remote_exec_run_user][2] }}"', source)
             self.assertNotIn('group: "{{ gway_remote_exec_run_user }}"', source)
 
     def test_ansible_prepares_selected_user_manager_before_cutover(self):
         root = Path(__file__).resolve().parents[2]
-        yml = (root / "ansible/roles/gway_remote/tasks/node-exec-select.yml").read_text()
+        tasks = root / "ansible/roles/gway_remote/tasks"
+        selection = (tasks / "node-exec-select.yml").read_text()
+        self.assertIn("include_tasks: node-exec-selected-prerequisites.yml", selection)
+        yml = (tasks / "node-exec-selected-prerequisites.yml").read_text() + selection
         self.assertIn('loginctl, enable-linger, "{{ gway_remote_exec_run_user }}"', yml)
         self.assertIn('name: "user@{{ getent_passwd[gway_remote_exec_run_user][1] }}.service"', yml)
         self.assertIn("exec_selected_runtime.stat.mode in ['0700', '0770']", yml)

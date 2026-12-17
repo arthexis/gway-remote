@@ -11,7 +11,8 @@ import subprocess
 import time
 
 from .node_exec_contract import (validate_command, PROFILE_PROTOCOL_VERSION,
-    experimental_runtime_seconds, RELAY_ONLY_NODE, PROFILE_START_WORK_SECONDS)
+    experimental_runtime_seconds, RELAY_ONLY_NODE, PROFILE_START_WORK_SECONDS,
+    MEMORY_PROFILE_VERSION, DEFAULT_MEMORY_BYTES, MAX_PROFILE_MEMORY_CAPACITY, profile_memory_bytes, profile_wire_fields, PROFILE_SLOT_COSTS)
 from .node_exec_worker import validate_request_id
 from .watchtower_exec_transport import RequestLedger, DormantRelay, HEX_SHA256, pinned_transport
 from . import node_registry_inventory
@@ -82,13 +83,38 @@ class AuthorizedExecution:
                 or type(reply.get("concurrent_jobs_per_node")) is not int
                 or not 2 <= reply["concurrent_jobs_per_node"] <= 8):
             raise PermissionError("node runtime profile not negotiated")
-        return budget
+        memory = profile_memory_bytes(profile)
+        capacity = reply["concurrent_jobs_per_node"]
+        if (type(reply.get("slot_capacity")) is not int
+                or reply["slot_capacity"] != capacity
+                or reply.get("profile_slot_costs") != PROFILE_SLOT_COSTS
+                or any(type(v) is not int for v in reply["profile_slot_costs"].values())
+                or PROFILE_SLOT_COSTS[profile] > capacity):
+            raise PermissionError("node weighted slots not negotiated")
+        headroom = DEFAULT_MEMORY_BYTES if PROFILE_SLOT_COSTS[profile] < capacity else 0
+        if (type(reply.get("memory_profile_version")) is not int
+                or reply["memory_profile_version"] != MEMORY_PROFILE_VERSION
+                or type(reply.get("profile_memory_bytes")) is not dict
+                or type(reply["profile_memory_bytes"].get(profile)) is not int
+                or reply["profile_memory_bytes"][profile] != memory
+                or type(reply.get("memory_capacity_bytes")) is not int
+                or not memory + headroom <= reply["memory_capacity_bytes"] <= MAX_PROFILE_MEMORY_CAPACITY):
+            raise PermissionError("node memory profile not negotiated")
+        return memory
+
+    def _bound_digest(self, request_id, node, command, principal, host_key, profile):
+        from .watchtower_exec_transport import _digest
+        binding = self.ledger.profile_binding(request_id)
+        if (binding["profile"] if binding else None) != profile:
+            raise PermissionError("request ID already bound to another job")
+        return _digest(node, command, principal, host_key, profile,
+                       binding.get("memory_max_bytes") if binding else None)
 
     def _execution_start_receipt(self, request_id, node, status, profile):
         response = {"request_id":request_id, "node":node, "status":status}
         if profile is not None:
-            response.update(profile=profile, runtime_seconds=experimental_runtime_seconds(profile),
-                            profile_version=PROFILE_PROTOCOL_VERSION)
+            binding = self.ledger.profile_binding(request_id)
+            response.update(profile=profile, **profile_wire_fields(binding))
             reason = self.ledger.profile_rejection(request_id)
             if reason is not None:
                 response["reason"] = reason
@@ -118,20 +144,20 @@ class AuthorizedExecution:
                 raise
             prior = None
         if prior is not None:
-            from .watchtower_exec_transport import _digest
             if (prior["node"] != node or prior["principal"] != principal or
                     prior["host_key_sha256"] != pinned_transport(self.relay.transport, node).node.host_key_sha256 or
-                    prior["command_sha256"] != _digest(node, command, principal,
+                    prior["command_sha256"] != self._bound_digest(request_id, node, command, principal,
                         pinned_transport(self.relay.transport, node).node.host_key_sha256, profile)):
                 raise PermissionError("request ID already bound to another job")
             if profile is not None and prior["state"] == "reserved":
                 self.ledger.expire_profile_reservation(request_id)
                 prior = self.ledger.get(request_id)
             return self._execution_start_receipt(request_id, node, prior["state"], profile)
+        memory = None
         if profile is not None:
             # Do not negotiate/retry an existing ID. An old node must fail
             # before a new reservation, never fall back to a v1 submit.
-            self._negotiate_profile(node, profile, deadline)
+            memory = self._negotiate_profile(node, profile, deadline)
             if time.monotonic() >= deadline:
                 raise TimeoutError("profile negotiation deadline exhausted")
         # Persist the original dispatch window for restart recovery.
@@ -143,15 +169,14 @@ class AuthorizedExecution:
             self.ledger.reserve(request_id=request_id, node=node, command=command,
                                 principal=principal,
                                 host_key_sha256=pinned_transport(self.relay.transport, node).node.host_key_sha256,
-                                expires_at=expiry, **({"profile":profile} if profile is not None else {}))
+                                expires_at=expiry, **({"profile":profile, "memory_max_bytes":memory} if profile is not None else {}))
         except ValueError:
             # Another request with this ID may have won the atomic reservation.
             # Re-read and prove exact identity before returning; never redispatch.
-            from .watchtower_exec_transport import _digest
             existing = self.ledger.get(request_id)
             if (existing["node"] != node or existing["principal"] != principal
                     or existing["host_key_sha256"] != pinned_transport(self.relay.transport, node).node.host_key_sha256
-                    or existing["command_sha256"] != _digest(node, command, principal,
+                    or existing["command_sha256"] != self._bound_digest(request_id, node, command, principal,
                         pinned_transport(self.relay.transport, node).node.host_key_sha256, profile)):
                 raise PermissionError("request ID already bound to another job")
             if profile is not None and existing["state"] == "reserved":

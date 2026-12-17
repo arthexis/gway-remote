@@ -3,6 +3,17 @@ on:
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
+    inputs:
+      retry_failed_request:
+        description: Exact failed Arthexis deployment request ID (verified cleanup required)
+        required: false
+        type: string
+        default: ''
+      reconcile_active_provider:
+        description: Reconcile only the manifest of the already active exact Arthexis release
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -41,6 +52,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ needs.admission.outputs.revision }}
+          RETRY_FAILED_REQUEST: ${{ inputs.retry_failed_request || '' }}
+          RECONCILE_ACTIVE_PROVIDER: ${{ inputs.reconcile_active_provider && '1' || '0' }}
         run: |
           set -eu
           test "$(hostname -s)" = gway-001
@@ -49,4 +62,12 @@ jobs:
           current="$(python3 scripts/arthexis-main-admission.py)"
           if [ "$current" != "$TARGET" ]; then echo "Main or CI superseded; no deployment"; exit 0; fi
           unset GH_TOKEN
-          bash scripts/reconcile-arthexis-main.sh "$GITHUB_SHA" "$TARGET"
+          if [[ -n "$RETRY_FAILED_REQUEST" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == arthexis ]]
+            [[ "$RETRY_FAILED_REQUEST" =~ ^[a-f0-9]{32}$ ]]
+          fi
+          if [[ "$RECONCILE_ACTIVE_PROVIDER" == 1 ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == arthexis ]]
+            [[ -z "$RETRY_FAILED_REQUEST" ]]
+          fi
+          bash scripts/reconcile-arthexis-main.sh "$GITHUB_SHA" "$TARGET" "$RETRY_FAILED_REQUEST" "$RECONCILE_ACTIVE_PROVIDER"

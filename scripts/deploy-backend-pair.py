@@ -1,6 +1,7 @@
 """Coordinate exact-main installations with an orchestration-only parallel lane."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import ast
 from pathlib import Path
 import re
 import subprocess
@@ -50,6 +51,30 @@ def install_pair(run, watchtower, parallel):
     return statuses
 
 
+def gate_version(path):
+    """Read the literal capability, never import a candidate as root."""
+    if not path.exists():
+        return 0
+    tree = ast.parse(path.read_text())
+    versions = [ast.literal_eval(node.value) for node in tree.body
+                if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "GATE_CAPABILITY_VERSION"
+                    for t in node.targets)]
+    if not versions:
+        return 1
+    if len(versions) != 1 or type(versions[0]) is not int or versions[0] < 2:
+        raise ValueError("invalid executor gate capability")
+    return versions[0]
+
+
+ACTIVE_GATE = Path("/opt/gway-remote/gway_remote/node_exec_update_gate.py")
+
+
+def first_activation():
+    target = HERE.parent / "gway_remote/node_exec_update_gate.py"
+    return gate_version(target) >= 3 and gate_version(ACTIVE_GATE) < 3
+
+
 def run_phase(phase):
     with OUTPUT_LOCK:
         print(f"Starting {phase}", flush=True)
@@ -88,6 +113,8 @@ def main():
         ["git", "diff", "--no-renames", "--name-only", "-z", before, head, "--"])
     if not paths.endswith(b"\0"):
         raise SystemExit("unverified change set")
+    if first_activation():
+        raise SystemExit("legacy broker requires explicit owner maintenance transition")
     parallel = (watch == "true" and orchestration_only(paths[:-1].decode().split("\0"))
                 and run_phase("base") == 0)
     print(f"Deployment mode: {'parallel' if parallel else 'sequential'}", flush=True)

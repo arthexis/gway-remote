@@ -7,9 +7,10 @@ from unittest.mock import Mock, patch
 from gway_remote.mcp_federated_catalog import catalog_from_nodes, route_provider_call
 from gway_remote.mcp_owner_bound_wire import make_payload
 from gway_remote.mcp_source_registry import SourceRegistration
-from gway_remote.node_exec_contract import (ABB_DRIVE_SCOPES, abb_drive_registration,
+from gway_remote.node_exec_contract import (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_PRODUCT_SCOPES, ABB_ARTHEXIS_WEBHOOK_SCOPES, ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_DEPENDENCY_SCOPES, abb_drive_allowed, abb_drive_registration,
     abb_provider_catalog_allowed, validate_abb_relay_request)
 from gway_remote.node_exec_protocol import serve_one
+from gway_remote.node_exec_contract import ABB_ARTHEXIS_CURRENT_SCOPES, ABB_ARTHEXIS_OBSERVATION_SCOPES, ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES, ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG
 
 NODE = "ocpp-abb-1"
 REV = "b"*40
@@ -45,6 +46,131 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
         assert not abb_provider_catalog_allowed(good)
         assert not catalog_from_nodes((), {NODE: {"node": NODE, "providers": [good]}})[0]
 
+
+    def test_financial_catalog_is_exact_and_rolling_compatible(self):
+        name = "arthexis_financial_evidence_review"
+        old = catalog()
+        assert abb_provider_catalog_allowed(old)
+        new = catalog()
+        tool = {"name": name, "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": True, "destructiveHint": False}}
+        new["tools"].append(tool)
+        assert len(ABB_ARTHEXIS_FINANCIAL_SCOPES) == 9 and abb_provider_catalog_allowed(new)
+        assert abb_drive_allowed("arthexis", name, "read")
+        assert not abb_drive_allowed("odoo", name, "read")
+        assert not abb_drive_allowed("arthexis", "arbitrary", "read")
+        tools, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [new]}})
+        assert len(tools) == 8
+        verified = {"name": "arthexis_financial_evidence_verify", "inputSchema": {"type": "object"},
+                    "annotations": {"readOnlyHint": False, "destructiveHint": False}}
+        full = {**new, "tools": [*new["tools"], verified]}
+        assert abb_provider_catalog_allowed(full)
+        assert abb_drive_allowed("arthexis", verified["name"], "execute")
+        assert not abb_drive_allowed("arthexis", verified["name"], "read")
+        verified["annotations"]["readOnlyHint"] = True
+        assert not abb_provider_catalog_allowed(full)
+        bound = Mock(return_value={"ok": True})
+        legacy = Mock()
+        assert route_provider_call(routes, "ocpp_abb_1_arthexis__" + name, {},
+                                   authorized_scope="read", invoke=legacy,
+                                   verified_principal="a"*24, invoke_principal=bound) == {"ok": True}
+        legacy.assert_not_called()
+        tool["annotations"]["readOnlyHint"] = False
+        assert not abb_provider_catalog_allowed(new)
+        tool["annotations"]["readOnlyHint"] = True
+        new["tools"].pop(0)
+        assert not abb_provider_catalog_allowed(new)
+        new["tools"].append(tool)
+        assert not abb_provider_catalog_allowed(new)
+
+    def test_dependency_catalog_and_scope(self):
+        full = catalog()
+        for name, scope in ABB_ARTHEXIS_PRODUCT_SCOPES.items():
+            if name not in ABB_DRIVE_SCOPES:
+                full["tools"].append({"name": name, "inputSchema": {"type": "object"},
+                    "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False}})
+        assert len(full["tools"]) == 17 and abb_provider_catalog_allowed(full)
+        tools, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [full]}})
+        assert len(tools) == 17
+        for name, scope in ABB_ARTHEXIS_DEPENDENCY_SCOPES.items():
+            assert abb_drive_allowed("arthexis", name, "execute")
+            assert abb_drive_allowed("arthexis", name, "read") == (scope == "read")
+            validate_abb_relay_request({"operation": "provider_owner_" + scope,
+                "provider": "arthexis", "tool": name, "arguments": {}})
+            if scope == "execute":
+                with self.assertRaises(PermissionError):
+                    validate_abb_relay_request({"operation": "provider_owner_read",
+                        "provider": "arthexis", "tool": name, "arguments": {}})
+        capture = next(t for t in full["tools"] if t["name"] == "arthexis_dependency_capture")
+        capture["annotations"]["readOnlyHint"] = True
+        assert not abb_provider_catalog_allowed(full)
+        capture["annotations"]["readOnlyHint"] = False
+        assert not abb_provider_catalog_allowed({**full, "tools": full["tools"][:-1]})
+        assert not abb_provider_catalog_allowed({**full, "tools": full["tools"] + [capture]})
+        assert not abb_drive_allowed("arthexis", "arthexis_dependency_delete", "execute")
+
+    def test_webhook_catalog_exact_owner_bound_scopes(self):
+        full = catalog()
+        full["tools"] = [
+            {"name": name, "inputSchema": {"type": "object"},
+             "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False,
+                             "idempotentHint": True, "openWorldHint": False}}
+            for name, scope in ABB_ARTHEXIS_SCOPES.items()]
+        self.assertEqual(len(full["tools"]), 20)
+        self.assertTrue(abb_provider_catalog_allowed(full))
+        tools, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [full]}})
+        self.assertEqual(len(tools), 20)
+        for name, scope in ABB_ARTHEXIS_WEBHOOK_SCOPES.items():
+            route = "ocpp_abb_1_arthexis__" + name
+            self.assertEqual(routes[route][3], scope)
+            self.assertEqual(abb_drive_allowed("arthexis", name, "read"), scope == "read")
+            validate_abb_relay_request({"operation": "provider_owner_" + scope,
+                "provider": "arthexis", "tool": name, "arguments": {}})
+            if scope == "execute":
+                with self.assertRaises(PermissionError):
+                    route_provider_call(routes, route, {}, authorized_scope="read", invoke=Mock())
+            tool = next(t for t in full["tools"] if t["name"] == name)
+            for key in tool["annotations"]:
+                original = tool["annotations"][key]
+                tool["annotations"][key] = not original
+                self.assertFalse(abb_provider_catalog_allowed(full))
+                tool["annotations"][key] = original
+        self.assertFalse(abb_provider_catalog_allowed({**full, "tools": full["tools"][:-1]}))
+        self.assertFalse(abb_provider_catalog_allowed({**full, "tools": full["tools"] + [full["tools"][-1]]}))
+        self.assertFalse(abb_drive_allowed("arthexis", "arthexis_webhook_rotate", "execute"))
+
+    def test_release_train_catalog_exact_owner_bound_scopes(self):
+        full = catalog()
+        full["tools"] = [
+            {"name": name, "inputSchema": {"type": "object"},
+             "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False,
+                             "idempotentHint": True, "openWorldHint": False}}
+            for name, scope in ABB_ARTHEXIS_CURRENT_SCOPES.items()]
+        self.assertEqual(len(full["tools"]), 33)
+        self.assertTrue(abb_provider_catalog_allowed(full))
+        tools, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [full]}})
+        self.assertEqual(len(tools), 33)
+        for name, scope in {**ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES, **ABB_ARTHEXIS_OBSERVATION_SCOPES}.items():
+            route = "ocpp_abb_1_arthexis__" + name
+            self.assertEqual(routes[route][3], scope)
+            self.assertEqual(abb_drive_allowed("arthexis", name, "read"), scope == "read")
+            validate_abb_relay_request({"operation": "provider_owner_" + scope,
+                "provider": "arthexis", "tool": name, "arguments": {}})
+            if scope == "execute":
+                with self.assertRaises(PermissionError):
+                    route_provider_call(routes, route, {}, authorized_scope="read", invoke=Mock())
+            tool = next(t for t in full["tools"] if t["name"] == name)
+            for key in tuple(tool["annotations"]):
+                original = tool["annotations"][key]
+                tool["annotations"][key] = not original
+                self.assertFalse(abb_provider_catalog_allowed(full))
+                tool["annotations"][key] = original
+        self.assertFalse(abb_provider_catalog_allowed({**full, "tools": full["tools"][:-1]}))
+        self.assertFalse(abb_provider_catalog_allowed({**full, "tools": full["tools"] + [full["tools"][-1]]}))
+        self.assertFalse(abb_drive_allowed("arthexis", "arthexis_drive_release_train_dispatch", "execute"))
+        self.assertFalse(abb_drive_allowed("arthexis", "arthexis_drive_issue_delete", "execute"))
+        legacy = {**full, "tools": [t for t in full["tools"] if t["name"] in ABB_ARTHEXIS_TRAIN_CATALOG]}
+        self.assertTrue(abb_provider_catalog_allowed(legacy))
 
     def test_relay_denies_unlisted_and_legacy(self):
         args = {"provider": "arthexis", "tool": "arthexis_drive_prepare", "arguments": {}}

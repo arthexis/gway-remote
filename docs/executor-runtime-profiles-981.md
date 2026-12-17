@@ -28,7 +28,7 @@ owner from polling or cancelling a previously accepted request.
 
 The gateway checks its policy, asks the pinned node for the separate
 `runtime_profiles` operation, and requires correlated identity, version 2,
-exact requested budget and at least two configured execution slots. Only then
+exact requested budget, weighted slot costs and enough configured slots for the profile. Only then
 does it reserve the request ID, digest (including version/profile/budget),
 and profile binding in the durable gateway ledger. The node rechecks its
 own policy at `submit_profile` time. An unsupported version or wrong budget
@@ -46,10 +46,12 @@ uncertain; no automatic retry or downgrade.
 
 ## Capacity and deadlines
 
-The node serializes all admissions in SQLite. Experimental jobs cannot occupy
-the last ordinary slot, and no more than one 900-second job can be queued or
-running at once. Staged-but-not-cleaned jobs still count. A one-slot node
-does not advertise experimental profiles. The fixed periodic hostname probe may use a free slot beside ordinary
+The node serializes weighted admissions in SQLite. Automatic capacity is four
+slots on hosts with at least four logical CPUs (fewer on smaller hosts). Default
+jobs cost one slot, standard two, extended three. Two standard jobs can fill
+the pool; extended plus default can also fill it. Existing root-controlled
+capacity overrides remain valid. Staged-but-not-cleaned jobs still count;
+profiles costing more than the configured pool are not advertised. The fixed periodic hostname probe may use a free slot beside ordinary
 or profiled work on managed nodes; only one periodic probe can be active.
 ABB retains its exclusive idle-only admission. A confirmed busy tick on
 a managed node persists priority for the next five-minute slot: one spare
@@ -117,3 +119,41 @@ The loopback HTTPS regression exercises real TLS certificate verification,
 actual gateway and signed Unix bridge with synthetic authorization and node
 transport. Live external HTTPS profile testing still needs independently
 authorized isolated acceptance, not a production policy change.
+
+## Negotiated memory (version 3)
+
+New profile submissions negotiate both time and fixed memory budgets under
+the existing independent gateway/node opt-ins. The public profile names and
+execute authorization are unchanged. No caller-supplied memory override.
+
+| Profile | Slots | Seconds | MemoryMax |
+| --- | ---: | ---: | ---: |
+| ordinary | 1 | 60 | 128 MiB |
+| standard | 2 | 300 | 512 MiB |
+| extended | 3 | 900 | 1024 MiB |
+
+The capability response retains the v2 time map and adds a v3 memory map
+and the target's aggregate capacity: half physical MemTotal, capped at 2 GiB.
+Swap is not capacity. Missing/unreadable memory evidence denies larger
+profiles. A new gateway refuses a v2-only node before reserving an ID.
+The worker checks aggregate reserved memory inside the existing SQLite
+admission transaction, including queued/running and staged cleanup rows,
+with an ordinary-slot memory reserve when a profiled admission leaves a free
+slot. Weighted slots and aggregate memory must both fit. The existing periodic
+probe priority is preserved; ordinary-only jobs each cost one slot. The
+capability advertises slot_capacity and profile_slot_costs; the gateway checks
+both before reserving a new profiled request. Legacy receipt identities remain
+unchanged.
+
+Both ledgers preserve the exact immutable memory binding. New request
+digests include version 3 and memory; historical v2 digests and receipt
+fields remain unchanged, with the original 128 MiB binding. A v3 result,
+cancel or acknowledgement must correlate version, runtime, memory, node and
+request ID. A v2 request cannot be rebound to v3. Existing v2 receipts can
+be read/cancelled after revocation without admitting new work. Migration
+of terminal node history retains old and new memory bindings.
+
+Deployment requires the existing coordinated drain/activation path on both
+sides and verified effective cgroup limits, ordinary/probe headroom,
+aggregate admission rejection, timeout cleanup and receipt recovery.
+Do not treat CI fixtures as real installed-node acceptance.

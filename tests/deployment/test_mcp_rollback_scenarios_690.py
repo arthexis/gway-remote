@@ -142,7 +142,7 @@ class RollbackProbeTests(unittest.TestCase):
     def test_admission_refusals_only_emit_validated_diagnostics_and_stop_activation(self):
         play = yaml.safe_load((ROOT / 'ansible/playbooks/watchtower-mcp.yml').read_text())
         admission = next(t for t in play[0]['tasks']
-                         if t['name'] == 'Close gateway admission before activation')
+                         if t['name'] == 'Prepare exact runtime transition')
         diagnostic = ('watchtower_gate freeze drain_blocked dispatching=1 '
                       'profile_bindings=0 periodic_inflight=0')
         generic = 'Watchtower admission failed without a validated diagnostic'

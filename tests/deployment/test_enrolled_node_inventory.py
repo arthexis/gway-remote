@@ -51,6 +51,50 @@ class NodeRegistryInventoryTests(unittest.TestCase):
         self.assertEqual([x["reachable"] for x in result["nodes"]], ["unknown", "unknown", "unknown"])
         self.assertFalse(any(x["execute_available"] for x in result["nodes"]))
 
+    def test_owner_metadata_is_identity_bound_and_not_a_grant(self):
+        value = {"environment":"production", "roles":["charging", "collector"],
+                 "purpose":"Production charging service", "location":"Example site",
+                 "maintenance_policy":"production-protected"}
+        self.assertEqual(nodes.build(self.ledger)["nodes"][0]["operational_metadata"]["status"], "unclassified")
+        with patch.object(nodes.os, "geteuid", return_value=1000):
+            with self.assertRaises(PermissionError):
+                nodes.set_metadata("gway-001", value, ledger=self.ledger)
+        with patch.object(nodes.os, "geteuid", return_value=0):
+            first = nodes.set_metadata("gway-001", value, ledger=self.ledger)
+            self.assertEqual(first, nodes.set_metadata("gway-001", value, ledger=self.ledger))
+            for node in ("gway-002", "gway-003", "gway-999"):
+                with self.assertRaises(PermissionError):
+                    nodes.set_metadata(node, value, ledger=self.ledger)
+            for invalid in ({**value, "maintenance_policy":"lab-eligible"},
+                            {**value, "roles":["charging","charging"]},
+                            {**value, "purpose":"bad\\nlabel"}, {**value, "token":"secret"}):
+                with self.assertRaises(ValueError):
+                    nodes.set_metadata("gway-001", invalid, ledger=self.ledger)
+        snapshot = nodes.build(self.ledger)
+        row = snapshot["nodes"][0]
+        self.assertEqual(row["operational_metadata"], first)
+        self.assertFalse(row["execute_eligible"])
+        with patch.object(nodes, "load", return_value=snapshot):
+            public = nodes.public_nodes()["nodes"][0]
+            self.assertEqual(public["operational_metadata"], first)
+            self.assertEqual(nodes.capabilities("gway-001")["operational_metadata"], first)
+            self.assertNotIn("pinned-key", json.dumps(public))
+        with sqlite3.connect(self.ledger) as db:
+            db.execute("UPDATE host_identities SET enrollment_binding='new-binding' WHERE device='gway-001'")
+        self.assertEqual(nodes.build(self.ledger)["nodes"][0]["operational_metadata"]["status"], "unclassified")
+        with patch.object(nodes.os, "geteuid", return_value=0):
+            nodes.set_metadata("gway-001", value, ledger=self.ledger)
+            nodes.set_metadata("gway-001", None, ledger=self.ledger)
+        self.assertEqual(nodes.build(self.ledger)["nodes"][0]["operational_metadata"]["status"], "unclassified")
+
+    def test_invalid_metadata_is_not_exposed(self):
+        snapshot = nodes.build(self.ledger)
+        snapshot["nodes"][0]["operational_metadata"] = {"status":"owner-declared", "token":"secret"}
+        with patch.object(nodes, "load", return_value=snapshot):
+            result = nodes.public_nodes()
+            self.assertEqual(result["nodes"][0]["operational_metadata"]["status"], "unclassified")
+            self.assertNotIn("secret", json.dumps(result))
+
     def test_snapshot_is_projection_for_both_interfaces(self):
         record = nodes.build(self.ledger)
         file = self.base / "snapshot.json"

@@ -4,11 +4,13 @@ No workflow dispatches or repository mutations. A failed collection never
 publishes a healthy snapshot or resolves historical alerts.
 """
 import argparse
+import http.client
 import json
 import os
 import re
 import sqlite3
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,8 +45,30 @@ class GitHubReadOnly:
                                  "Accept": "application/vnd.github+json",
                                  "X-GitHub-Api-Version": "2022-11-28",
                                  "User-Agent": "gway-remote-health"})
-        with urllib.request.urlopen(request, timeout=20) as response:
-            return json.load(response)
+        # Retry only GETs; never retry authorization or rate-limit responses.
+        deadline = time.monotonic() + 30
+        for attempt in range(3):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("GitHub read retry budget exhausted")
+            try:
+                with urllib.request.urlopen(request, timeout=min(10, remaining)) as response:
+                    return json.load(response)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (500, 502, 503, 504) or attempt == 2:
+                    raise
+                exc.close()
+            except (http.client.IncompleteRead, TimeoutError, ConnectionResetError,
+                    urllib.error.URLError) as exc:
+                if isinstance(exc, urllib.error.URLError) and not isinstance(
+                        exc.reason, (TimeoutError, ConnectionResetError)):
+                    raise
+                if attempt == 2:
+                    raise
+            delay = 0.5 * (2 ** attempt)
+            if time.monotonic() + delay >= deadline:
+                raise TimeoutError("GitHub read retry budget exhausted")
+            time.sleep(delay)
 
 
 def _pr_for_sha(api, encoded, sha):

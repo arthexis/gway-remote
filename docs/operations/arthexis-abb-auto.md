@@ -66,3 +66,69 @@ attempting state as a new pending send.
 The SMTP alternative remains independently configured. No mail is sent
 by the deployment itself. Explicit operator mail status with --connect
 is a diagnostic, not an application readiness gate.
+
+## Explicit recovery of a clean failed deployment
+
+A failed ordinary attempt is never automatically replayed. After reviewing
+the cause, confirm the exact current Arthexis main pin has green hosted CI,
+the previous release remains healthy, the activation journal is absent,
+and the failed broker receipt has verified cleanup. Correct and review the
+GWay installer through its ordinary PR process.
+
+The existing owner-only workflow dispatch accepts an optional
+`retry_failed_request` containing the exact 32-hex predecessor receipt ID.
+It must be in the deterministic chain for the admitted current Arthexis
+revision, terminal failed with a nonzero exit code and verified cleanup.
+The new ID is derived from the application revision and predecessor; repeated
+dispatches of the same predecessor reconcile the existing child, never
+launch it twice. A subsequent scheduled run observes the latest recorded
+attempt without automatically initiating another. Uncertain or independent
+same-revision receipts require reconciliation instead.
+
+Only for this explicit retry, the root-owned staging script may replace
+`arthexis.yml` for the same pin, after preserving the old bytes in
+`.failed-<request-id>.arthexis.yml`. All other pinned assets must be identical.
+A differing archive, activation pending marker, changed pin or existing
+child receipt blocks restaging. Reports recipes and policy are preserved.
+The installer still rejects incomplete application releases; this is not a
+mechanism for bypassing activation recovery or changing historical receipts.
+
+## Private webhook configuration
+
+The optional root-owned 0600 site.env accepts the existing legacy webhook
+signing setting and the explicitly scoped key-store and legacy-scope
+settings. The key-store path, when set, must be
+`/var/lib/arthexis/webhook-keys`. The legacy scope binds the numeric
+repository identity, owner epoch and canonical arthexis repository name.
+Configuration is validated without logging values. Deployment does not
+generate, copy, rotate, delete or enable webhook credentials, change
+site.env, or provision subscriptions. Activate the scoped store only
+through separately authorized Arthexis lifecycle operations.
+
+## Reconcile the active provider without reinstalling
+
+If activation has succeeded but post-activation discovery failed, retain
+both the deployment receipt and activation backup. After correcting the
+installer contract, the owner may dispatch the existing main-only workflow
+with `reconcile_active_provider=true` and no `retry_failed_request`. This
+requires the exact admitted application main already active, a complete
+root-owned release, correct Git identity, a healthy process and loopback
+listener, and drained deployment receipts (verified cleanup for failed
+attempts of that revision). It holds the ordinary ABB reconciliation and
+deployment locks, clones the reviewed GWay main, and runs only the provider
+reconciliation playbook. The already running private socket is verified,
+not reinstalled or restarted. No release staging, migration, backup,
+application restart, broker accept or receipt rewrite is needed.
+OCPP and Arthexis process identity must remain unchanged.
+
+The installer and federated receiver accept only exact versioned catalogs.
+The 20-tool contract adds `arthexis_webhook_status` (read) and
+`arthexis_webhook_enable` / `arthexis_webhook_disable` (execute);
+their readOnlyHint, destructiveHint, idempotentHint and openWorldHint
+must be the expected boolean values. The manifest-only webhook recovery
+requires the full 20-tool catalog. Missing, duplicate, unknown or
+misannotated webhook tools fail closed before manifest publication.
+Owner binding and existing authenticated scopes still apply. No new
+OAuth grant, generic provider call or subscription is created.
+An ordinary reconciliation of an already active release refuses a stale
+manifest instead of falsely reporting full success.

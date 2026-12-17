@@ -31,7 +31,7 @@ class ReceiptMigration981(unittest.TestCase):
                     (key,self.node,command,"succeeded",w.utcnow(),w.utcnow(),0,output))
             db.execute("INSERT INTO job_tombstones VALUES (?,?,?,?)",
                        (self.tomb,self.node,hashlib.sha256(b"true").hexdigest(),"succeeded"))
-            db.execute("INSERT INTO job_runtime_profile(id,seconds) VALUES (?,?)",(self.key,900))
+            db.execute("INSERT INTO job_runtime_profile(id,seconds,memory_max_bytes) VALUES (?,?,?)",(self.key,900,2**30))
             db.execute("INSERT INTO job_runtime_profile(id,seconds) VALUES (?,?)",(self.tomb,300))
             db.execute("INSERT INTO periodic_health_jobs VALUES (?,?)",(self.probe,slot))
             db.execute("INSERT INTO periodic_health_clock VALUES (1,?)",(slot,))
@@ -47,6 +47,8 @@ class ReceiptMigration981(unittest.TestCase):
         target=w.Jobs(self.target,max_active=3)
         self.assertEqual(target.runtime_profile_binding(self.key),900)
         self.assertEqual(target.runtime_profile_binding(self.tomb),300)
+        self.assertEqual(target.runtime_memory_binding(self.key),2**30)
+        self.assertEqual(target.runtime_memory_binding(self.tomb),128*2**20)
         self.assertEqual(target.result(self.key),self.source.result(self.key))
         with target.connection() as db:
             with self.assertRaisesRegex(sqlite3.IntegrityError,"admission closed"):

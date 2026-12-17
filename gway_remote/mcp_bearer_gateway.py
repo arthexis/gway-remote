@@ -29,14 +29,17 @@ ALLOWED_METHODS = frozenset({"server/discover", "initialize", "notifications/ini
 ALLOWED_TOOLS = frozenset({"mcp_source_status",
     "node_list", "node_capabilities", "node_file_download", "node_exec_preview",
     "node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status",
-    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic"})
+    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic", "node_metadata_set"})
 
-EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic"})
+EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set"})
 from .watchtower_exec_failure_receipts import FailureReceipts, ExecutionStageError, REQUEST_ID
 EXEC_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:execute"]}]}
 READ_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:read"]}]}
 
+from .node_metadata_mcp import METADATA_TOOL, call_owner_metadata
+
 EXEC_TOOLS = (
+    METADATA_TOOL,
     {"name": "node_exec_diagnostic", "_meta": EXEC_SECURITY,
      "description": "Read owned ledger state and bounded failure evidence; never executes.",
      "annotations": {"readOnlyHint": True},
@@ -108,10 +111,10 @@ NODE_TOOLS = (
          "revision": {"type": "string", "enum": ["main"]}},
          "required": ["node", "application"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
-    {"name": "node_list", "_meta": READ_SECURITY, "description": "List active enrolled nodes from Watchtower (read-only; reachability unknown).",
+    {"name": "node_list", "_meta": READ_SECURITY, "description": "List active enrolled nodes and owner-declared operational metadata (read-only; unclassified is not a lab assignment).",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
-    {"name": "node_capabilities", "_meta": READ_SECURITY, "description": "Inspect registration capability for one enrolled node; no command execution.",
+    {"name": "node_capabilities", "_meta": READ_SECURITY, "description": "Inspect registration capability and owner-declared operational metadata for one enrolled node; no command execution.",
      "inputSchema": {"type": "object", "properties": {"node": {"type": "string"}},
                      "required": ["node"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
@@ -367,7 +370,7 @@ def _federated_rejection_context(stage, name, exc=None, *, detail=None,
     from .mcp_federated_catalog import FederationError
     # Only exact, reviewed exception codes survive. Other exceptions get a
     # fixed classification, including subclasses with arbitrary messages.
-    if detail not in ("invalid_node_argument", "resolver_unavailable"):
+    if detail not in ("invalid_node_argument", "resolver_unavailable", "ssh_exit", "runtime_error"):
         if isinstance(exc, FederationError):
             candidate = exc.args[0] if len(exc.args) == 1 else None
             detail = (candidate if type(candidate) is str
@@ -422,7 +425,7 @@ class Handler(BaseHTTPRequestHandler):
             "route": route, "origin": "watchtower_gateway",
             "reason_code": reason,
         }
-        if reason == "federated_invalid_request" and federation_context is not None:
+        if reason in {"federated_invalid_request", "federated_transport_failure"} and federation_context is not None:
             record["federation"] = federation_context
         print("gway_mcp_rejection " + json.dumps(record, separators=(",", ":")),
               file=sys.stderr, flush=True)
@@ -806,6 +809,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.federation is not None):
             try:
                 selected = federated_source_status(self.server.federation, artifact_api=getattr(self.server, "artifact_api", None))
+                # Classification counts are not caller admission. Report only verified
+                # capability booleans, without revealing the credential or principal.
+                selected["caller_admission"] = {"read": has_read, "execute": has_exec}
                 result = {"content": [{"type": "text",
                                       "text": json.dumps(selected, separators=(",", ":"))}]}
                 if version == "2026-07-28":
@@ -911,6 +917,9 @@ class Handler(BaseHTTPRequestHandler):
                     if set(args) != {"request_id"}:
                         raise ValueError("invalid diagnostic arguments")
                     selected = failures.inspect(args["request_id"], principal)
+                elif name == "node_metadata_set":
+                    self.server.registry.owner_execution_principal(token)
+                    selected = call_owner_metadata(token, args)
                 elif self.server.bridge_transport is not None:
                     selected = self._bridge_node_tool(name, args, token)
                 elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds","profile"}):
@@ -1207,6 +1216,29 @@ class Handler(BaseHTTPRequestHandler):
                             options["verified_principal"] = verify_admission(
                                 self.server.registry, token, scope)
                         provider = routes[name][1]
+                        from .arthexis_observation_relay import TOOL as observation_tool
+                        if routes[name][1:3] == ("arthexis", observation_tool):
+                            if not has_read or not has_exec or scope != "execute":
+                                return self.reject(401, scope="gway:execute" if not has_exec else "gway:read")
+                            options["observation_read_principal"] = verify_admission(
+                                self.server.registry, token, "read")
+                        from .financial_receipt import TOOL as financial_tool
+                        if routes[name][1:3] == ("arthexis", financial_tool):
+                            if not has_exec or scope != "execute" or self.server.execution is None:
+                                return self.reject(401, scope="gway:execute")
+                            from .financial_receipt import verify as verify_financial_receipt
+                            principal = options["verified_principal"]
+                            def read_financial_receipt(request_id):
+                                def read_result(rid):
+                                    if self.server.bridge_transport is not None:
+                                        return self._bridge_node_tool("node_result", {"request_id": rid}, token)
+                                    return self.server.execution.result(principal=principal, request_id=rid)
+                                try:
+                                    return verify_financial_receipt(execution=self.server.execution,
+                                        principal=principal, request_id=request_id, result_reader=read_result)
+                                except (ValueError, TypeError, KeyError, IndexError, ArithmeticError, OSError):
+                                    raise PermissionError("financial_receipt_unverified") from None
+                            options["financial_receipt_reader"] = read_financial_receipt
                     rejection_stage = "forwarding"
                     from .agentops_invocation_trace import ingress
                     with ingress(provider, registry=self.server.registry,
@@ -1256,9 +1288,20 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, subprocess.TimeoutExpired):
                 # No retry of a tool call: execution outcome may be uncertain.
                 return self.reject(503, failure_code="federation_unavailable")
-            except (RuntimeError, subprocess.CalledProcessError):
-                # Remote rejection is not necessarily a transport outage.
-                return self.reject(403, reason="federated_transport_failure")
+            except (RuntimeError, subprocess.CalledProcessError) as exc:
+                from .mcp_provider_transport import ProviderSSHExit
+
+                ssh_exit = isinstance(exc, (ProviderSSHExit, subprocess.CalledProcessError))
+                context = _federated_rejection_context(
+                    rejection_stage, name, detail="ssh_exit" if ssh_exit else "runtime_error",
+                    route=rejection_route, arguments=arguments)
+                if ssh_exit:
+                    context["ssh_exit_status"] = exc.returncode
+                if isinstance(exc, ProviderSSHExit):
+                    context["target_node"] = exc.node
+                    context["relay_request_id"] = exc.request_id
+                return self.reject(403, reason="federated_transport_failure",
+                                   federation_context=context)
             except (ValueError, TypeError, KeyError) as exc:
                 return invalid_rejection(exc)
             finally:

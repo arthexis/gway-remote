@@ -187,8 +187,8 @@
     - name: Converge independent MCP health monitoring
       ansible.builtin.include_tasks: ../roles/gway_remote/tasks/watchtower-mcp-monitor.yml
 
-    # Stage without advancing current. The candidate helper is immutable and
-    # can fence the old gateway even if that gateway predates the protocol.
+    # Stage and journal immutable releases without changing admission unless
+    # the owner explicitly authorizes an incompatible transition.
     - name: Stage immutable runtime for execution ledger transition
       become: true
       ansible.builtin.command:
@@ -203,23 +203,16 @@
           - --stage-only
       changed_when: false
 
-    - name: Close gateway admission before activation
+    - name: Prepare exact runtime transition
       block:
-        - name: Journal exact releases and close gateway execution admission
+        - name: Journal exact releases and guard incompatible transitions
           become: true
           ansible.builtin.command:
-            argv:
-              - /usr/bin/python3
-              - -I
-              - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
-              - --operation
-              - begin
-              - --revision
-              - "{{ mcp_sha.stdout }}"
-              - --token
-              - "{{ mcp_correlation.stdout }}"
-              - --previous
-              - "{{ mcp_original_target.stdout.split('/')[1] }}"
+            argv: >-
+              {{ ['/usr/bin/python3', '-I', mcp_source ~ '/scripts/stage-mcp-runtime.py',
+                  '--operation', 'begin', '--revision', mcp_sha.stdout,
+                  '--token', mcp_correlation.stdout, '--previous', mcp_original_target.stdout.split('/')[1]]
+                 + (['--maintenance-transition'] if mcp_maintenance_transition | default(false) | bool else []) }}
           changed_when: true
           no_log: true
       rescue:
@@ -607,7 +600,7 @@
               receipt: {{ 'written' if mcp_rollback_receipt.rc | default(1) == 0 else 'unavailable' }};
               correlation: {{ mcp_correlation.stdout }}.
 
-    - name: Reopen gateway admission after successful activation
+    - name: Finalize verified runtime transition
       become: true
       ansible.builtin.command:
         argv:

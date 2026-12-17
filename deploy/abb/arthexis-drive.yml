@@ -11,22 +11,26 @@
     - arthexis-drive.socket
     - arthexis-drive@.service
   register: drive_units
+  when: not (arthexis_provider_only | default(false) | bool)
 - name: Ensure the private Drive socket is active
   ansible.builtin.systemd:
     name: arthexis-drive.socket
     enabled: true
     daemon_reload: true
     state: "{{ 'restarted' if drive_units.changed else 'started' }}"
+  when: not (arthexis_provider_only | default(false) | bool)
 - name: Check active socket and exact fixed release entrypoint
   ansible.builtin.command:
     argv:
       - /usr/bin/python3
       - -c
       - |
-        import os, pathlib, stat, sys
+        import os, pathlib, stat, subprocess, sys
         source = pathlib.Path(sys.argv[1])
         assert pathlib.Path("/opt/arthexis/current").resolve(strict=True) == source
-        assert not pathlib.Path("/opt/arthexis/.activation-pending").exists()
+        assert subprocess.run(["systemctl", "is-active", "--quiet", "arthexis-drive.socket"],
+                              timeout=5).returncode == 0
+        assert not os.path.lexists("/opt/arthexis/.activation-pending")
         p = source / "scripts/drive-provider-bridge.py"
         s = p.lstat()
         assert stat.S_ISREG(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o022
@@ -61,10 +65,43 @@
         expected = {"preview": True, "context": True, "inspect": True, "history": True,
                     "prepare": False, "checkpoint": False, "abandon": False}
         tools = second["result"]["tools"]
-        actual = {t["name"].removeprefix("arthexis_drive_"): t["annotations"]["readOnlyHint"]
-                  for t in tools if t["name"].startswith("arthexis_drive_")}
-        assert len(tools) == 7 and actual == expected
+        legacy = {"arthexis_drive_" + name: value for name, value in expected.items()}
+        review = {**legacy, "arthexis_financial_evidence_review": True}
+        current = {**review, "arthexis_financial_evidence_verify": False}
+        dependency = {"arthexis_dependency_" + name: name not in ("capture", "incremental")
+                      for name in ("list", "capture", "incremental", "inspect", "impact",
+                                   "cycles", "affected", "extract")}
+        actual = {t["name"]: t["annotations"]["readOnlyHint"] for t in tools}
+        product = {**current, **dependency}
+        webhook = {"arthexis_webhook_status": True, "arthexis_webhook_enable": False,
+                   "arthexis_webhook_disable": False}
+        release_train = {"arthexis_drive_release_train_" + name: name in (
+            "context", "checkpoint_reference", "reconcile")
+            for name in ("bind", "context", "checkpoint", "checkpoint_reference",
+                         "track_effect", "prepare_merge", "reconcile", "refresh")}
+        webhook_catalog = {**product, **webhook}
+        train_catalog = {**webhook_catalog, **release_train}
+        issue_drive = {"arthexis_drive_issue_lookup": False,
+                       "arthexis_drive_issue_preview": True,
+                       "arthexis_drive_issue_start": False}
+        issue_catalog = {**train_catalog, **issue_drive}
+        observation = {"arthexis_observation_plan": True, "arthexis_observation_refresh": False}
+        observation_catalog = {**issue_catalog, **observation}
+        assert len(actual) == len(tools) and actual in (
+            legacy, review, current, product, webhook_catalog, train_catalog, issue_catalog, observation_catalog)
+        if sys.argv[2] == "webhook":
+            assert actual in (webhook_catalog, train_catalog, issue_catalog, observation_catalog)
+        for tool in tools:
+            annotations = tool["annotations"]
+            assert type(annotations["readOnlyHint"]) is bool
+            strict = {**webhook, **release_train, **issue_drive, **observation}
+            if tool["name"] in strict:
+                assert annotations["readOnlyHint"] is strict[tool["name"]]
+                assert annotations.get("destructiveHint") is False
+                assert annotations.get("idempotentHint") is True
+                assert annotations.get("openWorldHint") is False
       - "{{ source }}/scripts/drive-provider-bridge.py"
+      - "{{ (arthexis_provider_only | default(false) | bool) | ternary('webhook', 'compatible') }}"
   changed_when: false
 - name: Publish exact owner-bound provider manifest atomically
   ansible.builtin.copy:

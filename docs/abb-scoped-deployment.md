@@ -73,3 +73,17 @@ does not publish new recipes or pins, or deploy either product. This
 avoids restaging a previously immutable application recipe just to update
 its receiver. Subsequent Arthexis main deployment stages its own new
 revision through the ordinary automatic workflow.
+
+The financial evidence verification tool (Arthexis #756) uses the
+existing execute-scoped, owner-bound route. It accepts a source request
+ID only. Watchtower resolves the owned gway-001 execution ledger row,
+requires the exact allowlisted ContaDigital/Odoo CLI command, retrieves
+the terminal result through the existing signed node-result bridge,
+checks correlation, host binding, success, completeness and freshness,
+and normalizes the bounded result before forwarding it to ABB.
+The caller cannot supply the internal document. No new source
+execution occurs during verification. The receiver trusts the existing
+authenticated Watchtower relay (not arbitrary node shell operators).
+Verified origin means a correlated read of the installed provider,
+not independent evidence of accounting completeness or bank settlement.
+Keep exact 7/8/9-tool catalogs during rollout; no generic ABB routes.

@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Stage only ABB deployment declarations, without installing either product."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -77,9 +78,53 @@ def rendered(template, app, revision):
     return template.replace(b"@APP@", APPS[app].encode()).replace(b"@REVISION@", revision.encode())
 
 
-def stage(pins, *, apply, preserve_reports=False):
+def read_failed_receipt(request_id, revision, owner_uid):
+    if type(request_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise ValueError("invalid failed request ID")
+    require_dir(RECEIPTS, owner_uid, 0o700)
+    path = RECEIPTS / ("request-" + request_id + ".json")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 8192):
+            raise PermissionError("untrusted failed deployment receipt")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(8193)
+        if len(raw) > 8192:
+            raise ValueError("oversized deployment receipt")
+        row = json.loads(raw)
+    finally:
+        os.close(fd)
+    if (type(row) is not dict or row.get("application") != "arthexis"
+            or row.get("request_id") != request_id or row.get("revision") != revision
+            or row.get("state") != "failed" or row.get("cleanup_verified") is not True
+            or type(row.get("exit_code")) is not int or row["exit_code"] == 0
+            or not row.get("finished_at")):
+        raise PermissionError("retry requires exact terminal failure with verified cleanup")
+    return row
+
+
+def replace_failed_playbook(checkout, content, request_id):
+    """Preserve the original immutable recipe before replacing only its playbook."""
+    path = checkout / "arthexis.yml"
+    archive = checkout / (".failed-" + request_id + ".arthexis.yml")
+    previous = read_root_file(path, 0o644)
+    if previous == content:
+        if os.path.lexists(archive):
+            read_root_file(archive, 0o644)
+        return
+    if os.path.lexists(archive) and read_root_file(archive, 0o644) != previous:
+        raise RuntimeError("failed recipe archive differs; review required")
+    atomic(archive, previous, 0o644)
+    atomic(path, content, 0o644, replace=True)
+
+
+def stage(pins, *, apply, preserve_reports=False, retry_failed_request=None):
     if set(pins) != set(APPS) or any(not SHA.fullmatch(sha) for sha in pins.values()):
         raise ValueError("two exact application pins required")
+    if retry_failed_request is not None and not preserve_reports:
+        raise ValueError("retry must preserve Reports")
     if preserve_reports:
         import sys
         sys.path.insert(0, str(SOURCE))
@@ -90,6 +135,16 @@ def stage(pins, *, apply, preserve_reports=False):
             raise RuntimeError("Reports policy changed; refusing Arthexis-only update")
         if resolve("ocpp_reports")["revision"] != pins["ocpp_reports"]:
             raise RuntimeError("Reports recipe changed")
+        if retry_failed_request is not None:
+            if installed["applications"].get("arthexis") != pins["arthexis"]:
+                raise RuntimeError("retry revision is not the staged Arthexis pin")
+            read_failed_receipt(retry_failed_request, pins["arthexis"], pwd.getpwnam("ubuntu").pw_uid)
+            child = hashlib.sha256(("arthexis-main-retry-v1:" + pins["arthexis"] + ":" +
+                                    retry_failed_request).encode()).hexdigest()[:32]
+            if os.path.lexists(RECEIPTS / ("request-" + child + ".json")):
+                raise RuntimeError("retry already recorded; reconcile instead of restaging")
+            if os.path.lexists("/opt/arthexis/.activation-pending"):
+                raise RuntimeError("pending activation blocks retry")
     for app, pin in pins.items():
         if preserve_reports and app == "ocpp_reports":
             continue
@@ -112,6 +167,15 @@ def stage(pins, *, apply, preserve_reports=False):
     assets = {name: read_root_file(files / name) for name in ("arthexis.yml", "arthexis-activate.py",
                  "arthexis-drive.yml", "arthexis-drive.socket", "arthexis-drive@.service")}
     desired = (json.dumps({"schema": 1, "applications": pins}, sort_keys=True) + "\n").encode()
+    if retry_failed_request is not None:
+        checkout = ROOT / "arthexis" / pins["arthexis"]
+        require_dir(checkout)
+        if read_root_file(checkout / "deploy.sh", 0o755) != rendered(template, "arthexis", pins["arthexis"]):
+            raise RuntimeError("retry runner changed; separate review required")
+        for name, content in assets.items():
+            if name != "arthexis.yml" and read_root_file(checkout / name, 0o644) != content:
+                raise RuntimeError("retry asset changed; separate review required")
+        read_root_file(checkout / "arthexis.yml", 0o644)
     if not apply:
         return {"status": "planned", "applications": pins}
     require_dir(ROOT.parent)
@@ -129,7 +193,10 @@ def stage(pins, *, apply, preserve_reports=False):
         atomic(checkout / "deploy.sh", rendered(template, app, pin), 0o755)
         if app == "arthexis":
             for name, content in assets.items():
-                atomic(checkout / name, content, 0o644)
+                if retry_failed_request is not None and name == "arthexis.yml":
+                    replace_failed_playbook(checkout, content, retry_failed_request)
+                else:
+                    atomic(checkout / name, content, 0o644)
     # Publish last, after both complete immutable recipes exist.
     atomic(POLICY, desired, 0o644, replace=True)
     return {"status": "staged", "applications": pins}
@@ -142,6 +209,7 @@ def main():
     parser.add_argument("--reports-revision", required=True)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--preserve-reports", action="store_true")
+    parser.add_argument("--retry-failed-request")
     args = parser.parse_args()
     if os.geteuid() != 0 or socket.gethostname() != "ocpp-abb-1":
         parser.error("root on exact ABB node required")
@@ -156,7 +224,7 @@ def main():
     os.umask(0o022)
     pins = {"arthexis": args.arthexis_revision, "ocpp_reports": args.reports_revision}
     if not args.apply:
-        print(json.dumps(stage(pins, apply=False, preserve_reports=args.preserve_reports), sort_keys=True))
+        print(json.dumps(stage(pins, apply=False, preserve_reports=args.preserve_reports, retry_failed_request=args.retry_failed_request), sort_keys=True))
         return
     lock = os.open(POLICY.parent / ".abb-deployment-stage.lock",
                    os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -165,7 +233,7 @@ def main():
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
             raise RuntimeError("unsafe stage lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(json.dumps(stage(pins, apply=True, preserve_reports=args.preserve_reports), sort_keys=True))
+        print(json.dumps(stage(pins, apply=True, preserve_reports=args.preserve_reports, retry_failed_request=args.retry_failed_request), sort_keys=True))
     finally:
         os.close(lock)
 

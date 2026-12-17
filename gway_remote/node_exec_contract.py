@@ -26,6 +26,11 @@ DEFAULT_LIMITS = {
 # Candidate profiles require independent, explicit gateway and node opt-in.
 # The ordinary v1 operation and its 60-second default remain unchanged.
 PROFILE_PROTOCOL_VERSION = 2
+MEMORY_PROFILE_VERSION = 3
+PROFILE_SLOT_COSTS = {"default": 1, "standard": 2, "extended": 3}
+PROFILE_MEMORY_BYTES = {"standard": 512 * 2**20, "extended": 2**30}
+DEFAULT_MEMORY_BYTES = DEFAULT_LIMITS["memory_max_bytes"]
+MAX_PROFILE_MEMORY_CAPACITY = 2 * 2**30
 PROFILE_SUBMIT_OPERATION = "submit_profile"
 PROFILE_CAPABILITIES_OPERATION = "runtime_profiles"
 PROFILE_POLICY = "/etc/gway-remote/experimental-runtime-profiles.json"
@@ -46,6 +51,27 @@ def experimental_runtime_seconds(profile):
     if type(profile) is not str or profile not in EXPERIMENTAL_RUNTIME_PROFILES:
         raise ValueError("unsupported experimental runtime profile")
     return EXPERIMENTAL_RUNTIME_PROFILES[profile]
+
+
+def profile_memory_bytes(profile):
+    experimental_runtime_seconds(profile)
+    return PROFILE_MEMORY_BYTES[profile]
+
+
+def validate_profile_memory(seconds, memory):
+    # v2 receipts retain the historical 128 MiB limit.
+    expected = {300: PROFILE_MEMORY_BYTES["standard"], 900: PROFILE_MEMORY_BYTES["extended"]}
+    if type(seconds) is not int or seconds not in expected or type(memory) is not int or memory not in (DEFAULT_MEMORY_BYTES, expected[seconds]):
+        raise ValueError("invalid profile memory binding")
+    return memory
+
+
+def profile_wire_fields(binding):
+    memory = binding.get("memory_max_bytes", DEFAULT_MEMORY_BYTES)
+    fields = {"runtime_seconds": binding["seconds"], "profile_version": PROFILE_PROTOCOL_VERSION}
+    if memory != DEFAULT_MEMORY_BYTES:
+        fields.update(profile_version=MEMORY_PROFILE_VERSION, memory_max_bytes=memory)
+    return fields
 
 
 def runtime_drain_budget(seconds):
@@ -82,10 +108,50 @@ ABB_DRIVE_SCOPES = {
 }
 
 
+# Keep the exact legacy catalog during the guarded receiver/gateway upgrade.
+ABB_ARTHEXIS_REVIEW_SCOPES = {**ABB_DRIVE_SCOPES, "arthexis_financial_evidence_review": "read"}
+ABB_ARTHEXIS_FINANCIAL_SCOPES = {**ABB_ARTHEXIS_REVIEW_SCOPES, "arthexis_financial_evidence_verify": "execute"}
+ABB_ARTHEXIS_DEPENDENCY_SCOPES = {
+    "arthexis_dependency_list": "read", "arthexis_dependency_inspect": "read",
+    "arthexis_dependency_impact": "read", "arthexis_dependency_cycles": "read",
+    "arthexis_dependency_affected": "read", "arthexis_dependency_extract": "read",
+    "arthexis_dependency_capture": "execute", "arthexis_dependency_incremental": "execute",
+}
+ABB_ARTHEXIS_PRODUCT_SCOPES = {**ABB_ARTHEXIS_FINANCIAL_SCOPES, **ABB_ARTHEXIS_DEPENDENCY_SCOPES}
+ABB_ARTHEXIS_WEBHOOK_SCOPES = {
+    "arthexis_webhook_status": "read",
+    "arthexis_webhook_enable": "execute",
+    "arthexis_webhook_disable": "execute",
+}
+ABB_ARTHEXIS_SCOPES = {**ABB_ARTHEXIS_PRODUCT_SCOPES, **ABB_ARTHEXIS_WEBHOOK_SCOPES}
+ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES = {
+    "arthexis_drive_release_train_bind": "execute",
+    "arthexis_drive_release_train_context": "read",
+    "arthexis_drive_release_train_checkpoint": "execute",
+    "arthexis_drive_release_train_checkpoint_reference": "read",
+    "arthexis_drive_release_train_track_effect": "execute",
+    "arthexis_drive_release_train_prepare_merge": "execute",
+    "arthexis_drive_release_train_reconcile": "read",
+    "arthexis_drive_release_train_refresh": "execute",
+}
+ABB_ARTHEXIS_TRAIN_CATALOG = {**ABB_ARTHEXIS_SCOPES, **ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES}
+ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES = {
+    "arthexis_drive_issue_lookup": "execute",
+    "arthexis_drive_issue_preview": "read",
+    "arthexis_drive_issue_start": "execute",
+}
+ABB_ARTHEXIS_ISSUE_CATALOG = {**ABB_ARTHEXIS_TRAIN_CATALOG, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES}
+ABB_ARTHEXIS_OBSERVATION_SCOPES = {"arthexis_observation_plan": "read", "arthexis_observation_refresh": "execute"}
+ABB_ARTHEXIS_CURRENT_SCOPES = {**ABB_ARTHEXIS_ISSUE_CATALOG, **ABB_ARTHEXIS_OBSERVATION_SCOPES}
+ABB_ARTHEXIS_CATALOGS = (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_REVIEW_SCOPES,
+                         ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_PRODUCT_SCOPES,
+                         ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG, ABB_ARTHEXIS_ISSUE_CATALOG, ABB_ARTHEXIS_CURRENT_SCOPES)
+
+
 def abb_drive_allowed(provider, tool, scope):
     return (provider == "arthexis" and type(tool) is str
-            and tool in ABB_DRIVE_SCOPES and scope in ("read", "execute")
-            and (scope == "execute" or ABB_DRIVE_SCOPES[tool] == "read"))
+            and tool in ABB_ARTHEXIS_CURRENT_SCOPES and scope in ("read", "execute")
+            and (scope == "execute" or ABB_ARTHEXIS_CURRENT_SCOPES[tool] == "read"))
 
 
 def abb_drive_registration(registration):
@@ -95,6 +161,42 @@ def abb_drive_registration(registration):
                   + "/source/scripts/drive-provider-bridge.py")
     return (registration.executable == executable
             and registration.argv == (executable,) and registration.deployment is None)
+
+
+def webhook_annotations_allowed(tool):
+    annotations = tool.get("annotations")
+    return (type(annotations) is dict
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_WEBHOOK_SCOPES[tool["name"]] == "read")
+            and annotations.get("destructiveHint") is False
+            and annotations.get("idempotentHint") is True
+            and annotations.get("openWorldHint") is False)
+
+
+def release_train_annotations_allowed(tool):
+    annotations = tool.get("annotations")
+    return (type(annotations) is dict
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES[tool["name"]] == "read")
+            and annotations.get("destructiveHint") is False
+            and annotations.get("idempotentHint") is True
+            and annotations.get("openWorldHint") is False)
+
+
+def issue_drive_annotations_allowed(tool):
+    annotations = tool.get("annotations")
+    return (type(annotations) is dict
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES[tool["name"]] == "read")
+            and annotations.get("destructiveHint") is False
+            and annotations.get("idempotentHint") is True
+            and annotations.get("openWorldHint") is False)
+
+
+def observation_annotations_allowed(tool):
+    annotations = tool.get("annotations")
+    return (type(annotations) is dict
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_OBSERVATION_SCOPES[tool["name"]] == "read")
+            and annotations.get("destructiveHint") is False
+            and annotations.get("idempotentHint") is True
+            and annotations.get("openWorldHint") is False)
 
 
 def abb_provider_catalog_allowed(provider):
@@ -110,11 +212,20 @@ def abb_provider_catalog_allowed(provider):
     from .mcp_tool_scope import required_scope
     return (provider.get("status") == "available"
             and provider.get("supports_provider_read") is True
-            and len(tools) == len(ABB_DRIVE_SCOPES)
+            and len(tools) in tuple(map(len, ABB_ARTHEXIS_CATALOGS))
             and all(type(t) is dict and type(t.get("name")) is str
-                    and ABB_DRIVE_SCOPES.get(t["name"]) == required_scope(t)
+                    and ABB_ARTHEXIS_CURRENT_SCOPES.get(t["name"]) == required_scope(t)
+                    and (t["name"] not in ABB_ARTHEXIS_WEBHOOK_SCOPES
+                         or webhook_annotations_allowed(t))
+                    and (t["name"] not in ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES
+                         or release_train_annotations_allowed(t))
+                    and (t["name"] not in ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES
+                         or issue_drive_annotations_allowed(t))
+                    and (t["name"] not in ABB_ARTHEXIS_OBSERVATION_SCOPES
+                         or observation_annotations_allowed(t))
                     for t in tools)
-            and {t["name"] for t in tools} == set(ABB_DRIVE_SCOPES))
+            and len({t["name"] for t in tools}) == len(tools)
+            and {t["name"] for t in tools} in tuple(map(set, ABB_ARTHEXIS_CATALOGS)))
 
 
 ABB_DEPLOYMENT_APPLICATIONS = frozenset({"arthexis", "ocpp_reports"})

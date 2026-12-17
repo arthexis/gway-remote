@@ -2,6 +2,9 @@
 # Include only identities whose existing binding and policy you have verified.
 # Never put bearer values or private keys in this file.
 [execute]
+# Set operator = true only after independently authorized operator migration
+# and configuring the current private credential as an already issued operator.
+# operator = true
 recipient = "operator@example.invalid"
 lead_days = 3
 

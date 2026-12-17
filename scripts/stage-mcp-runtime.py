@@ -236,7 +236,7 @@ def read_journal(prefix):
             or type(record["units"]) is not dict
             or set(record["units"]) not in (set(),set(UNIT_MODULES))
             or not all(isinstance(v,str) and len(v)<=44000 for v in record["units"].values())
-            or record["phase"] not in ("prepared","frozen","verified")
+            or record["phase"] not in ("prepared","frozen","verified","compatible")
             or record["selected"] not in (record["previous"],record["target"])):
         raise ValueError("invalid runtime transition journal")
     return record
@@ -291,6 +291,28 @@ class GateCallError(RuntimeError):
     pass
 
 
+def live_package_epoch(release):
+    """Only an explicit matching immutable ledger contract permits live replacement."""
+    marker = release / "gway_remote/__init__.py"
+    if not marker.is_file() or marker.is_symlink():
+        return None
+    values = [ast.literal_eval(node.value) for node in ast.parse(marker.read_text()).body
+              if isinstance(node, ast.Assign) and any(
+                  isinstance(t, ast.Name) and t.id == "LIVE_PACKAGE_COMPATIBILITY"
+                  for t in node.targets)]
+    if not values:
+        return None
+    if len(values) != 1 or type(values[0]) is not int or values[0] < 1:
+        raise ValueError("invalid live package compatibility epoch")
+    return values[0]
+
+
+def compatible_transition(prefix, record):
+    old = live_package_epoch(prefix / "releases" / record["previous"])
+    return old is not None and old == live_package_epoch(
+        prefix / "releases" / record["target"])
+
+
 def profile_ledger_version(release):
     """Verified immutable source declaration; bridge the exact reviewed v2 implementation."""
     pkg = release / "gway_remote"
@@ -308,8 +330,9 @@ def profile_ledger_version(release):
 
     if literal(contract, "PROFILE_PROTOCOL_VERSION") != 2:
         return None
-    if literal(transport, "WATCHTOWER_PROFILE_LEDGER_VERSION") == 2:
-        return 2
+    version = literal(transport, "WATCHTOWER_PROFILE_LEDGER_VERSION")
+    if type(version) is int and version in (2, 3):
+        return version
     # Exact pre-declaration profile-aware implementation, introduced by #981.
     # Both the dispatch and ledger implementation must match, not just the
     # protocol constant shared by other components.
@@ -324,11 +347,25 @@ def profile_ledger_version(release):
 
 def profile_transition(prefix, record):
     # Callers have verified the journal's immutable manifest digests.
-    return all(profile_ledger_version(prefix / "releases" / record[k]) == 2
-               for k in ("previous", "target") if k in record) and "previous" in record
+    if "previous" not in record:
+        return False
+    old, new = (profile_ledger_version(prefix / "releases" / record[k])
+                for k in ("previous", "target"))
+    return old in (2, 3) and new in (2, 3) and new >= old
+
+
+def memory_admission_transition(prefix, record):
+    """Only the reviewed forward memory-policy adoption; not live-compatible."""
+    if "previous" not in record:
+        return False
+    old, new = (prefix / "releases" / record[k] for k in ("previous", "target"))
+    return (live_package_epoch(old) == 1 and live_package_epoch(new) == 2
+            and profile_ledger_version(old) == 2 and profile_ledger_version(new) == 3)
 
 
 def transition_ready(prefix, record, report):
+    if memory_admission_transition(prefix, record) and not record.get("auxiliary"):
+        return report.get("memory_forward_ready") is True
     key = "profile_rollback_ready" if profile_transition(prefix, record) else "legacy_rollback_ready"
     return report.get(key) is True
 
@@ -368,6 +405,12 @@ def gate_call(prefix, record, operation):
     try:
         extra = (["--profile-aware"] if operation in ("freeze", "status", "thaw")
                  and profile_transition(prefix, record) else [])
+        if memory_admission_transition(prefix, record) and not record.get("auxiliary"):
+            if operation in ("freeze", "status", "thaw"):
+                extra.append("--memory-forward")
+            extra.append("--primary-only")
+        elif operation == "owner" and record.get("phase") == "compatible":
+            extra.append("--primary-only")
         result = run_gate_helper(prefix, record, record["target"], operation, extra)
     except subprocess.TimeoutExpired:
         raise GateCallError(f"watchtower_gate {operation} helper_timeout") from None
@@ -610,7 +653,8 @@ def switch_pointer(prefix, revision):
     sync_directory(prefix)
 
 
-def transition(prefix, operation, revision, token, *, previous=None, verified=False, unit_root=None):
+def transition(prefix, operation, revision, token, *, previous=None, verified=False,
+               unit_root=None, maintenance_transition=False):
     prefix=Path(prefix)
     if not SHA.fullmatch(revision) or not TOKEN.fullmatch(token):
         raise ValueError("exact revision and token required")
@@ -628,7 +672,15 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             record={"token":token,"previous":previous,"target":revision,"digests":digests,
                     "phase":"prepared","selected":previous,
                     "units":snapshot_units(unit_root) if unit_root is not None else {}, "auxiliary":[]}
-            if unit_root is not None:
+            if (profile_ledger_version(prefix / "releases" / previous) == 3
+                    and profile_ledger_version(prefix / "releases" / revision) != 3):
+                raise RuntimeError("memory-aware gateway downgrade refused")
+            compatible = compatible_transition(prefix, record)
+            if not compatible and not maintenance_transition and not memory_admission_transition(prefix, record):
+                raise RuntimeError("incompatible runtime requires explicit maintenance transition")
+            if compatible:
+                record["phase"] = "compatible"
+            if unit_root is not None and not compatible:
                 record["helper_retains_lock"] = True
             owner=gate_call(prefix,record,"owner")
             if owner.get("frozen") is not False:
@@ -640,7 +692,7 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
                     or name not in ("coordination", "coordination_canary")
                     for name in not_ready)):
                 raise RuntimeError("invalid auxiliary preflight evidence")
-            if not_ready:
+            if not compatible and not_ready:
                 raise RuntimeError("auxiliary preflight blocked: " + ", ".join(sorted(set(not_ready))))
             write_journal(prefix,record)
         elif record is None or record["token"]!=token:
@@ -650,7 +702,14 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
         for rev,digest in record["digests"].items():
             if verify_release(prefix,rev)!=digest:
                 raise RuntimeError("runtime manifest changed")
+        live = record["phase"] == "compatible"
+        if live and not compatible_transition(prefix, record):
+            raise RuntimeError("live package compatibility changed")
         if operation in ("begin","resume"):
+            if live:
+                if revision != record["target"] or current != record["previous"]:
+                    raise RuntimeError("compatible preparation requires original pointer")
+                return record
             if record["phase"] not in ("prepared","frozen") or revision!=record["target"] or current!=record["previous"]:
                 raise RuntimeError("runtime freeze recovery requires original pointer")
             owner=gate_call(prefix,record,"owner")
@@ -678,9 +737,9 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
             write_journal(prefix,record)
         elif operation in ("activate","rollback"):
             expected=record["target"] if operation=="activate" else record["previous"]
-            if record["phase"]!="frozen" or revision!=expected:
-                raise RuntimeError("runtime transition not frozen or wrong target")
-            if not gate_ready(prefix,record):
+            if (not live and record["phase"]!="frozen") or revision!=expected:
+                raise RuntimeError("runtime transition not frozen or compatible, or wrong target")
+            if not live and not gate_ready(prefix,record):
                 raise RuntimeError("gateway drain evidence incomplete")
             if operation=="activate" and current!=revision:
                 pending=prefix/".previous-new"
@@ -709,6 +768,12 @@ def transition(prefix, operation, revision, token, *, previous=None, verified=Fa
                     if any(unit_bytes(unit_root,n)!=(expected/n).read_bytes() for n in UNIT_MODULES):
                         raise RuntimeError("installed units differ from selected release")
                 verify_processes(prefix,revision,unit_root)
+            if live:
+                # There is no maintenance gate to release, including after a
+                # lost acknowledgement. Leave all existing fences untouched.
+                (prefix/JOURNAL).unlink()
+                sync_directory(prefix)
+                return record
             if record["phase"]=="frozen":
                 if not gate_ready(prefix,record):
                     raise RuntimeError("gateway drain evidence incomplete")
@@ -788,16 +853,17 @@ def verify_local(prefix, revision, *, legacy=False):
         argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
         if (start_time() != start or current_revision(prefix) != revision):
             raise RuntimeError("local MCP process changed during verification")
-        if (proc.stat().st_uid != owner or len(argv) != 4
-                or argv[:2] != [b"/usr/bin/python3", b"-I"] or argv[3] != b"mcp_http"):
-            raise RuntimeError("local MCP process revision not proven")
-        # Legacy rollback can use the old immutable launcher through current.
-        if argv[2] == expected or (legacy and argv[2] == alias):
-            break
-        if argv[2] != alias:
-            raise RuntimeError("local MCP process revision not proven")
-        # Type=simple reports started before the launcher can exec its pinned path.
-        # Wait only for this exact alias; never accept it on forward activation.
+        if proc.stat().st_uid != owner:
+            raise RuntimeError("local MCP process owner does not match the service")
+        if len(argv) == 4 and argv[:2] == [b"/usr/bin/python3", b"-I"] and argv[3] == b"mcp_http":
+            # Legacy rollback can use the old immutable launcher through current.
+            if argv[2] == expected or (legacy and argv[2] == alias):
+                break
+            if argv[2] != alias:
+                raise RuntimeError("local MCP process revision not proven: unexpected launcher")
+        # Type=simple may expose the same PID before its first exec, as well as
+        # the current alias before it pins the immutable path. Neither is proof.
+        # Only retry within this deadline while process identity and selection agree.
         remaining = deadline - time.monotonic()
         if remaining > 0:
             time.sleep(min(0.05, remaining))
@@ -972,16 +1038,21 @@ def main():
     parser.add_argument("--previous")
     parser.add_argument("--token")
     parser.add_argument("--verified",action="store_true")
+    parser.add_argument("--maintenance-transition", action="store_true",
+                        help="explicitly authorize an incompatible runtime transition")
     args = parser.parse_args()
     if args.recovery_watchdog:
         if (os.geteuid() != 0 or args.prefix != Path("/opt/gway-mcp")
                 or args.revision or args.operation or args.stage_only or args.local_converge
-                or args.token or args.previous or args.verified or args.helper_revision):
+                or args.token or args.previous or args.verified or args.helper_revision
+                or args.maintenance_transition):
             parser.error("Watchtower watchdog requires root and the installed MCP runtime")
         run_recovery_watchdog()
         return
     if args.revision is None:
         parser.error("--revision is required")
+    if args.maintenance_transition and args.operation != "begin":
+        parser.error("maintenance authorization applies only to begin")
     if args.local_converge:
         import socket
         if (os.geteuid() != 0 or socket.gethostname() != "gway-001"
@@ -1009,7 +1080,8 @@ def main():
             abort_prepared(args.prefix, args.revision, args.token, UNIT_ROOT)
         else:
             transition(args.prefix,args.operation,args.revision,args.token,
-                       previous=args.previous,verified=args.verified,unit_root=UNIT_ROOT)
+                       previous=args.previous,verified=args.verified,unit_root=UNIT_ROOT,
+                       maintenance_transition=args.maintenance_transition)
     else:
         stage(args.source, args.revision, args.prefix, stage_only=args.stage_only)
 

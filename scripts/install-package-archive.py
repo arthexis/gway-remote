@@ -165,10 +165,64 @@ class ExecutorGate:
             raise RuntimeError("no gate-aware immutable helper for activation")
         self.helper = max(choices,key=lambda item:item[0])[1]
 
+    def package_capability(self, package):
+        helper = package / "node_exec_update_gate.py"
+        if not helper.is_file() or helper.is_symlink():
+            return 1
+        return self.capabilities(helper)[0]
+
+    def check_profile_history(self, *packages):
+        version = self.package_capability(self.helper / PACKAGE)
+        compatible = all(self.package_capability(p.resolve()) >= 2 for p in packages)
+        if version == 1:
+            # Neither selected immutable helper understands profiles.
+            return
+        if version == 2:
+            # Version 2 already provides an owned-fence identity snapshot.
+            # Preserve legacy downgrade for empty profile history without
+            # assuming that its drain certifies profile compatibility.
+            report = json.loads(self._run(self.helper,
+                "from gway_remote.node_exec_worker import Jobs,require_account;"
+                "require_account();import json;print(json.dumps(Jobs().identity_transition_status(sys.argv[1])))",
+                self.token))
+            count = report.get("profile_bindings")
+            if type(count) is not int or count < 0:
+                raise RuntimeError("invalid profile transition evidence")
+            if count:
+                raise RuntimeError("retained profile history requires capability 3")
+            return
+        report = self.call("profile-status")
+        count = report.get("profile_bindings")
+        unresolved = report.get("unresolved_profile_bindings")
+        if (type(count) is not int or type(unresolved) is not int
+                or not 0 <= unresolved <= count):
+            raise RuntimeError("invalid profile transition evidence")
+        if version >= 4:
+            enlarged = report.get("memory_profile_bindings")
+            if type(enlarged) is not int or not 0 <= enlarged <= count:
+                raise RuntimeError("invalid memory transition evidence")
+            if enlarged and any(self.package_capability(p.resolve()) < 4 for p in packages):
+                raise RuntimeError("retained memory profile history prevents incompatible transition")
+        if unresolved or (count and not compatible):
+            raise RuntimeError("retained profile history prevents incompatible transition")
+
     def call(self, operation, *, timeout=15):
-        return json.loads(self._run(
-            self.helper, "from gway_remote.node_exec_update_gate import main;main()",
-            operation, self.token, timeout=timeout))
+        try:
+            return json.loads(self._run(
+                self.helper, "from gway_remote.node_exec_update_gate import main;main()",
+                operation, self.token, timeout=timeout))
+        except subprocess.CalledProcessError as exc:
+            # Never include argv (transaction token) or arbitrary helper stderr.
+            # Report only an allowlisted exception category and operation.
+            last = (exc.stderr or "").strip().splitlines()
+            kind = last[-1].split(":", 1)[0] if last else ""
+            if kind not in {"FileNotFoundError", "PermissionError", "ModuleNotFoundError",
+                            "ImportError", "RuntimeError", "ValueError",
+                            "sqlite3.OperationalError", "sqlite3.DatabaseError"}:
+                kind = "helper_error"
+            raise RuntimeError(f"executor package gate {operation}: {kind} (exit {exc.returncode})") from None
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"executor package gate {operation}: helper_timeout") from None
 
     @property
     def journal(self):
@@ -200,6 +254,7 @@ class ExecutorGate:
         self._sync_root()
         self.call("freeze")
         self.drain()
+        self.check_profile_history(candidate, current)
 
     def drain(self):
         started = time.monotonic()
@@ -275,6 +330,7 @@ class ExecutorGate:
         # change to admission is needed. Otherwise verify token and drain.
         if self.call("status")["frozen"]:
             self.drain()
+            self.check_profile_history(current)
             self.verify(current)
             self.thaw()
         else:
@@ -282,7 +338,25 @@ class ExecutorGate:
             self._sync_root()
 
 
-def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None):
+def live_package_epoch(package):
+    """Inspect an immutable release's literal compatibility declaration."""
+    marker = package / "__init__.py"
+    if not marker.is_file() or marker.is_symlink():
+        return None
+    tree = ast.parse(marker.read_text(encoding="utf-8"))
+    values = [ast.literal_eval(node.value) for node in tree.body
+              if isinstance(node, ast.Assign) and any(
+                  isinstance(t, ast.Name) and t.id == "LIVE_PACKAGE_COMPATIBILITY"
+                  for t in node.targets)]
+    if not values:
+        return None
+    if len(values) != 1 or type(values[0]) is not int or values[0] < 1:
+        raise ValueError("invalid live package compatibility epoch")
+    return values[0]
+
+
+def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None,
+            maintenance_transition=False):
     _validate_root(root, expected_uid=expected_uid)
     archive = _archive(source)
     digest = hashlib.sha256(archive).hexdigest()
@@ -290,29 +364,37 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
     if releases.is_symlink():
         raise ValueError("release directory must not be a symlink")
     releases.mkdir(mode=0o755, exist_ok=True)
-    if releases.stat().st_uid != expected_uid or releases.stat().st_mode & 0o022:
-        raise PermissionError("unsafe release directory")
+    def ensure_traversable_directory(folder):
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_uid:
+            raise PermissionError("unsafe existing package release")
+        if info.st_mode & 0o022:
+            raise PermissionError("package release must not be group/world writable")
+        if stat.S_IMODE(info.st_mode) != 0o755:
+            folder.chmod(0o755)
+            return True
+        return False
+
+    # mkdir's requested mode is masked by the bootstrap's umask 077.
+    # Validate ownership and writability before repairing traversal.
+    root_repaired = ensure_traversable_directory(releases)
 
     def ensure_traversable_release(target):
-        # Both the release root and package directory must be traversable.
-        # umask 077 can also make explicitly requested mkdir(0755) private.
-        repaired = False
-        for folder in (target, target / PACKAGE):
-            info = folder.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_uid:
-                raise PermissionError("unsafe existing package release")
-            if info.st_mode & 0o022:
-                raise PermissionError("package release must not be group/world writable")
-            if stat.S_IMODE(info.st_mode) != 0o755:
-                folder.chmod(0o755)
-                repaired = True
+        repaired = ensure_traversable_directory(target)
+        package = target / PACKAGE
+        repaired = ensure_traversable_directory(package) or repaired
+        # All published package subdirectories must be traversable as well.
+        # Never follow symlinks or make writable directories trusted.
+        for folder, dirs, _ in os.walk(package, followlinks=False):
+            for name in dirs:
+                repaired = ensure_traversable_directory(Path(folder) / name) or repaired
         return repaired
 
     relative = f"{RELEASES}/{digest}/{PACKAGE}"
     current = root / PACKAGE
     if current.is_symlink() and os.readlink(current) == relative:
         target = releases / digest
-        repaired = ensure_traversable_release(target)
+        repaired = ensure_traversable_release(target) or root_repaired
         if not (root / relative / "__main__.py").is_file():
             raise ValueError("live release is missing its package")
         if gate is not None:
@@ -353,8 +435,27 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
     if pending.exists() or pending.is_symlink():
         raise ValueError("stale pending symlink; refusing to overwrite")
     previous = os.readlink(current) if current.is_symlink() else None
+    frozen_transition = False
     if gate is not None:
-        gate.begin(target / PACKAGE, current)
+        if gate.journal.exists() or gate.journal.is_symlink():
+            raise RuntimeError("unfinished executor package transaction; explicit recovery required")
+        old_epoch = live_package_epoch(current.resolve()) if current.is_symlink() else None
+        new_epoch = live_package_epoch(target / PACKAGE)
+        if old_epoch is not None and old_epoch == new_epoch:
+            # Compatible writers share the existing SQLite transactions;
+            # running workers retain their immutable package directories.
+            # Do not acquire a freeze, drain jobs or create a gate journal.
+            gate.bind(target / PACKAGE, current)
+            if gate.call("status")["frozen"]:
+                raise RuntimeError("executor admission frozen; recovery required")
+        else:
+            memory_adoption = (old_epoch == 1 and new_epoch == 2
+                               and gate.package_capability(current.resolve()) == 3
+                               and gate.package_capability(target / PACKAGE) == 4)
+            if current.exists() and not maintenance_transition and not memory_adoption:
+                raise RuntimeError("incompatible package requires explicit maintenance transition")
+            gate.begin(target / PACKAGE, current)
+            frozen_transition = True
     legacy = root / LEGACY
     moved_legacy = False
     switched = False
@@ -384,10 +485,13 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
             current.unlink()
         if gate is not None and current.exists():
             gate.verify(current)
-            gate.thaw()
+            if frozen_transition:
+                gate.thaw()
         raise
-    if gate is not None:
+    if frozen_transition:
         gate.thaw()
+    elif gate is not None:
+        gate._sync_root()
     return {"changed": True, "sha256": digest}
 
 
@@ -396,6 +500,8 @@ def main():
     parser.add_argument("--source", type=Path)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--guard-executor", action="store_true")
+    parser.add_argument("--maintenance-transition", action="store_true",
+                        help="explicitly authorize an incompatible package transition")
     parser.add_argument("--recover-executor", metavar="EXPECTED_RELATIVE_RELEASE")
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -420,7 +526,7 @@ def main():
             if type(identity) is not dict or identity.get("phase") not in ("complete","rolled_back"):
                 raise RuntimeError("unfinished identity transition; explicit recovery required")
         policy = Path("/etc/gway-remote/executor-identity.json")
-        guarded = args.guard_executor or policy.exists() or policy.is_symlink() or (
+        guarded = args.guard_executor or args.maintenance_transition or policy.exists() or policy.is_symlink() or (
             args.root / GATE_JOURNAL).exists()
         if args.recover_executor is not None:
             if args.source is not None:
@@ -431,7 +537,8 @@ def main():
             if args.source is None:
                 parser.error("--source required for installation")
             gate = ExecutorGate(args.root) if guarded else None
-            print(json.dumps(install(args.source, args.root, gate=gate), sort_keys=True))
+            print(json.dumps(install(args.source, args.root, gate=gate,
+                                     maintenance_transition=args.maintenance_transition), sort_keys=True))
     finally:
         os.close(fd)
 
