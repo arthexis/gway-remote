@@ -18,8 +18,11 @@ windows. To renew a single configured identity immediately, use for example
 uncertain receipt or identity-binding checks. Each configured identity is
 checked independently; a blocked identity does not prevent other checks.
 
-* Execute preserves the old service's private state and waiting-for-reconnect
-  behavior. It sends the replacement using the already configured secure mail
+* Legacy execute preserves the old service's private state and waiting-for-reconnect
+  behavior until explicit unified operator initialization (#725). At that boundary
+  it stops without reissuing, changing state or broadening scheduler privileges.
+  Use the existing authorized console/passkey operator issuance; a full-operator
+  automated renewal policy needs separate approval. It sends the replacement using the already configured secure mail
   route. The operator must reconnect the ChatGPT application; issuance and SMTP
   acceptance do not prove reconnection.
 * Observer issuance occurs under the Watchtower auth identity, with private
