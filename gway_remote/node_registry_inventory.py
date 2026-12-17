@@ -12,6 +12,7 @@ import grp
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import stat
@@ -26,6 +27,18 @@ READER_GROUP = "gway-mcp-read"
 MAX_BYTES = 131072
 MAX_AGE_SECONDS = 120
 NODE = DEVICE_RE
+ENVIRONMENTS = {"production", "staging", "development", "laboratory", "contingency"}
+MAINTENANCE_POLICIES = {"explicit-approval-required", "production-protected", "lab-eligible"}
+ROLE = re.compile(r"[a-z][a-z0-9-]{0,47}")
+METADATA_FIELDS = {"environment", "roles", "purpose", "location", "maintenance_policy"}
+METADATA_DDL = """CREATE TABLE IF NOT EXISTS node_operational_metadata (
+    device TEXT PRIMARY KEY,
+    wireguard_identity TEXT NOT NULL,
+    host_public_key TEXT NOT NULL,
+    enrollment_binding TEXT NOT NULL,
+    declaration TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)"""
 
 
 def _stamp():
@@ -71,12 +84,127 @@ def _grants(ledger):
             "SELECT device,host_public_key,enabled FROM execution_eligibility")}
 
 
+def _validate_declaration(value):
+    """Only explicitly reviewed, MCP-visible labels; no private configuration."""
+    if type(value) is not dict or set(value) != METADATA_FIELDS:
+        raise ValueError("invalid operational metadata fields")
+    environment, roles, policy = value["environment"], value["roles"], value["maintenance_policy"]
+    if (type(environment) is not str or environment not in ENVIRONMENTS
+            or type(policy) is not str or policy not in MAINTENANCE_POLICIES
+            or (policy == "lab-eligible" and environment != "laboratory")
+            or (environment == "production" and policy != "production-protected")
+            or type(roles) is not list or not 1 <= len(roles) <= 16
+            or any(type(role) is not str or not ROLE.fullmatch(role) for role in roles)
+            or len(set(roles)) != len(roles)):
+        raise ValueError("invalid operational classification")
+    for key, limit in (("purpose", 240), ("location", 96)):
+        label = value[key]
+        if (type(label) is not str or not 1 <= len(label) <= limit
+                or label != label.strip()
+                or not all(ch.isalnum() or ch in " .,-_()" for ch in label)):
+            raise ValueError("invalid operational label")
+    return {**value, "roles": sorted(roles)}
+
+
+def _unknown_metadata():
+    return {"status": "unclassified", "source": None, "updated_at": None,
+            "environment": None, "roles": [], "purpose": None, "location": None,
+            "maintenance_policy": None}
+
+
+def _public_metadata(value):
+    if type(value) is not dict or value.get("status") != "owner-declared":
+        return _unknown_metadata()
+    try:
+        if set(value) != METADATA_FIELDS | {"status", "source", "updated_at"}:
+            raise ValueError("unexpected operational metadata")
+        if value["source"] != "watchtower-owner-declaration":
+            raise ValueError("invalid operational metadata source")
+        stamp = datetime.fromisoformat(value["updated_at"])
+        if stamp.tzinfo is None or stamp > datetime.now(timezone.utc):
+            raise ValueError("invalid operational metadata timestamp")
+        declaration = _validate_declaration({key: value[key] for key in METADATA_FIELDS})
+        return {**declaration, "status": "owner-declared", "source": value["source"],
+                "updated_at": value["updated_at"]}
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return _unknown_metadata()
+
+
+def _metadata_rows(ledger):
+    with sqlite3.connect(Path(ledger).resolve().as_uri() + "?mode=ro", uri=True) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='node_operational_metadata'").fetchone():
+            return {}
+        return {node: (wg, key, binding, raw, stamp)
+                for node, wg, key, binding, raw, stamp in db.execute(
+                    "SELECT device,wireguard_identity,host_public_key,enrollment_binding,"
+                    "CASE WHEN typeof(declaration)='text' AND length(declaration)<=4096 THEN declaration END,"
+                    "updated_at FROM node_operational_metadata")}
+
+
+def _project_metadata(row, stored):
+    if stored is None or not _identity(row):
+        return _unknown_metadata()
+    wg, key, binding, raw, stamp = stored
+    identity = row["host_identity"]
+    if not binding or (wg, key, binding) != (identity["wireguard_identity"],
+            identity["host_public_key"], identity["enrollment_binding"]):
+        return _unknown_metadata()
+    try:
+        declaration = _validate_declaration(json.loads(raw))
+        return _public_metadata({**declaration, "status": "owner-declared",
+                                 "source": "watchtower-owner-declaration", "updated_at": stamp})
+    except (TypeError, ValueError, KeyError, RecursionError):
+        return _unknown_metadata()
+
+
+def set_metadata(node, declaration, *, ledger=LEDGER):
+    """Root-owned declaration bound to the current enrolled identity; never a grant."""
+    if os.geteuid() != 0:
+        raise PermissionError("Watchtower operational metadata requires root")
+    if type(node) is not str or not NODE.fullmatch(node):
+        raise ValueError("invalid node")
+    data = _validate_declaration(declaration) if declaration is not None else None
+    path = Path(ledger)
+    if path.is_symlink() or not path.is_file():
+        raise PermissionError("unsafe enrollment ledger")
+    with sqlite3.connect(path, timeout=15) as db:
+        db.execute("BEGIN IMMEDIATE")
+        device = db.execute("SELECT public_key,state FROM devices WHERE device=?", (node,)).fetchone()
+        if device is None or device[1] != "active":
+            raise PermissionError("node must be actively enrolled")
+        db.execute(METADATA_DDL)
+        if data is None:
+            db.execute("DELETE FROM node_operational_metadata WHERE device=?", (node,))
+            return _unknown_metadata()
+        identity = db.execute(
+            "SELECT wireguard_identity,host_public_key,enrollment_binding,state,valid_until "
+            "FROM host_identities WHERE device=?", (node,)).fetchone()
+        if (not identity or identity[0] != device[0] or not identity[1] or not identity[2]
+                or identity[3] != "active" or datetime.fromisoformat(identity[4]) <= datetime.now(timezone.utc)):
+            raise PermissionError("verified active host identity required")
+        raw = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        stamp = _stamp()
+        old = db.execute("SELECT wireguard_identity,host_public_key,enrollment_binding,declaration,updated_at "
+                         "FROM node_operational_metadata WHERE device=?", (node,)).fetchone()
+        if old and old[:4] == (*identity[:3], raw):
+            stamp = old[4]
+        else:
+            db.execute("""INSERT INTO node_operational_metadata VALUES (?,?,?,?,?,?)
+                ON CONFLICT(device) DO UPDATE SET wireguard_identity=excluded.wireguard_identity,
+                host_public_key=excluded.host_public_key,enrollment_binding=excluded.enrollment_binding,
+                declaration=excluded.declaration,updated_at=excluded.updated_at""",
+                (node, *identity[:3], raw, stamp))
+    return _public_metadata({**data, "status": "owner-declared",
+                             "source": "watchtower-owner-declaration", "updated_at": stamp})
+
+
 def build(ledger=LEDGER, *, probe=False):
     """Rebuild from read-only enrollment tables; never infer reachability."""
     registry = snapshot_from_path(ledger)
     from .node_reachability import observe
     observations = observe(ledger) if probe else {}
     grants = _grants(ledger)
+    metadata = _metadata_rows(ledger)
     result = []
     for row in registry["nodes"]:
         name = row.get("node")
@@ -104,6 +232,7 @@ def build(ledger=LEDGER, *, probe=False):
             "observed_at": observations.get(name, {}).get("observed_at"),
             "capabilities": ["inventory"],
             "execute_eligible": eligible,
+            "operational_metadata": _project_metadata(row, metadata.get(name)),
             "execute_available": False,
         })
     return {"schema": 1, "source": "watchtower-enrollment-ledger",
@@ -183,6 +312,7 @@ def public_nodes(path=SNAPSHOT, *, execution_enabled=False):
              "identity_verified": row["identity_verified"],
              "reachable": row["reachable"], "observed_at": row["observed_at"],
              "capabilities": ["inventory"],
+             "operational_metadata": _public_metadata(row.get("operational_metadata")) if row["identity_verified"] else _unknown_metadata(),
              # Eligibility is not proof of successful dispatch or result retrieval.
              "execution_health": "unverified",
              "execute_available": bool(execution_enabled and row["execute_eligible"]
@@ -217,7 +347,8 @@ def capabilities(node, path=SNAPSHOT, *, execution_enabled=False):
     return {"node": node, "capabilities": ["inventory"],
             "execute_available": found["execute_available"], "limits": None,
             "execution_health": "unverified",
-            "approval_required": False, "reachable": found["reachable"]}
+            "approval_required": False, "reachable": found["reachable"],
+            "operational_metadata": found["operational_metadata"]}
 
 
 def main(argv=None):
@@ -226,8 +357,25 @@ def main(argv=None):
     options.add_argument("--publish", action="store_true")
     options.add_argument("--ansible", action="store_true")
     options.add_argument("--list", action="store_true")
+    options.add_argument("--set-metadata", metavar="NODE")
+    options.add_argument("--clear-metadata", metavar="NODE")
+    parser.add_argument("--metadata-json", help="Reviewed non-secret JSON declaration")
     parser.add_argument("--host", default=None)
     args = parser.parse_args(argv)
+    if args.set_metadata or args.clear_metadata:
+        if args.host or bool(args.metadata_json) != bool(args.set_metadata):
+            parser.error("set requires --metadata-json; clear takes only NODE")
+        try:
+            value = json.loads(args.metadata_json) if args.set_metadata else None
+            if args.set_metadata and type(value) is not dict:
+                raise ValueError("metadata object required")
+            result = set_metadata(args.set_metadata or args.clear_metadata, value)
+        except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError):
+            parser.exit(1, "gway-remote: operational metadata update rejected\\n")
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    if args.metadata_json is not None:
+        parser.error("--metadata-json requires --set-metadata")
     if args.publish:
         if args.host:
             parser.error("--host requires --ansible")

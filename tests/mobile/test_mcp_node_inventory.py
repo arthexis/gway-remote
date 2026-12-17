@@ -163,6 +163,29 @@ class GatewayNodeInventoryTests(unittest.TestCase):
         self.assertEqual(result["nodes"][0]["execution_health"], "unverified")
         self.assertIs(result["nodes"][0]["execute_available"], False)
 
+    def test_operational_metadata_is_same_in_both_read_tools(self):
+        from datetime import datetime, timezone
+        declared = {"status":"owner-declared", "source":"watchtower-owner-declaration",
+                    "updated_at":datetime.now(timezone.utc).isoformat(),
+                    "environment":"production", "roles":["charging"],
+                    "purpose":"Production charging", "location":"Example site",
+                    "maintenance_policy":"production-protected"}
+        row = self.snapshot["nodes"][0]
+        for version in ("2025-03-26", "2026-07-28"):
+            for metadata in (None, declared):
+                row["operational_metadata"] = metadata
+                status, listed = self.rpc("tools/call", {"name":"node_list", "arguments":{}}, version=version)
+                self.assertEqual(status, 200)
+                status, capability = self.rpc("tools/call", {"name":"node_capabilities",
+                    "arguments":{"node":"gway-001"}}, version=version)
+                self.assertEqual(status, 200)
+                one = json.loads(listed["result"]["content"][0]["text"])["nodes"][0]
+                two = json.loads(capability["result"]["content"][0]["text"])
+                self.assertEqual(one["operational_metadata"], two["operational_metadata"])
+                self.assertEqual(one["operational_metadata"]["status"], "owner-declared" if metadata else "unclassified")
+                self.assertFalse(one["execute_available"])
+                self.assertFalse(two["execute_available"])
+
     def test_capability_and_unknown_node_fail_closed(self):
         status, response = self.rpc("tools/call",
                                     {"name": "node_capabilities",
