@@ -293,7 +293,7 @@ def dispatch(args, parser):
                 parser.error("probe lifetime must be 1..30 days")
             if input("Type gway-001 to authorize an isolated health probe: ") != "gway-001":
                 parser.exit(1, "probe issuance cancelled\n")
-        if args.bearer_action == "issue" and args.adopt_existing_root is not None:
+        if args.bearer_action == "issue" and getattr(args, "adopt_existing_root", None) is not None:
             if args.scope is not None:
                 parser.error("historical adoption is for first operator issuance only")
             if os.geteuid() != 0:
@@ -313,11 +313,12 @@ def dispatch(args, parser):
                     if args.days > 30:
                         parser.error("operator bearer lifetime must be 1..30 days")
                     options = ({"adopt_existing_root": args.adopt_existing_root}
-                               if args.adopt_existing_root is not None else {})
+                               if getattr(args, "adopt_existing_root", None) is not None else {})
                     token = registry.issue_operator(lifetime=args.days * 86400,
                                                     operator_approved=True, **options)
+                    principal = registry.operator_identity()[0]
                     print(token)
-                    print("Persistent operator ID: " + registry.operator_identity()[0], file=sys.stderr)
+                    print("Persistent operator ID: " + principal, file=sys.stderr)
                 else:
                     print(registry.issue(scope=args.scope, lifetime=args.days * 86400,
                                          operator_approved=(args.scope == "gway:execute" or args.scope in REQUEST_SCOPES)))
