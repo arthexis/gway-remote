@@ -461,6 +461,13 @@ class BearerVerifier:
         root = self._feed_root(credential)
         return _operator_principal(self.path, root) or root
 
+    def bridge_read_principal(self, credential):
+        """Stable operator read binding; retain legacy per-token bridge identity."""
+        if not self.verify(credential, required_scope="gway:read"):
+            raise PermissionError("read credential required")
+        root = self._feed_root(credential)
+        return _operator_principal(self.path, root) or credential.split("_", 2)[1]
+
     def execution_principal(self, credential):
         """Verify the actual credential lineage, then resolve the stable operator ID."""
         if not self.verify(credential, required_scope="gway:execute"):
