@@ -22,7 +22,9 @@ class WorkflowSeparationTests(unittest.TestCase):
         self.assertIn("on:\n  push:\n    branches: [main]", text)
         self.assertNotIn("workflow_run:", text)
         self.assertIn("github.sha", text)
-        self.assertIn("CURRENT_SHA", text)
+        self.assertIn("TARGET_SHA", text)
+        self.assertIn("branches/main", text)
+        self.assertNotIn("pull_request:", text)
         self.assertIn("Transactional install, restart and authenticated health",
                       (ROOT / "scripts/deploy-backend-local.sh").read_text())
 
