@@ -1,7 +1,7 @@
 # Backend deployment order
 
 The protected main push first classifies the complete revision range. The
-trusted gway-001 runner plans the deployment and installs its local backend.
+dedicated Watchtower runner checks its own baseline before the gway-001 runner\nclassifies compatibility using its local baseline and the Watchtower job output.\nGitHub Actions alone schedules the installations; the Python planner never runs\ninstallers or opens SSH connections. Missing or unhealthy baseline evidence\nselects sequential execution. The gway-001 runner installs its local backend.
 The dedicated Watchtower runner (labels self-hosted, Linux, watchtower) runs
 as the existing ubuntu operator and invokes the pinned installer locally.
 No new deployment credentials or sudo rules are required. Restrict runner
