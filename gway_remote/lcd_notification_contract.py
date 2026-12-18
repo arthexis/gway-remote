@@ -8,7 +8,7 @@ import json
 import re
 
 SCHEMA = "gway-notification/v1"
-NODE = re.compile(r"(?:gway-[0-9]{3,}|ocpp-abb-1|gelectriic\.com)\Z")
+NODE = re.compile(r"(?:watchtower|gway-[0-9]{3,}|ocpp-abb-1|gelectriic\.com)\Z")
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,64}/[A-Za-z0-9_.-]{1,100}\Z")
 SERVICE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
 EPISODE = re.compile(r"[A-Za-z0-9:_-]{1,80}\Z")
