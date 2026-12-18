@@ -69,6 +69,31 @@ class BearerRegistry:
                 key_id TEXT PRIMARY KEY, principal TEXT NOT NULL,
                 FOREIGN KEY(key_id) REFERENCES credentials(key_id),
                 FOREIGN KEY(principal) REFERENCES operator_identity(principal))""")
+            # Normalize only explicitly owner-bound lineages. Dedicated service
+            # scopes and unrelated legacy roots are not rewritten.
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("""WITH RECURSIVE operator_keys(key_id) AS (
+                SELECT key_id FROM operator_credentials
+                UNION
+                SELECT d.key_id FROM delegations d JOIN operator_keys o
+                    ON d.parent_id=o.key_id
+                JOIN credentials c ON c.key_id=d.key_id
+                WHERE c.scope IN ('gway:read','gway:execute','gway:execute gway:read')
+            )
+            UPDATE credentials SET scope='gway:execute'
+            WHERE key_id IN (SELECT key_id FROM operator_keys)
+              AND scope IN ('gway:read','gway:execute gway:read')""")
+            con.execute("""WITH RECURSIVE operator_keys(key_id) AS (
+                SELECT key_id FROM operator_credentials
+                UNION
+                SELECT d.key_id FROM delegations d JOIN operator_keys o
+                    ON d.parent_id=o.key_id
+                JOIN credentials c ON c.key_id=d.key_id
+                WHERE c.scope='gway:execute'
+            )
+            UPDATE oauth_refresh SET scope='gway:execute'
+            WHERE family_id IN (SELECT key_id FROM operator_keys)
+              AND scope IN ('gway:read','gway:execute gway:read')""")
             con.commit()
         except Exception:
             con.close()
