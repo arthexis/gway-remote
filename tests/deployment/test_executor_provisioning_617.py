@@ -189,6 +189,8 @@ class WayVNCDisplayTests(unittest.IsolatedAsyncioTestCase):
         self.runtime = SimpleNamespace(st_uid=1000, st_mode=stat.S_IFDIR | 0o750, st_dev=1, st_ino=11)
         self.socket = SimpleNamespace(st_uid=1000, st_mode=stat.S_IFSOCK | 0o700, st_dev=1, st_ino=12)
         self.fake_os = Mock(wraps=os)
+        for name in ('O_PATH', 'O_NOFOLLOW', 'O_CLOEXEC', 'O_DIRECTORY'):
+            setattr(self.fake_os, name, getattr(os, name))
         self.fake_os.open.side_effect = [10, 11, 12]
         self.fake_os.fstat.side_effect = lambda fd: {10: self.base, 11: self.runtime, 12: self.socket}[fd]
         self.fake_os.stat.side_effect = lambda name, **kw: self.runtime if name == "1000" else self.socket
