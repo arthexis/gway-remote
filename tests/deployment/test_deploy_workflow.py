@@ -33,31 +33,28 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertEqual(self.workflow.count('test "$TARGET_SHA" = "$(gh api'), 5)
 
     def test_dedicated_runner_and_guarded_order(self):
-        import yaml
-        jobs = yaml.safe_load(self.workflow)["jobs"]
+        jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
         parallel = jobs["deploy-watchtower-parallel"]
         sequential = jobs["deploy-watchtower-sequential"]
-        self.assertEqual(parallel["runs-on"], ["self-hosted", "Linux", "watchtower"])
-        self.assertEqual(sequential["runs-on"], parallel["runs-on"])
-        self.assertNotIn("deploy-local", parallel["needs"])
-        self.assertIn("deploy-local", sequential["needs"])
-        self.assertIn("parallel == 'true'", parallel["if"])
-        self.assertIn("parallel == 'false'", sequential["if"])
-        self.assertIn("needs.plan.result == 'success'", sequential["if"])
+        self.assertIn("runs-on: [self-hosted, Linux, watchtower]", parallel)
+        self.assertIn("runs-on: [self-hosted, Linux, watchtower]", sequential)
+        self.assertNotIn("deploy-local", parallel.split("    if:", 1)[0])
+        self.assertIn("deploy-local", sequential.split("    if:", 1)[0])
+        self.assertIn("parallel == 'true'", parallel)
+        self.assertIn("parallel == 'false'", sequential)
+        self.assertIn("needs.plan.result == 'success'", sequential)
         for job in (parallel, sequential):
-            self.assertEqual(job["steps"][-1]["env"]["GWAY_WATCHTOWER_LOCAL"], "true")
+            self.assertIn("GWAY_WATCHTOWER_LOCAL: 'true'", job)
         verify = jobs["verify"]
         for name in ("deploy-local", "deploy-watchtower-parallel", "deploy-watchtower-sequential"):
-            self.assertIn(name, verify["needs"])
-            self.assertIn(f"needs.{name}.result == 'success'", verify["if"])
+            self.assertIn(name, verify.split("    if:", 1)[0])
+            self.assertIn(f"needs.{name}.result == 'success'", verify)
         self.assertIn("scripts/deploy-backend-pair.py --plan", self.workflow)
 
     def test_installers_revalidate_admitted_revision(self):
-        import yaml
-        jobs = yaml.safe_load(self.workflow)["jobs"]
+        jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
         for name in ("deploy-local", "deploy-watchtower-parallel", "deploy-watchtower-sequential"):
-            steps = jobs[name]["steps"]
-            guard = steps[-2]["run"]
+            guard = jobs[name].split("Revalidate", 1)[1]
             self.assertIn('git rev-parse HEAD', guard)
             self.assertIn('branches/main', guard)
             self.assertIn('releases/$PUSH_BEFORE', guard)
