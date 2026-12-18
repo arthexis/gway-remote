@@ -48,6 +48,28 @@
     follow: false
   register: exec_wayvnc_controller
 
+- name: Remove managed WayVNC override when vendor controller is absent
+  ansible.builtin.file:
+    path: /etc/systemd/system/wayvnc-control.service.d/40-gway-runtime-acl.conf
+    state: absent
+  register: exec_wayvnc_removed_override
+  when: not (exec_wayvnc_controller.stat.exists | default(false))
+
+- name: Reload systemd after removing absent vendor integration
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: not (exec_wayvnc_controller.stat.exists | default(false))
+
+- name: Remove orphaned GWay WayVNC integration files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /usr/local/lib/gway-remote/wayvnc-control.py
+    - /run/gway-wayvnc-controller-generation
+    - /run/gway-wayvnc-controller-pending
+  when: not (exec_wayvnc_controller.stat.exists | default(false))
+
 - name: Refuse unsafe WayVNC controller
   ansible.builtin.assert:
     that:
