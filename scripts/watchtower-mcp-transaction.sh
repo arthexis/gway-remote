@@ -2,9 +2,8 @@
 # Both callers run with set -eu and hold the ordinary lock on fd 9.
 # A child process cannot close that descriptor for the waiting controller.
 watchtower_mcp_transaction() {
-  { [ "$#" -eq 2 ] || [ "$#" -eq 3 ]; } && [ "$(git -C "$1" rev-parse --verify HEAD)" = "$2" ] || exit 3
+  [ "$#" -eq 2 ] && [ "$(git -C "$1" rev-parse --verify HEAD)" = "$2" ] || exit 3
   flock -n 9 || { echo "Watchtower deployment lock required" >&2; exit 3; }
-  correlation=${3:-$(/usr/bin/python3 -c 'import uuid; print(uuid.uuid4().hex)')}
   operator=$(id -un)
   operator_home=$(/usr/bin/python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')
   if [ "$HOME" != "$operator_home" ]; then
@@ -32,7 +31,7 @@ watchtower_mcp_transaction() {
     --property=OnFailure=gway-mcp-boot-reconciliation.service \
     --property="ExecStopPost=+/usr/bin/systemctl start --no-block gway-mcp-boot-reconciliation.service" \
     /usr/bin/python3 -I /usr/local/libexec/gway-mcp-recovery-stager \
-    --supervised-deploy --source "$1" --revision "$2" --notification-correlation "$correlation"
+    --supervised-deploy --source "$1" --revision "$2"
   # Preserve ordinary deployment serialization for subsequent convergence.
   exec 9<>"$HOME/.local/state/gway-remote/deploy.lock"
   flock -n 9 || { echo "GWay Remote deployment/prune already running" >&2; exit 3; }
