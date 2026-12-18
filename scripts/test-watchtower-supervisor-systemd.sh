@@ -59,6 +59,7 @@ start_worker() {
     sudo systemd-run --unit="$worker" --collect --uid="$(id -un)" \
         --property=Type=exec --property=KillMode=control-group \
         --property=RuntimeMaxSec="$1" --property=OnFailure="$recovery" \
+        --property="ExecStopPost=+/usr/bin/systemctl start --no-block $recovery" \
         /usr/bin/python3 -I "$root/fixture.py" "$stager" "$root" work
     wait_file "$root/ready"
     if flock -n "$root/deploy.lock" true; then
@@ -82,4 +83,12 @@ start_worker 5s
 wait_file "$root/recovered"
 test ! -e "$root/journal"
 flock -n "$root/deploy.lock" true
-echo "Verified supervisor lock, disconnected client, SIGKILL and timeout recovery."
+# A deliberate stop is not necessarily classified as a failed service.
+worker="$name-stop"
+rm -f "$root/ready" "$root/recovered"
+start_worker 45s
+sudo systemctl stop "$worker.service"
+wait_file "$root/recovered"
+test ! -e "$root/journal"
+flock -n "$root/deploy.lock" true
+echo "Verified supervisor lock, disconnected client, SIGKILL, timeout and explicit stop recovery."
