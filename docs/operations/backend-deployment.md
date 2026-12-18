@@ -15,3 +15,11 @@ exact active 001 backend plus the authenticated public Feed. The run summary
 separates local installation, Watchtower installation and joint verification.
 Keep production changes serial unless mixed-version compatibility is proven;
 there is no operator override that bypasses this guard.
+
+Both the operator wrapper and the main-push installer source the same
+Watchtower MCP transaction function in the shell holding descriptor 9.
+It prepares the supervisor under the ordinary lock, closes that descriptor
+while systemd owns the transaction, then reacquires the lock. The remaining
+Watchtower playbooks run only after the selected revision matches and the
+journal is clear. Pending preparations require recovery before another
+push can proceed. The push path no longer requests automatic supersession.

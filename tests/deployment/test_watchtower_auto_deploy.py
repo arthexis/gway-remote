@@ -1,6 +1,6 @@
 """D1: automatic Watchtower deployment must use the existing locked Ansible path."""
 from pathlib import Path
-import re
+import tempfile
 import subprocess
 import unittest
 
@@ -49,7 +49,15 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         self.assertIn("git clone --quiet --depth 1 --single-branch --branch main", script)
         self.assertIn('observed=$(git -C "$tmp/source" rev-parse --verify HEAD)', script)
         self.assertIn('[ "$observed" = "$sha" ]', script)
-        self.assertIn('"$tmp/source/ansible/playbooks/watchtower-mcp.yml"', script)
+        self.assertNotIn("ansible/playbooks/watchtower-mcp.yml", script)
+        include = script.index('. "$tmp/source/scripts/watchtower-mcp-transaction.sh"')
+        call = script.index('watchtower_mcp_transaction "$tmp/source" "$sha"')
+        self.assertLess(script.index('git -C "$tmp/source" status --porcelain'), include)
+        self.assertLess(include, call)
+        self.assertLess(call, script.index("watchtower-enrollment-refresh.yml"))
+        stager = (ROOT / "scripts/stage-mcp-runtime.py").read_text()
+        self.assertIn("ansible/playbooks/watchtower-mcp.yml", stager)
+        self.assertIn("mcp_supervised=true", stager)
         self.assertIn('actual=$(readlink /opt/gway-mcp/current)', script)
         self.assertIn('[ "$actual" = "releases/$sha" ]', script)
         self.assertIn("gway-mcp-link.service", script)
@@ -59,6 +67,72 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
                           "gway-remote-deploy.service", "authorized_keys"):
             self.assertNotIn(forbidden, script)
         self.assertIn("rescue:", PLAYBOOK.read_text())
+
+    def test_supervisor_handoff_excludes_competitors_and_fails_closed(self):
+        # Use a real fd 9 and flock. All host paths and service actions
+        # are replaced in this disposable shell, including passwd lookup.
+        handoff = (ROOT / "scripts/watchtower-mcp-transaction.sh").read_text()
+        handoff = handoff.replace("/opt/gway-mcp/", "$HOME/runtime/")
+        handoff = handoff.replace("/usr/bin/python3 -c", "fixture_home -c")
+        shell = r"""
+set -eu
+fixture_home() { echo "$HOME"; }
+git() {
+    case "$3" in
+        rev-parse) echo "$SHA" ;;
+        diff) return 0 ;;
+        *) exit 80 ;;
+    esac
+}
+check_locked() {
+    if flock -n "$lock" true; then exit 81; fi
+}
+sudo() {
+    [ "$1" = -n ] && [ "$2" = /usr/bin/systemd-run ] || exit 82
+    case "$*" in
+        *"--supervised-deploy --source $HOME/source --revision $SHA") ;;
+        *) exit 83 ;;
+    esac
+    flock -n "$lock" true || exit 84
+    echo transaction
+    if [ "$MODE" = failed ]; then exit 42; fi
+    if [ "$MODE" = interrupted ]; then touch "$HOME/runtime/.runtime-transition.json"; fi
+    if [ "$MODE" != wrong ]; then ln -s "releases/$SHA" "$HOME/runtime/current"; fi
+}
+lock="$HOME/.local/state/gway-remote/deploy.lock"
+exec 9<>"$lock"
+flock -n 9
+""" + handoff + r"""
+watchtower_mcp_transaction "$HOME/source" "$SHA"
+check_locked
+echo continued
+"""
+        for mode, code, output in [
+            ("pending", 3, []),
+            ("failed", 42, ["prepare", "transaction"]),
+            ("wrong", 3, ["prepare", "transaction"]),
+            ("interrupted", 3, ["prepare", "transaction"]),
+            ("success", 0, ["prepare", "transaction", "continued"]),
+        ]:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / ".local/state/gway-remote").mkdir(parents=True)
+                (root / "runtime").mkdir()
+                if mode == "pending":
+                    (root / "runtime/.runtime-transition.json").touch()
+                play = root / "ansible-playbook"
+                play.write_text("""#!/bin/sh
+set -eu
+[ "$1" = "$HOME/source/ansible/playbooks/watchtower-mcp-supervisor.yml" ] || exit 85
+if flock -n "$HOME/.local/state/gway-remote/deploy.lock" true; then exit 86; fi
+echo prepare
+""")
+                play.chmod(0o700)
+                result = subprocess.run(["/bin/sh", "-c", shell], timeout=10, capture_output=True,
+                                        text=True, cwd=tmp, env={"HOME": tmp, "SHA": "a"*40,
+                                        "MODE": mode, "PATH": tmp + ":/usr/bin:/bin"})
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), output)
 
     def test_invalid_revisions_fail_without_probing_watchtower(self):
         for args in ([], ["abc"], ["g" * 40], ["a" * 39], ["a" * 41], ["a" * 40, "extra"]):
