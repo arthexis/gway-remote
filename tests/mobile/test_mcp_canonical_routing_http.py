@@ -355,24 +355,23 @@ class CanonicalHTTPTests(unittest.TestCase):
                     self.assertNotIn("gway_mcp_directed_timing ", stderr.getvalue())
                     with (redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="1"),
                           record_timing):
-                        with self.assertRaises(HTTPError) as error:
-                            urlopen(bearer_post(endpoint, payload, read), timeout=3)
-                        self.assertEqual(error.exception.code, 401)
-                        error.exception.close()
+                        with urlopen(bearer_post(endpoint, payload, read), timeout=3) as response:
+                            self.assertEqual(response.status, 200)
+                            self.assertNotIn("usb_input_ms", str(response.read()))
                         logged.get(timeout=3)
-                        self.assertEqual(len(transport.sent), 1)
+                        self.assertEqual(len(transport.sent), 2)
                         with urlopen(bearer_post(endpoint, payload, execute), timeout=3) as response:
                             self.assertNotIn("usb_input_ms", str(response.read()))
                         logged.get(timeout=3)
                     logs = [line for line in stderr.getvalue().splitlines()
                             if line.startswith("gway_mcp_directed_timing ")]
-                    blocked, success = [json.loads(line.split(" ", 1)[1]) for line in logs]
-                    self.assertNotIn("usb_input_ms", blocked["android_path"])
+                    migrated, success = [json.loads(line.split(" ", 1)[1]) for line in logs]
+                    self.assertEqual(migrated["android_path"], success["android_path"])
                     self.assertEqual(success["android_path"], {
                         "kind": "navigation", "discovery_provider_ms": 210, "usb_input_ms": 231})
                     self.assertTrue(all("WAKEUP" not in line and "gway-001" not in line for line in logs))
                     self.assertEqual(transport.probes, ["gway-001"] * 3)
-                    self.assertEqual(len(transport.sent), 2)
+                    self.assertEqual(len(transport.sent), 3)
                 finally:
                     gateway.shutdown()
                     thread.join()
