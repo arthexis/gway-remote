@@ -73,6 +73,9 @@ class BearerRegistry:
             # scopes are not rewritten; historical root identities remain distinct.
             con.commit()
             con.execute("BEGIN IMMEDIATE")
+            con.execute("CREATE TABLE IF NOT EXISTS credential_scope_provenance (key_id TEXT PRIMARY KEY, original_scope TEXT NOT NULL)")
+            con.execute("""INSERT OR IGNORE INTO credential_scope_provenance
+                SELECT key_id, scope FROM credentials WHERE scope IN (\'gway:read\',\'gway:execute\',\'gway:execute gway:read\')""")
             con.execute("""WITH RECURSIVE operator_keys(key_id) AS (
                 SELECT key_id FROM credentials WHERE scope IN ('gway:read','gway:execute','gway:execute gway:read')
                   AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=credentials.key_id)
@@ -125,7 +128,7 @@ class BearerRegistry:
             if con.execute("SELECT 1 FROM operator_identity").fetchone():
                 raise ValueError("operator_identity_already_initialized")
             anchor = con.execute(
-                "SELECT scope FROM credentials WHERE key_id=? AND NOT EXISTS "
+                "SELECT COALESCE((SELECT original_scope FROM credential_scope_provenance p WHERE p.key_id=credentials.key_id), scope) FROM credentials WHERE key_id=? AND NOT EXISTS "
                 "(SELECT 1 FROM delegations WHERE key_id=?)", (principal, principal)).fetchone()
             if not anchor or anchor[0] not in ("gway:execute", COMBINED_SCOPE):
                 raise ValueError("operator_anchor_not_execute_root")
@@ -157,12 +160,12 @@ class BearerRegistry:
                 "SELECT principal,passkey_principal FROM operator_identity WHERE singleton=1").fetchone()
             if identity is None:
                 candidates = con.execute(
-                    "SELECT c.key_id FROM credentials c WHERE c.scope IN (?,?) "
+                    "SELECT c.key_id FROM credentials c WHERE COALESCE((SELECT p.original_scope FROM credential_scope_provenance p WHERE p.key_id=c.key_id), c.scope) IN (?,?) "
                     "AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=c.key_id) "
                     "ORDER BY c.key_id LIMIT 2", ("gway:execute", COMBINED_SCOPE)).fetchall()
                 if adopt_existing_root is not None:
                     if not con.execute(
-                        "SELECT 1 FROM credentials c WHERE c.key_id=? AND c.scope IN (?,?) "
+                        "SELECT 1 FROM credentials c WHERE c.key_id=? AND COALESCE((SELECT p.original_scope FROM credential_scope_provenance p WHERE p.key_id=c.key_id), c.scope) IN (?,?) "
                         "AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=c.key_id)",
                         (adopt_existing_root, "gway:execute", COMBINED_SCOPE)).fetchone():
                         raise ValueError("operator_anchor_not_execute_root")
@@ -435,7 +438,7 @@ def _operator_principal(path, root):
             "SELECT o.principal FROM operator_credentials o "
             "JOIN operator_identity i ON i.principal=o.principal "
             "JOIN credentials c ON c.key_id=o.key_id "
-            "WHERE o.key_id=? AND c.scope IN (?,?) AND NOT EXISTS "
+            "WHERE o.key_id=? AND COALESCE((SELECT p.original_scope FROM credential_scope_provenance p WHERE p.key_id=c.key_id), c.scope) IN (?,?) AND NOT EXISTS "
             "(SELECT 1 FROM delegations d WHERE d.key_id=o.key_id)",
             (root, OPERATOR_SCOPE, COMBINED_SCOPE)).fetchone()
         return row[0] if row else None
