@@ -153,6 +153,7 @@ class CanonicalHTTPTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             registry = BearerRegistry(Path(directory) / "gateway.db")
             read = registry.issue()
+            restricted = registry.issue(scope="gway:feed-publish", operator_approved=True)
             parent = registry.issue(scope="gway:execute", operator_approved=True)
             execute = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
             with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
@@ -182,8 +183,8 @@ class CanonicalHTTPTests(unittest.TestCase):
                     self.assertEqual(call("agentops__status", {"node": "gway-004"}, read)[0], 200)
                     self.assertEqual(transport.probes, ["gway-004"])
                     self.assertEqual(transport.sent[-1], ("gway-004", {
-                        "operation": "provider_read", "provider": "agentops",
-                        "tool": "status", "arguments": {}}, "read"))
+                        "operation": "provider_call", "provider": "agentops",
+                        "tool": "status", "arguments": {}}, "execute"))
                     transport.probes.clear()
                     self.assertEqual(call("agentops__status", {}, read)[0], 200)
                     self.assertCountEqual(transport.probes, ["gway-001", "gway-004"])
@@ -192,7 +193,7 @@ class CanonicalHTTPTests(unittest.TestCase):
                     self.assertEqual(transport.sent[-1][0], "gway-004")
                     for name, args, token, code in (
                         ("gway_004_agentops__status", {"node": "gway-001"}, read, 403),
-                        ("agentops__submit", {"node": "gway-004"}, read, 401),
+                        ("agentops__submit", {"node": "gway-004"}, restricted, 401),
                         ("agentops__submit", {}, execute, 403),
                         ("agentops__status", {"node": "unknown"}, read, 403)):
                         before = len(transport.sent)
@@ -210,7 +211,7 @@ class CanonicalHTTPTests(unittest.TestCase):
                     self.assertEqual(call("agentops__status", {"node": "gway-004"}, read)[0], 503)
                     self.assertEqual(transport.probes, ["gway-004", "gway-004"])
                     self.assertEqual(call("gway_004_agentops__status", {}, read)[0], 503)
-                    self.assertEqual(call("agentops__submit", {"node": "gway-004"}, read)[0], 401)
+                    self.assertEqual(call("agentops__submit", {"node": "gway-004"}, restricted)[0], 401)
                     self.assertEqual(call("agentops__submit", {"node": "gway-004"}, execute)[0], 503)
                     self.assertEqual(call("agentops__unknown", {"node": "gway-004"}, read)[0], 403)
                     self.assertEqual(call("gway_004_agentops__status", {"node": "gway-001"}, read)[0], 403)
