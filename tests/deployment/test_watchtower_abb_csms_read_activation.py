@@ -31,5 +31,5 @@ class ABBReadActivationTests(unittest.TestCase):
         self.assertIn("name: Restart only the previously configured MCP gateway", after)
         wrapper = ROOT / "scripts/watchtower-auto-deploy.sh"
         subprocess.run(["sh", "-n", str(wrapper)], check=True)
-        self.assertLess(wrapper.read_text().index("/watchtower-mcp.yml"),
+        self.assertLess(wrapper.read_text().index('watchtower_mcp_transaction "$tmp/source" "$sha"'),
                         wrapper.read_text().index("/watchtower-abb-csms-read.yml"))

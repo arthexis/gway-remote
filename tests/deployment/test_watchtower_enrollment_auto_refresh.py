@@ -9,7 +9,7 @@ class TestWatchtowerEnrollmentAutoRefresh(unittest.TestCase):
     def test_auto_deploy_refreshes_only_existing_watchtower_enrollment(self):
         script = (ROOT / "scripts/watchtower-auto-deploy.sh").read_text()
         self.assertTrue("watchtower-enrollment-refresh.yml" in script)
-        self.assertTrue(script.index("watchtower-mcp.yml") < script.index("watchtower-enrollment-refresh.yml"))
+        self.assertTrue(script.index('watchtower_mcp_transaction "$tmp/source" "$sha"') < script.index("watchtower-enrollment-refresh.yml"))
         play = (ROOT / "ansible/playbooks/watchtower-enrollment-refresh.yml").read_text()
         self.assertTrue("hosts: localhost" in play)
         self.assertTrue("Refuse to provision a new enrollment owner" in play)
