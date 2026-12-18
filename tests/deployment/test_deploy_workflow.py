@@ -30,9 +30,27 @@ class DeploymentWorkflowTests(unittest.TestCase):
                 self.assertNotIn(prohibited, self.workflow)
 
     def test_stale_revision_skips_install(self):
-        self.assertIn('if [[ "$TARGET_SHA" != "$CURRENT_SHA" ]]', self.workflow)
-        self.assertIn('echo "skip=true" >> "$GITHUB_ENV"', self.workflow)
-        self.assertGreaterEqual(self.workflow.count("if: env.skip != 'true'"), 2)
+        self.assertEqual(self.workflow.count('test "$TARGET_SHA" = "$(gh api'), 5)
+
+    def test_dedicated_runner_and_guarded_order(self):
+        import yaml
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        parallel = jobs["deploy-watchtower-parallel"]
+        sequential = jobs["deploy-watchtower-sequential"]
+        self.assertEqual(parallel["runs-on"], ["self-hosted", "Linux", "watchtower"])
+        self.assertEqual(sequential["runs-on"], parallel["runs-on"])
+        self.assertNotIn("deploy-local", parallel["needs"])
+        self.assertIn("deploy-local", sequential["needs"])
+        self.assertIn("parallel == 'true'", parallel["if"])
+        self.assertIn("parallel == 'false'", sequential["if"])
+        self.assertIn("needs.plan.result == 'success'", sequential["if"])
+        for job in (parallel, sequential):
+            self.assertEqual(job["steps"][-1]["env"]["GWAY_WATCHTOWER_LOCAL"], "true")
+        verify = jobs["verify"]
+        for name in ("deploy-local", "deploy-watchtower-parallel", "deploy-watchtower-sequential"):
+            self.assertIn(name, verify["needs"])
+            self.assertIn(f"needs.{name}.result == 'success'", verify["if"])
+        self.assertIn("scripts/deploy-backend-pair.py --plan", self.workflow)
 
     def test_local_credential_reused(self):
         self.assertNotIn('secrets.GWAY_REMOTE_API_TOKEN', self.workflow)
