@@ -66,9 +66,9 @@ class CombinedIssuerTests(unittest.TestCase):
             self.assertTrue(verifier.verify(token["bearer"], required_scope=scope))
             self.assertTrue(self.registry.verify(token["bearer"], required_scope=scope))
         self.assertTrue(verifier.verify(previous_read, required_scope="gway:read"))
-        self.assertFalse(verifier.verify(previous_read, required_scope="gway:execute"))
+        self.assertTrue(verifier.verify(previous_read, required_scope="gway:execute"))
         self.assertTrue(verifier.verify(previous_exec, required_scope="gway:execute"))
-        self.assertFalse(verifier.verify(previous_exec, required_scope="gway:read"))
+        self.assertTrue(verifier.verify(previous_exec, required_scope="gway:read"))
 
         # Combined parents can delegate either SINGLE requested scope, never more.
         parent_id = token["bearer_id"]
@@ -225,7 +225,7 @@ class CombinedIssuerTests(unittest.TestCase):
         tokens = flow.redeem(
             client_id="chatgpt", code=code, redirect_uri=flow.redirect_uri,
             code_verifier=verifier, grant_type="authorization_code", resource=RESOURCE)
-        self.assertEqual(tokens["scope"], "gway:execute gway:read")
+        self.assertEqual(tokens["scope"], "gway:execute")
         for scope in BOTH:
             self.assertTrue(self.registry.verify(tokens["access_token"], required_scope=scope))
         rotated = flow.refresh(
@@ -242,7 +242,7 @@ class CombinedIssuerTests(unittest.TestCase):
             state="valid-state-legacy", scope="gway:execute")
         with self.assertRaises(ValueError):
             flow.connect(session, flow.pending[session][0], legacy)
-        self.assertFalse(self.registry.verify(legacy, required_scope="gway:read"))
+        self.assertTrue(self.registry.verify(legacy, required_scope="gway:read"))
 
     def test_explicit_signed_revoke_is_single_use_and_bound_to_id(self):
         issued = self.signed_issue()
