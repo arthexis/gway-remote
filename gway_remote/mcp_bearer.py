@@ -21,12 +21,12 @@ PROBE_CLIENT = "gway-health-probe-001"
 
 
 def _scope_grants(stored, required):
-    """Legacy single-scope rows stay unchanged; combined grants are explicit."""
+    """Canonical operator grants both operations; service scopes stay narrow."""
     if PROBE_SCOPE in (stored, required):
         return stored == required == PROBE_SCOPE
     if required in {"gway:lcd-sound", "gway:feed-publish"} | REQUEST_SCOPES:
         return stored == required
-    return (required in SCOPES and (stored == required or stored == COMBINED_SCOPE or
+    return (required in SCOPES and (stored == required or (stored == COMBINED_SCOPE and required in ("gway:read", "gway:execute")) or
                 (stored == OPERATOR_SCOPE and required == "gway:read"))
             or required == COMBINED_SCOPE and stored in (COMBINED_SCOPE, OPERATOR_SCOPE))
 
@@ -438,7 +438,7 @@ def _operator_principal(path, root):
             "SELECT o.principal FROM operator_credentials o "
             "JOIN operator_identity i ON i.principal=o.principal "
             "JOIN credentials c ON c.key_id=o.key_id "
-            "WHERE o.key_id=? AND COALESCE((SELECT p.original_scope FROM credential_scope_provenance p WHERE p.key_id=c.key_id), c.scope) IN (?,?) AND NOT EXISTS "
+            "WHERE o.key_id=? AND c.scope IN (?,?) AND NOT EXISTS "
             "(SELECT 1 FROM delegations d WHERE d.key_id=o.key_id)",
             (root, OPERATOR_SCOPE, COMBINED_SCOPE)).fetchone()
         return row[0] if row else None
