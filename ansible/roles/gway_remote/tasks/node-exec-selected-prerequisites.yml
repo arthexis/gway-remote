@@ -141,12 +141,34 @@
   changed_when: false
   when: exec_wayvnc_controller.stat.exists | default(false)
 
+- name: Inspect effective WayVNC controller ExecStart
+  ansible.builtin.command:
+    argv: [systemctl, show, wayvnc-control.service, --property=ExecStart, --value]
+  register: exec_wayvnc_effective_start
+  changed_when: false
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
 - name: Reload systemd for managed WayVNC override
   ansible.builtin.systemd:
     daemon_reload: true
   when:
     - exec_wayvnc_controller.stat.exists | default(false)
-    - exec_wayvnc_override.changed or (exec_wayvnc_install_reload.stdout | trim == 'yes')
+    - >-
+      exec_wayvnc_override.changed or
+      (exec_wayvnc_install_reload.stdout | trim == 'yes') or
+      'argv[]=/usr/bin/python3 /usr/local/lib/gway-remote/wayvnc-control.py ;' not in
+      exec_wayvnc_effective_start.stdout
+
+- name: Verify effective managed WayVNC controller ExecStart
+  ansible.builtin.command:
+    argv: [systemctl, show, wayvnc-control.service, --property=ExecStart, --value]
+  register: exec_wayvnc_verified_start
+  changed_when: false
+  failed_when: >-
+    exec_wayvnc_verified_start.rc != 0 or
+    'argv[]=/usr/bin/python3 /usr/local/lib/gway-remote/wayvnc-control.py ;' not in
+    exec_wayvnc_verified_start.stdout
+  when: exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Inspect effective WayVNC controller process
   ansible.builtin.command:
