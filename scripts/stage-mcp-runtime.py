@@ -528,6 +528,110 @@ def reconcile_with_deployment_lock(prefix, unit_root, lock_path, owner_uid):
         return reconcile_abandoned_preparation(prefix, unit_root)
 
 
+def verify_watchtower_http():
+    """Independent loopback verification; never use an inherited proxy."""
+    import time
+    import urllib.request
+    import urllib.error
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for attempt in range(5):
+        try:
+            try:
+                with opener.open("http://127.0.0.1:19010/mcp", timeout=3):
+                    raise RuntimeError("unexpected gateway response")
+            except urllib.error.HTTPError as exc:
+                if exc.code != 405:
+                    raise
+            with opener.open("http://127.0.0.1:19012/.well-known/oauth-authorization-server", timeout=3) as response:
+                if response.status != 200:
+                    raise RuntimeError("unexpected OAuth response")
+                metadata = json.loads(response.read(65536))
+            if (metadata.get("issuer") != "https://remote.arthexis.com"
+                    or metadata.get("authorization_response_iss_parameter_supported") is not True
+                    or not isinstance(metadata.get("code_challenge_methods_supported"), list)
+                    or "S256" not in metadata["code_challenge_methods_supported"]):
+                raise RuntimeError("unexpected OAuth metadata")
+            return
+        except (OSError, ValueError, RuntimeError):
+            if attempt == 4:
+                raise RuntimeError("Watchtower loopback health not verified") from None
+            time.sleep(1)
+
+
+def reconcile_watchtower(prefix, unit_root):
+    """Recover an abandoned Watchtower transaction under the ordinary lock.
+
+    Only existing journal operations may change selection or release admission.
+    A verified selection is never rolled back or activated again.
+    """
+    with transition_lock(prefix):
+        record = read_journal(prefix)
+        if record is None:
+            return False
+        if set(record["units"]) != set(UNIT_MODULES):
+            raise RuntimeError("not a Watchtower transition")
+        if record["phase"] == "prepared":
+            recover_prepared_locked(prefix, record, unit_root)
+            return True
+        for rev, digest in record["digests"].items():
+            if verify_release(prefix, rev) != digest:
+                raise RuntimeError("runtime manifest changed")
+    token = record["token"]
+    if record["phase"] == "verified":
+        revision = record["selected"]
+        if current_revision(prefix) != revision:
+            raise RuntimeError("verified selection changed")
+        verify_watchtower_http()
+        transition(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
+        return True
+    revision = record["previous"]
+    # The existing rollback operation checks compatibility or the owned gate
+    # and restores the durable exact units before any service restart.
+    transition(prefix, "rollback", revision, token, unit_root=unit_root)
+    try:
+        subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=15)
+        for name in ("gway-mcp-gateway.service", "gway-mcp-link.service"):
+            subprocess.run(["/usr/bin/systemctl", "restart", name], check=True, timeout=25)
+        verify_watchtower_http()
+        transition(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
+    except Exception:
+        recovery_receipt(token, "rollback_unhealthy")
+        raise
+    recovery_receipt(token, "rollback_healthy")
+    return True
+
+
+def recovery_receipt(token, result):
+    # Preserve any earlier receipt from the Ansible rescue path.
+    receipt = Path("/var/lib/gway-mcp-deploy/receipts") / (token + "-rollback.json")
+    if not os.path.lexists(receipt):
+        subprocess.run(["/usr/bin/python3", "-I", "/usr/local/libexec/gway-mcp-recovery-receipt",
+                        "--correlation-id", token, "--stage", "rollback", "--rollback", result],
+                       check=True, timeout=25)
+
+
+def supervised_deploy(source, revision, lock_path, owner_uid):
+    """Run a pinned local Ansible transaction independent of the SSH caller."""
+    if os.geteuid() != owner_uid or owner_uid == 0 or not SHA.fullmatch(revision):
+        raise PermissionError("supervised deployment requires the configured operator and exact revision")
+    with existing_deployment_lock(lock_path, owner_uid):
+        journal = Path("/opt/gway-mcp") / JOURNAL
+        if os.path.lexists(journal):
+            raise RuntimeError("unfinished Watchtower transaction requires recovery")
+        with tempfile.TemporaryDirectory(prefix="gway-mcp-transaction-") as temp:
+            checkout = Path(temp) / "source"
+            subprocess.run(["git", "clone", "--no-local", "--no-checkout", "--",
+                            str(source.resolve()), str(checkout)], check=True)
+            subprocess.run(["git", "-C", str(checkout), "checkout", "--detach", revision], check=True)
+            actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+            if actual != revision:
+                raise RuntimeError("supervised checkout revision mismatch")
+            subprocess.run(["ansible-playbook", str(checkout / "ansible/playbooks/watchtower-mcp.yml"),
+                            "-i", "localhost,", "-c", "local"], cwd=checkout, check=True)
+        if os.path.lexists(journal):
+            raise RuntimeError("Ansible returned with unfinished Watchtower transaction")
+
+
 def reconcile_abandoned_preparation(prefix, unit_root):
     """Recover only a proven original-runtime preparation under its existing lock.
 
@@ -1023,6 +1127,8 @@ def main():
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--revision")
     parser.add_argument("--recover-abandoned-preparation", action="store_true")
+    parser.add_argument("--reconcile-watchtower", action="store_true")
+    parser.add_argument("--supervised-deploy", action="store_true")
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared","supersede-prepared","recover-prepared"))
@@ -1034,7 +1140,17 @@ def main():
     parser.add_argument("--maintenance-transition", action="store_true",
                         help="explicitly authorize an incompatible runtime transition")
     args = parser.parse_args()
-    if args.recover_abandoned_preparation:
+    if args.recover_abandoned_preparation or args.reconcile_watchtower or args.supervised_deploy:
+        if sum((args.recover_abandoned_preparation, args.reconcile_watchtower, args.supervised_deploy)) != 1:
+            parser.error("select exactly one supervisor operation")
+        if args.supervised_deploy:
+            if (not args.revision or args.prefix != Path("/opt/gway-mcp") or args.operation
+                    or args.stage_only or args.local_converge or args.token or args.previous
+                    or args.verified or args.helper_revision or args.maintenance_transition):
+                parser.error("standalone supervised deployment requires exact revision")
+            lock, uid = configured_deployment_lock(Path("/etc/gway-remote/watchtower-recovery.json"))
+            supervised_deploy(args.source, args.revision, lock, uid)
+            return
         if (os.geteuid() != 0 or args.prefix != Path("/opt/gway-mcp")
                 or args.revision or args.operation or args.stage_only or args.local_converge
                 or args.token or args.previous or args.verified or args.helper_revision
@@ -1042,7 +1158,11 @@ def main():
             parser.error("standalone root-owned preparation recovery required")
         lock, uid = configured_deployment_lock(
             Path("/etc/gway-remote/watchtower-recovery.json"))
-        reconcile_with_deployment_lock(args.prefix, UNIT_ROOT, lock, uid)
+        if args.reconcile_watchtower:
+            with existing_deployment_lock(lock, uid):
+                reconcile_watchtower(args.prefix, UNIT_ROOT)
+        else:
+            reconcile_with_deployment_lock(args.prefix, UNIT_ROOT, lock, uid)
         return
     if not args.revision:
         parser.error("--revision is required")
