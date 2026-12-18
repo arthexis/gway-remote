@@ -609,6 +609,23 @@ def verify_watchtower_http():
             time.sleep(1)
 
 
+def recovery_notice(token, revision, event):
+    """Best effort, using the existing sender identity and immutable release."""
+    try:
+        import pwd
+        account = pwd.getpwnam("ubuntu")
+        script = WATCHTOWER_ROOT / "releases" / revision / "scripts/watchtower-deployment-notice.py"
+        if not SHA.fullmatch(revision) or not script.is_file():
+            return
+        subprocess.run(["/usr/sbin/runuser", "-u", account.pw_name, "--",
+                        "/usr/bin/python3", "-I", str(script), token, revision, event],
+                       env={"HOME": account.pw_dir, "PATH": "/usr/bin:/bin"},
+                       timeout=40, check=False, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
 def reconcile_watchtower(prefix, unit_root):
     """Caller holds deploy.lock. Keep the runtime lock through verification."""
     with transition_lock(prefix):
@@ -630,16 +647,19 @@ def reconcile_watchtower(prefix, unit_root):
             transition_locked(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
             return True
         revision = record["previous"]
-        transition_locked(prefix, "rollback", revision, token, unit_root=unit_root)
+        recovery_notice(token, revision, "rollback-started")
         try:
+            transition_locked(prefix, "rollback", revision, token, unit_root=unit_root)
             subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=15)
             for name in UNIT_MODULES:
                 subprocess.run(["/usr/bin/systemctl", "restart", name], check=True, timeout=25)
             transition_locked(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
         except Exception:
+            recovery_notice(token, revision, "rollback-failed")
             recovery_receipt(token, "rollback_unhealthy")
             raise
         recovery_receipt(token, "rollback_healthy")
+        recovery_notice(token, revision, "rollback-verified")
         return True
 
 
