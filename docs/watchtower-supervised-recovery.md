@@ -1,0 +1,66 @@
+# Watchtower supervised runtime recovery
+
+PR #1103 supersedes the timer approach in #1038. It uses the existing
+preflight and preparation compensation described in #1032. #1039 remains
+pending explicit designation of a disposable staging environment.
+
+## Ownership and sequence
+
+On an already provisioned Watchtower, `deploy.sh` holds the ordinary
+operator's deployment lock while Ansible checks the root-owned operator
+binding and installs the recovery helpers. The binding names an account.
+The account database determines the lock path. The controller closes its
+descriptor before asking systemd to start the bounded local transaction.
+
+The transient service runs as that operator, takes the existing lock again,
+refuses a pending journal, checks out the requested commit in a private
+temporary directory and runs the Watchtower Ansible playbook. Ansible
+stages the immutable release, supplies its correlation ID as the transition
+token and retains responsibility for activation, health checks and rescue.
+The controller waits for the service and checks the source and runtime
+revisions under the lock before continuing normal convergence. A lost
+acknowledgement never triggers an automatic replay.
+
+The service has a 900 second runtime limit and a 30 second stop limit.
+Stop and failure events request the same journal-conditioned oneshot.
+It is also ordered after the gateway and OAuth link at boot. There is no
+recurring timer. The recovery process has 240 seconds to obtain evidence
+and reconcile. Contention fails immediately. An unresolved journal blocks
+new convergence and requires investigation.
+
+## Recovery invariants
+
+The deployment lock precedes the runtime transition lock. The gate helper
+runs as the existing gateway account and inherits the read-only lock
+descriptor. A surviving helper therefore excludes recovery. Automatic
+reconciliation requires a supervised Watchtower journal. Legacy journals
+remain available through the explicit operator recovery procedures.
+
+| Journal phase | Permitted recovery |
+| --- | --- |
+| Prepared | Prove the original pointer, releases, units, processes and loopback health. Compensate only same-token fences with exact membership. |
+| Compatible | Verify compatibility and absence of a primary fence. Restore the original runtime without freezing or thawing admission. |
+| Frozen | Require the owned gate and drain evidence. Restore the previous pointer and unit bytes, restart both services and verify health before thaw. |
+| Verified | Recheck the selected revision and service evidence. Complete a pending owned thaw or confirm release without restarting or reacquiring a fence. |
+
+The local stager archives exact journal bytes under their SHA-256 in
+`.runtime-preparation-receipts` for compensated preparations or
+`.runtime-transition-receipts` for verified selections. These private files
+contain ownership material and must remain private. Existing deployment
+diagnostics and request history are preserved. A failed verification leaves
+the journal for review or a later authorized reconciliation.
+
+## Validation boundary
+
+GitHub CI runs the focused tests on the exact PR commit. A disposable
+systemd fixture exercises the pinned Ansible handoff, lock contention,
+controller exit, SIGKILL, runtime timeout, explicit stop, interrupted
+rollback, a simulated boot with lost thaw acknowledgement and repeated
+reconciliation. It uses local SQLite state and synthetic service units.
+Host process checks, HTTP, service restarts and diagnostic writes are
+substituted during fault injection. A conditioned start simulates boot.
+
+Before operational acceptance, #1039 requires a separate authorized
+disposable environment to verify actual service identities, loopback
+responses, boot ordering and end-to-end admission. No production host,
+ledger or credential is part of the CI procedure.

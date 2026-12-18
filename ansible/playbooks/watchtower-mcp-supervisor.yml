@@ -1,0 +1,103 @@
+---
+# Called only for an already-provisioned Watchtower under the ordinary lock.
+- name: Provision bounded Watchtower transaction supervisor
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: true
+  vars:
+    mcp_source: "{{ playbook_dir }}/../.."
+    mcp_operator: "{{ lookup('env', 'USER') }}"
+  tasks:
+    - name: Require existing Watchtower configuration
+      ansible.builtin.stat:
+        path: /etc/gway-mcp-gateway/link.env
+        follow: false
+      register: mcp_link
+    - name: Refuse implicit provisioning or root operator
+      ansible.builtin.assert:
+        that:
+          - mcp_link.stat.isreg | default(false)
+          - not (mcp_link.stat.islnk | default(false))
+          - mcp_operator is match('^[a-z_][a-z0-9_-]*$')
+          - mcp_operator != 'root'
+    - name: Inspect policy and helper directories before installing files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /etc/gway-remote
+        - /usr/local/libexec
+      register: mcp_directories
+    - name: Refuse unsafe existing directories
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists or
+            ((item.stat.isdir | default(false)) and item.stat.uid == 0 and
+             not item.stat.wgrp and not item.stat.woth)
+      loop: "{{ mcp_directories.results }}"
+    - name: Create missing directories without changing existing permissions
+      ansible.builtin.file:
+        path: "{{ item.item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop: "{{ mcp_directories.results }}"
+      when: not item.stat.exists
+    - name: Inspect existing recovery policy without following links
+      ansible.builtin.stat:
+        path: /etc/gway-remote/watchtower-recovery.json
+        follow: false
+      register: mcp_policy
+    - name: Refuse unsafe existing policy
+      ansible.builtin.assert:
+        that:
+          - not (mcp_policy.stat.exists | default(false)) or
+            ((mcp_policy.stat.isreg | default(false)) and
+             not (mcp_policy.stat.islnk | default(false)) and
+             mcp_policy.stat.uid == 0 and mcp_policy.stat.mode in ['0600', '0644'])
+    - name: Create operator binding once without changing an existing authority
+      ansible.builtin.copy:
+        content: "{{ {'deployment_user': mcp_operator} | to_json }}\n"
+        dest: /etc/gway-remote/watchtower-recovery.json
+        owner: root
+        group: root
+        mode: '0644'
+        force: false
+    - name: Read installed operator binding
+      ansible.builtin.slurp:
+        src: /etc/gway-remote/watchtower-recovery.json
+      register: mcp_binding
+    - name: Require the same configured deployment operator
+      ansible.builtin.assert:
+        that:
+          - >-
+            (mcp_binding.content | b64decode | from_json) == {'deployment_user': mcp_operator}
+    - name: Verify that the operator can read the installed binding
+      become: false
+      ansible.builtin.command:
+        argv: [/usr/bin/test, -r, /etc/gway-remote/watchtower-recovery.json]
+      changed_when: false
+    - name: Install reviewed recovery and receipt helpers
+      ansible.builtin.copy:
+        src: "{{ mcp_source }}/scripts/{{ item.src }}"
+        dest: "/usr/local/libexec/{{ item.dest }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - {src: stage-mcp-runtime.py, dest: gway-mcp-recovery-stager}
+        - {src: mcp-deployment-receipt.py, dest: gway-mcp-recovery-receipt}
+    - name: Install journal-conditioned recovery unit
+      ansible.builtin.copy:
+        src: "{{ mcp_source }}/deploy/mcp-bearer/gway-mcp-boot-reconciliation.service"
+        dest: /etc/systemd/system/gway-mcp-boot-reconciliation.service
+        owner: root
+        group: root
+        mode: '0644'
+    - name: Enable boot reconciliation without starting recovery
+      ansible.builtin.systemd:
+        name: gway-mcp-boot-reconciliation.service
+        daemon_reload: true
+        enabled: true
