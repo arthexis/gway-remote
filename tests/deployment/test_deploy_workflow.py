@@ -80,6 +80,17 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn('gway-mcp-gateway.service', verify)
         self.assertIn('releases/$EXPECTED_SHA', verify)
 
+    def test_summary_is_hosted_and_reports_all_outcomes(self):
+        summary = self.workflow.split("\n  summary:\n", 1)[1]
+        self.assertIn("runs-on: ubuntu-latest", summary)
+        self.assertIn("if: always()", summary)
+        self.assertNotIn("actions/checkout", summary)
+        for job in ("admission", "watchtower-baseline", "plan", "deploy-local",
+                    "deploy-watchtower-parallel", "deploy-watchtower-sequential", "verify"):
+            self.assertIn(job, summary.split("    if:", 1)[0])
+        for field in ("LOCAL_BASELINE", "REMOTE_BASELINE", "GITHUB_STEP_SUMMARY", "GITHUB_SHA"):
+            self.assertIn(field, summary)
+
     def test_local_credential_reused(self):
         self.assertNotIn('secrets.GWAY_REMOTE_API_TOKEN', self.workflow)
         self.assertIn("token=local_api_token()", self.local)

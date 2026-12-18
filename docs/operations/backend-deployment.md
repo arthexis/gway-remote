@@ -40,3 +40,8 @@ rechecked immediately before installation. Retry failed jobs only for current ma
 reuse existing verified controller receipts and idempotent Watchtower convergence.
 An active MCP revision alone does not prove that all follow-on playbooks completed.
 Joint acceptance independently checks both target revisions and service health.
+
+The hosted execution summary runs after all deployment jobs, including failed or
+skipped jobs. It reports the target SHA, selected mode, baseline evidence and
+individual job outcomes without accessing either production host. A baseline
+not evaluated by the planner is reported as not-checked.

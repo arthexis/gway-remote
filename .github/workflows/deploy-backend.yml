@@ -71,6 +71,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       parallel: ${{ steps.plan.outputs.parallel }}
+      local_baseline: ${{ steps.plan.outputs.local_baseline }}
     steps:
       - name: Require current main revision
         env:
@@ -224,3 +225,44 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: bash scripts/deploy-backend-verify.sh
+
+  summary:
+    name: Deployment execution summary
+    needs: [admission, watchtower-baseline, plan, deploy-local, deploy-watchtower-parallel, deploy-watchtower-sequential, verify]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish deployment outcomes
+        env:
+          MODE: ${{ needs.plan.outputs.parallel }}
+          LOCAL_BASELINE: ${{ needs.plan.outputs.local_baseline }}
+          REMOTE_BASELINE: ${{ needs.watchtower-baseline.outputs.healthy }}
+          ADMISSION: ${{ needs.admission.result }}
+          PLAN: ${{ needs.plan.result }}
+          LOCAL: ${{ needs.deploy-local.result }}
+          PARALLEL: ${{ needs.deploy-watchtower-parallel.result }}
+          SEQUENTIAL: ${{ needs.deploy-watchtower-sequential.result }}
+          VERIFY: ${{ needs.verify.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            true) mode=parallel ;;
+            false) mode=sequential ;;
+            *) mode=not-selected ;;
+          esac
+          {
+            printf '## Deployment execution\n\n'
+            printf 'Revision: `%s`\n\n' "$GITHUB_SHA"
+            printf 'Mode: %s\n\n' "$mode"
+            printf '| Phase | Result |\n| --- | --- |\n'
+            printf '| Admission | %s |\n' "$ADMISSION"
+            printf '| Local baseline | %s |\n' "${LOCAL_BASELINE:-not-checked}"
+            printf '| Watchtower baseline | %s |\n' "${REMOTE_BASELINE:-not-checked}"
+            printf '| Planning | %s |\n' "$PLAN"
+            printf '| gway-001 | %s |\n' "$LOCAL"
+            printf '| Watchtower parallel | %s |\n' "$PARALLEL"
+            printf '| Watchtower sequential | %s |\n' "$SEQUENTIAL"
+            printf '| Joint acceptance | %s |\n' "$VERIFY"
+          } >> "$GITHUB_STEP_SUMMARY"
