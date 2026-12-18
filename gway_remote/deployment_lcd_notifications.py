@@ -9,7 +9,7 @@ import socket
 
 from .lcd_notification_contract import validate_notice
 
-NODE = re.compile(r"[a-z0-9][a-z0-9.-]{0,127}\Z")
+NODE = re.compile(r"(?!unknown\Z)[a-z0-9][a-z0-9.-]{0,127}\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 EVENT = {
     "deploy-started": ("info", "DEPLOY_START", 15),
