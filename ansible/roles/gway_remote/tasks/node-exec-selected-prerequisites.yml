@@ -108,6 +108,8 @@
                               '/proc/self/fd/' + str(fd), pass_fds=(fd,))
                           if await proc.wait() != 0:
                               raise RuntimeError('Wayland ACL update failed')
+                          if fd == runtime and os.fstat(runtime).st_mode & 0o022:
+                              raise RuntimeError('Unsafe runtime ACL after update')
                       current = os.stat(match[2], dir_fd=runtime, follow_symlinks=False)
                       parent = os.stat(match[1], dir_fd=base, follow_symlinks=False)
                       for expected, actual in ((os.fstat(socket), current), (os.fstat(runtime), parent)):
@@ -172,18 +174,73 @@
   register: exec_wayvnc_override
   when: exec_wayvnc_controller.stat.exists | default(false)
 
-- name: Reload systemd for changed WayVNC override
+- name: Reload systemd for managed WayVNC override
   ansible.builtin.systemd:
     daemon_reload: true
-  when: exec_wayvnc_override.changed | default(false)
+  when: exec_wayvnc_controller.stat.exists | default(false)
 
-- name: Restart only an active WayVNC controller on change
+- name: Inspect effective WayVNC controller process
   ansible.builtin.command:
-    argv: [systemctl, try-restart, wayvnc-control.service]
+    argv: [systemctl, show, wayvnc-control.service, --property=MainPID, --value]
+  register: exec_wayvnc_pid
+  changed_when: false
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Inspect running controller command line
+  ansible.builtin.slurp:
+    src: "/proc/{{ exec_wayvnc_pid.stdout | trim }}/cmdline"
+  register: exec_wayvnc_cmdline
   when:
     - exec_wayvnc_controller.stat.exists | default(false)
-    - exec_wayvnc_launcher.changed or exec_wayvnc_override.changed
+    - exec_wayvnc_pid.stdout | int > 0
+
+- name: Inspect running controller generation receipt
+  ansible.builtin.stat:
+    path: /run/gway-wayvnc-controller-generation
+  register: exec_wayvnc_generation
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Compute installed launcher checksum
+  ansible.builtin.stat:
+    path: /usr/local/lib/gway-remote/wayvnc-control.py
+    checksum_algorithm: sha256
+  register: exec_wayvnc_checksum
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Read controller generation receipt
+  ansible.builtin.slurp:
+    src: /run/gway-wayvnc-controller-generation
+  register: exec_wayvnc_receipt
+  when: exec_wayvnc_generation.stat.exists | default(false)
+
+- name: Restart only an active WayVNC controller when generation is not reconciled
+  ansible.builtin.command:
+    argv: [systemctl, restart, wayvnc-control.service]
+  when:
+    - exec_wayvnc_controller.stat.exists | default(false)
+    - exec_wayvnc_pid.stdout | int > 0
+    - >-
+      exec_wayvnc_launcher.changed or exec_wayvnc_override.changed or
+      '/usr/local/lib/gway-remote/wayvnc-control.py' not in
+      (exec_wayvnc_cmdline.content | default('') | b64decode) or
+      (exec_wayvnc_receipt.content | default('') | b64decode | trim) !=
+      exec_wayvnc_checksum.stat.checksum
   register: exec_wayvnc_restart
+
+- name: Verify restarted WayVNC controller is active
+  ansible.builtin.command:
+    argv: [systemctl, is-active, wayvnc-control.service]
+  changed_when: false
+  when: exec_wayvnc_restart.changed | default(false)
+
+- name: Record successfully activated controller generation
+  ansible.builtin.copy:
+    dest: /run/gway-wayvnc-controller-generation
+    content: "{{ exec_wayvnc_checksum.stat.checksum }}"
+    owner: root
+    group: root
+    mode: '0600'
+  when: exec_wayvnc_restart.changed | default(false)
 
 - name: Inspect named runtime ACL
   ansible.builtin.command:
@@ -198,6 +255,16 @@
   when:
     - exec_selected_runtime.stat.mode == '0770'
     - "'user:vnc:rwx' in (exec_runtime_acl.stdout_lines | default([]))"
+
+- name: Restore legacy runtime mode without a named WayVNC ACL
+  ansible.builtin.file:
+    path: "/run/user/{{ getent_passwd[gway_remote_exec_run_user][1] }}"
+    state: directory
+    mode: '0700'
+    follow: false
+  when:
+    - exec_selected_runtime.stat.mode == '0770'
+    - not (exec_runtime_acl.stdout_lines | default([]) | select('match', '^user:vnc:') | list | length)
 
 - name: Verify reconciled runtime mode
   ansible.builtin.stat:
