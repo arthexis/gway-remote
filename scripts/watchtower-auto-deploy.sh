@@ -85,7 +85,13 @@ git -C "$tmp/source" checkout --quiet --detach "$sha"
 # Opt in only when the private source route is provisioned.
 if [ -f "$HOME/.config/gway-lcd-sound/server-source.json" ] &&
    [ -f "$HOME/.config/gway-lcd-sound/server-source.token" ]; then
-  notice_ready=true
+  if ansible-playbook -i localhost, -c local \
+      "$tmp/source/ansible/playbooks/watchtower-lcd-credentials.yml" \
+      -e lcd_allow_expired_rotation=true >/dev/null 2>&1; then
+    notice_ready=true
+  else
+    echo "Watchtower LCD/Sound credential unavailable; notifications disabled" >&2
+  fi
 fi
 watchtower_notice deploy-started
 
