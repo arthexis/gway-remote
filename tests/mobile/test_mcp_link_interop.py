@@ -92,7 +92,7 @@ class OAuthInteropTests(unittest.TestCase):
         exchange.update(client_id=ANDROID_CLIENT, redirect_uri=ANDROID_REDIRECT)
         good, _, response = self.request("POST", "/oauth/token", urlencode(exchange), token_form)
         self.assertEqual(good, 200)
-        self.assertEqual(json.loads(response)["scope"], "gway:read")
+        self.assertEqual(json.loads(response)["scope"], "gway:execute")
         repeat, _, _ = self.request("POST", "/oauth/token", urlencode(exchange), token_form)
         self.assertEqual(repeat, 400)
         status, _, response = self.request("GET", "/oauth/android/callback?" + urlencode({"code": code}))
@@ -123,7 +123,7 @@ class OAuthInteropTests(unittest.TestCase):
         status, _, body = self.exchange({'client_secret': '', 'extension': 'opaque-private'})
         self.assertEqual(status, 200)
         payload = json.loads(body)
-        self.assertEqual(payload['scope'], 'gway:read')
+        self.assertEqual(payload['scope'], 'gway:execute')
         self.assertTrue(BearerVerifier(self.registry.path).verify(payload['access_token']))
 
     def test_nonempty_secret_is_not_silently_treated_as_authenticated(self):
@@ -207,7 +207,7 @@ class OAuthInteropTests(unittest.TestCase):
                     {'Content-Type': 'application/x-www-form-urlencoded', 'Cookie': cookie})
                 self.assertEqual(status, 200)
                 self.assertIn(b'Returning to ChatGPT', page)
-                self.assertEqual(next(reversed(self.flow.codes.values()))[3], 'gway:execute gway:read')
+                self.assertEqual(next(reversed(self.flow.codes.values()))[3], 'gway:execute')
                 import html
                 import re
                 callback = html.unescape(re.search(rb"href='([^']+)'", page).group(1).decode())
@@ -401,7 +401,7 @@ class UnifiedOperatorTests(unittest.TestCase):
         session, _ = self.begin("gway:execute")
         callback = self.flow.connect(session, self.flow.pending[session][0], combined)
         code = parse_qs(urlsplit(callback).query)["code"][0]
-        self.assertEqual(next(iter(self.flow.codes.values()))[3], COMBINED_SCOPE)
+        self.assertEqual(next(iter(self.flow.codes.values()))[3], 'gway:execute')
         self.initialize()
         with self.assertRaises(ValueError):
             self.flow.connect(old_session, old_csrf, self.old_read)
