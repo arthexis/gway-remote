@@ -39,7 +39,7 @@ flock -n 9 || { echo "Watchtower deployment already running" >&2; exit 3; }
 
 tmp=$(mktemp -d "$state/watchtower-auto.XXXXXXXX")
 # One identity per deployment attempt, including repeated deployments of a SHA.
-notice_id=$(/usr/bin/python3 -c 'import uuid; print(uuid.uuid4().hex)')
+notice_id=
 notice_ready=false
 watchtower_notice() {
   [ "$notice_ready" = true ] || return 0
@@ -84,7 +84,9 @@ git -C "$tmp/source" checkout --quiet --detach "$sha"
 
 # Opt in only when the private source route is provisioned.
 if [ -f "$HOME/.config/gway-lcd-sound/server-source.json" ] &&
-   [ -f "$HOME/.config/gway-lcd-sound/server-source.token" ]; then
+   [ -f "$HOME/.config/gway-lcd-sound/server-source.token" ] &&
+   notice_id=$(/usr/bin/python3 -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null) &&
+   [ -n "$notice_id" ]; then
   notice_ready=true
 fi
 watchtower_notice deploy-started
