@@ -69,7 +69,7 @@ class RefreshTests(unittest.TestCase):
         rotated = self.renew(original["refresh_token"])
         with self.assertRaisesRegex(ValueError, "invalid_grant"):
             self.renew(original["refresh_token"])
-        self.assertTrue(self.verifier.verify(rotated["access_token"], required_scope="gway:execute"))
+        self.assertFalse(self.verifier.verify(rotated["access_token"], required_scope="gway:execute"))
         with self.assertRaisesRegex(ValueError, "invalid_grant"):
             self.renew(rotated["refresh_token"])
         self.assertTrue(self.verifier.verify(proof, required_scope="gway:execute"))
@@ -86,7 +86,7 @@ class RefreshTests(unittest.TestCase):
         rotated = self.renew(original["refresh_token"])
         self.assertEqual(rotated["scope"], "gway:execute")
         self.assertTrue(self.verifier.verify(rotated["access_token"]))
-        self.assertFalse(self.verifier.verify(rotated["access_token"], required_scope="gway:execute"))
+        self.assertTrue(self.verifier.verify(rotated["access_token"], required_scope="gway:execute"))
 
     def test_client_resource_and_token_binding(self):
         _, original = self.grant()
