@@ -351,8 +351,40 @@ class WayVNCProvisioningTests(unittest.TestCase):
         ):
             for dirty, stale in ((False, False), (True, False), (False, True)):
                 ctx = {"exec_wayvnc_controller": {"stat": {"exists": exists}},
-                       changed: {"changed": dirty}, probe: {"stdout": "yes" if stale else "no"}}
+                       changed: {"changed": dirty}, probe: {"stdout": "yes" if stale else "no"},
+                       "exec_wayvnc_effective_start": {"stdout": "argv[]=/usr/bin/python3 /usr/local/lib/gway-remote/wayvnc-control.py ;"}}
                 self.assertEqual(self.enabled(task, **ctx), dirty or stale)
+
+    def test_interrupted_override_installation_requires_reload(self):
+        ctx = dict(exec_wayvnc_controller={"stat": {"exists": True}},
+                   exec_wayvnc_override={"changed": False},
+                   exec_wayvnc_install_reload={"stdout": "no"},
+                   exec_wayvnc_effective_start={"stdout": "argv[]=/usr/sbin/wayvnc-control.py ;"})
+        self.assertTrue(self.enabled("Reload systemd for managed WayVNC override", **ctx))
+        ctx["exec_wayvnc_effective_start"]["stdout"] = "argv[]=/usr/bin/python3 /usr/local/lib/gway-remote/wayvnc-control.py ;"
+        self.assertFalse(self.enabled("Reload systemd for managed WayVNC override", **ctx))
+
+    def test_restarted_process_identity_required_before_receipt(self):
+        import base64
+        names = list(self.tasks)
+        verify = "Verify restarted WayVNC controller runs managed launcher"
+        ordered = ["Verify restarted WayVNC controller is active",
+                   "Inspect restarted WayVNC controller MainPID",
+                   "Read restarted WayVNC controller command line",
+                   verify,
+                   "Record successfully activated controller generation",
+                   "Clear completed WayVNC activation intent"]
+        self.assertEqual(sorted(ordered, key=names.index), ordered)
+        expression = self.tasks[verify]["ansible.builtin.assert"]["that"][0]
+        predicate = self.env.compile_expression(expression)
+        for argv, expected in (
+            (["/usr/bin/python3", "/usr/local/lib/gway-remote/wayvnc-control.py"], True),
+            (["/usr/bin/python3", "/usr/sbin/wayvnc-control.py"], False),
+            (["/usr/bin/python3", "/tmp/wrapper", "/usr/local/lib/gway-remote/wayvnc-control.py"], False),
+            ([], False),
+        ):
+            content = base64.b64encode(("\0".join(argv) + "\0").encode()).decode()
+            self.assertEqual(predicate(exec_wayvnc_restarted_cmdline={"content": content}), expected)
 
     def test_generation_receipt_follows_successful_status_check(self):
         names = list(self.tasks)
