@@ -98,7 +98,7 @@ watchtower_notice deploy-started
 # Reuse the operator handoff in this shell so it can release and reacquire
 # fd 9 around the local transaction. Unfinished journals require recovery.
 . "$tmp/source/scripts/watchtower-mcp-transaction.sh"
-watchtower_mcp_transaction "$tmp/source" "$sha"
+watchtower_mcp_transaction "$tmp/source" "$sha" "$notice_id"
 watchtower_notice deploy-activated
 
 # Enrollment is a distinct pre-provisioned Watchtower-only service. Refresh it
