@@ -117,6 +117,12 @@ def main():
         raise SystemExit("legacy broker requires explicit owner maintenance transition")
     parallel = (watch == "true" and orchestration_only(paths[:-1].decode().split("\0"))
                 and run_phase("base") == 0)
+    if sys.argv[1:] == ["--plan"]:
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+            out.write(f"parallel={'true' if parallel else 'false'}\n")
+        return 0
+    if sys.argv[1:]:
+        raise SystemExit("unknown deployment coordinator argument")
     print(f"Deployment mode: {'parallel' if parallel else 'sequential'}", flush=True)
     results = install_pair(run_phase, watch == "true", parallel)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
