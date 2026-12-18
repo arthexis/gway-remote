@@ -144,6 +144,63 @@ if mode == "recover":
     (root / "recovered").touch()
 PY
 stager="$PWD/scripts/stage-mcp-runtime.py"
+# Run the real checkout and local Ansible handoff with a synthetic repository.
+# Any attempt to run a mutable checkout or the newer revision fails.
+source_root="$root/repo"
+git init -q "$source_root"
+mkdir -p "$source_root/ansible/playbooks"
+play="$source_root/ansible/playbooks/watchtower-mcp.yml"
+cat > "$play" <<'YML'
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Require the supervised invocation
+      ansible.builtin.assert:
+        that: mcp_supervised | bool
+    - name: Try to acquire the supervisor's existing lock
+      ansible.builtin.command:
+        argv: [/usr/bin/flock, -n, "{{ lookup('env', 'FIXTURE_DIR') }}/deploy.lock", /usr/bin/true]
+      register: competing
+      changed_when: false
+      failed_when: competing.rc != 1
+    - name: Read detached revision
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}", rev-parse, HEAD]
+      register: pinned
+      changed_when: false
+    - name: Record the observed commit inside the disposable fixture
+      ansible.builtin.copy:
+        content: "{{ pinned.stdout }}"
+        dest: "{{ lookup('env', 'FIXTURE_DIR') }}/observed"
+        mode: '0600'
+YML
+git -C "$source_root" add .
+git -C "$source_root" -c user.name=Fixture -c user.email=test@example.invalid commit -qm reviewed
+revision=$(git -C "$source_root" rev-parse HEAD)
+echo 'invalid playbook' > "$play"
+git -C "$source_root" -c user.name=Fixture -c user.email=test@example.invalid commit -qam subsequent
+cat > "$root/handoff.py" <<'PY'
+import importlib.util
+import os
+from pathlib import Path
+import sys
+spec = importlib.util.spec_from_file_location("stager", sys.argv[1])
+stage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage)
+root = Path(os.environ["FIXTURE_DIR"])
+stage.WATCHTOWER_ROOT = root / "runtime"
+stage.supervised_deploy(root / "repo", sys.argv[2], root / "deploy.lock", os.geteuid())
+PY
+sudo systemd-run --unit="$name-handoff" --wait --collect --uid="$(id -un)" \
+    --working-directory=/ --property=Type=exec --property=RuntimeMaxSec=60s \
+    --property=KillMode=control-group --setenv="PATH=$PATH" --setenv="FIXTURE_DIR=$root" \
+    /usr/bin/python3 -I "$root/handoff.py" "$stager" "$revision" || {
+    sudo journalctl --no-pager -u "$name-handoff.service" -n 50
+    exit 1
+}
+test "$(cat "$root/observed")" = "$revision"
+flock -n "$root/deploy.lock" true
+echo "Verified pinned Ansible playbook and competing lock exclusion under systemd."
 sudo tee "/run/systemd/system/$recovery" >/dev/null <<EOF
 [Unit]
 Description=Isolated CI recovery fixture

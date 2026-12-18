@@ -209,6 +209,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
     def test_abandoned_preparation_reconciliation_is_phase_bound(self):
         self.prefix.mkdir()
         for record in (None, {"phase": "prepared", "units": {}},
+                       {"phase": "prepared", "units": dict.fromkeys(STAGE.UNIT_MODULES, "legacy")},
                        {"phase": "frozen", "units": {"unit": "snapshot"}},
                        {"phase": "compatible", "units": {"unit": "snapshot"}},
                        {"phase": "verified", "units": {"unit": "snapshot"}}):
@@ -225,7 +226,8 @@ class MCPRuntimeStageTests(unittest.TestCase):
 
     def test_abandoned_preparation_reuses_original_recovery(self):
         self.prefix.mkdir()
-        record = {"phase": "prepared", "units": {"unit": "snapshot"}}
+        record = {"phase": "prepared", "supervised": True,
+                  "units": dict.fromkeys(STAGE.UNIT_MODULES, "snapshot")}
         with patch.object(STAGE, "read_journal", return_value=record), patch.object(
                 STAGE, "recover_prepared_locked") as recover:
             self.assertTrue(STAGE.reconcile_abandoned_preparation(self.prefix, self.root))

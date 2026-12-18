@@ -56,6 +56,7 @@ else:
 '''
 
 
+WATCHTOWER_ROOT = Path("/opt/gway-mcp")
 JOURNAL = ".runtime-transition.json"
 LOCK = ".runtime-transition.lock"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -225,7 +226,7 @@ def read_journal(prefix):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 100000:
             raise PermissionError("unsafe runtime transition journal")
         record = json.load(stream)
-    if (type(record) is not dict or record.get("supervised", True) is not True
+    if (type(record) is not dict or ("supervised" in record and record["supervised"] is not True)
             or set(record) - {"supervised"} != {"token","previous","target","digests","phase","selected","units","auxiliary"}
             or not isinstance(record["token"],str) or not TOKEN.fullmatch(record["token"])
             or not all(isinstance(record[k],str) and SHA.fullmatch(record[k]) for k in ("previous","target"))
@@ -413,7 +414,9 @@ def gate_call(prefix, record, operation):
             if operation in ("freeze", "status", "thaw"):
                 extra.append("--memory-forward")
             extra.append("--primary-only")
-        elif operation == "owner" and record.get("phase") == "compatible":
+        elif operation == "owner" and (record.get("phase") == "compatible" or
+                (record.get("supervised") and record.get("phase") == "verified"
+                 and compatible_transition(prefix, record))):
             extra.append("--primary-only")
         result = run_gate_helper(prefix, record, record["target"], operation, extra)
     except subprocess.TimeoutExpired:
@@ -496,6 +499,8 @@ def archive_preparation(prefix, *, completed=False):
 def recover_prepared_locked(prefix, record, unit_root):
     """Compensate a failed acquisition, never an activation or uncertain switch."""
     validate_prepared_original(prefix, record, unit_root)
+    if record.get("supervised") and compatible_transition(prefix, record):
+        raise RuntimeError("unexpected preparation on compatible transition")
     verify_processes(prefix, record["previous"], unit_root)
     if record.get("supervised"):
         verify_watchtower_http()
@@ -652,7 +657,7 @@ def supervised_deploy(source, revision, lock_path, owner_uid):
     if os.geteuid() != owner_uid or owner_uid == 0 or not SHA.fullmatch(revision):
         raise PermissionError("supervised deployment requires the configured operator and exact revision")
     with existing_deployment_lock(lock_path, owner_uid) as deploy_fd:
-        journal = Path("/opt/gway-mcp") / JOURNAL
+        journal = WATCHTOWER_ROOT / JOURNAL
         if os.path.lexists(journal):
             raise RuntimeError("unfinished Watchtower transaction requires recovery")
         with tempfile.TemporaryDirectory(prefix="gway-mcp-transaction-") as temp:
@@ -680,7 +685,8 @@ def reconcile_abandoned_preparation(prefix, unit_root):
         record = read_journal(prefix)
         if record is None:
             return False
-        if record["phase"] != "prepared" or not record["units"]:
+        if (record["phase"] != "prepared" or not record.get("supervised")
+                or set(record["units"]) != set(UNIT_MODULES)):
             raise RuntimeError("unfinished transition requires phase-specific recovery")
         recover_prepared_locked(prefix, record, unit_root)
         return True
@@ -828,6 +834,10 @@ def transition_locked(prefix, operation, revision, token, *, previous=None, veri
         owner=gate_call(prefix,record,"owner")
         if owner.get("frozen") is not False:
             raise RuntimeError("unowned runtime fence; explicit recovery required")
+        if supervised and (type(owner.get("auxiliary")) is not list
+                or any(name not in ("coordination", "coordination_canary") for name in owner["auxiliary"])
+                or owner["auxiliary"] != sorted(set(owner["auxiliary"]))):
+            raise RuntimeError("invalid auxiliary membership evidence")
         record["auxiliary"]=owner.get("auxiliary",[])
         not_ready=owner.get("auxiliary_not_ready", [])
         if (type(not_ready) is not list or any(
@@ -850,6 +860,12 @@ def transition_locked(prefix, operation, revision, token, *, previous=None, veri
     live = record["phase"] == "compatible"
     if live and not compatible_transition(prefix, record):
         raise RuntimeError("live package compatibility changed")
+    if record.get("supervised") and live and operation != "begin":
+        if prepared_owner(prefix, record)["frozen"]:
+            raise RuntimeError("unexpected fence on compatible transition")
+    if (record.get("supervised") and record["phase"] in ("prepared", "frozen")
+            and compatible_transition(prefix, record)):
+        raise RuntimeError("unexpected fence phase on compatible transition")
     if operation in ("begin","resume"):
         if live:
             if revision != record["target"] or current != record["previous"]:
@@ -941,6 +957,8 @@ def transition_locked(prefix, operation, revision, token, *, previous=None, veri
             raise RuntimeError("runtime verification phase mismatch")
         if record.get("supervised") and compatible_transition(prefix, record):
             # A compatible transaction never acquired a fence.
+            if prepared_owner(prefix, record)["frozen"]:
+                raise RuntimeError("unexpected fence on compatible transition")
             archive_preparation(prefix, completed=True)
             return record
         # Crash after thaw but before unlink: do not reacquire the gate
