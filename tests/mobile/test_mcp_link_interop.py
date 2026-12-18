@@ -370,7 +370,8 @@ class UnifiedOperatorTests(unittest.TestCase):
         replacement = self.registry.issue_operator(operator_approved=True)
         self.assertEqual(self.verifier.execution_principal(replacement), self.root)
         self.assertTrue(self.verifier.verify(self.old_read, required_scope="gway:execute"))
-        self.assertFalse(self.verifier.verify(self.anchor))
+        self.assertTrue(self.verifier.verify(self.anchor, required_scope="gway:execute"))
+        self.assertEqual(self.verifier.execution_principal(self.anchor), self.root)
         with self.assertRaises(ValueError):
             self.registry.issue_operator(operator_approved=True, adopt_existing_root=self.root)
 
