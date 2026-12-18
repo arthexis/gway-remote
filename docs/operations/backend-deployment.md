@@ -1,7 +1,11 @@
 # Backend deployment order
 
-The protected main push first classifies the complete revision range. One
-trusted runner on gway-001 owns installs, without new runners or credentials.
+The protected main push first classifies the complete revision range. The
+trusted gway-001 runner plans the deployment and installs its local backend.
+The dedicated Watchtower runner (labels self-hosted, Linux, watchtower) runs
+as the existing ubuntu operator and invokes the pinned installer locally.
+No new deployment credentials or sudo rules are required. Restrict runner
+access to trusted workflows; a label alone is not an authorization boundary.
 The existing verified installers still own their local locks and rollback.
 
 For an orchestration-only change, if both live installations point to the
@@ -11,8 +15,11 @@ unknown path, missing baseline, or mismatch uses the previous order (001,
 then Watchtower, even if 001 failed). A node-only push never contacts Watchtower.
 
 Joint verification runs only after both installers succeed and still checks the
-exact active 001 backend plus the authenticated public Feed. The run summary
-separates local installation, Watchtower installation and joint verification.
+exact active 001 backend plus the authenticated public Feed. Separate Actions jobs expose local installation, Watchtower installation and
+joint verification. Each job checks that the requested SHA is still main
+before checkout. Retry failed jobs only while that SHA remains current;
+inspect pending recovery journals before retrying a failed transaction.
+The workflow-level concurrency group serializes main-push releases.
 Keep production changes serial unless mixed-version compatibility is proven;
 there is no operator override that bypasses this guard.
 
