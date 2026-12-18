@@ -94,6 +94,7 @@ if [ "${GWAY_REMOTE_SKIP_MCP:-0}" != "1" ] &&
     --property=Type=exec --property=RuntimeMaxSec=900s \
     --property=TimeoutStopSec=30s --property=KillMode=control-group \
     --property=OnFailure=gway-mcp-boot-reconciliation.service \
+    --property="ExecStopPost=+/usr/bin/systemctl start --no-block gway-mcp-boot-reconciliation.service" \
     /usr/bin/python3 -I /usr/local/libexec/gway-mcp-recovery-stager \
     --supervised-deploy --source "$ROOT" --revision "$revision"
   # Preserve ordinary deployment serialization for subsequent convergence.
