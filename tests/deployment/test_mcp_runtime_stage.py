@@ -37,6 +37,210 @@ class MCPRuntimeStageTests(unittest.TestCase):
                         "user.email=test@example.invalid", "commit", "-qm", "fixture"], check=True)
         self.sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
 
+    def test_boot_recovery_unit_is_bounded_and_journal_conditioned(self):
+        unit = (ROOT / "deploy/mcp-bearer/gway-mcp-boot-reconciliation.service").read_text()
+        self.assertIn("ConditionPathExists=/opt/gway-mcp/.runtime-transition.json", unit)
+        self.assertIn("Type=oneshot", unit)
+        self.assertIn("TimeoutStartSec=240s", unit)
+        self.assertIn("--reconcile-watchtower", unit)
+        self.assertNotIn("Restart=", unit)
+        self.assertNotIn("OnCalendar=", unit)
+
+    def test_supervised_handoff_releases_controller_lock(self):
+        deploy = (ROOT / "deploy.sh").read_text()
+        start = deploy.index("sudo -n /usr/bin/systemd-run --unit=gway-mcp-transaction")
+        self.assertLess(deploy.index("exec 9>&-"), start)
+        self.assertIn("--property=OnFailure=gway-mcp-boot-reconciliation.service", deploy)
+        self.assertIn("--property=KillMode=control-group", deploy)
+        self.assertIn("--property=RuntimeMaxSec=900s", deploy)
+        self.assertIn("--supervised-deploy", deploy)
+        self.assertGreater(deploy.index('exec 9<>"$state_dir/deploy.lock"', start), start)
+
+    def test_phase_reconciliation_reuses_rollback_and_finish(self):
+        self.prefix.mkdir()
+        previous, target = "a" * 40, "b" * 40
+        for phase in ("frozen", "compatible"):
+            record = {"supervised": True, "phase": phase, "token": "c" * 32, "previous": previous,
+                      "target": target, "selected": previous,
+                      "digests": {previous: "digest", target: "digest"},
+                      "units": dict.fromkeys(STAGE.UNIT_MODULES, "original")}
+            calls = Mock()
+            with patch.object(STAGE, "read_journal", return_value=record), \
+                    patch.object(STAGE, "verify_release", return_value="digest"), \
+                    patch.object(STAGE, "transition_locked", calls.transition_locked), \
+                    patch.object(STAGE.subprocess, "run", calls.run), \
+                    patch.object(STAGE, "recovery_receipt", calls.receipt):
+                self.assertTrue(STAGE.reconcile_watchtower(self.prefix, self.root))
+            self.assertEqual([c[0] for c in calls.mock_calls],
+                             ["transition_locked", "run", "run", "run", "transition_locked", "receipt"])
+            self.assertEqual(calls.transition_locked.call_args_list[0].args[:4],
+                             (self.prefix, "rollback", previous, record["token"]))
+            self.assertEqual(calls.transition_locked.call_args_list[1].args[:4],
+                             (self.prefix, "finish", previous, record["token"]))
+
+    def test_verified_reconciliation_never_reselects_or_restarts(self):
+        self.prefix.mkdir()
+        target = "b" * 40
+        record = {"supervised": True, "phase": "verified", "token": "c" * 32, "previous": "a" * 40,
+                  "target": target, "selected": target, "digests": {target: "digest"},
+                  "units": dict.fromkeys(STAGE.UNIT_MODULES, "original")}
+        with patch.object(STAGE, "read_journal", return_value=record), \
+                patch.object(STAGE, "verify_release", return_value="digest"), \
+                patch.object(STAGE, "current_revision", return_value=target), \
+                patch.object(STAGE, "transition_locked") as transition, \
+                patch.object(STAGE.subprocess, "run") as run:
+            self.assertTrue(STAGE.reconcile_watchtower(self.prefix, self.root))
+            transition.assert_called_once_with(self.prefix, "finish", target, record["token"],
+                                               verified=True, unit_root=self.root)
+            run.assert_not_called()
+
+    def test_failed_recovery_health_retains_fence_and_can_retry(self):
+        from gway_remote.watchtower_exec_transport import RequestLedger
+        from gway_remote.watchtower_exec_update_gate import transition_all
+        units = self.root / "units"
+        units.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (units / name).write_text("original")
+            (units / name).chmod(0o644)
+            (self.source / "deploy/mcp-bearer" / name).write_text("original")
+        subprocess.run(["git", "-C", str(self.source), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "-qm", "units"], check=True)
+        revision = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"],
+                                           text=True).strip()
+        STAGE.stage(self.source, revision, self.prefix)
+        token = "f" * 32
+        ledger = RequestLedger(self.root / "requests.sqlite3")
+
+        def gate(prefix, record, operation):
+            return transition_all(ledger, {}, operation, record["token"])
+
+        with patch.object(STAGE, "gate_call", gate), patch.object(STAGE, "verify_processes"), \
+                patch.object(STAGE.subprocess, "run") as service, \
+                patch.object(STAGE, "verify_watchtower_http", side_effect=[RuntimeError("unhealthy"), None]), \
+                patch.object(STAGE, "recovery_receipt") as receipt:
+            STAGE.transition(self.prefix, "begin", revision, token, previous=revision, unit_root=units,
+                             maintenance_transition=True, supervised=True)
+            journal = self.prefix / STAGE.JOURNAL
+            raw = journal.read_bytes()
+            record = STAGE.read_journal(self.prefix)
+            del record["supervised"]
+            STAGE.write_journal(self.prefix, record)
+            with self.assertRaisesRegex(RuntimeError, "operator review"):
+                STAGE.reconcile_watchtower(self.prefix, units)
+            journal.write_bytes(raw)
+            name = next(iter(STAGE.UNIT_MODULES))
+            (units / name).write_text("foreign")
+            with self.assertRaisesRegex(RuntimeError, "unrecognized service unit"):
+                STAGE.reconcile_watchtower(self.prefix, units)
+            self.assertEqual((units / name).read_text(), "foreign")
+            service.assert_not_called()
+            (units / name).write_text("original")
+            with self.assertRaisesRegex(RuntimeError, "unhealthy"):
+                STAGE.reconcile_watchtower(self.prefix, units)
+            self.assertEqual(journal.read_bytes(), raw)
+            self.assertTrue(ledger.transition_owner_status(token)["frozen"])
+            receipt.assert_called_once_with(token, "rollback_unhealthy")
+            self.assertTrue(STAGE.reconcile_watchtower(self.prefix, units))
+            self.assertFalse(ledger.transition_owner_status(token)["frozen"])
+            self.assertFalse(journal.exists())
+            self.assertFalse(STAGE.reconcile_watchtower(self.prefix, units))
+
+    def test_surviving_gate_helper_retains_read_only_runtime_lock(self):
+        import fcntl
+        self.prefix.mkdir()
+        record = {"target": self.sha, "token": "a" * 32, "supervised": True}
+        children = []
+
+        def spawn(argv, **options):
+            self.assertNotIn(record["token"], argv)
+            self.assertEqual(options["input"], record["token"])
+            fd, = options["pass_fds"]
+            self.assertEqual(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+            children.append(subprocess.Popen(["/usr/bin/cat"], stdin=subprocess.PIPE,
+                                             pass_fds=(fd,)))
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+        try:
+            with STAGE.transition_lock(self.prefix), patch.object(STAGE.pwd, "getpwnam",
+                    return_value=Mock(pw_uid=1001, pw_gid=1001)), \
+                    patch.object(STAGE.subprocess, "run", side_effect=spawn):
+                STAGE.gate_call(self.prefix, record, "owner")
+            with self.assertRaises(BlockingIOError):
+                STAGE.reconcile_watchtower(self.prefix, self.root)
+        finally:
+            for child in children:
+                child.communicate(timeout=5)
+        self.assertFalse(STAGE.reconcile_watchtower(self.prefix, self.root))
+
+    def test_recovery_policy_refuses_symlink(self):
+        policy = self.root / "policy.json"
+        policy.symlink_to(self.root / "missing.json")
+        with self.assertRaises(PermissionError):
+            STAGE.configured_deployment_lock(policy)
+
+    def test_reconciliation_respects_existing_deployment_lock(self):
+        lock = self.root / "deploy.lock"
+        lock.touch(mode=0o600)
+        with patch.object(STAGE, "reconcile_abandoned_preparation", return_value=True) as recover:
+            with STAGE.existing_deployment_lock(lock, os.geteuid()):
+                with self.assertRaises(BlockingIOError):
+                    STAGE.reconcile_with_deployment_lock(
+                        self.prefix, self.root, lock, os.geteuid())
+            recover.assert_not_called()
+            self.assertTrue(STAGE.reconcile_with_deployment_lock(
+                self.prefix, self.root, lock, os.geteuid()))
+            recover.assert_called_once_with(self.prefix, self.root)
+
+    def test_reconciliation_refuses_missing_or_unsafe_deployment_lock(self):
+        lock = self.root / "deploy.lock"
+        with patch.object(STAGE, "reconcile_abandoned_preparation") as recover:
+            with self.assertRaises(FileNotFoundError):
+                STAGE.reconcile_with_deployment_lock(
+                    self.prefix, self.root, lock, os.geteuid())
+            self.assertFalse(lock.exists())
+            lock.touch(mode=0o600)
+            lock.chmod(0o644)
+            with self.assertRaises(PermissionError):
+                STAGE.reconcile_with_deployment_lock(
+                    self.prefix, self.root, lock, os.geteuid())
+            recover.assert_not_called()
+
+    def test_abandoned_preparation_reconciliation_is_phase_bound(self):
+        self.prefix.mkdir()
+        for record in (None, {"phase": "prepared", "units": {}},
+                       {"phase": "prepared", "units": dict.fromkeys(STAGE.UNIT_MODULES, "legacy")},
+                       {"phase": "frozen", "units": {"unit": "snapshot"}},
+                       {"phase": "compatible", "units": {"unit": "snapshot"}},
+                       {"phase": "verified", "units": {"unit": "snapshot"}}):
+            with self.subTest(record=record), patch.object(
+                    STAGE, "read_journal", return_value=record), patch.object(
+                    STAGE, "recover_prepared_locked") as recover:
+                if record is None:
+                    self.assertFalse(STAGE.reconcile_abandoned_preparation(
+                        self.prefix, self.root))
+                else:
+                    with self.assertRaises(RuntimeError):
+                        STAGE.reconcile_abandoned_preparation(self.prefix, self.root)
+                recover.assert_not_called()
+
+    def test_abandoned_preparation_reuses_original_recovery(self):
+        self.prefix.mkdir()
+        record = {"phase": "prepared", "supervised": True,
+                  "units": dict.fromkeys(STAGE.UNIT_MODULES, "snapshot")}
+        with patch.object(STAGE, "read_journal", return_value=record), patch.object(
+                STAGE, "recover_prepared_locked") as recover:
+            self.assertTrue(STAGE.reconcile_abandoned_preparation(self.prefix, self.root))
+            recover.assert_called_once_with(self.prefix, record, self.root)
+
+    def test_abandoned_preparation_defers_while_transition_locked(self):
+        self.prefix.mkdir()
+        with STAGE.transition_lock(self.prefix), patch.object(
+                STAGE, "recover_prepared_locked") as recover:
+            with self.assertRaises(BlockingIOError):
+                STAGE.reconcile_abandoned_preparation(self.prefix, self.root)
+            recover.assert_not_called()
+
     def test_profile_mode_requires_both_immutable_release_declarations(self):
         previous = "a" * 40
         target = "b" * 40
