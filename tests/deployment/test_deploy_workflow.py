@@ -30,7 +30,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
                 self.assertNotIn(prohibited, self.workflow)
 
     def test_stale_revision_skips_install(self):
-        self.assertEqual(self.workflow.count('test "$TARGET_SHA" = "$(gh api'), 5)
+        self.assertEqual(self.workflow.count('test "$TARGET_SHA" = "$(gh api'), 6)
 
     def test_dedicated_runner_and_guarded_order(self):
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
@@ -40,6 +40,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("needs.admission.outputs.watchtower_deploy == 'true'", baseline)
         self.assertIn("deploy-backend-base.sh watchtower", baseline)
         self.assertIn("healthy=false", baseline)
+        self.assertLess(baseline.index("branches/main"), baseline.index("actions/checkout"))
         self.assertIn("needs: [admission, watchtower-baseline]", jobs["plan"])
         self.assertIn("needs.watchtower-baseline.outputs.healthy", jobs["plan"])
         self.assertIn("always()", jobs["plan"])
