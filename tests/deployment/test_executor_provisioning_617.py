@@ -119,8 +119,9 @@ class ProvisioningIdentityTests(unittest.TestCase):
     def test_wayvnc_acl_reconciliation_preserves_worker_security(self):
         root = Path(__file__).resolve().parents[2]
         yml = (root / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
-        self.assertIn('u:vnc:rx', yml)
-        self.assertIn('u:vnc:rwx', yml)
+        launcher = (root / "ansible/roles/gway_remote/files/wayvnc-control.py").read_text()
+        self.assertIn('u:vnc:rx', launcher)
+        self.assertIn('u:vnc:rwx', launcher)
         self.assertIn("exec_runtime_reconciled.stat.mode in ['0700', '0750']", yml)
         self.assertEqual(0o750 & 0o022, 0)
         self.assertNotEqual(0o770 & 0o022, 0)
@@ -171,18 +172,11 @@ class ProvisioningIdentityTests(unittest.TestCase):
 
 class WayVNCDisplayTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        import ast
-        import textwrap
+        import runpy
         from unittest.mock import AsyncMock
-        source = (Path(__file__).resolve().parents[2] /
-                  "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
-        launcher = source.split("    content: |\n", 1)[1].split("  register: exec_wayvnc_launcher", 1)[0]
-        tree = ast.parse(textwrap.dedent(launcher))
-        # Execute only imports and helper, never the vendor controller.
-        tree.body = [node for node in tree.body if isinstance(
-            node, (ast.Import, ast.ImportFrom, ast.AsyncFunctionDef))]
-        self.ns = {}
-        exec(compile(tree, "<managed-launcher>", "exec"), self.ns)
+        launcher = Path(__file__).resolve().parents[2] / "ansible/roles/gway_remote/files/wayvnc-control.py"
+        self.ns = runpy.run_path(str(launcher))
+        self.ns = self.ns["prepare_display_acl"].__globals__
         self.prepare = self.ns["prepare_display_acl"]
         import stat
         self.base = SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755, st_dev=1, st_ino=10)
@@ -318,21 +312,47 @@ class WayVNCProvisioningTests(unittest.TestCase):
         import base64
         def encoded(value):
             return base64.b64encode(value.encode()).decode()
-        restart = "Restart only an active WayVNC controller when generation is not reconciled"
-        ctx = dict(exec_wayvnc_controller={"stat": {"exists": True}},
+        task = self.tasks["Determine whether WayVNC activation is required"]
+        expression = task["ansible.builtin.set_fact"]["exec_wayvnc_activation_required"].strip()[2:-2].strip()
+        required = self.env.compile_expression(expression)
+        ctx = dict(exec_wayvnc_pending={"stat": {"exists": False}},
                    exec_wayvnc_pid={"stdout": "123"},
                    exec_wayvnc_launcher={"changed": False},
                    exec_wayvnc_override={"changed": False},
-                   exec_wayvnc_cmdline={"content": encoded("/usr/bin/python3\\0/usr/local/lib/gway-remote/wayvnc-control.py\\0")},
-                   exec_wayvnc_checksum={"stat": {"checksum": "new"}},
+                   exec_wayvnc_cmdline={"content": encoded("/usr/local/lib/gway-remote/wayvnc-control.py")},
+                   exec_wayvnc_desired_generation="new",
                    exec_wayvnc_receipt={"content": encoded("old")})
-        self.assertTrue(self.enabled(restart, **ctx))
+        self.assertTrue(required(**ctx))
         ctx["exec_wayvnc_receipt"] = {"content": encoded("new")}
-        self.assertFalse(self.enabled(restart, **ctx))
-        ctx["exec_wayvnc_cmdline"] = {"content": encoded("/usr/sbin/wayvnc-control.py")}
-        self.assertTrue(self.enabled(restart, **ctx))
+        self.assertFalse(required(**ctx))
         ctx["exec_wayvnc_pid"] = {"stdout": "0"}
-        self.assertFalse(self.enabled(restart, **ctx))
+        self.assertFalse(required(**ctx))
+        ctx["exec_wayvnc_pending"] = {"stat": {"exists": True}}
+        self.assertTrue(required(**ctx))
+
+    def test_lifecycle_order_and_generation_inputs(self):
+        names = list(self.tasks)
+        ordered = ["Persist WayVNC activation intent before restart",
+                   "Restart WayVNC controller or recover pending activation",
+                   "Verify restarted WayVNC controller is active",
+                   "Record successfully activated controller generation",
+                   "Clear completed WayVNC activation intent",
+                   "Refresh selected executor runtime after controller activation",
+                   "Inspect named runtime ACL"]
+        self.assertEqual(sorted(ordered, key=names.index), ordered)
+        generation = self.tasks["Compute complete WayVNC controller generation"]["ansible.builtin.set_fact"]["exec_wayvnc_desired_generation"]
+        for name in ("exec_wayvnc_checksum", "exec_wayvnc_vendor_checksum", "exec_wayvnc_override_checksum"):
+            self.assertIn(name + ".stat.checksum", generation)
+
+    def test_reload_reconciles_changes_and_stale_manager(self):
+        for task, changed, probe, exists in (
+            ("Reload systemd for managed WayVNC override", "exec_wayvnc_override", "exec_wayvnc_install_reload", True),
+            ("Reload systemd after removing absent vendor integration", "exec_wayvnc_removed_override", "exec_wayvnc_removal_reload", False),
+        ):
+            for dirty, stale in ((False, False), (True, False), (False, True)):
+                ctx = {"exec_wayvnc_controller": {"stat": {"exists": exists}},
+                       changed: {"changed": dirty}, probe: {"stdout": "yes" if stale else "no"}}
+                self.assertEqual(self.enabled(task, **ctx), dirty or stale)
 
     def test_generation_receipt_follows_successful_status_check(self):
         names = list(self.tasks)
@@ -374,13 +394,11 @@ class WayVNCIntegrationTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o750)
 
     def test_vendor_transformation_accepts_known_and_rejects_unknown(self):
-        import ast
+        import runpy
         import textwrap
         from unittest.mock import patch
-        source = (Path(__file__).resolve().parents[2] /
-                  "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
-        launcher = textwrap.dedent(source.split("    content: |\n", 1)[1].split(
-            "  register: exec_wayvnc_launcher", 1)[0])
+        launcher = Path(__file__).resolve().parents[2] / "ansible/roles/gway_remote/files/wayvnc-control.py"
+        main = runpy.run_path(str(launcher))["main"]
         fixture = textwrap.dedent("""\
             class Controller:
                 async def attach(self, display):
@@ -399,11 +417,11 @@ class WayVNCIntegrationTests(unittest.TestCase):
                     patch("sys.argv", ["launcher", "--check"]):
                 if accepted:
                     with self.assertRaises(SystemExit) as result:
-                        exec(compile(launcher, "<launcher>", "exec"), {})
+                        main()
                     self.assertEqual(result.exception.code, 0)
                 else:
                     with self.assertRaisesRegex(RuntimeError, "Unsupported WayVNC"):
-                        exec(compile(launcher, "<launcher>", "exec"), {})
+                        main()
 
 
 if __name__ == "__main__":
