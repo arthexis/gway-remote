@@ -49,6 +49,14 @@ observed=$(git -C "$tmp/source" rev-parse --verify HEAD)
   echo "Main advanced or does not match reviewed SHA; refusing deployment" >&2
   exit 3
 }
+# Recheck the admitted local baseline under the ordinary deployment lock.
+if [ "${GWAY_DEPLOY_PARALLEL:-false}" = true ]; then
+  baseline=$(readlink /opt/gway-mcp/current)
+  [ "$baseline" = "releases/${PUSH_BEFORE:?missing admitted baseline}" ] ||
+    [ "$baseline" = "releases/$sha" ] || {
+      echo "Watchtower baseline changed after admission" >&2; exit 3;
+    }
+fi
 git -C "$tmp/source" checkout --quiet --detach "$sha"
 [ -z "$(git -C "$tmp/source" status --porcelain)" ] || exit 3
 
