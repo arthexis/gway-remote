@@ -169,7 +169,7 @@
 
     - name: Generate deployment correlation ID
       ansible.builtin.command:
-        argv: [/usr/bin/python3, -c, 'import uuid; print(uuid.uuid4().hex)']
+        argv: [/usr/bin/python3, -c, 'import re,sys,uuid; value=sys.argv[1] or uuid.uuid4().hex; assert re.fullmatch(r"[0-9a-f]{32}", value); print(value)', "{{ mcp_notification_correlation | default('') }}"]
       register: mcp_correlation
       changed_when: false
 
