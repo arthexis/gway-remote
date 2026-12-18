@@ -47,7 +47,7 @@ watchtower_notice() {
 import sys
 from gway_remote.deployment_sound import DeploymentSound
 DeploymentSound("gway-remote", sys.argv[1], revision=sys.argv[2],
-                node="watchtower", origin_node="watchtower")(sys.argv[3])
+                node="watchtower", origin_node="gelectriic.com")(sys.argv[3])
 ' "$notice_id" "$sha" "$1" >/dev/null 2>&1 || :
 }
 watchtower_cleanup() {
