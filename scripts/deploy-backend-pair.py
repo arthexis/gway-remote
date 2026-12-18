@@ -72,11 +72,11 @@ def main():
         raise SystemExit("legacy broker requires explicit owner maintenance transition")
     if sys.argv[1:] != ["--plan"]:
         raise SystemExit("expected --plan")
-    parallel = (watch == "true" and orchestration_only(paths[:-1].decode().split("\\0"))
+    parallel = (watch == "true" and orchestration_only(paths[:-1].decode().split("\0"))
                 and subprocess.run(["bash", str(HERE / "deploy-backend-base.sh"), "local"], check=False).returncode == 0
                 and os.environ.get("WATCHTOWER_BASELINE") == "true")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
-        out.write(f"parallel={'true' if parallel else 'false'}\\n")
+        out.write(f"parallel={'true' if parallel else 'false'}\n")
     return 0
 
 
