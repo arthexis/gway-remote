@@ -28,7 +28,7 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         self.assertNotIn("secrets.", workflow)
 
     def test_hard_pinned_known_host_and_fixed_reviewed_script(self):
-        for phase in ("watchtower", "base"):
+        for phase in ("watchtower", "verify"):
             script = (ROOT / f"scripts/deploy-backend-{phase}.sh").read_text()
             self.assertIn("BatchMode=yes", script)
             self.assertIn("StrictHostKeyChecking=yes", script)
@@ -36,6 +36,10 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
             self.assertNotIn("StrictHostKeyChecking=no", script)
             self.assertNotIn("UserKnownHostsFile=/dev/null", script)
             self.assertNotIn("GH_TOKEN", script)
+        baseline = (ROOT / "scripts/deploy-backend-base.sh").read_text()
+        self.assertNotIn("ssh ", baseline)
+        self.assertIn("gway-mcp-gateway.service", baseline)
+        self.assertIn("gway-remote-mcp.service", baseline)
         install = (ROOT / "scripts/deploy-backend-watchtower.sh").read_text()
         self.assertIn("scripts/watchtower-auto-deploy.sh", install)
         self.assertIn('"sh -s -- $TARGET_SHA"', install)
