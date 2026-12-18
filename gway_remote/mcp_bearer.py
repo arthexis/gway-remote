@@ -14,7 +14,8 @@ from pathlib import Path
 
 SCOPES = frozenset({"gway:read", "gway:execute", "gway:lcd-sound", "gway:feed-publish"})
 REQUEST_SCOPES = frozenset({"gway:request-publish", "gway:feed-respond"})
-COMBINED_SCOPE = "gway:execute gway:read"
+COMBINED_SCOPE = "gway:execute gway:read"  # Legacy wire/storage compatibility
+OPERATOR_SCOPE = "gway:execute"
 PROBE_SCOPE = "gway:health-probe"
 PROBE_CLIENT = "gway-health-probe-001"
 
@@ -25,7 +26,8 @@ def _scope_grants(stored, required):
         return stored == required == PROBE_SCOPE
     if required in {"gway:lcd-sound", "gway:feed-publish"} | REQUEST_SCOPES:
         return stored == required
-    return (required in SCOPES and (stored == required or stored == COMBINED_SCOPE)
+    return (required in SCOPES and (stored == required or stored == COMBINED_SCOPE or
+                (stored == OPERATOR_SCOPE and required == "gway:read"))
             or required == COMBINED_SCOPE and stored == COMBINED_SCOPE)
 
 TOKEN_PREFIX = "gwr_"
@@ -156,7 +158,7 @@ class BearerRegistry:
             key_id = secrets.token_hex(12)
             secret = secrets.token_urlsafe(32)
             con.execute("INSERT INTO credentials VALUES (?, ?, ?, ?, NULL)",
-                        (key_id, _digest(secret), COMBINED_SCOPE, int(time.time()) + lifetime))
+                        (key_id, _digest(secret), OPERATOR_SCOPE, int(time.time()) + lifetime))
             con.execute("INSERT INTO operator_credentials VALUES (?, ?)", (key_id, identity[0]))
         return TOKEN_PREFIX + key_id + "_" + secret
 
@@ -250,7 +252,7 @@ class BearerRegistry:
                     "SELECT principal FROM operator_identity WHERE singleton=1").fetchone()
                 if bool(identity) != expected_operator_mode:
                     raise ValueError("invalid_grant")
-                if expected_operator_mode and (scope != COMBINED_SCOPE or not con.execute(
+                if expected_operator_mode and (scope not in (OPERATOR_SCOPE, COMBINED_SCOPE) or not con.execute(
                         "SELECT 1 FROM operator_credentials WHERE key_id=? AND principal=?",
                         (parent_id, identity[0])).fetchone()):
                     raise ValueError("invalid_grant")
@@ -405,9 +407,9 @@ def _operator_principal(path, root):
             "SELECT o.principal FROM operator_credentials o "
             "JOIN operator_identity i ON i.principal=o.principal "
             "JOIN credentials c ON c.key_id=o.key_id "
-            "WHERE o.key_id=? AND c.scope=? AND NOT EXISTS "
+            "WHERE o.key_id=? AND c.scope IN (?,?) AND NOT EXISTS "
             "(SELECT 1 FROM delegations d WHERE d.key_id=o.key_id)",
-            (root, COMBINED_SCOPE)).fetchone()
+            (root, OPERATOR_SCOPE, COMBINED_SCOPE)).fetchone()
         return row[0] if row else None
 
 
