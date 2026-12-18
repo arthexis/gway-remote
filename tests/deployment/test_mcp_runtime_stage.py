@@ -37,6 +37,39 @@ class MCPRuntimeStageTests(unittest.TestCase):
                         "user.email=test@example.invalid", "commit", "-qm", "fixture"], check=True)
         self.sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
 
+    def test_abandoned_preparation_reconciliation_is_phase_bound(self):
+        self.prefix.mkdir()
+        for record in (None, {"phase": "prepared", "units": {}},
+                       {"phase": "frozen", "units": {"unit": "snapshot"}},
+                       {"phase": "compatible", "units": {"unit": "snapshot"}},
+                       {"phase": "verified", "units": {"unit": "snapshot"}}):
+            with self.subTest(record=record), patch.object(
+                    STAGE, "read_journal", return_value=record), patch.object(
+                    STAGE, "recover_prepared_locked") as recover:
+                if record is None:
+                    self.assertFalse(STAGE.reconcile_abandoned_preparation(
+                        self.prefix, self.root))
+                else:
+                    with self.assertRaises(RuntimeError):
+                        STAGE.reconcile_abandoned_preparation(self.prefix, self.root)
+                recover.assert_not_called()
+
+    def test_abandoned_preparation_reuses_original_recovery(self):
+        self.prefix.mkdir()
+        record = {"phase": "prepared", "units": {"unit": "snapshot"}}
+        with patch.object(STAGE, "read_journal", return_value=record), patch.object(
+                STAGE, "recover_prepared_locked") as recover:
+            self.assertTrue(STAGE.reconcile_abandoned_preparation(self.prefix, self.root))
+            recover.assert_called_once_with(self.prefix, record, self.root)
+
+    def test_abandoned_preparation_defers_while_transition_locked(self):
+        self.prefix.mkdir()
+        with STAGE.transition_lock(self.prefix), patch.object(
+                STAGE, "recover_prepared_locked") as recover:
+            with self.assertRaises(BlockingIOError):
+                STAGE.reconcile_abandoned_preparation(self.prefix, self.root)
+            recover.assert_not_called()
+
     def test_profile_mode_requires_both_immutable_release_declarations(self):
         previous = "a" * 40
         target = "b" * 40
