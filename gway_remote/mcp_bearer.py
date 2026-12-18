@@ -69,11 +69,12 @@ class BearerRegistry:
                 key_id TEXT PRIMARY KEY, principal TEXT NOT NULL,
                 FOREIGN KEY(key_id) REFERENCES credentials(key_id),
                 FOREIGN KEY(principal) REFERENCES operator_identity(principal))""")
-            # Normalize only explicitly owner-bound lineages. Dedicated service
-            # scopes and unrelated legacy roots are not rewritten.
+            # Normalize generic human operator lineages. Dedicated service
+            # scopes are not rewritten; historical root identities remain distinct.
             con.execute("BEGIN IMMEDIATE")
             con.execute("""WITH RECURSIVE operator_keys(key_id) AS (
-                SELECT key_id FROM operator_credentials
+                SELECT key_id FROM credentials WHERE scope IN ('gway:read','gway:execute','gway:execute gway:read')
+                  AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=credentials.key_id)
                 UNION
                 SELECT d.key_id FROM delegations d JOIN operator_keys o
                     ON d.parent_id=o.key_id
@@ -84,7 +85,8 @@ class BearerRegistry:
             WHERE key_id IN (SELECT key_id FROM operator_keys)
               AND scope IN ('gway:read','gway:execute gway:read')""")
             con.execute("""WITH RECURSIVE operator_keys(key_id) AS (
-                SELECT key_id FROM operator_credentials
+                SELECT key_id FROM credentials WHERE scope IN ('gway:read','gway:execute','gway:execute gway:read')
+                  AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=credentials.key_id)
                 UNION
                 SELECT d.key_id FROM delegations d JOIN operator_keys o
                     ON d.parent_id=o.key_id
