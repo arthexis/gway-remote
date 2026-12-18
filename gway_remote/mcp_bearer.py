@@ -290,6 +290,9 @@ class BearerRegistry:
             parent = _lookup(self.path, parent_id)
             if not parent or not _scope_grants(parent[1], scope) or parent[2] <= now or parent[3] is not None:
                 raise ValueError("invalid_grant")
+            # Canonicalize only after validating the requested grant and parent.
+            if scope in {"gway:read", OPERATOR_SCOPE, COMBINED_SCOPE} and _scope_grants(parent[1], OPERATOR_SCOPE):
+                scope = OPERATOR_SCOPE
             family_id, _ = _store_oauth_credential(con, scope, parent[2], parent_id)
             _, access = _store_oauth_credential(
                 con, scope, min(now + 3600, parent[2]), family_id)
