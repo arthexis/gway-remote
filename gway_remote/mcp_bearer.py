@@ -30,6 +30,13 @@ def _scope_grants(stored, required):
                 (stored == OPERATOR_SCOPE and required == "gway:read"))
             or required == COMBINED_SCOPE and stored in (COMBINED_SCOPE, OPERATOR_SCOPE))
 
+def _canonical_operator_grant(scope, parent_scope):
+    """Normalize generic grants only when the parent already grants execution."""
+    if scope in {"gway:read", OPERATOR_SCOPE, COMBINED_SCOPE} and _scope_grants(parent_scope, OPERATOR_SCOPE):
+        return OPERATOR_SCOPE
+    return scope
+
+
 TOKEN_PREFIX = "gwr_"
 REFRESH_PREFIX = "gwf_"
 DEFAULT_LIFETIME = 30 * 86400
@@ -213,6 +220,7 @@ class BearerRegistry:
             if not parent or parent[3] is not None or parent[2] <= int(time.time()) or not _scope_grants(parent[1], scope):
                 raise ValueError("invalid_parent_credential")
             expires_at = min(expires_at, parent[2])
+            scope = _canonical_operator_grant(scope, parent[1])
         key_id = secrets.token_hex(12)
         secret = secrets.token_urlsafe(32)
         credential = TOKEN_PREFIX + key_id + "_" + secret
@@ -291,8 +299,7 @@ class BearerRegistry:
             if not parent or not _scope_grants(parent[1], scope) or parent[2] <= now or parent[3] is not None:
                 raise ValueError("invalid_grant")
             # Canonicalize only after validating the requested grant and parent.
-            if scope in {"gway:read", OPERATOR_SCOPE, COMBINED_SCOPE} and _scope_grants(parent[1], OPERATOR_SCOPE):
-                scope = OPERATOR_SCOPE
+            scope = _canonical_operator_grant(scope, parent[1])
             family_id, _ = _store_oauth_credential(con, scope, parent[2], parent_id)
             _, access = _store_oauth_credential(
                 con, scope, min(now + 3600, parent[2]), family_id)
