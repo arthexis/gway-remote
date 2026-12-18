@@ -41,10 +41,78 @@ class MCPRuntimeStageTests(unittest.TestCase):
         unit = (ROOT / "deploy/mcp-bearer/gway-mcp-boot-reconciliation.service").read_text()
         self.assertIn("ConditionPathExists=/opt/gway-mcp/.runtime-transition.json", unit)
         self.assertIn("Type=oneshot", unit)
-        self.assertIn("TimeoutStartSec=120s", unit)
-        self.assertIn("--recover-abandoned-preparation", unit)
+        self.assertIn("TimeoutStartSec=240s", unit)
+        self.assertIn("--reconcile-watchtower", unit)
         self.assertNotIn("Restart=", unit)
         self.assertNotIn("OnCalendar=", unit)
+
+    def test_supervised_handoff_releases_controller_lock(self):
+        deploy = (ROOT / "deploy.sh").read_text()
+        start = deploy.index("sudo -n /usr/bin/systemd-run --unit=gway-mcp-transaction")
+        self.assertLess(deploy.index("exec 9>&-"), start)
+        self.assertIn("--property=OnFailure=gway-mcp-boot-reconciliation.service", deploy)
+        self.assertIn("--property=KillMode=control-group", deploy)
+        self.assertIn("--property=RuntimeMaxSec=900s", deploy)
+        self.assertIn("--supervised-deploy", deploy)
+        self.assertGreater(deploy.index('exec 9<>"$state_dir/deploy.lock"', start), start)
+
+    def test_phase_reconciliation_reuses_rollback_and_finish(self):
+        self.prefix.mkdir()
+        previous, target = "a" * 40, "b" * 40
+        for phase in ("frozen", "compatible"):
+            record = {"phase": phase, "token": "c" * 32, "previous": previous,
+                      "target": target, "selected": previous,
+                      "digests": {previous: "digest", target: "digest"},
+                      "units": dict.fromkeys(STAGE.UNIT_MODULES, "original")}
+            calls = Mock()
+            with patch.object(STAGE, "read_journal", return_value=record), \
+                    patch.object(STAGE, "verify_release", return_value="digest"), \
+                    patch.object(STAGE, "transition", calls.transition), \
+                    patch.object(STAGE.subprocess, "run", calls.run), \
+                    patch.object(STAGE, "verify_watchtower_http", calls.health), \
+                    patch.object(STAGE, "recovery_receipt", calls.receipt):
+                self.assertTrue(STAGE.reconcile_watchtower(self.prefix, self.root))
+            self.assertEqual([c[0] for c in calls.mock_calls],
+                             ["transition", "run", "run", "run", "health", "transition", "receipt"])
+            self.assertEqual(calls.transition.call_args_list[0].args[:4],
+                             (self.prefix, "rollback", previous, record["token"]))
+            self.assertEqual(calls.transition.call_args_list[1].args[:4],
+                             (self.prefix, "finish", previous, record["token"]))
+
+    def test_verified_reconciliation_never_reselects_or_restarts(self):
+        self.prefix.mkdir()
+        target = "b" * 40
+        record = {"phase": "verified", "token": "c" * 32, "previous": "a" * 40,
+                  "target": target, "selected": target, "digests": {target: "digest"},
+                  "units": dict.fromkeys(STAGE.UNIT_MODULES, "original")}
+        with patch.object(STAGE, "read_journal", return_value=record), \
+                patch.object(STAGE, "verify_release", return_value="digest"), \
+                patch.object(STAGE, "current_revision", return_value=target), \
+                patch.object(STAGE, "verify_watchtower_http"), \
+                patch.object(STAGE, "transition") as transition, \
+                patch.object(STAGE.subprocess, "run") as run:
+            self.assertTrue(STAGE.reconcile_watchtower(self.prefix, self.root))
+            transition.assert_called_once_with(self.prefix, "finish", target, record["token"],
+                                               verified=True, unit_root=self.root)
+            run.assert_not_called()
+
+    def test_failed_recovery_health_never_finishes(self):
+        self.prefix.mkdir()
+        previous = "a" * 40
+        record = {"phase": "frozen", "token": "c" * 32, "previous": previous,
+                  "target": "b" * 40, "selected": previous, "digests": {previous: "digest"},
+                  "units": dict.fromkeys(STAGE.UNIT_MODULES, "original")}
+        with patch.object(STAGE, "read_journal", return_value=record), \
+                patch.object(STAGE, "verify_release", return_value="digest"), \
+                patch.object(STAGE, "transition") as transition, \
+                patch.object(STAGE.subprocess, "run"), \
+                patch.object(STAGE, "verify_watchtower_http", side_effect=RuntimeError("unhealthy")), \
+                patch.object(STAGE, "recovery_receipt") as receipt:
+            with self.assertRaises(RuntimeError):
+                STAGE.reconcile_watchtower(self.prefix, self.root)
+            transition.assert_called_once_with(self.prefix, "rollback", previous, record["token"],
+                                               unit_root=self.root)
+            receipt.assert_called_once_with(record["token"], "rollback_unhealthy")
 
     def test_recovery_policy_refuses_symlink(self):
         policy = self.root / "policy.json"
