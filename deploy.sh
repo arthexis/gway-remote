@@ -84,6 +84,15 @@ if [ "${GWAY_REMOTE_SKIP_MCP:-0}" != "1" ] &&
     exit 2
   fi
   revision=$(git -C "$ROOT" rev-parse --verify HEAD)
+  # The installed root helpers and playbooks must come from the pinned tree.
+  git -C "$ROOT" diff --quiet "$revision" -- scripts/stage-mcp-runtime.py \
+    scripts/mcp-deployment-receipt.py ansible/playbooks/watchtower-mcp-supervisor.yml \
+    deploy/mcp-bearer/gway-mcp-boot-reconciliation.service deploy.sh || exit 3
+  if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
+     [ -L /opt/gway-mcp/.runtime-transition.json ]; then
+    echo "Pending Watchtower recovery under deployment lock" >&2
+    exit 3
+  fi
   ansible-playbook "$ROOT/ansible/playbooks/watchtower-mcp-supervisor.yml" -i localhost, -c local \
     -e "mcp_operator=$operator"
   # The supervisor owns the same lock. Never hold our descriptor while
@@ -100,6 +109,11 @@ if [ "${GWAY_REMOTE_SKIP_MCP:-0}" != "1" ] &&
   # Preserve ordinary deployment serialization for subsequent convergence.
   exec 9<>"$state_dir/deploy.lock"
   flock -n 9 || { echo "GWay Remote deployment/prune already running" >&2; exit 3; }
+  if [ "$(git -C "$ROOT" rev-parse --verify HEAD)" != "$revision" ] ||
+     [ "$(readlink /opt/gway-mcp/current)" != "releases/$revision" ]; then
+    echo "Watchtower revision changed during supervisor handoff" >&2
+    exit 3
+  fi
   if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
      [ -L /opt/gway-mcp/.runtime-transition.json ]; then
     echo "Unfinished Watchtower runtime transition; explicit recovery required." >&2

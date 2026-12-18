@@ -16,30 +16,138 @@ trap cleanup EXIT
 touch "$root/deploy.lock"
 chmod 600 "$root/deploy.lock"
 cat > "$root/fixture.py" <<'PY'
+from datetime import datetime, timedelta, timezone
+import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sys
 import time
+from unittest.mock import patch
+
 spec = importlib.util.spec_from_file_location("stager", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+stage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage)
+sys.path.insert(0, str(Path(sys.argv[1]).parents[1]))
+from gway_remote.watchtower_exec_transport import RequestLedger
+from gway_remote.watchtower_exec_update_gate import transition_all
+
 root = Path(sys.argv[2])
-with module.existing_deployment_lock(root / "deploy.lock", os.geteuid()):
-    if sys.argv[3] == "recover":
-        (root / "journal").unlink()
-    else:
-        (root / "journal").touch()
-        (root / "ready").touch()
-        time.sleep(60)
-if sys.argv[3] == "recover":
+mode = sys.argv[3]
+prefix = root / "runtime"
+units = root / "units"
+previous, candidate = "a" * 40, "b" * 40
+key = "d" * 32
+journal = prefix / stage.JOURNAL
+
+
+def setup(phase):
+    units.mkdir(exist_ok=True)
+    for revision in (previous, candidate):
+        release = prefix / "releases" / revision
+        files = {"gway_remote/__init__.py": "LIVE_PACKAGE_COMPATIBILITY = 1" if phase == "compatible" else "",
+                 "gway_remote/watchtower_exec_update_gate.py": "# fixture"}
+        for name in stage.UNIT_MODULES:
+            files["deploy/mcp-bearer/" + name] = revision
+            (units / name).write_text(previous)
+            (units / name).chmod(0o644)
+        for name, data in files.items():
+            path = release / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(data)
+        manifest = {name: hashlib.sha256(data.encode()).hexdigest() for name, data in files.items()}
+        (release / "manifest.json").write_text(json.dumps({"revision": revision, "sha256": manifest}))
+    stage.switch_pointer(prefix, previous)
+    if not (root / "history").exists():
+        ledger.reserve(request_id=key, node="gway-001", command="true", principal="synthetic",
+                       host_key_sha256="a"*64,
+                       expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat())
+        (root / "history").write_text(repr(ledger.get(key)))
+
+
+def barrier():
+    (root / "interrupted").write_bytes(journal.read_bytes())
+    (root / "ready").touch()
+    time.sleep(90)
+    raise AssertionError("worker should have been interrupted")
+
+
+def gate(path, record, operation):
+    assert path == prefix
+    result = transition_all(ledger, {}, operation, record["token"])
+    if (mode, operation) in (("prepared", "freeze"), ("verified", "thaw")):
+        barrier()  # SQLite committed, stager has no acknowledgement.
+    return result
+
+
+def health():
+    assert all((units / n).read_text() == stage.current_revision(prefix) for n in stage.UNIT_MODULES)
+    try:
+        with stage.transition_lock(prefix):
+            raise AssertionError("transition lock lost during health verification")
+    except BlockingIOError:
+        pass
+
+
+def systemctl(argv, **options):
+    assert argv[0] == "/usr/bin/systemctl" and argv[1] in ("daemon-reload", "restart")
+    assert stage.current_revision(prefix) == previous
+    if argv[1] == "restart":
+        assert argv[2] in stage.UNIT_MODULES
+
+
+with stage.existing_deployment_lock(root / "deploy.lock", os.geteuid()):
+    ledger = RequestLedger(root / "requests.sqlite3")
+    # Substitute host-facing effects only. The state machine, locks,
+    # manifests, pointer, unit bytes and SQLite gate are real.
+    with (patch.object(stage, "gate_call", gate),
+          patch.object(stage, "verify_watchtower_http", health),
+          patch.object(stage, "verify_processes"),
+          patch.object(stage, "recovery_receipt") as receipt,
+          patch.object(stage.subprocess, "run", side_effect=systemctl) as calls):
+        if mode == "recover":
+            record = stage.read_journal(prefix)
+            expected = record["selected"] if record["phase"] == "verified" else previous
+            assert stage.reconcile_watchtower(prefix, units)
+            assert stage.current_revision(prefix) == expected
+            health_after = [(units / n).read_text() for n in stage.UNIT_MODULES]
+            assert all(value == expected for value in health_after)
+            assert ledger.transition_owner_status(record["token"])["frozen"] is False
+            assert repr(ledger.get(key)) == (root / "history").read_text()
+            if record["phase"] in ("prepared", "verified"):
+                calls.assert_not_called()
+                raw = (root / "interrupted").read_bytes()
+                directory = ".runtime-preparation-receipts" if record["phase"] == "prepared" else ".runtime-transition-receipts"
+                assert (prefix / directory / (hashlib.sha256(raw).hexdigest() + ".json")).read_bytes() == raw
+            else:
+                assert calls.call_count == 3
+                receipt.assert_called_once_with(record["token"], "rollback_healthy")
+            assert not journal.exists()
+            assert not stage.reconcile_watchtower(prefix, units)
+        else:
+            token = hashlib.sha256(mode.encode()).hexdigest()[:32]
+            setup(mode)
+            stage.transition(prefix, "begin", candidate, token, previous=previous, supervised=True,
+                             unit_root=units, maintenance_transition=True)
+            stage.transition(prefix, "activate", candidate, token, unit_root=units)
+            for name in stage.UNIT_MODULES:
+                (units / name).write_text(candidate)
+            if mode == "verified":
+                stage.transition(prefix, "finish", candidate, token, unit_root=units, verified=True)
+            if mode == "compatible":
+                # Crash after pointer restoration but before all unit copies.
+                stage.switch_pointer(prefix, previous)
+                (units / next(iter(stage.UNIT_MODULES))).write_text(previous)
+            barrier()
+if mode == "recover":
     (root / "recovered").touch()
 PY
 stager="$PWD/scripts/stage-mcp-runtime.py"
 sudo tee "/run/systemd/system/$recovery" >/dev/null <<EOF
 [Unit]
 Description=Isolated CI recovery fixture
-ConditionPathExists=$root/journal
+ConditionPathExists=$root/runtime/.runtime-transition.json
 [Service]
 Type=oneshot
 User=$(id -un)
@@ -52,6 +160,7 @@ wait_file() {
         test ! -f "$1" || return 0
         sleep 0.2
     done
+    sudo journalctl --no-pager -u "$worker.service" -u "$recovery" -n 40 >&2 || true
     echo "Missing expected fixture marker: $1" >&2
     return 1
 }
@@ -60,7 +169,7 @@ start_worker() {
         --property=Type=exec --property=KillMode=control-group \
         --property=RuntimeMaxSec="$1" --property=OnFailure="$recovery" \
         --property="ExecStopPost=+/usr/bin/systemctl start --no-block $recovery" \
-        /usr/bin/python3 -I "$root/fixture.py" "$stager" "$root" work
+        /usr/bin/python3 -I "$root/fixture.py" "$stager" "$root" "$2"
     wait_file "$root/ready"
     if flock -n "$root/deploy.lock" true; then
         echo "Concurrent deployment acquired supervisor lock" >&2
@@ -68,27 +177,40 @@ start_worker() {
     fi
 }
 # systemd-run has already exited: local ownership survives its client.
-start_worker 45s
+start_worker 45s prepared
 sudo systemctl kill --signal=SIGKILL "$worker.service"
 wait_file "$root/recovered"
-test ! -e "$root/journal"
+test ! -e "$root/runtime/.runtime-transition.json"
 flock -n "$root/deploy.lock" true
 # Boot reconciliation shares the same conditioned unit and is idempotent.
 sudo systemctl start "$recovery"
-test ! -e "$root/journal"
+test ! -e "$root/runtime/.runtime-transition.json"
 # A service runtime timeout must invoke the same failure path.
 worker="$name-timeout"
 rm -f "$root/ready" "$root/recovered"
-start_worker 5s
+start_worker 8s frozen
 wait_file "$root/recovered"
-test ! -e "$root/journal"
+test ! -e "$root/runtime/.runtime-transition.json"
 flock -n "$root/deploy.lock" true
 # A deliberate stop is not necessarily classified as a failed service.
 worker="$name-stop"
 rm -f "$root/ready" "$root/recovered"
-start_worker 45s
+start_worker 45s compatible
 sudo systemctl stop "$worker.service"
 wait_file "$root/recovered"
-test ! -e "$root/journal"
+test ! -e "$root/runtime/.runtime-transition.json"
 flock -n "$root/deploy.lock" true
-echo "Verified supervisor lock, disconnected client, SIGKILL, timeout and explicit stop recovery."
+# Simulate boot with an orphaned verified journal and a committed thaw.
+# No failure or stop hook on this worker. Only the conditioned unit runs.
+worker="$name-boot"
+rm -f "$root/ready" "$root/recovered"
+sudo systemd-run --unit="$worker" --collect --uid="$(id -un)" \
+    --property=RuntimeMaxSec=45s /usr/bin/python3 -I "$root/fixture.py" "$stager" "$root" verified
+wait_file "$root/ready"
+sudo systemctl stop "$worker.service"
+test -f "$root/runtime/.runtime-transition.json"
+sudo systemctl start "$recovery"
+wait_file "$root/recovered"
+test ! -e "$root/runtime/.runtime-transition.json"
+sudo systemctl start "$recovery"
+echo "Verified prepared, frozen, compatible and verified recovery with isolated systemd and SQLite."

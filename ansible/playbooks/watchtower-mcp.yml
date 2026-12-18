@@ -212,6 +212,7 @@
               {{ ['/usr/bin/python3', '-I', mcp_source ~ '/scripts/stage-mcp-runtime.py',
                   '--operation', 'begin', '--revision', mcp_sha.stdout,
                   '--token', mcp_correlation.stdout, '--previous', mcp_original_target.stdout.split('/')[1]]
+                 + (['--supervised'] if mcp_supervised | default(false) | bool else [])
                  + (['--maintenance-transition'] if mcp_maintenance_transition | default(false) | bool else []) }}
           changed_when: true
           no_log: true
@@ -392,6 +393,8 @@
           ansible.builtin.uri:
             url: http://127.0.0.1:19010/mcp
             method: GET
+            follow_redirects: none
+            use_proxy: false
             status_code: 405
             timeout: 8
           register: mcp_gateway_check
@@ -411,6 +414,8 @@
           ansible.builtin.uri:
             url: http://127.0.0.1:19012/.well-known/oauth-authorization-server
             method: GET
+            follow_redirects: none
+            use_proxy: false
             status_code: 200
             return_content: true
             timeout: 8
@@ -453,6 +458,9 @@
             group: root
             mode: '0644'
           register: mcp_rollback_oauth_unit
+          when:
+            - not (mcp_rollback_pointer.failed | default(true))
+            - not (mcp_rollback_pointer.skipped | default(false))
           ignore_errors: true
           no_log: true
 
@@ -465,6 +473,9 @@
             group: root
             mode: '0644'
           register: mcp_rollback_gateway_unit
+          when:
+            - not (mcp_rollback_pointer.failed | default(true))
+            - not (mcp_rollback_pointer.skipped | default(false))
           ignore_errors: true
           no_log: true
 
@@ -473,6 +484,9 @@
           ansible.builtin.systemd:
             daemon_reload: true
           register: mcp_rollback_reload
+          when:
+            - not (mcp_rollback_pointer.failed | default(true))
+            - not (mcp_rollback_pointer.skipped | default(false))
           ignore_errors: true
 
         - name: Restart previous private gateway after release rollback
@@ -508,6 +522,8 @@
           ansible.builtin.uri:
             url: http://127.0.0.1:19010/mcp
             method: GET
+            follow_redirects: none
+            use_proxy: false
             status_code: 405
             timeout: 3
           register: mcp_rollback_gateway_check
@@ -522,6 +538,8 @@
           ansible.builtin.uri:
             url: http://127.0.0.1:19012/.well-known/oauth-authorization-server
             method: GET
+            follow_redirects: none
+            use_proxy: false
             status_code: 200
             return_content: true
             timeout: 3

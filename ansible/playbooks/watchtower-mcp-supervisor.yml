@@ -21,13 +21,30 @@
           - not (mcp_link.stat.islnk | default(false))
           - mcp_operator is match('^[a-z_][a-z0-9_-]*$')
           - mcp_operator != 'root'
-    - name: Ensure root-owned policy directory
+    - name: Inspect policy and helper directories before installing files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /etc/gway-remote
+        - /usr/local/libexec
+      register: mcp_directories
+    - name: Refuse unsafe existing directories
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists or
+            ((item.stat.isdir | default(false)) and item.stat.uid == 0 and
+             not item.stat.wgrp and not item.stat.woth)
+      loop: "{{ mcp_directories.results }}"
+    - name: Create missing directories without changing existing permissions
       ansible.builtin.file:
-        path: /etc/gway-remote
+        path: "{{ item.item }}"
         state: directory
         owner: root
         group: root
         mode: '0755'
+      loop: "{{ mcp_directories.results }}"
+      when: not item.stat.exists
     - name: Inspect existing recovery policy without following links
       ansible.builtin.stat:
         path: /etc/gway-remote/watchtower-recovery.json
@@ -55,14 +72,13 @@
     - name: Require the same configured deployment operator
       ansible.builtin.assert:
         that:
-          - (mcp_binding.content | b64decode | from_json) == {'deployment_user': mcp_operator}
-    - name: Ensure root-owned helper directory
-      ansible.builtin.file:
-        path: /usr/local/libexec
-        state: directory
-        owner: root
-        group: root
-        mode: '0755'
+          - >-
+            (mcp_binding.content | b64decode | from_json) == {'deployment_user': mcp_operator}
+    - name: Verify that the operator can read the installed binding
+      become: false
+      ansible.builtin.command:
+        argv: [/usr/bin/test, -r, /etc/gway-remote/watchtower-recovery.json]
+      changed_when: false
     - name: Install reviewed recovery and receipt helpers
       ansible.builtin.copy:
         src: "{{ mcp_source }}/scripts/{{ item.src }}"
