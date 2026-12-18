@@ -32,10 +32,33 @@ jobs:
           PUSH_SHA: ${{ github.sha }}
         run: python3 -m gway_remote.deploy_impact
 
+  watchtower-baseline:
+    needs: admission
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true'
+    runs-on: [self-hosted, Linux, watchtower]
+    timeout-minutes: 5
+    outputs:
+      healthy: ${{ steps.baseline.outputs.healthy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check local Watchtower baseline
+        id: baseline
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if bash scripts/deploy-backend-base.sh watchtower; then
+            echo "healthy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "healthy=false" >> "$GITHUB_OUTPUT"
+          fi
+
   plan:
     name: Verify deployment compatibility
-    needs: admission
-    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.deploy == 'true'
+    needs: [admission, watchtower-baseline]
+    if: always() && !cancelled() && needs.admission.result == 'success' && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.deploy == 'true'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 5
     outputs:
@@ -58,6 +81,7 @@ jobs:
         id: plan
         env:
           PUSH_BEFORE: ${{ github.event.before }}
+          WATCHTOWER_BASELINE: ${{ needs.watchtower-baseline.outputs.healthy }}
           WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}
         run: python3 scripts/deploy-backend-pair.py --plan
 
