@@ -477,6 +477,22 @@ def recover_prepared(prefix, revision, token, unit_root):
         recover_prepared_locked(prefix, record, unit_root)
 
 
+def reconcile_abandoned_preparation(prefix, unit_root):
+    """Recover only a proven original-runtime preparation under its existing lock.
+
+    The caller must own the ordinary deployment lock. Other phases require
+    their own verified lifecycle recovery; never infer a rollback here.
+    """
+    with transition_lock(prefix):
+        record = read_journal(prefix)
+        if record is None:
+            return False
+        if record["phase"] != "prepared" or not record["units"]:
+            raise RuntimeError("unfinished transition requires phase-specific recovery")
+        recover_prepared_locked(prefix, record, unit_root)
+        return True
+
+
 def supersede_prepared(prefix, revision, unit_root):
     """Retain an untouched failed preparation before a different reviewed release."""
     with transition_lock(prefix):
