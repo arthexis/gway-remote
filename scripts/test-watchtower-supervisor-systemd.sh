@@ -27,12 +27,13 @@ spec.loader.exec_module(module)
 root = Path(sys.argv[2])
 with module.existing_deployment_lock(root / "deploy.lock", os.geteuid()):
     if sys.argv[3] == "recover":
-        (root / "recovered").touch()
         (root / "journal").unlink()
     else:
         (root / "journal").touch()
         (root / "ready").touch()
         time.sleep(60)
+if sys.argv[3] == "recover":
+    (root / "recovered").touch()
 PY
 stager="$PWD/scripts/stage-mcp-runtime.py"
 sudo tee "/run/systemd/system/$recovery" >/dev/null <<EOF
