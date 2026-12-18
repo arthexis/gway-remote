@@ -213,18 +213,42 @@
   register: exec_wayvnc_receipt
   when: exec_wayvnc_generation.stat.exists | default(false)
 
-- name: Restart only an active WayVNC controller when generation is not reconciled
+- name: Inspect pending WayVNC activation
+  ansible.builtin.stat:
+    path: /run/gway-wayvnc-controller-pending
+    follow: false
+  register: exec_wayvnc_pending
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Determine whether WayVNC activation is required
+  ansible.builtin.set_fact:
+    exec_wayvnc_activation_required: >-
+      {{ (exec_wayvnc_pending.stat.exists | default(false)) or
+         ((exec_wayvnc_pid.stdout | int > 0) and
+          (exec_wayvnc_launcher.changed or exec_wayvnc_override.changed or
+           '/usr/local/lib/gway-remote/wayvnc-control.py' not in
+           (exec_wayvnc_cmdline.content | default('') | b64decode) or
+           (exec_wayvnc_receipt.content | default('') | b64decode | trim) !=
+           exec_wayvnc_checksum.stat.checksum)) }}
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Persist WayVNC activation intent before restart
+  ansible.builtin.copy:
+    dest: /run/gway-wayvnc-controller-pending
+    content: "pending\n"
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - exec_wayvnc_controller.stat.exists | default(false)
+    - exec_wayvnc_activation_required | bool
+
+- name: Restart WayVNC controller or recover pending activation
   ansible.builtin.command:
     argv: [systemctl, restart, wayvnc-control.service]
   when:
     - exec_wayvnc_controller.stat.exists | default(false)
-    - exec_wayvnc_pid.stdout | int > 0
-    - >-
-      exec_wayvnc_launcher.changed or exec_wayvnc_override.changed or
-      '/usr/local/lib/gway-remote/wayvnc-control.py' not in
-      (exec_wayvnc_cmdline.content | default('') | b64decode) or
-      (exec_wayvnc_receipt.content | default('') | b64decode | trim) !=
-      exec_wayvnc_checksum.stat.checksum
+    - exec_wayvnc_activation_required | bool
   register: exec_wayvnc_restart
 
 - name: Verify restarted WayVNC controller is active
@@ -240,6 +264,12 @@
     owner: root
     group: root
     mode: '0600'
+  when: exec_wayvnc_restart.changed | default(false)
+
+- name: Clear completed WayVNC activation intent
+  ansible.builtin.file:
+    path: /run/gway-wayvnc-controller-pending
+    state: absent
   when: exec_wayvnc_restart.changed | default(false)
 
 - name: Inspect named runtime ACL
