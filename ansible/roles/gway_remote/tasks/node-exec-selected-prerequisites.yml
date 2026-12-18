@@ -272,6 +272,29 @@
   changed_when: false
   when: exec_wayvnc_restart.changed | default(false)
 
+- name: Inspect restarted WayVNC controller MainPID
+  ansible.builtin.command:
+    argv: [systemctl, show, wayvnc-control.service, --property=MainPID, --value]
+  register: exec_wayvnc_restarted_pid
+  changed_when: false
+  failed_when: exec_wayvnc_restarted_pid.rc != 0 or (exec_wayvnc_restarted_pid.stdout | int <= 0)
+  when: exec_wayvnc_restart.changed | default(false)
+
+- name: Read restarted WayVNC controller command line
+  ansible.builtin.slurp:
+    src: "/proc/{{ exec_wayvnc_restarted_pid.stdout | trim }}/cmdline"
+  register: exec_wayvnc_restarted_cmdline
+  when: exec_wayvnc_restart.changed | default(false)
+
+- name: Verify restarted WayVNC controller runs managed launcher
+  ansible.builtin.assert:
+    that:
+      - >-
+        (exec_wayvnc_restarted_cmdline.content | b64decode).split('\x00')[:2] ==
+        ['/usr/bin/python3', '/usr/local/lib/gway-remote/wayvnc-control.py']
+    fail_msg: Restarted WayVNC controller is not running the managed launcher; activation remains pending.
+  when: exec_wayvnc_restart.changed | default(false)
+
 - name: Record successfully activated controller generation
   ansible.builtin.copy:
     dest: /run/gway-wayvnc-controller-generation
