@@ -30,3 +30,13 @@ while systemd owns the transaction, then reacquires the lock. The remaining
 Watchtower playbooks run only after the selected revision matches and the
 journal is clear. Pending preparations require recovery before another
 push can proceed. The push path no longer requests automatic supersession.
+
+## Deployment authority and retries
+
+GitHub Actions is the exclusive production deployment authority. Manual deployments
+are not supported. The workflow concurrency group serializes automatic releases;
+existing installer locks and recovery journals remain authoritative. Admission is
+rechecked immediately before installation. Retry failed jobs only for current main;
+reuse existing verified controller receipts and idempotent Watchtower convergence.
+An active MCP revision alone does not prove that all follow-on playbooks completed.
+Joint acceptance independently checks both target revisions and service health.
