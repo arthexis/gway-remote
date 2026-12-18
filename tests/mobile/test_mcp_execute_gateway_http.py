@@ -17,7 +17,7 @@ class GatewayExecuteHTTPTests(unittest.TestCase):
     def test_only_execute_scope_can_dispatch_without_approval(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = BearerRegistry(Path(directory) / "credentials.db")
-            read_token = registry.issue()
+            read_token = registry.issue(scope="gway:feed-publish", operator_approved=True)
             parent = registry.issue(scope="gway:execute", operator_approved=True)
             execute_token = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
             mock_execution = Mock()
@@ -42,9 +42,8 @@ class GatewayExecuteHTTPTests(unittest.TestCase):
                             exc.close()
                             return code, None
                     denied_status, denied = call(read_token)
-                    self.assertEqual(denied_status, 200)
-                    self.assertTrue(denied["result"]["isError"])
-                    self.assertIn("mcp/www_authenticate", denied["result"]["_meta"])
+                    self.assertEqual(denied_status, 401)
+                    self.assertIsNone(denied)
                     mock_execution.exec.assert_not_called()
                     code, result = call(execute_token)
                     self.assertEqual(code, 200)
