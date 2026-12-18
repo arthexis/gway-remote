@@ -28,6 +28,12 @@ jobs:
       - name: Install isolated B2 verifier dependency (infrastructure only)
         if: matrix.group == 'infrastructure'
         run: python -m pip install 'webauthn==3.0.1'
+      - name: Install WayVNC deployment test dependencies
+        if: matrix.group == 'deployment'
+        run: |
+          python -m pip install 'PyYAML>=6,<7' 'Jinja2>=3,<4'
+          sudo apt-get update
+          sudo apt-get install -y acl
       - name: Run subsystem tests with timings
         run: python -m pytest tests/${{ matrix.group }} -v --durations=0 --durations-min=0
       - name: Exercise AgentOps provider and runtime contract
@@ -56,6 +62,11 @@ jobs:
           sudo modprobe wireguard
           # Docker Official Image mirrored by ECR Public, pinned to the same manifest.
           image=public.ecr.aws/docker/library/debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          for attempt in 1 2 3; do
+            if docker pull "$image"; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
           docker run --rm --privileged \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" \
             --workdir /workspace "$image" bash -ec '
