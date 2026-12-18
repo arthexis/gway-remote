@@ -34,7 +34,8 @@ class BackendPairTests(unittest.TestCase):
                      patch.object(pair.subprocess, "run", side_effect=[
                          subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], local)]) as run:
                     self.assertEqual(pair.main(), 0)
-                self.assertEqual(output.read_bytes(), b"parallel=true\n" if expected else b"parallel=false\n")
+                baseline = ("true" if local == 0 else "false") if watch == "true" and pair.orchestration_only(paths) else "not-checked"
+                self.assertEqual(output.read_bytes(), f"local_baseline={baseline}\nparallel={str(expected).lower()}\n".encode())
                 if watch == "false":
                     self.assertEqual(run.call_count, 1)
 
