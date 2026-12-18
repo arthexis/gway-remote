@@ -28,7 +28,7 @@ def _scope_grants(stored, required):
         return stored == required
     return (required in SCOPES and (stored == required or stored == COMBINED_SCOPE or
                 (stored == OPERATOR_SCOPE and required == "gway:read"))
-            or required == COMBINED_SCOPE and stored == COMBINED_SCOPE)
+            or required == COMBINED_SCOPE and stored in (COMBINED_SCOPE, OPERATOR_SCOPE))
 
 TOKEN_PREFIX = "gwr_"
 REFRESH_PREFIX = "gwf_"
@@ -71,6 +71,7 @@ class BearerRegistry:
                 FOREIGN KEY(principal) REFERENCES operator_identity(principal))""")
             # Normalize generic human operator lineages. Dedicated service
             # scopes are not rewritten; historical root identities remain distinct.
+            con.commit()
             con.execute("BEGIN IMMEDIATE")
             con.execute("""WITH RECURSIVE operator_keys(key_id) AS (
                 SELECT key_id FROM credentials WHERE scope IN ('gway:read','gway:execute','gway:execute gway:read')
