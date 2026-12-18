@@ -32,34 +32,119 @@ jobs:
           PUSH_SHA: ${{ github.sha }}
         run: python3 -m gway_remote.deploy_impact
 
-  deploy:
-    name: Deploy and verify GWay Remote
+  plan:
+    name: Verify deployment compatibility
     needs: admission
-    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.result == 'success' && needs.admission.outputs.deploy == 'true'
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.deploy == 'true'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 40
+    timeout-minutes: 5
+    outputs:
+      parallel: ${{ steps.plan.outputs.parallel }}
     steps:
-      - name: Confirm requested revision is still current main
+      - name: Require current main revision
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          CURRENT_SHA="$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
-          if [[ "$TARGET_SHA" != "$CURRENT_SHA" ]]; then
-            echo "::notice::Skipping superseded main revision $TARGET_SHA (main is $CURRENT_SHA)"
-            echo "skip=true" >> "$GITHUB_ENV"
-          fi
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
       - uses: actions/checkout@v4
-        if: env.skip != 'true'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Deploy independently, then verify the combined release
-        if: env.skip != 'true'
+      - name: Determine safe deployment order
+        id: plan
         env:
           PUSH_BEFORE: ${{ github.event.before }}
           WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}
-        run: python3 scripts/deploy-backend-pair.py
+        run: python3 scripts/deploy-backend-pair.py --plan
+
+  deploy-local:
+    needs: plan
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 40
+    steps:
+      - name: Require current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/deploy-backend-local.sh
+
+  deploy-watchtower-parallel:
+    needs: [admission, plan]
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true' && needs.plan.outputs.parallel == 'true'
+    runs-on: [self-hosted, Linux, watchtower]
+    timeout-minutes: 40
+    steps:
+      - name: Require current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/deploy-backend-watchtower.sh
+        env:
+          GWAY_WATCHTOWER_LOCAL: 'true'
+
+  deploy-watchtower-sequential:
+    needs: [admission, plan, deploy-local]
+    if: always() && !cancelled() && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true' && needs.plan.result == 'success' && needs.plan.outputs.parallel == 'false' && (needs.deploy-local.result == 'success' || needs.deploy-local.result == 'failure')
+    runs-on: [self-hosted, Linux, watchtower]
+    timeout-minutes: 40
+    steps:
+      - name: Require current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/deploy-backend-watchtower.sh
+        env:
+          GWAY_WATCHTOWER_LOCAL: 'true'
+
+  verify:
+    needs: [admission, plan, deploy-local, deploy-watchtower-parallel, deploy-watchtower-sequential]
+    if: always() && !cancelled() && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true' && needs.deploy-local.result == 'success' && ((needs.plan.outputs.parallel == 'true' && needs.deploy-watchtower-parallel.result == 'success') || (needs.plan.outputs.parallel == 'false' && needs.deploy-watchtower-sequential.result == 'success'))
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 5
+    steps:
+      - name: Require current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/deploy-backend-verify.sh
