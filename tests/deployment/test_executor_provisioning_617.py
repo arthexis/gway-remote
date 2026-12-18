@@ -105,16 +105,25 @@ class ProvisioningIdentityTests(unittest.TestCase):
         yml = (tasks / "node-exec-selected-prerequisites.yml").read_text() + selection
         self.assertIn('loginctl, enable-linger, "{{ gway_remote_exec_run_user }}"', yml)
         self.assertIn('name: "user@{{ getent_passwd[gway_remote_exec_run_user][1] }}.service"', yml)
-        self.assertIn("exec_selected_runtime.stat.mode in ['0700', '0770']", yml)
+        self.assertIn("exec_selected_runtime.stat.mode in ['0700', '0750', '0770']", yml)
         self.assertIn("not (exec_selected_runtime.stat.islnk | default(false))", yml)
         self.assertIn("not (exec_selected_bus.stat.islnk | default(false))", yml)
         self.assertLess(yml.index("Enable linger for the selected non-root executor"),
                         yml.index("Install root-controlled selected executor identity"))
         self.assertLess(yml.index("Refuse unsafe or foreign-owned executor runtime"),
-                        yml.index("Restrict selected executor runtime directory to mode 0700"))
+                        yml.index("Restrict existing WayVNC ACL without removing socket access"))
         self.assertIn('{{ gway_remote_exec_run_user }} ALL=(gway-exec)', yml)
         self.assertNotIn("gway_remote_exec_run_user == 'arthe'", yml)
         self.assertIn("(ansible_hostname | default('')) == 'gway-001'", yml)
+
+    def test_wayvnc_acl_reconciliation_preserves_worker_security(self):
+        root = Path(__file__).resolve().parents[2]
+        yml = (root / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        self.assertIn('u:vnc:rx', yml)
+        self.assertIn('u:vnc:rwx', yml)
+        self.assertIn("exec_runtime_reconciled.stat.mode in ['0700', '0750']", yml)
+        self.assertEqual(0o750 & 0o022, 0)
+        self.assertNotEqual(0o770 & 0o022, 0)
 
     def test_root_owned_policy_idempotence_and_symlink_fail_closed(self):
         import stat
