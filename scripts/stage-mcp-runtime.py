@@ -477,6 +477,31 @@ def recover_prepared(prefix, revision, token, unit_root):
         recover_prepared_locked(prefix, record, unit_root)
 
 
+@contextmanager
+def existing_deployment_lock(path, owner_uid):
+    """Acquire the existing operator lock without creating a second authority."""
+    if not path.is_absolute() or any(p.is_symlink() for p in (path, *path.parents)):
+        raise PermissionError("unsafe deployment lock path")
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise PermissionError("unsafe deployment lock identity")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not os.path.samestat(info, path.lstat()):
+            raise PermissionError("deployment lock replaced")
+        yield
+    finally:
+        os.close(fd)
+
+
+def reconcile_with_deployment_lock(prefix, unit_root, lock_path, owner_uid):
+    """Preserve deployment-before-transition lock ordering."""
+    with existing_deployment_lock(lock_path, owner_uid):
+        return reconcile_abandoned_preparation(prefix, unit_root)
+
+
 def reconcile_abandoned_preparation(prefix, unit_root):
     """Recover only a proven original-runtime preparation under its existing lock.
 
