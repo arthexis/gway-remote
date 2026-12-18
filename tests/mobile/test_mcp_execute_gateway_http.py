@@ -118,18 +118,18 @@ class GatewayFederationRoutesHTTPTests(unittest.TestCase):
                     self.assertEqual(call("odoo__lookup", read_token), 200)
                     self.assertEqual(
                         [x[1]["operation"] for x in transport.calls],
-                        ["provider_list", "provider_read"])
-                    self.assertEqual(transport.calls[-1][2], "read")
+                        ["provider_list", "provider_call"])
+                    self.assertEqual(transport.calls[-1][2], "execute")
 
-                    self.assertEqual(call("odoo__update", read_token), 401)
+                    self.assertEqual(call("odoo__update", read_token), 200)
                     self.assertEqual(
                         [x[1]["operation"] for x in transport.calls],
-                        ["provider_list", "provider_read", "provider_list"])
+                        ["provider_list", "provider_call", "provider_list", "provider_call"])
 
                     self.assertEqual(call("odoo__update", execute_token), 200)
                     self.assertEqual(
                         [x[1]["operation"] for x in transport.calls],
-                        ["provider_list", "provider_read", "provider_list",
+                        ["provider_list", "provider_call", "provider_list", "provider_call",
                          "provider_list", "provider_call"])
                     self.assertEqual(transport.calls[-1][2], "execute")
 
@@ -196,11 +196,11 @@ class GatewayFederationRoutesHTTPTests(unittest.TestCase):
                     self.assertEqual(status("odoo__lookup", read_token), 200)
                     self.assertEqual(node.calls,
                                      [("provider_list", "read"),
-                                      ("provider_read", "read")])
+                                      ("provider_call", "execute")])
 
-                    self.assertEqual(status("odoo__update", read_token), 401)
-                    self.assertEqual(node.calls[-1], ("provider_list", "read"))
-                    self.assertEqual(len(node.calls), 3)
+                    self.assertEqual(status("odoo__update", read_token), 200)
+                    self.assertEqual(node.calls[-1], ("provider_call", "execute"))
+                    self.assertEqual(len(node.calls), 4)
 
                     self.assertEqual(status("odoo__update", execute_token), 200)
                     self.assertEqual(node.calls[-2:],
