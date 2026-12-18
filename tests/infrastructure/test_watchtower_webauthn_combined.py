@@ -70,13 +70,13 @@ class CombinedIssuerTests(unittest.TestCase):
         self.assertTrue(verifier.verify(previous_exec, required_scope="gway:execute"))
         self.assertTrue(verifier.verify(previous_exec, required_scope="gway:read"))
 
-        # Combined parents can delegate either SINGLE requested scope, never more.
+        # Legacy requested scopes resolve to the canonical operator grant.
         parent_id = token["bearer_id"]
         for scope in BOTH:
             pair = self.registry.issue_oauth_pair(
                 parent_id=parent_id, scope=scope, client_id="chatgpt")
             self.assertTrue(verifier.verify(pair["access_token"], required_scope=scope))
-            self.assertFalse(verifier.verify(
+            self.assertTrue(verifier.verify(
                 pair["access_token"], required_scope=(BOTH[1] if scope == BOTH[0] else BOTH[0])))
             rotated = self.registry.rotate_oauth_refresh(
                 token=pair["refresh_token"], client_id="chatgpt")
