@@ -13,6 +13,8 @@ import hmac
 import hashlib
 import re
 import tempfile
+import pwd
+from contextlib import contextmanager
 
 from .lcd_sound_grant_store import load_operator_grants
 from .mcp_bearer import BearerRegistry, BearerVerifier
@@ -46,6 +48,28 @@ def private_read(path, uid):
                 or info.st_size > 2048):
             raise PermissionError("unsafe sender file")
         return stream.read()
+
+
+@contextmanager
+def registry_identity(database):
+    """Use the existing registry owner for mutations; never create a root DB."""
+    if os.geteuid() != 0:
+        yield
+        return
+    account = pwd.getpwnam("gway-mcp-gateway")
+    info = Path(database).lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != account.pw_uid or info.st_nlink != 1:
+        raise PermissionError("unexpected registry ownership")
+    old_gid, old_groups = os.getegid(), os.getgroups()
+    try:
+        os.initgroups(account.pw_name, account.pw_gid)
+        os.setegid(account.pw_gid)
+        os.seteuid(account.pw_uid)
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(old_gid)
+        os.setgroups(old_groups)
 
 
 def provision(*, database, policy, directory, uid, gid, allow_issue=False, allow_rotate=False):
@@ -87,8 +111,9 @@ def provision(*, database, policy, directory, uid, gid, allow_issue=False, allow
     if not allow_issue:
         raise PermissionError("initial issuance requires explicit approval")
     registry = BearerRegistry(database)
-    token = registry.issue(scope="gway:lcd-sound", lifetime=90 * 86400,
-                           operator_approved=True)
+    with registry_identity(database):
+        token = registry.issue(scope="gway:lcd-sound", lifetime=90 * 86400,
+                               operator_approved=True)
     key = token.split("_", 2)[1]
     # Publish grant first: interrupted provisioning must not silently reissue.
     grants[key] = GRANT
@@ -99,6 +124,7 @@ def provision(*, database, policy, directory, uid, gid, allow_issue=False, allow
         atomic_write(token_path, token + "\n", uid, gid, 0o600)
         atomic_write(config_path, json.dumps(config), uid, gid, 0o600)
     except Exception:
-        registry.revoke(key)
+        with registry_identity(database):
+            registry.revoke(key)
         raise
     return True
