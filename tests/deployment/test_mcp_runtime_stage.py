@@ -37,6 +37,21 @@ class MCPRuntimeStageTests(unittest.TestCase):
                         "user.email=test@example.invalid", "commit", "-qm", "fixture"], check=True)
         self.sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
 
+    def test_boot_recovery_unit_is_bounded_and_journal_conditioned(self):
+        unit = (ROOT / "deploy/mcp-bearer/gway-mcp-boot-reconciliation.service").read_text()
+        self.assertIn("ConditionPathExists=/opt/gway-mcp/.runtime-transition.json", unit)
+        self.assertIn("Type=oneshot", unit)
+        self.assertIn("TimeoutStartSec=120s", unit)
+        self.assertIn("--recover-abandoned-preparation", unit)
+        self.assertNotIn("Restart=", unit)
+        self.assertNotIn("OnCalendar=", unit)
+
+    def test_recovery_policy_refuses_symlink(self):
+        policy = self.root / "policy.json"
+        policy.symlink_to(self.root / "missing.json")
+        with self.assertRaises(PermissionError):
+            STAGE.configured_deployment_lock(policy)
+
     def test_reconciliation_respects_existing_deployment_lock(self):
         lock = self.root / "deploy.lock"
         lock.touch(mode=0o600)
