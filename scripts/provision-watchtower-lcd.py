@@ -13,6 +13,7 @@ from gway_remote.watchtower_lcd_credentials import provision
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--allow-issue", action="store_true")
+    parser.add_argument("--allow-rotate", action="store_true")
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise PermissionError("local root required")
@@ -25,7 +26,8 @@ def main():
         changed = provision(database="/var/lib/gway-mcp-auth/credentials.sqlite3",
                             policy="/etc/gway-remote/lcd-sound-sources.json",
                             directory=directory, uid=account.pw_uid,
-                            gid=account.pw_gid, allow_issue=args.allow_issue)
+                            gid=account.pw_gid, allow_issue=args.allow_issue,
+                            allow_rotate=args.allow_rotate)
         print("changed=true" if changed else "changed=false")
     finally:
         os.close(fd)
