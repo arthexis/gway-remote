@@ -609,23 +609,6 @@ def verify_watchtower_http():
             time.sleep(1)
 
 
-def recovery_notice(token, revision, event):
-    """Best effort, using the existing sender identity and immutable release."""
-    try:
-        import pwd
-        account = pwd.getpwnam("ubuntu")
-        script = WATCHTOWER_ROOT / "releases" / revision / "scripts/watchtower-deployment-notice.py"
-        if not SHA.fullmatch(revision) or not script.is_file():
-            return
-        subprocess.run(["/usr/sbin/runuser", "-u", account.pw_name, "--",
-                        "/usr/bin/python3", "-I", str(script), token, revision, event],
-                       env={"HOME": account.pw_dir, "PATH": "/usr/bin:/bin"},
-                       timeout=40, check=False, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
-
-
 def reconcile_watchtower(prefix, unit_root):
     """Caller holds deploy.lock. Keep the runtime lock through verification."""
     with transition_lock(prefix):
@@ -647,19 +630,16 @@ def reconcile_watchtower(prefix, unit_root):
             transition_locked(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
             return True
         revision = record["previous"]
-        recovery_notice(token, revision, "rollback-started")
+        transition_locked(prefix, "rollback", revision, token, unit_root=unit_root)
         try:
-            transition_locked(prefix, "rollback", revision, token, unit_root=unit_root)
             subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=15)
             for name in UNIT_MODULES:
                 subprocess.run(["/usr/bin/systemctl", "restart", name], check=True, timeout=25)
             transition_locked(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
         except Exception:
-            recovery_notice(token, revision, "rollback-failed")
             recovery_receipt(token, "rollback_unhealthy")
             raise
         recovery_receipt(token, "rollback_healthy")
-        recovery_notice(token, revision, "rollback-verified")
         return True
 
 
@@ -672,7 +652,7 @@ def recovery_receipt(token, result):
                        check=True, timeout=25)
 
 
-def supervised_deploy(source, revision, lock_path, owner_uid, notification_correlation=None):
+def supervised_deploy(source, revision, lock_path, owner_uid):
     """Run a pinned local Ansible transaction independent of the SSH caller."""
     if os.geteuid() != owner_uid or owner_uid == 0 or not SHA.fullmatch(revision):
         raise PermissionError("supervised deployment requires the configured operator and exact revision")
@@ -689,8 +669,7 @@ def supervised_deploy(source, revision, lock_path, owner_uid, notification_corre
             if actual != revision:
                 raise RuntimeError("supervised checkout revision mismatch")
             subprocess.run(["ansible-playbook", str(checkout / "ansible/playbooks/watchtower-mcp.yml"),
-                            "-i", "localhost,", "-c", "local", "-e", "mcp_supervised=true"] +
-                           (["-e", "mcp_notification_correlation=" + notification_correlation] if notification_correlation else []),
+                            "-i", "localhost,", "-c", "local", "-e", "mcp_supervised=true"],
                            cwd=checkout, check=True, pass_fds=(deploy_fd,))
         if os.path.lexists(journal):
             raise RuntimeError("Ansible returned with unfinished Watchtower transaction")
@@ -1251,10 +1230,7 @@ def main():
     parser.add_argument("--verified",action="store_true")
     parser.add_argument("--maintenance-transition", action="store_true",
                         help="explicitly authorize an incompatible runtime transition")
-    parser.add_argument("--notification-correlation")
     args = parser.parse_args()
-    if args.notification_correlation and (not args.supervised_deploy or not re.fullmatch(r"[0-9a-f]{32}", args.notification_correlation)):
-        parser.error("invalid notification correlation")
     if args.supervised and args.operation != "begin":
         parser.error("supervision applies only to begin")
     if args.recover_abandoned_preparation or args.reconcile_watchtower or args.supervised_deploy:
@@ -1266,7 +1242,7 @@ def main():
                     or args.verified or args.helper_revision or args.maintenance_transition):
                 parser.error("standalone supervised deployment requires exact revision")
             lock, uid = configured_deployment_lock(Path("/etc/gway-remote/watchtower-recovery.json"))
-            supervised_deploy(args.source, args.revision, lock, uid, args.notification_correlation)
+            supervised_deploy(args.source, args.revision, lock, uid)
             return
         if (os.geteuid() != 0 or args.prefix != Path("/opt/gway-mcp")
                 or args.revision or args.operation or args.stage_only or args.local_converge
