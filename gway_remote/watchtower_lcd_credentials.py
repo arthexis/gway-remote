@@ -7,6 +7,11 @@ import json
 import os
 from pathlib import Path
 import stat
+import sqlite3
+import time
+import hmac
+import hashlib
+import re
 import tempfile
 
 from .lcd_sound_grant_store import load_operator_grants
@@ -43,7 +48,7 @@ def private_read(path, uid):
         return stream.read()
 
 
-def provision(*, database, policy, directory, uid, gid, allow_issue=False):
+def provision(*, database, policy, directory, uid, gid, allow_issue=False, allow_rotate=False):
     """Called under an exclusive operator provisioning lock, never per request."""
     directory, policy = Path(directory), Path(policy)
     info = directory.lstat()
@@ -62,9 +67,23 @@ def provision(*, database, policy, directory, uid, gid, allow_issue=False):
         if json.loads(private_read(config_path, uid)) != config:
             raise PermissionError("existing sender configuration differs")
         token = private_read(token_path, uid).strip()
-        if BearerVerifier(database).lcd_sound_principal(token) != existing[0]:
+        key = existing[0]
+        match = re.fullmatch(r"gwr_([0-9a-f]{24})_([A-Za-z0-9_-]{20,128})", token)
+        if not match or match[1] != key:
+            raise PermissionError("sender credential identity differs")
+        with sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True) as db:
+            row = db.execute("SELECT digest,scope,expires_at,revoked_at FROM credentials WHERE key_id=?", (key,)).fetchone()
+        if (not row or row[1] != "gway:lcd-sound" or row[3] is not None
+                or not hmac.compare_digest(row[0], hashlib.sha256(match[2].encode("ascii")).digest())):
             raise PermissionError("existing credential invalid or revoked")
-        return False
+        if row[2] > int(time.time()):
+            if BearerVerifier(database).lcd_sound_principal(token) != key:
+                raise PermissionError("existing credential lineage invalid")
+            return False
+        if not allow_rotate:
+            raise PermissionError("expired credential requires approved rotation")
+        del grants[key]
+        allow_issue = True
     if not allow_issue:
         raise PermissionError("initial issuance requires explicit approval")
     registry = BearerRegistry(database)
