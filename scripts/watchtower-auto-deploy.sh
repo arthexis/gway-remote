@@ -85,20 +85,14 @@ git -C "$tmp/source" checkout --quiet --detach "$sha"
 # Opt in only when the private source route is provisioned.
 if [ -f "$HOME/.config/gway-lcd-sound/server-source.json" ] &&
    [ -f "$HOME/.config/gway-lcd-sound/server-source.token" ]; then
-  if ansible-playbook -i localhost, -c local \
-      "$tmp/source/ansible/playbooks/watchtower-lcd-credentials.yml" \
-      -e lcd_allow_expired_rotation=true >/dev/null 2>&1; then
-    notice_ready=true
-  else
-    echo "Watchtower LCD/Sound credential unavailable; notifications disabled" >&2
-  fi
+  notice_ready=true
 fi
 watchtower_notice deploy-started
 
 # Reuse the operator handoff in this shell so it can release and reacquire
 # fd 9 around the local transaction. Unfinished journals require recovery.
 . "$tmp/source/scripts/watchtower-mcp-transaction.sh"
-watchtower_mcp_transaction "$tmp/source" "$sha" "$notice_id"
+watchtower_mcp_transaction "$tmp/source" "$sha"
 watchtower_notice deploy-activated
 
 # Enrollment is a distinct pre-provisioned Watchtower-only service. Refresh it
