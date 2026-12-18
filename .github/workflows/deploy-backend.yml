@@ -40,6 +40,14 @@ jobs:
     outputs:
       healthy: ${{ steps.baseline.outputs.healthy }}
     steps:
+      - name: Require current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
