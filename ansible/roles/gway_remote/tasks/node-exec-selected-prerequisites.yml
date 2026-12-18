@@ -207,6 +207,30 @@
   register: exec_wayvnc_checksum
   when: exec_wayvnc_controller.stat.exists | default(false)
 
+- name: Compute installed vendor controller checksum
+  ansible.builtin.stat:
+    path: /usr/sbin/wayvnc-control.py
+    checksum_algorithm: sha256
+    follow: false
+  register: exec_wayvnc_vendor_checksum
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Compute installed controller override checksum
+  ansible.builtin.stat:
+    path: /etc/systemd/system/wayvnc-control.service.d/40-gway-runtime-acl.conf
+    checksum_algorithm: sha256
+    follow: false
+  register: exec_wayvnc_override_checksum
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Compute complete WayVNC controller generation
+  ansible.builtin.set_fact:
+    exec_wayvnc_desired_generation: >-
+      {{ ([exec_wayvnc_checksum.stat.checksum,
+           exec_wayvnc_vendor_checksum.stat.checksum,
+           exec_wayvnc_override_checksum.stat.checksum] | join(':')) | hash('sha256') }}
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
 - name: Read controller generation receipt
   ansible.builtin.slurp:
     src: /run/gway-wayvnc-controller-generation
@@ -229,7 +253,7 @@
            '/usr/local/lib/gway-remote/wayvnc-control.py' not in
            (exec_wayvnc_cmdline.content | default('') | b64decode) or
            (exec_wayvnc_receipt.content | default('') | b64decode | trim) !=
-           exec_wayvnc_checksum.stat.checksum)) }}
+           exec_wayvnc_desired_generation)) }}
   when: exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Persist WayVNC activation intent before restart
@@ -260,7 +284,7 @@
 - name: Record successfully activated controller generation
   ansible.builtin.copy:
     dest: /run/gway-wayvnc-controller-generation
-    content: "{{ exec_wayvnc_checksum.stat.checksum }}"
+    content: "{{ exec_wayvnc_desired_generation }}"
     owner: root
     group: root
     mode: '0600'
