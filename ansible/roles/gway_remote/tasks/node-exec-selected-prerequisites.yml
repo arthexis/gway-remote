@@ -56,14 +56,96 @@
       - exec_wayvnc_controller.stat.uid == 0
   when: exec_wayvnc_controller.stat.exists | default(false)
 
-- name: Separate WayVNC parent and socket ACLs in known controller
-  ansible.builtin.replace:
-    path: /usr/sbin/wayvnc-control.py
-    regexp: 'setfacl -m "u:vnc:rwx" \{\} \{\}'
-    replace: 'setfacl -m "u:vnc:rx" {} && setfacl -m "u:vnc:rwx" {}'
-    backup: true
+- name: Install managed WayVNC launcher directory
+  ansible.builtin.file:
+    path: /usr/local/lib/gway-remote
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
   when: exec_wayvnc_controller.stat.exists | default(false)
-  register: exec_wayvnc_patch
+
+- name: Install managed WayVNC launcher
+  ansible.builtin.copy:
+    dest: /usr/local/lib/gway-remote/wayvnc-control.py
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      import stat
+      import sys
+      from pathlib import Path
+
+      vendor = Path('/usr/sbin/wayvnc-control.py')
+      info = vendor.lstat()
+      if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+          raise RuntimeError('Unsafe WayVNC vendor controller')
+      source = vendor.read_text()
+      old = """proc = await asyncio.create_subprocess_shell('setfacl -m "u:vnc:rwx" {} {}'.format(Path(display).parent, display))"""
+      new = """proc = await asyncio.create_subprocess_exec('/usr/bin/setfacl', '-m', 'u:vnc:rx', str(Path(display).parent))
+      if await proc.wait() != 0:
+          raise RuntimeError('WayVNC parent ACL failed')
+      proc = await asyncio.create_subprocess_exec('/usr/bin/setfacl', '-m', 'u:vnc:rwx', str(display))"""
+      lines = source.splitlines()
+      matches = [i for i, line in enumerate(lines) if line.strip() == old]
+      if len(matches) != 1:
+          raise RuntimeError('Unsupported WayVNC controller; review package update')
+      i = matches[0]
+      indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+      if lines[i + 1].strip() != 'await proc.wait()':
+          raise RuntimeError('Unsupported WayVNC ACL completion')
+      lines[i:i+2] = [indent + line for line in new.splitlines()] + [
+          indent + 'if await proc.wait() != 0:',
+          indent + "    raise RuntimeError('WayVNC socket ACL failed')"]
+      code = compile('\n'.join(lines) + '\n', str(vendor), 'exec')
+      if sys.argv[1:] == ['--check']:
+          sys.exit(0)
+      sys.path.insert(0, str(vendor.parent))
+      sys.argv[0] = str(vendor)
+      exec(code, {'__name__': '__main__', '__file__': str(vendor)})
+  register: exec_wayvnc_launcher
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Validate managed launcher against installed vendor source
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, /usr/local/lib/gway-remote/wayvnc-control.py, --check]
+  changed_when: false
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Create WayVNC controller drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/wayvnc-control.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Install package-independent WayVNC controller override
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/wayvnc-control.service.d/40-gway-runtime-acl.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Service]
+      ExecStart=
+      ExecStart=/usr/bin/python3 /usr/local/lib/gway-remote/wayvnc-control.py
+  register: exec_wayvnc_override
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
+- name: Reload systemd for changed WayVNC override
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: exec_wayvnc_override.changed | default(false)
+
+- name: Restart only an active WayVNC controller on change
+  ansible.builtin.command:
+    argv: [systemctl, try-restart, wayvnc-control.service]
+  when:
+    - exec_wayvnc_controller.stat.exists | default(false)
+    - exec_wayvnc_launcher.changed or exec_wayvnc_override.changed
+  register: exec_wayvnc_restart
 
 - name: Inspect named runtime ACL
   ansible.builtin.command:
