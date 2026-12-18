@@ -52,6 +52,27 @@ class DeploymentWorkflowTests(unittest.TestCase):
             self.assertIn(f"needs.{name}.result == 'success'", verify["if"])
         self.assertIn("scripts/deploy-backend-pair.py --plan", self.workflow)
 
+    def test_installers_revalidate_admitted_revision(self):
+        import yaml
+        jobs = yaml.safe_load(self.workflow)["jobs"]
+        for name in ("deploy-local", "deploy-watchtower-parallel", "deploy-watchtower-sequential"):
+            steps = jobs[name]["steps"]
+            guard = steps[-2]["run"]
+            self.assertIn('git rev-parse HEAD', guard)
+            self.assertIn('branches/main', guard)
+            self.assertIn('releases/$PUSH_BEFORE', guard)
+            self.assertIn('releases/$GITHUB_SHA', guard)
+        remote = (ROOT / "scripts/watchtower-auto-deploy.sh").read_text()
+        self.assertLess(remote.index("flock -n 9"), remote.index("Watchtower baseline changed after admission"))
+        self.assertLess(remote.index("Watchtower baseline changed after admission"), remote.index('watchtower_mcp_transaction "$tmp/source" "$sha"'))
+
+    def test_joint_acceptance_checks_watchtower_again(self):
+        verify = (ROOT / "scripts/deploy-backend-verify.sh").read_text()
+        self.assertIn('StrictHostKeyChecking=yes', verify)
+        self.assertIn('gway-mcp-link.service', verify)
+        self.assertIn('gway-mcp-gateway.service', verify)
+        self.assertIn('releases/$EXPECTED_SHA', verify)
+
     def test_local_credential_reused(self):
         self.assertNotIn('secrets.GWAY_REMOTE_API_TOKEN', self.workflow)
         self.assertIn("token=local_api_token()", self.local)
