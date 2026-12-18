@@ -432,6 +432,18 @@
               - mcp_discovery.json.authorization_response_iss_parameter_supported | bool
               - "'S256' in mcp_discovery.json.code_challenge_methods_supported"
       rescue:
+        - name: Notify rollback start
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - "{{ mcp_source }}/scripts/watchtower-deployment-notice.py"
+              - "{{ mcp_correlation.stdout }}"
+              - "{{ mcp_sha.stdout }}"
+              - rollback-started
+          changed_when: false
+          failed_when: false
+          no_log: true
+
         - name: Restore journal-bound previous pointer atomically if activation failed
           become: true
           ansible.builtin.command:
@@ -603,6 +615,32 @@
               - --verified
           changed_when: true
           when: mcp_rollback_result == 'rollback_healthy'
+
+        - name: Notify verified rollback
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - "{{ mcp_source }}/scripts/watchtower-deployment-notice.py"
+              - "{{ mcp_correlation.stdout }}"
+              - "{{ mcp_sha.stdout }}"
+              - rollback-verified
+          changed_when: false
+          failed_when: false
+          no_log: true
+          when: mcp_rollback_result == 'rollback_healthy'
+
+        - name: Notify unsuccessful rollback
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - "{{ mcp_source }}/scripts/watchtower-deployment-notice.py"
+              - "{{ mcp_correlation.stdout }}"
+              - "{{ mcp_sha.stdout }}"
+              - rollback-failed
+          changed_when: false
+          failed_when: false
+          no_log: true
+          when: mcp_rollback_result != 'rollback_healthy'
 
         - name: Stop on failed MCP release activation
           ansible.builtin.fail:
