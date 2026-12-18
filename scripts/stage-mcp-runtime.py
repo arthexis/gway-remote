@@ -496,6 +496,32 @@ def existing_deployment_lock(path, owner_uid):
         os.close(fd)
 
 
+def configured_deployment_lock(config):
+    """Resolve the existing operator lock from a root-owned policy."""
+    import pwd
+    if not config.is_absolute() or any(p.is_symlink() for p in (config, *config.parents)):
+        raise PermissionError("unsafe recovery policy path")
+    for parent in config.parents:
+        info = parent.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError("unsafe recovery policy directory")
+    fd = os.open(config, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd) as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_mode & 0o022 or info.st_size > 1024):
+            raise PermissionError("unsafe recovery policy")
+        policy = json.load(stream)
+    if (type(policy) is not dict or set(policy) != {"deployment_user"}
+            or type(policy["deployment_user"]) is not str):
+        raise ValueError("invalid recovery policy")
+    account = pwd.getpwnam(policy["deployment_user"])
+    home = Path(account.pw_dir)
+    if not home.is_absolute():
+        raise ValueError("invalid deployment home")
+    return home / ".local/state/gway-remote/deploy.lock", account.pw_uid
+
+
 def reconcile_with_deployment_lock(prefix, unit_root, lock_path, owner_uid):
     """Preserve deployment-before-transition lock ordering."""
     with existing_deployment_lock(lock_path, owner_uid):
@@ -995,7 +1021,8 @@ def stage(source, revision, prefix, *, stage_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--revision", required=True)
+    parser.add_argument("--revision")
+    parser.add_argument("--recover-abandoned-preparation", action="store_true")
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared","supersede-prepared","recover-prepared"))
@@ -1007,6 +1034,18 @@ def main():
     parser.add_argument("--maintenance-transition", action="store_true",
                         help="explicitly authorize an incompatible runtime transition")
     args = parser.parse_args()
+    if args.recover_abandoned_preparation:
+        if (os.geteuid() != 0 or args.prefix != Path("/opt/gway-mcp")
+                or args.revision or args.operation or args.stage_only or args.local_converge
+                or args.token or args.previous or args.verified or args.helper_revision
+                or args.maintenance_transition):
+            parser.error("standalone root-owned preparation recovery required")
+        lock, uid = configured_deployment_lock(
+            Path("/etc/gway-remote/watchtower-recovery.json"))
+        reconcile_with_deployment_lock(args.prefix, UNIT_ROOT, lock, uid)
+        return
+    if not args.revision:
+        parser.error("--revision is required")
     if args.maintenance_transition and args.operation != "begin":
         parser.error("maintenance authorization applies only to begin")
     if args.local_converge:
