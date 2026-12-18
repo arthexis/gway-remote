@@ -182,7 +182,7 @@ class LoopbackArtifactTests(unittest.TestCase):
 
                 args = {"node": "gway-001", "request_id": RID}
                 with self.assertRaises(HTTPError) as denied:
-                    call("desktop__capture", args, read)
+                    call("desktop__capture", args, "invalid-token")
                 self.assertEqual(denied.exception.code, 401)
                 denied.exception.close()
                 self.assertEqual(calls, [])
@@ -209,15 +209,12 @@ class LoopbackArtifactTests(unittest.TestCase):
                 self.assertEqual(received, data)
                 self.assertEqual(call("artifact__list", {}, other), {"items": []})
                 self.assertEqual(call("artifact__info", params, owner_read)["sha256"], hashlib.sha256(data).hexdigest())
-                with self.assertRaises(HTTPError) as denied:
-                    call("artifact__delete", params, owner_read)
-                self.assertEqual(denied.exception.code, 401)
-                denied.exception.close()
+                self.assertEqual(call("artifact__delete", params, read), {"error": "not_found"})
                 with urlopen(bearer_post(url, mcp_call("artifact__preview", params), owner_read), timeout=5) as response:
                     preview = json.load(response)["result"]["content"][0]
                 self.assertEqual(preview["mimeType"], "image/jpeg")
                 self.assertTrue(base64.b64decode(preview["data"], validate=True).startswith(b"\xff\xd8"))
-                self.assertEqual(call("artifact__delete", params)["status"], "deleted")
+                self.assertEqual(call("artifact__delete", params, owner_read)["status"], "deleted")
                 self.assertEqual(call("artifact__download", params), {"error": "not_found"})
                 self.assertEqual(call("desktop__capture", args)["status"], "deleted")
                 gateway.shutdown()

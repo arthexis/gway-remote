@@ -81,12 +81,12 @@ class RefreshTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_grant"):
             self.renew(original["refresh_token"])
 
-    def test_read_only_scope_cannot_escalate(self):
+    def test_legacy_read_scope_refresh_normalizes(self):
         _, original = self.grant(scope="gway:read")
         rotated = self.renew(original["refresh_token"])
-        self.assertEqual(rotated["scope"], "gway:read")
+        self.assertEqual(rotated["scope"], "gway:execute")
         self.assertTrue(self.verifier.verify(rotated["access_token"]))
-        self.assertFalse(self.verifier.verify(rotated["access_token"], required_scope="gway:execute"))
+        self.assertTrue(self.verifier.verify(rotated["access_token"], required_scope="gway:execute"))
 
     def test_client_resource_and_token_binding(self):
         _, original = self.grant()

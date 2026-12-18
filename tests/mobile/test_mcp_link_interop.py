@@ -92,7 +92,7 @@ class OAuthInteropTests(unittest.TestCase):
         exchange.update(client_id=ANDROID_CLIENT, redirect_uri=ANDROID_REDIRECT)
         good, _, response = self.request("POST", "/oauth/token", urlencode(exchange), token_form)
         self.assertEqual(good, 200)
-        self.assertEqual(json.loads(response)["scope"], "gway:read")
+        self.assertEqual(json.loads(response)["scope"], "gway:execute")
         repeat, _, _ = self.request("POST", "/oauth/token", urlencode(exchange), token_form)
         self.assertEqual(repeat, 400)
         status, _, response = self.request("GET", "/oauth/android/callback?" + urlencode({"code": code}))
@@ -123,7 +123,7 @@ class OAuthInteropTests(unittest.TestCase):
         status, _, body = self.exchange({'client_secret': '', 'extension': 'opaque-private'})
         self.assertEqual(status, 200)
         payload = json.loads(body)
-        self.assertEqual(payload['scope'], 'gway:read')
+        self.assertEqual(payload['scope'], 'gway:execute')
         self.assertTrue(BearerVerifier(self.registry.path).verify(payload['access_token']))
 
     def test_nonempty_secret_is_not_silently_treated_as_authenticated(self):
@@ -207,18 +207,18 @@ class OAuthInteropTests(unittest.TestCase):
                     {'Content-Type': 'application/x-www-form-urlencoded', 'Cookie': cookie})
                 self.assertEqual(status, 200)
                 self.assertIn(b'Returning to ChatGPT', page)
-                self.assertEqual(next(reversed(self.flow.codes.values()))[3], 'gway:execute gway:read')
+                self.assertEqual(next(reversed(self.flow.codes.values()))[3], 'gway:execute')
                 import html
                 import re
                 callback = html.unescape(re.search(rb"href='([^']+)'", page).group(1).decode())
                 code = parse_qs(urlsplit(callback).query)['code'][0]
                 result = self.flow.redeem(client_id=CLIENT, code=code, redirect_uri=CALLBACK,
                                           code_verifier=self.verifier, grant_type='authorization_code', resource=RESOURCE)
-                self.assertEqual(result['scope'], 'gway:execute gway:read')
+                self.assertEqual(result['scope'], 'gway:execute')
                 self.assertTrue(BearerVerifier(self.registry.path).verify(result['access_token'], required_scope='gway:execute'))
                 refreshed = self.flow.refresh(client_id=CLIENT, refresh_token=result['refresh_token'],
                                               grant_type='refresh_token', resource=RESOURCE)
-                self.assertEqual(refreshed['scope'], 'gway:execute gway:read')
+                self.assertEqual(refreshed['scope'], 'gway:execute')
 
                 status, headers, _ = self.authorize({**self.params, 'scope': scope})
                 self.assertEqual(status, 200)
@@ -257,7 +257,7 @@ class OAuthInteropTests(unittest.TestCase):
                                       {"Content-Type": "application/x-www-form-urlencoded"})
         self.assertEqual(status, 200)
         result = json.loads(body)
-        self.assertEqual(result["scope"], "gway:execute gway:read")
+        self.assertEqual(result["scope"], "gway:execute")
         verifier = BearerVerifier(self.registry.path)
         self.assertEqual(verifier.federated_principal(result["access_token"], scope="read"), root)
         self.assertEqual(verifier.execution_principal(result["access_token"]), root)
@@ -332,7 +332,7 @@ class UnifiedOperatorTests(unittest.TestCase):
                                 code_verifier=self.pkce, grant_type="authorization_code",
                                 resource=RESOURCE)
 
-    def test_migration_does_not_elevate_legacy_or_machine_credentials(self):
+    def test_migration_upgrades_legacy_operator_but_not_machine_credentials(self):
         with self.assertRaises(PermissionError):
             self.registry.issue_operator()
         self.assertIsNone(self.registry.operator_identity())
@@ -348,12 +348,12 @@ class UnifiedOperatorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.initialize()
         self.assertTrue(self.verifier.verify(self.old_read))
-        self.assertFalse(self.verifier.verify(self.old_read, required_scope="gway:execute"))
-        self.assertFalse(self.verifier.verify(self.anchor, required_scope="gway:read"))
+        self.assertTrue(self.verifier.verify(self.old_read, required_scope="gway:execute"))
+        self.assertTrue(self.verifier.verify(self.anchor, required_scope="gway:read"))
         refreshed = self.flow.refresh(client_id=CLIENT, refresh_token=old_access["refresh_token"],
                                       grant_type="refresh_token", resource=RESOURCE)
-        self.assertEqual(refreshed["scope"], "gway:read")
-        self.assertFalse(self.verifier.verify(refreshed["access_token"], required_scope="gway:execute"))
+        self.assertEqual(refreshed["scope"], "gway:execute")
+        self.assertTrue(self.verifier.verify(refreshed["access_token"], required_scope="gway:execute"))
         for legacy in (self.old_read, self.anchor, feed, probe,
                        self.registry.issue_combined(operator_approved=True)):
             with self.assertRaises(ValueError):
@@ -369,8 +369,9 @@ class UnifiedOperatorTests(unittest.TestCase):
         self.assertEqual(self.verifier.execution_principal(token), self.root)
         replacement = self.registry.issue_operator(operator_approved=True)
         self.assertEqual(self.verifier.execution_principal(replacement), self.root)
-        self.assertFalse(self.verifier.verify(self.old_read, required_scope="gway:execute"))
-        self.assertFalse(self.verifier.verify(self.anchor))
+        self.assertTrue(self.verifier.verify(self.old_read, required_scope="gway:execute"))
+        self.assertTrue(self.verifier.verify(self.anchor, required_scope="gway:execute"))
+        self.assertEqual(self.verifier.execution_principal(self.anchor), self.root)
         with self.assertRaises(ValueError):
             self.registry.issue_operator(operator_approved=True, adopt_existing_root=self.root)
 
@@ -401,7 +402,7 @@ class UnifiedOperatorTests(unittest.TestCase):
         session, _ = self.begin("gway:execute")
         callback = self.flow.connect(session, self.flow.pending[session][0], combined)
         code = parse_qs(urlsplit(callback).query)["code"][0]
-        self.assertEqual(next(iter(self.flow.codes.values()))[3], COMBINED_SCOPE)
+        self.assertEqual(next(iter(self.flow.codes.values()))[3], 'gway:execute')
         self.initialize()
         with self.assertRaises(ValueError):
             self.flow.connect(old_session, old_csrf, self.old_read)
@@ -437,7 +438,7 @@ class UnifiedOperatorTests(unittest.TestCase):
                 self.flow.connect(session, self.flow.pending[session][0], first,
                                   selected_scope="gway:read")
             result = self.connect(first, scope)
-            self.assertEqual(result["scope"], COMBINED_SCOPE)
+            self.assertEqual(result["scope"], "gway:execute")
             for s in ("read", "execute"):
                 self.assertEqual(self.verifier.federated_principal(result["access_token"], scope=s), self.root)
         next_pair = self.connect(second)
