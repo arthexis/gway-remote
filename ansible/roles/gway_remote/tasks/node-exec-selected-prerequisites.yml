@@ -296,6 +296,21 @@
     state: absent
   when: exec_wayvnc_restart.changed | default(false)
 
+- name: Refresh selected executor runtime after controller activation
+  ansible.builtin.stat:
+    path: "/run/user/{{ getent_passwd[gway_remote_exec_run_user][1] }}"
+    follow: false
+  register: exec_selected_runtime
+
+- name: Refuse unsafe or foreign-owned refreshed executor runtime
+  ansible.builtin.assert:
+    that:
+      - exec_selected_runtime.stat.isdir | default(false)
+      - not (exec_selected_runtime.stat.islnk | default(false))
+      - exec_selected_runtime.stat.pw_name == gway_remote_exec_run_user
+      - exec_selected_runtime.stat.mode in ['0700', '0750', '0770']
+    fail_msg: Unsafe executor runtime after controller activation; refusing policy cutover.
+
 - name: Inspect named runtime ACL
   ansible.builtin.command:
     argv: [getfacl, -cp, "/run/user/{{ getent_passwd[gway_remote_exec_run_user][1] }}"]
@@ -330,6 +345,7 @@
   ansible.builtin.assert:
     that:
       - exec_runtime_reconciled.stat.isdir | default(false)
+      - not (exec_runtime_reconciled.stat.islnk | default(false))
       - exec_runtime_reconciled.stat.pw_name == gway_remote_exec_run_user
       - exec_runtime_reconciled.stat.mode in ['0700', '0750']
 
