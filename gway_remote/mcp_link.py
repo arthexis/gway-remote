@@ -15,7 +15,7 @@ import threading
 from functools import wraps
 from urllib.parse import urlencode, urlsplit
 
-from .mcp_bearer import BearerRegistry, COMBINED_SCOPE
+from .mcp_bearer import BearerRegistry, OPERATOR_SCOPE
 
 MAX_PENDING = 1024
 
@@ -175,9 +175,9 @@ class LinkFlow:
         # the actual scope; no implicit escalation is permitted.
         unified = self.registry.operator_identity() is not None
         selectable = not unified and (scope in (None, "gway:read") or combined_request)
-        requested_scope = COMBINED_SCOPE if unified else ("gway:read" if combined_request else scope or "gway:read")
+        requested_scope = OPERATOR_SCOPE if unified else ("gway:read" if combined_request else scope or "gway:read")
         self.pending[session] = (csrf, code_challenge, state, time.monotonic() + 300,
-                                 requested_scope, selectable)
+                                 requested_scope, selectable, unified)
         return session, _html(csrf, requested_scope=scope or "gway:read", selectable=selectable,
                               connect_path=self.connect_path, unified=unified)
 
@@ -191,7 +191,7 @@ class LinkFlow:
         if not isinstance(csrf, str) or not hmac.compare_digest(csrf, pending[0]):
             raise ValueError("csrf_denied")
         unified = self.registry.operator_identity() is not None
-        if unified != (pending[4] == COMBINED_SCOPE):
+        if unified != pending[6]:
             # A consent page rendered before enrollment is not the new operator
             # consent. Discard it rather than reinterpreting a legacy proof.
             raise ValueError("session_unavailable")
@@ -200,17 +200,11 @@ class LinkFlow:
             if not pending[5] or selected_scope not in ("gway:read", "gway:execute"):
                 raise ValueError("scope_selection_denied")
             scope = selected_scope
-        if scope == COMBINED_SCOPE:
+        if unified:
             if not self.registry.is_operator_parent(bearer):
                 raise ValueError("invalid_bearer")
         elif not self.registry.verify(bearer, required_scope=scope):
             raise ValueError("invalid_bearer")
-        # The UI explicitly labels execute as "Read and execute". A combined
-        # parent may grant BOTH on that selection; old execute-only parents
-        # retain their former execute-only semantics. Never exceed the parent.
-        if (scope == "gway:execute" and
-                self.registry.verify(bearer, required_scope="gway:read")):
-            scope = COMBINED_SCOPE
         code = secrets.token_urlsafe(40)
         self.codes[hashlib.sha256(code.encode()).digest()] = (
             pending[1], time.monotonic() + 60, bearer.split("_", 2)[1], scope, unified)

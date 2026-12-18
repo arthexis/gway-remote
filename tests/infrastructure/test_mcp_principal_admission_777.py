@@ -18,8 +18,7 @@ class PrincipalAdmissionTests(unittest.TestCase):
             self.assertEqual(verify_admission(verifier,first,"read"),first.split("_")[1])
             self.assertEqual(verify_admission(verifier,delegated,"read"),first.split("_")[1])
             self.assertNotEqual(verify_admission(verifier,second,"read"),first.split("_")[1])
-            with self.assertRaises(PermissionError):
-                verify_admission(verifier,first,"execute")
+            self.assertEqual(verify_admission(verifier,first,"execute"),first.split("_")[1])
             registry.revoke(first.split("_")[1])
             with self.assertRaises(PermissionError):
                 verify_admission(verifier,delegated,"read")

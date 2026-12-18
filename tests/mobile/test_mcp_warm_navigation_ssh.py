@@ -101,7 +101,7 @@ class NavigationWarmTransportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(
                 "os.environ", {nav._FLAG: "1"}):
             registry = BearerRegistry(Path(directory) / "gateway.db")
-            read = registry.issue()
+            read = registry.issue(scope="gway:feed-publish", operator_approved=True)
             parent = registry.issue(scope="gway:execute", operator_approved=True)
             execute = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
             with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),

@@ -59,8 +59,8 @@ class OAuthConnectScopeHTTPTests(unittest.TestCase):
         csrf = re.search(r"name='csrf' value='([^']+)'", html).group(1)
         return headers["Set-Cookie"].split(";", 1)[0], csrf, html
 
-    def submit(self, cookie, csrf, scope=None):
-        params = {"csrf": csrf, "bearer": self.execute_proof}
+    def submit(self, cookie, csrf, scope=None, proof=None):
+        params = {"csrf": csrf, "bearer": self.execute_proof if proof is None else proof}
         if scope is not None:
             params["scope"] = scope
         body = urlencode(params).encode()
@@ -92,8 +92,10 @@ class OAuthConnectScopeHTTPTests(unittest.TestCase):
 
     def test_mismatched_proof_returns_actionable_html_not_blank_403(self):
         cookie, csrf, _ = self.begin("gway:read")
-        status, _, response = self.submit(cookie, csrf)
+        restricted = self.registry.issue(scope="gway:feed-publish", operator_approved=True)
+        status, _, response = self.submit(cookie, csrf, proof=restricted)
         self.assertEqual(status, 403)
+        self.assertNotIn(restricted, response)
         self.assertIn("Connection not authorized", response)
         self.assertNotIn(self.execute_proof, response)
         self.assertFalse(self.flow.codes)

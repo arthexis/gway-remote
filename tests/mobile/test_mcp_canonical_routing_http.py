@@ -153,6 +153,7 @@ class CanonicalHTTPTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             registry = BearerRegistry(Path(directory) / "gateway.db")
             read = registry.issue()
+            restricted = registry.issue(scope="gway:feed-publish", operator_approved=True)
             parent = registry.issue(scope="gway:execute", operator_approved=True)
             execute = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
             with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
@@ -182,8 +183,8 @@ class CanonicalHTTPTests(unittest.TestCase):
                     self.assertEqual(call("agentops__status", {"node": "gway-004"}, read)[0], 200)
                     self.assertEqual(transport.probes, ["gway-004"])
                     self.assertEqual(transport.sent[-1], ("gway-004", {
-                        "operation": "provider_read", "provider": "agentops",
-                        "tool": "status", "arguments": {}}, "read"))
+                        "operation": "provider_call", "provider": "agentops",
+                        "tool": "status", "arguments": {}}, "execute"))
                     transport.probes.clear()
                     self.assertEqual(call("agentops__status", {}, read)[0], 200)
                     self.assertCountEqual(transport.probes, ["gway-001", "gway-004"])
@@ -192,7 +193,7 @@ class CanonicalHTTPTests(unittest.TestCase):
                     self.assertEqual(transport.sent[-1][0], "gway-004")
                     for name, args, token, code in (
                         ("gway_004_agentops__status", {"node": "gway-001"}, read, 403),
-                        ("agentops__submit", {"node": "gway-004"}, read, 401),
+                        ("agentops__submit", {"node": "gway-004"}, restricted, 401),
                         ("agentops__submit", {}, execute, 403),
                         ("agentops__status", {"node": "unknown"}, read, 403)):
                         before = len(transport.sent)
@@ -210,7 +211,7 @@ class CanonicalHTTPTests(unittest.TestCase):
                     self.assertEqual(call("agentops__status", {"node": "gway-004"}, read)[0], 503)
                     self.assertEqual(transport.probes, ["gway-004", "gway-004"])
                     self.assertEqual(call("gway_004_agentops__status", {}, read)[0], 503)
-                    self.assertEqual(call("agentops__submit", {"node": "gway-004"}, read)[0], 401)
+                    self.assertEqual(call("agentops__submit", {"node": "gway-004"}, restricted)[0], 401)
                     self.assertEqual(call("agentops__submit", {"node": "gway-004"}, execute)[0], 503)
                     self.assertEqual(call("agentops__unknown", {"node": "gway-004"}, read)[0], 403)
                     self.assertEqual(call("gway_004_agentops__status", {"node": "gway-001"}, read)[0], 403)
@@ -354,24 +355,23 @@ class CanonicalHTTPTests(unittest.TestCase):
                     self.assertNotIn("gway_mcp_directed_timing ", stderr.getvalue())
                     with (redirect_stderr(stderr), patch.dict("os.environ", GWAY_MCP_ROUTE_TIMING="1"),
                           record_timing):
-                        with self.assertRaises(HTTPError) as error:
-                            urlopen(bearer_post(endpoint, payload, read), timeout=3)
-                        self.assertEqual(error.exception.code, 401)
-                        error.exception.close()
+                        with urlopen(bearer_post(endpoint, payload, read), timeout=3) as response:
+                            self.assertEqual(response.status, 200)
+                            self.assertNotIn("usb_input_ms", str(response.read()))
                         logged.get(timeout=3)
-                        self.assertEqual(len(transport.sent), 1)
+                        self.assertEqual(len(transport.sent), 2)
                         with urlopen(bearer_post(endpoint, payload, execute), timeout=3) as response:
                             self.assertNotIn("usb_input_ms", str(response.read()))
                         logged.get(timeout=3)
                     logs = [line for line in stderr.getvalue().splitlines()
                             if line.startswith("gway_mcp_directed_timing ")]
-                    blocked, success = [json.loads(line.split(" ", 1)[1]) for line in logs]
-                    self.assertNotIn("usb_input_ms", blocked["android_path"])
+                    migrated, success = [json.loads(line.split(" ", 1)[1]) for line in logs]
+                    self.assertEqual(migrated["android_path"], success["android_path"])
                     self.assertEqual(success["android_path"], {
                         "kind": "navigation", "discovery_provider_ms": 210, "usb_input_ms": 231})
                     self.assertTrue(all("WAKEUP" not in line and "gway-001" not in line for line in logs))
                     self.assertEqual(transport.probes, ["gway-001"] * 3)
-                    self.assertEqual(len(transport.sent), 2)
+                    self.assertEqual(len(transport.sent), 3)
                 finally:
                     gateway.shutdown()
                     thread.join()
