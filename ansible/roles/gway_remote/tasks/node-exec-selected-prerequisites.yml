@@ -55,10 +55,19 @@
   register: exec_wayvnc_removed_override
   when: not (exec_wayvnc_controller.stat.exists | default(false))
 
+- name: Inspect systemd reload requirement after removing vendor integration
+  ansible.builtin.command:
+    argv: [systemctl, show, wayvnc-control.service, --property=NeedDaemonReload, --value]
+  register: exec_wayvnc_removal_reload
+  changed_when: false
+  when: not (exec_wayvnc_controller.stat.exists | default(false))
+
 - name: Reload systemd after removing absent vendor integration
   ansible.builtin.systemd:
     daemon_reload: true
-  when: not (exec_wayvnc_controller.stat.exists | default(false))
+  when:
+    - not (exec_wayvnc_controller.stat.exists | default(false))
+    - exec_wayvnc_removed_override.changed or (exec_wayvnc_removal_reload.stdout | trim == 'yes')
 
 - name: Remove orphaned GWay WayVNC integration files
   ansible.builtin.file:
@@ -196,10 +205,19 @@
   register: exec_wayvnc_override
   when: exec_wayvnc_controller.stat.exists | default(false)
 
+- name: Inspect systemd reload requirement for managed WayVNC override
+  ansible.builtin.command:
+    argv: [systemctl, show, wayvnc-control.service, --property=NeedDaemonReload, --value]
+  register: exec_wayvnc_install_reload
+  changed_when: false
+  when: exec_wayvnc_controller.stat.exists | default(false)
+
 - name: Reload systemd for managed WayVNC override
   ansible.builtin.systemd:
     daemon_reload: true
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - exec_wayvnc_controller.stat.exists | default(false)
+    - exec_wayvnc_override.changed or (exec_wayvnc_install_reload.stdout | trim == 'yes')
 
 - name: Inspect effective WayVNC controller process
   ansible.builtin.command:
