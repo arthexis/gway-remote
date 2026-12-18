@@ -343,5 +343,66 @@ class WayVNCProvisioningTests(unittest.TestCase):
         self.assertTrue(self.enabled(receipt, exec_wayvnc_restart={"changed": True}))
 
 
+
+class WayVNCIntegrationTests(unittest.TestCase):
+    def test_real_descriptor_acl_on_directory_and_socket(self):
+        import shutil
+        import socket
+        import subprocess
+        import tempfile
+        import stat
+        if not hasattr(os, "O_PATH") or not shutil.which("setfacl") or not shutil.which("getfacl"):
+            self.skipTest("Linux O_PATH and ACL utilities required")
+        with tempfile.TemporaryDirectory() as temp, socket.socket(socket.AF_UNIX) as sock:
+            runtime = Path(temp)
+            display = runtime / "wayland-0"
+            sock.bind(str(display))
+            uid = 65534 if os.getuid() != 65534 else 65533
+            for path, acl in ((runtime, "rx"), (display, "rwx")):
+                fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+                try:
+                    for _ in range(2):
+                        subprocess.run(["setfacl", "-m", f"u:{uid}:{acl}", "--",
+                                        f"/proc/self/fd/{fd}"], pass_fds=(fd,), check=True)
+                    result = subprocess.check_output(["getfacl", "-cpn", str(path)], text=True)
+                    expected = "r-x" if acl == "rx" else "rwx"
+                    self.assertIn(f"user:{uid}:{expected}", result)
+                finally:
+                    os.close(fd)
+            self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o750)
+
+    def test_vendor_transformation_accepts_known_and_rejects_unknown(self):
+        import ast
+        import textwrap
+        from unittest.mock import patch
+        source = (Path(__file__).resolve().parents[2] /
+                  "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        launcher = textwrap.dedent(source.split("    content: |\n", 1)[1].split(
+            "  register: exec_wayvnc_launcher", 1)[0])
+        fixture = textwrap.dedent("""\
+            class Controller:
+                async def attach(self, display):
+                    proc = await asyncio.create_subprocess_shell('setfacl -m "u:vnc:rwx" {} {}'.format(Path(display).parent, display))
+                    await proc.wait()
+                    return await self.send_command('attach', {'display': display})
+            """)
+        import stat
+        info = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=0)
+        for vendor, accepted in ((fixture, True),
+                                 (fixture.replace("await proc.wait()", "pass"), False),
+                                 (fixture.replace("create_subprocess_shell", "other"), False),
+                                 (fixture + fixture, False)):
+            with self.subTest(accepted=accepted), patch.object(Path, "lstat", return_value=info), \
+                    patch.object(Path, "read_text", return_value=vendor), \
+                    patch("sys.argv", ["launcher", "--check"]):
+                if accepted:
+                    with self.assertRaises(SystemExit) as result:
+                        exec(compile(launcher, "<launcher>", "exec"), {})
+                    self.assertEqual(result.exception.code, 0)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Unsupported WayVNC"):
+                        exec(compile(launcher, "<launcher>", "exec"), {})
+
+
 if __name__ == "__main__":
     unittest.main()
