@@ -37,6 +37,33 @@ class MCPRuntimeStageTests(unittest.TestCase):
                         "user.email=test@example.invalid", "commit", "-qm", "fixture"], check=True)
         self.sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
 
+    def test_reconciliation_respects_existing_deployment_lock(self):
+        lock = self.root / "deploy.lock"
+        lock.touch(mode=0o600)
+        with patch.object(STAGE, "reconcile_abandoned_preparation", return_value=True) as recover:
+            with STAGE.existing_deployment_lock(lock, os.geteuid()):
+                with self.assertRaises(BlockingIOError):
+                    STAGE.reconcile_with_deployment_lock(
+                        self.prefix, self.root, lock, os.geteuid())
+            recover.assert_not_called()
+            self.assertTrue(STAGE.reconcile_with_deployment_lock(
+                self.prefix, self.root, lock, os.geteuid()))
+            recover.assert_called_once_with(self.prefix, self.root)
+
+    def test_reconciliation_refuses_missing_or_unsafe_deployment_lock(self):
+        lock = self.root / "deploy.lock"
+        with patch.object(STAGE, "reconcile_abandoned_preparation") as recover:
+            with self.assertRaises(FileNotFoundError):
+                STAGE.reconcile_with_deployment_lock(
+                    self.prefix, self.root, lock, os.geteuid())
+            self.assertFalse(lock.exists())
+            lock.touch(mode=0o600)
+            lock.chmod(0o644)
+            with self.assertRaises(PermissionError):
+                STAGE.reconcile_with_deployment_lock(
+                    self.prefix, self.root, lock, os.geteuid())
+            recover.assert_not_called()
+
     def test_abandoned_preparation_reconciliation_is_phase_bound(self):
         self.prefix.mkdir()
         for record in (None, {"phase": "prepared", "units": {}},
