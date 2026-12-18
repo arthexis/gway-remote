@@ -260,5 +260,88 @@ class WayVNCDisplayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fake_os.close.call_count, 3)
 
 
+
+    async def test_runtime_write_mask_after_acl_aborts_before_socket(self):
+        import stat
+        self.runtime.st_mode = stat.S_IFDIR | 0o770
+        with self.assertRaisesRegex(RuntimeError, "Unsafe runtime ACL"):
+            await self.prepare("/run/user/1000/wayland-0")
+        self.assertEqual(self.spawn.await_count, 1)
+        self.assertEqual(self.fake_os.close.call_count, 3)
+
+    async def test_socket_acl_failure_closes_all_descriptors(self):
+        self.proc.wait.side_effect = [0, 1]
+        with self.assertRaisesRegex(RuntimeError, "ACL update failed"):
+            await self.prepare("/run/user/1000/wayland-0")
+        self.assertEqual(self.spawn.await_count, 2)
+        self.assertEqual(self.fake_os.close.call_count, 3)
+
+
+class WayVNCProvisioningTests(unittest.TestCase):
+    def setUp(self):
+        import yaml
+        from jinja2 import Environment, StrictUndefined
+        source = (Path(__file__).resolve().parents[2] /
+                  "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        self.tasks = {task["name"]: task for task in yaml.safe_load(source)}
+        self.env = Environment(undefined=StrictUndefined)
+        import base64
+        import re
+        self.env.filters["b64decode"] = lambda value: base64.b64decode(value).decode()
+        self.env.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None
+
+    def enabled(self, name, **context):
+        conditions = self.tasks[name]["when"]
+        if isinstance(conditions, str):
+            conditions = [conditions]
+        return all(self.env.compile_expression(expr)(**context) for expr in conditions)
+
+    def test_legacy_and_wayvnc_acl_paths_are_distinct(self):
+        legacy = "Restore legacy runtime mode without a named WayVNC ACL"
+        wayvnc = "Restrict existing WayVNC ACL without removing socket access"
+        for mode, acl, expected in (
+            ("0770", ["group::rwx"], (True, False)),
+            ("0770", ["user:vnc:rwx"], (False, True)),
+            ("0750", ["user:vnc:r-x"], (False, False)),
+            ("0700", [], (False, False)),
+        ):
+            with self.subTest(mode=mode, acl=acl):
+                ctx = dict(exec_selected_runtime={"stat": {"mode": mode}},
+                           exec_runtime_acl={"stdout_lines": acl})
+                self.assertEqual((self.enabled(legacy, **ctx),
+                                  self.enabled(wayvnc, **ctx)), expected)
+        self.assertEqual(self.tasks[legacy]["ansible.builtin.file"]["mode"], "0700")
+
+    def test_activation_retry_does_not_depend_on_changed_files(self):
+        import base64
+        def encoded(value):
+            return base64.b64encode(value.encode()).decode()
+        restart = "Restart only an active WayVNC controller when generation is not reconciled"
+        ctx = dict(exec_wayvnc_controller={"stat": {"exists": True}},
+                   exec_wayvnc_pid={"stdout": "123"},
+                   exec_wayvnc_launcher={"changed": False},
+                   exec_wayvnc_override={"changed": False},
+                   exec_wayvnc_cmdline={"content": encoded("/usr/bin/python3\\0/usr/local/lib/gway-remote/wayvnc-control.py\\0")},
+                   exec_wayvnc_checksum={"stat": {"checksum": "new"}},
+                   exec_wayvnc_receipt={"content": encoded("old")})
+        self.assertTrue(self.enabled(restart, **ctx))
+        ctx["exec_wayvnc_receipt"] = {"content": encoded("new")}
+        self.assertFalse(self.enabled(restart, **ctx))
+        ctx["exec_wayvnc_cmdline"] = {"content": encoded("/usr/sbin/wayvnc-control.py")}
+        self.assertTrue(self.enabled(restart, **ctx))
+        ctx["exec_wayvnc_pid"] = {"stdout": "0"}
+        self.assertFalse(self.enabled(restart, **ctx))
+
+    def test_generation_receipt_follows_successful_status_check(self):
+        names = list(self.tasks)
+        verify = "Verify restarted WayVNC controller is active"
+        receipt = "Record successfully activated controller generation"
+        self.assertLess(names.index(verify), names.index(receipt))
+        self.assertFalse(self.tasks[verify].get("ignore_errors", False))
+        self.assertEqual(self.tasks[receipt]["ansible.builtin.copy"]["mode"], "0600")
+        self.assertFalse(self.enabled(receipt, exec_wayvnc_restart={"changed": False}))
+        self.assertTrue(self.enabled(receipt, exec_wayvnc_restart={"changed": True}))
+
+
 if __name__ == "__main__":
     unittest.main()
