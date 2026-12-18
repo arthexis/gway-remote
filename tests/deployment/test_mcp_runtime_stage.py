@@ -47,14 +47,16 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertNotIn("OnCalendar=", unit)
 
     def test_supervised_handoff_releases_controller_lock(self):
-        deploy = (ROOT / "deploy.sh").read_text()
+        wrapper = (ROOT / "deploy.sh").read_text()
+        self.assertIn('watchtower_mcp_transaction "$ROOT" "$revision"', wrapper)
+        deploy = (ROOT / "scripts/watchtower-mcp-transaction.sh").read_text()
         start = deploy.index("sudo -n /usr/bin/systemd-run --unit=gway-mcp-transaction")
         self.assertLess(deploy.index("exec 9>&-"), start)
         self.assertIn("--property=OnFailure=gway-mcp-boot-reconciliation.service", deploy)
         self.assertIn("--property=KillMode=control-group", deploy)
         self.assertIn("--property=RuntimeMaxSec=900s", deploy)
         self.assertIn("--supervised-deploy", deploy)
-        self.assertGreater(deploy.index('exec 9<>"$state_dir/deploy.lock"', start), start)
+        self.assertGreater(deploy.index('exec 9<>"$HOME/.local/state/gway-remote/deploy.lock"', start), start)
 
     def test_phase_reconciliation_reuses_rollback_and_finish(self):
         self.prefix.mkdir()

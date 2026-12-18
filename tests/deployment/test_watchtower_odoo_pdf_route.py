@@ -25,7 +25,7 @@ class OdooGatewayDeploymentTests(unittest.TestCase):
     def test_only_existing_watchtower_deploy_path_runs_proxy_play(self):
         shell = (ROOT / "scripts/watchtower-auto-deploy.sh").read_text()
         self.assertIn('watchtower-odoo-pdf-route.yml', shell)
-        self.assertIn('watchtower-mcp.yml', shell)
+        self.assertIn('watchtower_mcp_transaction "$tmp/source" "$sha"', shell)
         self.assertIn('watchtower-enrollment-refresh.yml', shell)
-        self.assertLess(shell.index('watchtower-mcp.yml'), shell.index('watchtower-odoo-pdf-route.yml'))
+        self.assertLess(shell.index('watchtower_mcp_transaction "$tmp/source" "$sha"'), shell.index('watchtower-odoo-pdf-route.yml'))
         self.assertIn('git -C "$tmp/source" checkout --quiet --detach "$sha"', shell)

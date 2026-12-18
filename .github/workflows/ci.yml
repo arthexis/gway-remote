@@ -163,7 +163,7 @@ jobs:
           EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
-          python -m pytest tests/deployment/test_mcp_runtime_stage.py tests/deployment/test_watchtower_mcp_ansible.py -q
+          python -m pytest tests/deployment/test_mcp_runtime_stage.py tests/deployment/test_watchtower_mcp_ansible.py tests/deployment/test_watchtower_auto_deploy.py -q
           bash scripts/test-watchtower-supervisor-systemd.sh
 
   ansible-core-2-12:

@@ -77,48 +77,10 @@ if [ "${GWAY_REMOTE_SKIP_MCP:-0}" != "1" ] &&
   (umask 077; : >> "$state_dir/deploy.lock")
   exec 9<>"$state_dir/deploy.lock"
   flock -n 9 || { echo "GWay Remote deployment/prune already running" >&2; exit 3; }
-  operator=$(id -un)
-  operator_home=$(/usr/bin/python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')
-  if [ "$HOME" != "$operator_home" ]; then
-    echo "Deployment HOME differs from configured operator home" >&2
-    exit 2
-  fi
   revision=$(git -C "$ROOT" rev-parse --verify HEAD)
-  # The installed root helpers and playbooks must come from the pinned tree.
-  git -C "$ROOT" diff --quiet "$revision" -- scripts/stage-mcp-runtime.py \
-    scripts/mcp-deployment-receipt.py ansible/playbooks/watchtower-mcp-supervisor.yml \
-    deploy/mcp-bearer/gway-mcp-boot-reconciliation.service deploy.sh || exit 3
-  if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
-     [ -L /opt/gway-mcp/.runtime-transition.json ]; then
-    echo "Pending Watchtower recovery under deployment lock" >&2
-    exit 3
-  fi
-  ansible-playbook "$ROOT/ansible/playbooks/watchtower-mcp-supervisor.yml" -i localhost, -c local \
-    -e "mcp_operator=$operator"
-  # The supervisor owns the same lock. Never hold our descriptor while
-  # waiting for it; the local transaction rechecks the journal after locking.
-  exec 9>&-
-  sudo -n /usr/bin/systemd-run --unit=gway-mcp-transaction --wait --collect \
-    --uid="$operator" --working-directory=/ \
-    --property=Type=exec --property=RuntimeMaxSec=900s \
-    --property=TimeoutStopSec=30s --property=KillMode=control-group \
-    --property=OnFailure=gway-mcp-boot-reconciliation.service \
-    --property="ExecStopPost=+/usr/bin/systemctl start --no-block gway-mcp-boot-reconciliation.service" \
-    /usr/bin/python3 -I /usr/local/libexec/gway-mcp-recovery-stager \
-    --supervised-deploy --source "$ROOT" --revision "$revision"
-  # Preserve ordinary deployment serialization for subsequent convergence.
-  exec 9<>"$state_dir/deploy.lock"
-  flock -n 9 || { echo "GWay Remote deployment/prune already running" >&2; exit 3; }
-  if [ "$(git -C "$ROOT" rev-parse --verify HEAD)" != "$revision" ] ||
-     [ "$(readlink /opt/gway-mcp/current)" != "releases/$revision" ]; then
-    echo "Watchtower revision changed during supervisor handoff" >&2
-    exit 3
-  fi
-  if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
-     [ -L /opt/gway-mcp/.runtime-transition.json ]; then
-    echo "Unfinished Watchtower runtime transition; explicit recovery required." >&2
-    exit 3
-  fi
+  git -C "$ROOT" diff --quiet "$revision" -- scripts/watchtower-mcp-transaction.sh || exit 3
+  . "$ROOT/scripts/watchtower-mcp-transaction.sh"
+  watchtower_mcp_transaction "$ROOT" "$revision"
 fi
 
 # Fast-path identity comes only from the root-owned installed policy, never

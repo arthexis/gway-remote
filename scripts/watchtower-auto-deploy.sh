@@ -49,14 +49,21 @@ observed=$(git -C "$tmp/source" rev-parse --verify HEAD)
   echo "Main advanced or does not match reviewed SHA; refusing deployment" >&2
   exit 3
 }
+# Recheck the admitted local baseline under the ordinary deployment lock.
+if [ "${GWAY_DEPLOY_PARALLEL:-false}" = true ]; then
+  baseline=$(readlink /opt/gway-mcp/current)
+  [ "$baseline" = "releases/${PUSH_BEFORE:?missing admitted baseline}" ] ||
+    [ "$baseline" = "releases/$sha" ] || {
+      echo "Watchtower baseline changed after admission" >&2; exit 3;
+    }
+fi
 git -C "$tmp/source" checkout --quiet --detach "$sha"
 [ -z "$(git -C "$tmp/source" status --porcelain)" ] || exit 3
 
-# This existing playbook performs staged activation, checks the OAuth/gateway
-# services and restores the previous release pointer/units on failure.
-ansible-playbook -i localhost, -c local \
-  "$tmp/source/ansible/playbooks/watchtower-mcp.yml" \
-  -e mcp_supersede_untouched_preparation=true
+# Reuse the operator handoff in this shell so it can release and reacquire
+# fd 9 around the local transaction. Unfinished journals require recovery.
+. "$tmp/source/scripts/watchtower-mcp-transaction.sh"
+watchtower_mcp_transaction "$tmp/source" "$sha"
 
 # Enrollment is a distinct pre-provisioned Watchtower-only service. Refresh it
 # from the same reviewed SHA; never run this play on a satellite or gway-001.
