@@ -34,6 +34,15 @@ class DeploymentWorkflowTests(unittest.TestCase):
 
     def test_dedicated_runner_and_guarded_order(self):
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
+        baseline = jobs["watchtower-baseline"]
+        self.assertIn("needs: admission", baseline)
+        self.assertIn("runs-on: [self-hosted, Linux, watchtower]", baseline)
+        self.assertIn("needs.admission.outputs.watchtower_deploy == 'true'", baseline)
+        self.assertIn("deploy-backend-base.sh watchtower", baseline)
+        self.assertIn("healthy=false", baseline)
+        self.assertIn("needs: [admission, watchtower-baseline]", jobs["plan"])
+        self.assertIn("needs.watchtower-baseline.outputs.healthy", jobs["plan"])
+        self.assertIn("always()", jobs["plan"])
         parallel = jobs["deploy-watchtower-parallel"]
         sequential = jobs["deploy-watchtower-sequential"]
         self.assertIn("runs-on: [self-hosted, Linux, watchtower]", parallel)
