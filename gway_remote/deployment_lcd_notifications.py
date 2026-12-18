@@ -62,7 +62,7 @@ def document(repository, target_node, event, attempt_id, *, origin_node=None):
     return validate_notice(result)
 
 
-def send(document, *, runner, home, timeout=10):
+def send(document, *, runner, home, timeout=18):
     from pathlib import Path
     import subprocess
     argv = [str(Path(home) / ".local/bin/lcd"), "notice",
