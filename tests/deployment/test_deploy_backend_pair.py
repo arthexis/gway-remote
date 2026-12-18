@@ -3,6 +3,9 @@ from unittest.mock import patch
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import unittest
+import os
+import sys
+import subprocess
 
 spec = spec_from_file_location("backend_pair", Path(__file__).resolve().parents[2] /
                               "scripts/deploy-backend-pair.py")
@@ -11,6 +14,30 @@ spec.loader.exec_module(pair)
 
 
 class BackendPairTests(unittest.TestCase):
+    def test_planner_output_and_multifile_diff(self):
+        before, head = "a" * 40, "b" * 40
+        for paths, watch, remote, local, expected in (
+            ([pair.WORKFLOW, pair.COORDINATOR], "true", "true", 0, True),
+            ([pair.WORKFLOW, "gway_remote/mcp_http.py"], "true", "true", 0, False),
+            ([pair.WORKFLOW, pair.COORDINATOR], "true", "false", 0, False),
+            ([pair.WORKFLOW, pair.COORDINATOR], "true", "true", 1, False),
+            ([pair.WORKFLOW, pair.COORDINATOR], "false", "", 0, False),
+        ):
+            with self.subTest(paths=paths, watch=watch, remote=remote, local=local), TemporaryDirectory() as tmp:
+                output = Path(tmp) / "output"
+                env = dict(PUSH_BEFORE=before, GITHUB_SHA=head, WATCHTOWER_DEPLOY=watch,
+                           WATCHTOWER_BASELINE=remote, GITHUB_OUTPUT=str(output))
+                diff = b"\x00".join(p.encode() for p in paths) + b"\x00"
+                with patch.dict(os.environ, env), patch.object(sys, "argv", ["planner", "--plan"]), \
+                     patch.object(pair, "first_activation", return_value=False), \
+                     patch.object(pair.subprocess, "check_output", side_effect=[head + "\n", diff]), \
+                     patch.object(pair.subprocess, "run", side_effect=[
+                         subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], local)]) as run:
+                    self.assertEqual(pair.main(), 0)
+                self.assertEqual(output.read_bytes(), b"parallel=true\n" if expected else b"parallel=false\n")
+                if watch == "false":
+                    self.assertEqual(run.call_count, 1)
+
     def test_unknown_or_runtime_diff_keeps_sequence(self):
         self.assertTrue(pair.orchestration_only(pair.SAFE))
         self.assertTrue(pair.orchestration_only([pair.COORDINATOR]))
