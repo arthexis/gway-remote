@@ -131,6 +131,8 @@ jobs:
       - run: bash scripts/deploy-backend-watchtower.sh
         env:
           GWAY_WATCHTOWER_LOCAL: 'true'
+          GWAY_DEPLOY_PARALLEL: ${{ needs.plan.outputs.parallel }}
+          PUSH_BEFORE: ${{ github.event.before }}
 
   deploy-watchtower-sequential:
     needs: [admission, plan, deploy-local]
@@ -167,6 +169,8 @@ jobs:
       - run: bash scripts/deploy-backend-watchtower.sh
         env:
           GWAY_WATCHTOWER_LOCAL: 'true'
+          GWAY_DEPLOY_PARALLEL: ${{ needs.plan.outputs.parallel }}
+          PUSH_BEFORE: ${{ github.event.before }}
 
   verify:
     needs: [admission, plan, deploy-local, deploy-watchtower-parallel, deploy-watchtower-sequential]
