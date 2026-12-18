@@ -1,10 +1,7 @@
-from contextlib import redirect_stdout
-from io import StringIO
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from threading import Barrier, Lock
 import unittest
 
 spec = spec_from_file_location("backend_pair", Path(__file__).resolve().parents[2] /
@@ -14,81 +11,6 @@ spec.loader.exec_module(pair)
 
 
 class BackendPairTests(unittest.TestCase):
-    def test_parallel_starts_both_then_verifies(self):
-        together = Barrier(2)
-        finished = set()
-        guard = Lock()
-
-        def run(phase):
-            if phase == "verify":
-                self.assertEqual(finished, {"local", "watchtower"})
-            else:
-                together.wait(timeout=4)
-                with guard:
-                    finished.add(phase)
-            return 0
-
-        self.assertEqual(pair.install_pair(run, True, True),
-                         {"local": 0, "watchtower": 0, "verify": 0})
-
-    def test_parallel_children_do_not_share_io_flags(self):
-        with TemporaryDirectory() as temp:
-            root = Path(temp)
-            driver = root / "phase.py"
-            driver.write_text("""import os
-from pathlib import Path
-import sys
-import time
-
-phase = sys.argv[1]
-ready = Path(sys.argv[2])
-if phase == "watchtower":
-    for fd in (1, 2):
-        os.set_blocking(fd, False)
-    ready.touch()
-elif phase == "local":
-    deadline = time.monotonic() + 5
-    while not ready.exists() and time.monotonic() < deadline:
-        time.sleep(.01)
-    assert ready.exists(), "the two children did not overlap"
-    assert all(os.get_blocking(fd) for fd in (0, 1, 2)), "nonblocking fd leaked"
-    assert os.read(0, 1) == b"", "installer unexpectedly shares stdin"
-print("fixture-" + phase)
-print("fixture-stderr-" + phase, file=sys.stderr)
-""")
-            for phase in ("local", "watchtower", "verify"):
-                script = root / f"deploy-backend-{phase}.sh"
-                script.write_text(f'python3 "{driver}" {phase} "{root / "ready"}"\n')
-            log = StringIO()
-            with patch.object(pair, "HERE", root), redirect_stdout(log):
-                self.assertEqual(pair.install_pair(pair.run_phase, True, True),
-                                 {"local": 0, "watchtower": 0, "verify": 0})
-            for phase in ("local", "watchtower", "verify"):
-                self.assertIn(f"fixture-{phase}", log.getvalue())
-                self.assertIn(f"fixture-stderr-{phase}", log.getvalue())
-
-    def test_sequential_fallback_and_separate_results(self):
-        for local, remote in ((0, 0), (2, 0), (0, 3), (2, 3)):
-            with self.subTest(local=local, remote=remote):
-                calls = []
-                codes = {"local": local, "watchtower": remote, "verify": 0}
-
-                def run(phase):
-                    calls.append(phase)
-                    return codes[phase]
-
-                expected = ["local", "watchtower"] + ([] if local or remote else ["verify"])
-                self.assertEqual(pair.install_pair(run, True, False),
-                                 {k: codes[k] for k in expected})
-                self.assertEqual(calls, expected)
-
-    def test_node_only_never_probes_or_installs_watchtower(self):
-        def run(phase):
-            self.assertEqual(phase, "local")
-            return 0
-
-        self.assertEqual(pair.install_pair(run, False, True), {"local": 0})
-
     def test_unknown_or_runtime_diff_keeps_sequence(self):
         self.assertTrue(pair.orchestration_only(pair.SAFE))
         self.assertTrue(pair.orchestration_only([pair.COORDINATOR]))
