@@ -80,6 +80,20 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Revalidate local admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PARALLEL: ${{ needs.plan.outputs.parallel }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -c 'import runpy; assert not runpy.run_path("scripts/deploy-backend-pair.py")["first_activation"]()'
+          if [[ "$PARALLEL" == true ]]; then
+            observed="$(readlink /opt/gway-mcp/current)"
+            [[ "$observed" == "releases/$PUSH_BEFORE" || "$observed" == "releases/$GITHUB_SHA" ]]
+          fi
       - run: bash scripts/deploy-backend-local.sh
 
   deploy-watchtower-parallel:
@@ -101,6 +115,19 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Revalidate Watchtower admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PARALLEL: ${{ needs.plan.outputs.parallel }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$PARALLEL" == true ]]; then
+            observed="$(readlink /opt/gway-mcp/current)"
+            [[ "$observed" == "releases/$PUSH_BEFORE" || "$observed" == "releases/$GITHUB_SHA" ]]
+          fi
       - run: bash scripts/deploy-backend-watchtower.sh
         env:
           GWAY_WATCHTOWER_LOCAL: 'true'
@@ -124,6 +151,19 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Revalidate Watchtower admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PARALLEL: ${{ needs.plan.outputs.parallel }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$PARALLEL" == true ]]; then
+            observed="$(readlink /opt/gway-mcp/current)"
+            [[ "$observed" == "releases/$PUSH_BEFORE" || "$observed" == "releases/$GITHUB_SHA" ]]
+          fi
       - run: bash scripts/deploy-backend-watchtower.sh
         env:
           GWAY_WATCHTOWER_LOCAL: 'true'
