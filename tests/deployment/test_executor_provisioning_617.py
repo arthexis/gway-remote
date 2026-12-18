@@ -168,5 +168,97 @@ class ProvisioningIdentityTests(unittest.TestCase):
         self.assertIn("gway_remote_resolved_executor_user", role)
 
 
+
+class WayVNCDisplayTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        import ast
+        import textwrap
+        from unittest.mock import AsyncMock
+        source = (Path(__file__).resolve().parents[2] /
+                  "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        launcher = source.split("    content: |\n", 1)[1].split("  register: exec_wayvnc_launcher", 1)[0]
+        tree = ast.parse(textwrap.dedent(launcher))
+        # Execute only imports and helper, never the vendor controller.
+        tree.body = [node for node in tree.body if isinstance(
+            node, (ast.Import, ast.ImportFrom, ast.AsyncFunctionDef))]
+        self.ns = {}
+        exec(compile(tree, "<managed-launcher>", "exec"), self.ns)
+        self.prepare = self.ns["prepare_display_acl"]
+        import stat
+        self.base = SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755, st_dev=1, st_ino=10)
+        self.runtime = SimpleNamespace(st_uid=1000, st_mode=stat.S_IFDIR | 0o750, st_dev=1, st_ino=11)
+        self.socket = SimpleNamespace(st_uid=1000, st_mode=stat.S_IFSOCK | 0o700, st_dev=1, st_ino=12)
+        self.fake_os = Mock(wraps=os)
+        self.fake_os.open.side_effect = [10, 11, 12]
+        self.fake_os.fstat.side_effect = lambda fd: {10: self.base, 11: self.runtime, 12: self.socket}[fd]
+        self.fake_os.stat.side_effect = lambda name, **kw: self.runtime if name == "1000" else self.socket
+        self.fake_os.close = Mock()
+        self.ns["os"] = self.fake_os
+        self.ns["pwd"] = Mock()
+        self.proc = Mock()
+        self.proc.wait = AsyncMock(return_value=0)
+        self.spawn = AsyncMock(return_value=self.proc)
+        self.ns["asyncio"] = SimpleNamespace(create_subprocess_exec=self.spawn)
+
+    async def test_valid_display_uses_pinned_descriptors(self):
+        await self.prepare("/run/user/1000/wayland-0")
+        from unittest.mock import call
+        self.assertEqual(self.spawn.await_args_list, [
+            call("/usr/bin/setfacl", "-m", "u:vnc:rx", "--", "/proc/self/fd/11", pass_fds=(11,)),
+            call("/usr/bin/setfacl", "-m", "u:vnc:rwx", "--", "/proc/self/fd/12", pass_fds=(12,)),
+        ])
+        self.assertEqual(self.fake_os.close.call_args_list, [call(12), call(11), call(10)])
+
+    async def test_invalid_paths_never_open_or_modify(self):
+        for path in ("/tmp/wayland-0", "/run/user/0/wayland-0",
+                     "/run/user/1000/../wayland-0", "wayland-0",
+                     "/run/user/1000/wayland-0/extra"):
+            with self.subTest(path=path), self.assertRaises(RuntimeError):
+                await self.prepare(path)
+        self.fake_os.open.assert_not_called()
+        self.spawn.assert_not_awaited()
+
+    async def test_unknown_account_rejected(self):
+        self.ns["pwd"].getpwuid.side_effect = KeyError(1000)
+        with self.assertRaises(KeyError):
+            await self.prepare("/run/user/1000/wayland-0")
+        self.fake_os.open.assert_not_called()
+
+    async def test_foreign_runtime_rejected(self):
+        self.runtime.st_uid = 1001
+        with self.assertRaises(RuntimeError):
+            await self.prepare("/run/user/1000/wayland-0")
+        self.spawn.assert_not_awaited()
+
+    async def test_foreign_socket_rejected(self):
+        self.socket.st_uid = 1001
+        with self.assertRaises(RuntimeError):
+            await self.prepare("/run/user/1000/wayland-0")
+        self.spawn.assert_not_awaited()
+
+    async def test_symlink_and_regular_file_rejected(self):
+        import stat
+        for mode in (stat.S_IFLNK, stat.S_IFREG):
+            self.fake_os.open.side_effect = [10, 11, 12]
+            self.socket.st_mode = mode | 0o700
+            with self.subTest(mode=mode), self.assertRaises(RuntimeError):
+                await self.prepare("/run/user/1000/wayland-0")
+        self.spawn.assert_not_awaited()
+
+    async def test_acl_failure_aborts_and_closes_descriptors(self):
+        self.proc.wait.return_value = 1
+        with self.assertRaises(RuntimeError):
+            await self.prepare("/run/user/1000/wayland-0")
+        self.assertEqual(self.spawn.await_count, 1)
+        self.assertEqual(self.fake_os.close.call_count, 3)
+
+    async def test_path_replacement_rejected(self):
+        self.fake_os.stat.side_effect = [
+            SimpleNamespace(st_dev=1, st_ino=99), self.runtime]
+        with self.assertRaisesRegex(RuntimeError, "replaced"):
+            await self.prepare("/run/user/1000/wayland-0")
+        self.assertEqual(self.fake_os.close.call_count, 3)
+
+
 if __name__ == "__main__":
     unittest.main()
