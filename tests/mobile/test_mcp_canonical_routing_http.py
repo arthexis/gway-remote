@@ -193,6 +193,90 @@ class CanonicalHTTPTests(unittest.TestCase):
                     gateway.shutdown()
                     thread.join()
 
+    def test_reviewed_ssh_exit_requires_positive_reply_evidence_for_503(self):
+        from types import SimpleNamespace
+        from gway_remote.mcp_provider_transport import ProviderTransport
+        from gway_remote.watchtower_exec_transport import SSHTransport
+
+        node = SimpleNamespace(node="gway-001", known_hosts="/tmp/private-hosts",
+                               ssh_host_alias="gway-001", identity_file="/tmp/private-key",
+                               remote_user="gway-relay", wireguard_address="10.90.0.2")
+        calls = []
+        case = {"state": "correlated"}
+        advertised = reply(node.node, source="repo", tools=[
+            {"name": "symbols", "inputSchema": {"type": "object"},
+             "annotations": {"readOnlyHint": True}}])
+
+        def run(argv, *, input, **kwargs):
+            payload = json.loads(input)
+            if payload["operation"] == "provider_list":
+                return SimpleNamespace(stdout=json.dumps(
+                    {"node": node.node, "request_id": payload["request_id"],
+                     "result": advertised}).encode())
+            self.assertEqual(payload["operation"], "provider_read")
+            calls.append(payload)
+            result = {"node": node.node, "request_id": payload["request_id"],
+                      "result": {"private": "private-result"}}
+            if case["state"] == "wrong_id":
+                result["request_id"] = "0"*32
+            output = (json.dumps(result) + "\n").encode()
+            if case["state"] == "absent" or case["state"] == "authentication":
+                output = b""
+            stderr = (b"gway-relay@10.90.0.2: Permission denied (publickey)."
+                      if case["state"] == "authentication" else b"private-stderr")
+            if case["state"] == "success":
+                return SimpleNamespace(stdout=output)
+            raise subprocess.CalledProcessError(255, ["private-command"], output=output, stderr=stderr)
+
+        federation = FederatedProviders(transport=ProviderTransport(SSHTransport(node, run=run)),
+                                        nodes=lambda: (node.node,), canonical=True)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            token = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                    for index, (state, status) in enumerate((
+                            ("correlated", 503), ("wrong_id", 403), ("absent", 403),
+                            ("authentication", 403), ("success", 200)), start=1):
+                        case["state"] = state
+                        logs = io.StringIO()
+                        request = bearer_post(endpoint, mcp_call("repo__symbols",
+                            {"node": node.node, "name": "private-symbol"}), token)
+                        with redirect_stderr(logs):
+                            if status == 200:
+                                with urlopen(request, timeout=3) as response:
+                                    self.assertEqual(response.status, 200)
+                            else:
+                                with self.assertRaises(HTTPError) as caught:
+                                    urlopen(request, timeout=3)
+                                with caught.exception as response:
+                                    self.assertEqual(response.code, status)
+                                    body = response.read()
+                                    if status == 503:
+                                        incident = json.loads(body)["error"]
+                                        self.assertEqual(incident["code"], "federation_unavailable")
+                                    else:
+                                        self.assertEqual(body, b"")
+                        self.assertEqual(len(calls), index)
+                        if status == 503:
+                            row = next(json.loads(line.split(" ", 1)[1])
+                                       for line in logs.getvalue().splitlines()
+                                       if line.startswith("gway_mcp_federation_failure "))
+                            self.assertEqual(row["detail"], "ssh_reply_exit")
+                            self.assertEqual(row["relay_request_id"], calls[-1]["request_id"])
+                            self.assertEqual(row["incident_id"], incident["incident_id"])
+                            self.assertEqual(row["reply_state"], "correlated_result")
+                        for private in (token, "private-command", "private-stderr",
+                                        "private-symbol", "private-result", "10.90.0.2"):
+                            self.assertNotIn(private, logs.getvalue())
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
     def test_enabled_profile_logs_only_the_static_tool_and_phases(self):
         from gway_remote import mcp_perf_profile as perf
         transport = Transport()
