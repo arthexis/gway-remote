@@ -428,6 +428,25 @@ class Ledger:
             db.execute("UPDATE provisioning_resets SET state='completed',completed_at=? WHERE id=?",
                        (_now(), ident))
 
+    def remote_only_session_identity(self, secret: str, device: str, public_key: str) -> str:
+        """Resolve the current attestation for a live remote-only enrollment."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT h.host_public_key FROM bootstrap_sessions s "
+                "JOIN invitations i ON i.id=s.invitation_id "
+                "JOIN devices d ON d.device=s.device "
+                "JOIN operations o ON o.id=d.operation_id AND o.token_hash=i.token_hash "
+                "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
+                "WHERE s.session_hash=? AND s.device=? AND d.public_key=? AND s.profile=? "
+                "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>? "
+                "AND i.device=s.device AND i.purpose='enroll' AND i.replace_authorized=0 "
+                "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
+                "AND d.state='active' AND o.state='committed' AND h.state='active' AND h.valid_until>?",
+                (_digest(secret), device, public_key, REMOTE_ONLY_PROFILE, _now(), _now())).fetchone()
+        if row is None or not DEVICE.fullmatch(device) or device == "gway-001":
+            raise EnrollmentRejected("remote-only completion rejected")
+        return row["host_public_key"]
+
     def collector_session_identity(self, secret: str, device: str, public_key: str) -> str:
         """Return the attested public host key only for a live, bound session."""
         with self._connect() as db:
