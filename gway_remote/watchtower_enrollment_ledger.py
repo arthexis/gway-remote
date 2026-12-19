@@ -16,7 +16,12 @@ from ipaddress import IPv4Address, IPv4Network, ip_network
 from pathlib import Path
 from typing import Iterable
 
-from .bootstrap_script import REMOTE_ONLY_PROFILE, SATELLITE_PROFILE, SATELLITE_PROFILES
+from .bootstrap_script import (
+    COLLECTOR_CONTINUATIONS, REMOTE_ONLY_PROFILE, SATELLITE_PROFILE,
+    SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, SATELLITE_PROFILES,
+)
+
+MANAGED_FRESH_PROFILES = (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, REMOTE_ONLY_PROFILE)
 from .wireguard_enrollment_contract import DEVICE
 
 
@@ -315,7 +320,7 @@ class Ledger:
                     or row["purpose"] != "enroll" or row["replace_authorized"]):
                 raise RegistrationLifecycleError("no renewable bootstrap; inspect history and explicitly register the node")
             profile = row["profile"]
-            if profile in ("ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"):
+            if profile in COLLECTOR_CONTINUATIONS:
                 return self._register_collector_locked(db, device, minutes=minutes,
                     public_url=public_url, profile=profile)
             if row["invitation_consumed"]:
@@ -464,6 +469,9 @@ class Ledger:
     def complete_bootstrap(self, secret: str, device: str, public_key: str, *,
                            profile: str | None = None, managed_host_key: str | None = None) -> bool:
         """Consume URL after client confirms local installation and startup."""
+        if profile == REMOTE_ONLY_PROFILE:
+            # Do not allow a generic ACK to consume a managed remote-only session.
+            raise EnrollmentRejected("remote-only completion not yet enabled")
         with self._transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM bootstrap_sessions WHERE session_hash=?", (_digest(secret),),
@@ -654,13 +662,13 @@ class Ledger:
                 ).fetchone()
                 if (session is None or session["device"] != device or session["revoked_at"]
                         or session["consumed_at"] or session["expires_at"] <= now
-                        or ("profile" in session.keys() and session["profile"] in ("ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"))):
+                        or session["profile"] in COLLECTOR_CONTINUATIONS):
                     raise EnrollmentRejected("enrollment rejected")
                 invitation = connection.execute(
                     "SELECT * FROM invitations WHERE id=?", (session["invitation_id"],),
                 ).fetchone()
                 token_hash = invitation["token_hash"]
-                managed_fresh = session["profile"] in ("ocpp-satellite-v4", "ocpp-satellite-v5")
+                managed_fresh = session["profile"] in MANAGED_FRESH_PROFILES
             if invitation is None or invitation["revoked_at"]:
                 raise EnrollmentRejected("enrollment rejected")
             if invitation["device"] != device:
