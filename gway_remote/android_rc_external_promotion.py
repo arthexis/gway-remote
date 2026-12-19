@@ -30,7 +30,7 @@ SCOPE = "external_owner_review_v1"
 TAG = re.compile(r"android-v0[.]2[.]([1-9][0-9]*)\Z")
 
 
-def validate_draft_repair(gate, approved_revision, revision):
+def validate_draft_repair(gate, approved_revision, revision, *, error="publication_repair_not_admitted"):
     """Allow a reviewed descendant to reconcile the exact existing release.
 
     The approval binds the artifact and destination, not an arbitrary number
@@ -48,7 +48,7 @@ def validate_draft_repair(gate, approved_revision, revision):
             and compare.get("merge_base_commit", {}).get("sha") == approved_revision
             and type(compare.get("ahead_by")) is int and compare["ahead_by"] > 0
             and type(compare.get("behind_by")) is int and compare["behind_by"] == 0,
-            "publication_repair_not_admitted")
+            error)
 
 
 def bridge_receipts(ledger):
@@ -154,10 +154,8 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     signed = state["signed"]
     signing_revision = signed["workflow_sha"]
     if revision != signing_revision:
-        compare = gate.api(f"compare/{signing_revision}...{revision}")
-        require(compare.get("status") == "ahead" and
-                compare.get("merge_base_commit", {}).get("sha") == signing_revision,
-                "signing_revision_not_ancestor")
+        validate_draft_repair(gate, signing_revision, revision,
+                              error="signing_revision_not_ancestor")
     require(_tree_path(ext, candidate.source_sha, "app") ==
             _tree_path(gate, signing_revision, "android", "app"),
             "external_application_compatibility_unverified")
