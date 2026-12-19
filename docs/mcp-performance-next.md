@@ -227,6 +227,13 @@ and exact sudo preflight before the route can be enabled. If current policy
 does not admit the route-specific commands, stop; this PR adds no privileges.
 Rollback intentionally works even when the provider has changed.
 
+The pinned gway-repo release's `src/gway_repo/mcp_stdio.py` declares
+`prs` through `_tool` with exactly the required `repository` string and
+`number` integer (minimum 1), `additionalProperties: false`, and
+`readOnlyHint: true`. This source contract matches the preflight validator;
+no schema relaxation is needed. Source compatibility is not evidence that
+the release is installed or that its live catalog passes preflight.
+
 After successful cutover and SSH/HTTPS parity, HTTPS is the normal first
 transport for eligible linked-PR requests. Callers keep the same
 `repo__prs` arguments; they do not choose or opt into a transport per request.
