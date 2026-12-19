@@ -30,23 +30,24 @@ SCOPE = "external_owner_review_v1"
 TAG = re.compile(r"android-v0[.]2[.]([1-9][0-9]*)\Z")
 
 
-REPAIR_PATHS = frozenset({
-    "gway_remote/android_rc_external_promotion.py",
-    "tests/infrastructure/test_android_rc_external_promotion.py",
-})
-
-
 def validate_draft_repair(gate, approved_revision, revision):
-    """Permit a single protected delivery-only fix, never a new approval."""
+    """Allow a reviewed descendant to reconcile the exact existing release.
+
+    The approval binds the artifact and destination, not an arbitrary number
+    of backend commits. Preflight separately verifies the current protected
+    main, its review, the original approval binding and the existing release.
+    A missing release must never be recreated using a historical approval.
+    """
     require(SHA.fullmatch(approved_revision or "") and SHA.fullmatch(revision or ""),
             "repair_revision_invalid")
-    compare = gate.api(f"compare/{approved_revision}...{revision}")
-    files = compare.get("files", [])
-    require(compare.get("status") == "ahead" and compare.get("total_commits") == 1
+    compare = gate.api(f"compare/{approved_revision}...{revision}?per_page=1")
+    # The compare summary is independent of file/commit pagination. Do not
+    # inspect a potentially truncated file list or constrain unrelated edits.
+    require(compare.get("status") == "ahead"
+            and compare.get("base_commit", {}).get("sha") == approved_revision
             and compare.get("merge_base_commit", {}).get("sha") == approved_revision
-            and len(files) == len(REPAIR_PATHS)
-            and {f["filename"] for f in files} == REPAIR_PATHS
-            and all(f["status"] == "modified" for f in files),
+            and type(compare.get("ahead_by")) is int and compare["ahead_by"] > 0
+            and type(compare.get("behind_by")) is int and compare["behind_by"] == 0,
             "publication_repair_not_admitted")
 
 

@@ -146,17 +146,86 @@ class ExternalPromotionTests(unittest.TestCase):
             p.verify_release(self.approved, row, draft=False)
         p.verify_release(self.approved, self.release(draft=False), draft=False)
 
-    def test_repair_is_exactly_one_reviewed_delivery_only_revision(self):
+    def test_repair_accepts_reviewed_descendant_independent_of_diff_size(self):
         old, new = "e"*40, "f"*40
-        compare = {"status":"ahead", "total_commits":1,
-                   "merge_base_commit":{"sha":old},
-                   "files":[{"filename":name,"status":"modified"} for name in sorted(p.REPAIR_PATHS)]}
+        compare = dict(status="ahead", base_commit={"sha":old},
+                       merge_base_commit={"sha":old}, ahead_by=1, behind_by=0)
         self.gate.api.return_value = compare
-        p.validate_draft_repair(self.gate, old, new)
-        self.gate.api.assert_called_once_with(f"compare/{old}...{new}")
-        for change in ({"total_commits":2},{"status":"diverged"},
-                       {"merge_base_commit":{"sha":"0"*40}},
-                       {"files":compare["files"]+[{"filename":"gway_remote/api.py","status":"modified"}]},
-                       {"files":compare["files"][:-1]}):
-            with patch.dict(compare, change), self.assertRaisesRegex(ValueError,"publication_repair_not_admitted"):
+        for count, files in ((1, []), (37, [{"filename":"gway_remote/api.py"}]),
+                             (5000, None)):
+            with self.subTest(count=count), patch.dict(compare, ahead_by=count, files=files):
                 p.validate_draft_repair(self.gate, old, new)
+        self.gate.api.assert_called_with(f"compare/{old}...{new}?per_page=1")
+
+    def test_repair_rejects_unrelated_or_unverified_history(self):
+        old, new = "e"*40, "f"*40
+        compare = dict(status="ahead", base_commit={"sha":old},
+                       merge_base_commit={"sha":old}, ahead_by=37, behind_by=0)
+        self.gate.api.return_value = compare
+        for change in ({"status":"diverged"}, {"status":"behind"},
+                       {"base_commit":{"sha":"0"*40}}, {"merge_base_commit":{"sha":"0"*40}},
+                       {"ahead_by":0}, {"ahead_by":None}, {"ahead_by":True},
+                       {"behind_by":1}, {"behind_by":None}, {"behind_by":False}):
+            with self.subTest(change=change), patch.dict(compare, change), \
+                    self.assertRaisesRegex(ValueError,"publication_repair_not_admitted"):
+                p.validate_draft_repair(self.gate, old, new)
+        with self.assertRaisesRegex(ValueError,"repair_revision_invalid"):
+            p.validate_draft_repair(self.gate, "main", new)
+
+    def test_descendant_preflight_keeps_original_approval_and_requires_owned_release(self):
+        revision = "c"*40
+        self.state.update(accepted=self.approved, approved=self.approved,
+                          signed={"workflow_sha":self.plan["target_commit"]})
+        self.ledger.db.execute.return_value.fetchone.return_value = (820,)
+        external = Mock()
+        external.api.return_value = {"commit":{"sha":self.c.source_sha}}
+        self.gate.gh.return_value = json.dumps(
+            {"full_name":p.LEGACY,"id":p.SigningBackend.REPOSITORY_ID})
+
+        def api(path):
+            if path.startswith("compare/"):
+                old = path.split("/")[1].split("...")[0]
+                return dict(status="ahead", base_commit={"sha":old},
+                            merge_base_commit={"sha":old}, ahead_by=37, behind_by=0)
+            if path.startswith("git/commits/"):
+                return {"tree":{"sha":"b"*40}}
+            if path == "branches/main":
+                return {"commit":{"sha":revision}}
+            raise AssertionError(path)
+
+        self.gate.api.side_effect = api
+        with patch.object(p,"binding",return_value=self.plan) as binding, \
+                patch.object(p,"ExternalGate",return_value=external), \
+                patch.object(p,"repository_matches",return_value=True), \
+                patch("gway_remote.android_rc_contracts.protected_review_main") as protected, \
+                patch("gway_remote.android_rc_contracts.premerge_review") as review, \
+                patch.object(p,"reviewed_source"), \
+                patch("gway_remote.android_rc_promotion.workflow_source",return_value="LEGACY_ANDROID_PUBLISHER_RETIRED"), \
+                patch.object(p,"_tree_path",return_value="b"*40), \
+                patch("gway_remote.android_rc_contracts.successful_run"), \
+                patch("gway_remote.android_rc_coordinator.local_artifact",return_value=Mock(apk_sha256=self.digest)), \
+                patch.object(p,"verify_channel",return_value=self.release()) as channel:
+            def preflight():
+                return p.preflight(self.ledger,self.c,p.LEGACY,revision,self.root,self.gate)
+
+            plan, match = preflight()
+            self.assertEqual(plan,self.plan)
+            self.assertEqual(match,self.release())
+            binding.assert_called_with(self.ledger,self.c,p.LEGACY,self.plan["publication_revision"])
+            protected.assert_called_with(self.gate,self.c,revision=revision)
+            self.assertEqual(review.call_args.args[1].source_sha,revision)
+            channel.return_value = None
+            with self.assertRaisesRegex(ValueError,"publication_repair_requires_existing_release"):
+                preflight()
+            channel.return_value = dict(self.release(),body="wrong approval")
+            with self.assertRaisesRegex(ValueError,"external_release_notes_mismatch"):
+                preflight()
+            channel.return_value = self.release()
+            self.state["accepted"] = {**self.approved,"approval_run":62}
+            with self.assertRaisesRegex(ValueError,"publication_repair_requires_original_approval"):
+                preflight()
+            self.state["accepted"] = self.approved
+            protected.side_effect = ValueError("fast_review_requires_protected_main")
+            with self.assertRaisesRegex(ValueError,"fast_review_requires_protected_main"):
+                preflight()
+        self.ledger.record.assert_not_called()
