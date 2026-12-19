@@ -488,9 +488,10 @@ class Ledger:
     def complete_bootstrap(self, secret: str, device: str, public_key: str, *,
                            profile: str | None = None, managed_host_key: str | None = None) -> bool:
         """Consume URL after client confirms local installation and startup."""
-        if profile == REMOTE_ONLY_PROFILE:
-            # Do not allow a generic ACK to consume a managed remote-only session.
-            raise EnrollmentRejected("remote-only completion not yet enabled")
+        from .bootstrap_script import MANAGED_SATELLITE_PROFILES
+        managed = profile in (*MANAGED_SATELLITE_PROFILES, REMOTE_ONLY_PROFILE)
+        if profile == REMOTE_ONLY_PROFILE and (managed_host_key is None or not DEVICE.fullmatch(device) or device == "gway-001"):
+            raise EnrollmentRejected("remote-only completion rejected")
         with self._transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM bootstrap_sessions WHERE session_hash=?", (_digest(secret),),
@@ -514,11 +515,17 @@ class Ledger:
                 ).fetchone()
                 if binding is None:
                     raise EnrollmentRejected("bootstrap rejected")
+            if profile == REMOTE_ONLY_PROFILE:
+                invitation = connection.execute(
+                    "SELECT 1 FROM invitations WHERE id=? AND device=? AND purpose='enroll' AND replace_authorized=0",
+                    (row["invitation_id"], device)).fetchone()
+                if invitation is None or row["consumed_at"]:
+                    raise EnrollmentRejected("remote-only completion rejected")
             if row["consumed_at"]:
                 return False
-            if profile in ("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-v5", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2") and row["expires_at"] <= _now():
+            if managed and row["expires_at"] <= _now():
                 raise EnrollmentRejected("bootstrap rejected")
-            if profile in ("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-v5", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"):
+            if managed:
                 # Completion is a privileged issuance-bound management admission,
                 # not a general-purpose grant. Commit with the session atomically.
                 from .watchtower_exec_eligibility import DDL
