@@ -195,9 +195,23 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                          "token": completion.group(1)}
                     )
                     if "profile" in data:
-                        if data["profile"] not in (SATELLITE_PROFILE, *MANAGED_PROFILES):
+                        if data["profile"] not in (SATELLITE_PROFILE, REMOTE_ONLY_PROFILE, *MANAGED_PROFILES):
                             raise ValueError("bad profile")
-                        if data["profile"] in MANAGED_PROFILES:
+                        if data["profile"] == REMOTE_ONLY_PROFILE:
+                            if set(data) != {"device", "public_key", "profile", "signature"}:
+                                raise ValueError("remote-only proof required")
+                            stage = "session_binding"
+                            session = provisioner.ledger.bootstrap_session(_session)
+                            if session.get("profile") != REMOTE_ONLY_PROFILE or session["device"] != device:
+                                raise EnrollmentRejected("managed bootstrap profile mismatch")
+                            from .bootstrap_remote_only import verify_host_proof
+                            stage = "host_proof"
+                            verify_host_proof(provisioner.ledger, _session, device, public_key, data["signature"])
+                            # Fail closed until restricted transport and atomic admission
+                            # are integrated. Proof alone must never acknowledge completion.
+                            stage = "restricted_transport"
+                            raise EnrollmentRejected("remote-only completion not yet enabled")
+                        elif data["profile"] in MANAGED_PROFILES:
                             stage = "session_binding"
                             if provisioner.ledger.bootstrap_session(_session).get("profile") != data["profile"]:
                                 raise EnrollmentRejected("managed bootstrap profile mismatch")
