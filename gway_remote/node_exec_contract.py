@@ -142,12 +142,20 @@ ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES = {
 }
 ABB_ARTHEXIS_ISSUE_CATALOG = {**ABB_ARTHEXIS_TRAIN_CATALOG, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES}
 ABB_ARTHEXIS_OBSERVATION_SCOPES = {"arthexis_observation_plan": "read", "arthexis_observation_refresh": "execute"}
-ABB_ARTHEXIS_CURRENT_SCOPES = {**ABB_ARTHEXIS_ISSUE_CATALOG, **ABB_ARTHEXIS_OBSERVATION_SCOPES}
+ABB_ARTHEXIS_OBSERVATION_CATALOG = {**ABB_ARTHEXIS_ISSUE_CATALOG, **ABB_ARTHEXIS_OBSERVATION_SCOPES}
+ABB_ARTHEXIS_TRAIN_SETUP_SCOPES = {
+    "arthexis_drive_release_train_declare": "execute",
+    "arthexis_drive_release_train_describe": "read",
+    "arthexis_drive_release_train_inspect": "execute",
+    "arthexis_drive_release_train_binding_preview": "read",
+}
+ABB_ARTHEXIS_CURRENT_SCOPES = {**ABB_ARTHEXIS_OBSERVATION_CATALOG, **ABB_ARTHEXIS_TRAIN_SETUP_SCOPES}
 # Exact relay-reported transport failures; never classify permission or policy errors as outages.
 ABB_ARTHEXIS_TRANSIENT_ERRORS = frozenset({"provider_unavailable", "provider_timeout"})
 ABB_ARTHEXIS_CATALOGS = (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_REVIEW_SCOPES,
                          ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_PRODUCT_SCOPES,
-                         ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG, ABB_ARTHEXIS_ISSUE_CATALOG, ABB_ARTHEXIS_CURRENT_SCOPES)
+                         ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG, ABB_ARTHEXIS_ISSUE_CATALOG,
+                         ABB_ARTHEXIS_OBSERVATION_CATALOG, ABB_ARTHEXIS_CURRENT_SCOPES)
 
 
 def abb_drive_allowed(provider, tool, scope):
@@ -177,7 +185,7 @@ def webhook_annotations_allowed(tool):
 def release_train_annotations_allowed(tool):
     annotations = tool.get("annotations")
     return (type(annotations) is dict
-            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES[tool["name"]] == "read")
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_CURRENT_SCOPES[tool["name"]] == "read")
             and annotations.get("destructiveHint") is False
             and annotations.get("idempotentHint") is True
             and annotations.get("openWorldHint") is False)
@@ -219,7 +227,7 @@ def abb_provider_catalog_allowed(provider):
                     and ABB_ARTHEXIS_CURRENT_SCOPES.get(t["name"]) == required_scope(t)
                     and (t["name"] not in ABB_ARTHEXIS_WEBHOOK_SCOPES
                          or webhook_annotations_allowed(t))
-                    and (t["name"] not in ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES
+                    and (t["name"] not in (ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES | ABB_ARTHEXIS_TRAIN_SETUP_SCOPES)
                          or release_train_annotations_allowed(t))
                     and (t["name"] not in ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES
                          or issue_drive_annotations_allowed(t))

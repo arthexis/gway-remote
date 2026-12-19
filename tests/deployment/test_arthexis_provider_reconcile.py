@@ -43,7 +43,7 @@ class ProviderReconcileTests(unittest.TestCase):
         for scopes in ABB_ARTHEXIS_CATALOGS:
             with self.subTest(count=len(scopes)):
                 validate_discovery(declarations(scopes))
-                if len(scopes) not in (20, 28, 31, 33):
+                if len(scopes) not in (20, 28, 31, 33, 37):
                     with self.assertRaises(AssertionError):
                         validate_discovery(declarations(scopes), "webhook")
         validate_discovery(declarations(ABB_ARTHEXIS_SCOPES), "webhook")
