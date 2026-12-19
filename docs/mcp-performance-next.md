@@ -216,8 +216,13 @@ reviewed and the runtime pin updated before it becomes HTTPS-eligible.
 The owner-only cutover workflow now offers `preflight-github-issue-prs`,
 `enable-github-issue-prs`, `verify-github-issue-prs`, and
 `rollback-github-issue-prs`. Preflight, enable, and verify on 001 require the
-root-owned manifest to name the exact reviewed provider release for #23 and
-confirm its read-only `prs` tool. Both peers must pass the existing service
+node's exact active runtime to validate the installed provider registry
+(including directory, manifest, and executable safety), the reviewed release
+pin, and the live `prs` declaration through normal selective MCP discovery.
+The check initializes and lists the provider catalog only, with the same
+bounded session, identity, and read classification as node discovery.
+It refuses unavailable, destructive, or incompatible declarations; it does
+not invoke `prs`. Both peers must pass the existing service
 and exact sudo preflight before the route can be enabled. If current policy
 does not admit the route-specific commands, stop; this PR adds no privileges.
 Rollback intentionally works even when the provider has changed.
