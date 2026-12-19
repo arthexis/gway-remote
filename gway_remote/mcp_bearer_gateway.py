@@ -370,7 +370,8 @@ def _federated_rejection_context(stage, name, exc=None, *, detail=None,
     from .mcp_federated_catalog import FederationError
     # Only exact, reviewed exception codes survive. Other exceptions get a
     # fixed classification, including subclasses with arbitrary messages.
-    if detail not in ("invalid_node_argument", "resolver_unavailable", "ssh_exit", "runtime_error"):
+    if detail not in ("invalid_node_argument", "resolver_unavailable", "ssh_exit", "runtime_error",
+                      "provider_timeout", "provider_unavailable"):
         if isinstance(exc, FederationError):
             candidate = exc.args[0] if len(exc.args) == 1 else None
             detail = (candidate if type(candidate) is str
@@ -498,6 +499,13 @@ class Handler(BaseHTTPRequestHandler):
                               separators=(",", ":")).encode("ascii")
             print(f"gway_mcp_failure code={code} incident_id={incident_id}",
                   file=sys.stderr, flush=True)
+            if federation_context is not None:
+                record = {"incident_id": incident_id, **federation_context}
+                try:
+                    print("gway_mcp_federation_failure " + json.dumps(record, separators=(",", ":")),
+                          file=sys.stderr, flush=True)
+                except OSError:
+                    pass
             if catalog_diagnostic is not None:
                 record = {"incident_id": incident_id, **catalog_diagnostic}
                 try:
@@ -1285,9 +1293,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             except PermissionError:
                 return self.reject(403, reason="federated_permission_denied")
-            except (OSError, subprocess.TimeoutExpired):
+            except (OSError, subprocess.TimeoutExpired) as exc:
                 # No retry of a tool call: execution outcome may be uncertain.
-                return self.reject(503, failure_code="federation_unavailable")
+                from .mcp_provider_transport import ProviderUnavailable
+                context = None
+                if isinstance(exc, ProviderUnavailable):
+                    context = _federated_rejection_context(
+                        rejection_stage, name, detail=exc.code,
+                        route=rejection_route, arguments=arguments)
+                    context["target_node"] = exc.node
+                    context["relay_request_id"] = exc.request_id
+                return self.reject(503, failure_code="federation_unavailable",
+                                   federation_context=context)
             except (RuntimeError, subprocess.CalledProcessError) as exc:
                 from .mcp_provider_transport import ProviderSSHExit
 
