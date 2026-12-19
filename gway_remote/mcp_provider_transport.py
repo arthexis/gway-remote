@@ -9,7 +9,18 @@ import time
 
 from .watchtower_exec_transport import pinned_transport
 from .mcp_perf_profile import transport as record_transport
+from .mcp_provider_deadlines import ssh_read_deadline
 from .node_exec_contract import RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS
+
+
+class ProviderSSHExit(RuntimeError):
+    """Safe correlation for a provider call whose pinned SSH process exited."""
+
+    def __init__(self, node, request_id, returncode):
+        super().__init__("provider_ssh_exit")
+        self.node = node
+        self.request_id = request_id
+        self.returncode = returncode
 
 
 class ProviderTransport:
@@ -80,6 +91,10 @@ class ProviderTransport:
             if operation in ("provider_read", "provider_call"):
                 record_transport("ssh")
             response = transport.invoke(payload)
+            if (operation in ("provider_read", "provider_call")
+                    and ssh_read_deadline(request["provider"], request["tool"]) is not None
+                    and response == {"node": node, "request_id": rid, "error": "provider_timeout"}):
+                raise TimeoutError("provider_stdio_timeout")
             if type(response) is not dict or "result" not in response:
                 raise ValueError("invalid provider response")
             if (scenario or traced) and (response.get("request_id") != payload["request_id"]
@@ -96,6 +111,9 @@ class ProviderTransport:
             if traced:
                 event("uncertain", rid, node=node, tool=request["tool"])
             if not scenario:
+                if (operation in ("provider_read", "provider_call")
+                        and isinstance(exc, subprocess.CalledProcessError)):
+                    raise ProviderSSHExit(node, rid, exc.returncode) from None
                 raise
             from .android_execution_contract import uncertain_result
             code = ("transport_timeout" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))

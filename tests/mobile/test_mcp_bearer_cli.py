@@ -107,7 +107,7 @@ class BearerIdentityTests(unittest.TestCase):
                 def create(path):
                     self.assertEqual(self.state, {"uid": 995, "gid": 999})
                     self.assertEqual(path, "/var/lib/gway-mcp-auth/credentials.sqlite3")
-                    return Mock(issue=Mock(return_value="unit-test-token"), revoke=Mock(return_value=True))
+                    return Mock(issue_operator=Mock(return_value="unit-test-token"), operator_identity=Mock(return_value=("a"*24, "")), revoke=Mock(return_value=True))
 
                 with self.cli(*args) as output, \
                         patch("gway_remote.mcp_bearer.BearerRegistry", side_effect=create) as registry:
@@ -117,7 +117,7 @@ class BearerIdentityTests(unittest.TestCase):
 
     def test_scoped_issuance_is_console_only_and_uses_selected_scope(self):
         for flags, scope in [
-            (("issue",), "gway:read"),
+            (("issue",), None),
             (("issue", "--scope", "gway:read", "--days", "7"), "gway:read"),
             (("issue", "--scope", "gway:execute", "--days", "30"), "gway:execute"),
         ]:
@@ -126,13 +126,20 @@ class BearerIdentityTests(unittest.TestCase):
                 issued = Mock(return_value="unit-test-token")
                 with self.cli(*flags) as output, \
                         patch("gway_remote.mcp_bearer.BearerRegistry") as registry:
-                    registry.return_value.issue = issued
+                    registry.return_value.issue = issued if scope is not None else Mock()
+                    registry.return_value.issue_operator = issued if scope is None else Mock()
+                    registry.return_value.operator_identity.return_value = ("a"*24, "")
                     main()
                 self.assertIn("unit-test-token", output.getvalue())
                 days = 7 if "7" in flags else 30
-                issued.assert_called_once_with(
-                    scope=scope, lifetime=days * 86400,
-                    operator_approved=(scope == "gway:execute"))
+                if scope is None:
+                    issued.assert_called_once_with(lifetime=days * 86400, operator_approved=True)
+                    registry.return_value.issue.assert_not_called()
+                else:
+                    issued.assert_called_once_with(
+                        scope=scope, lifetime=days * 86400,
+                        operator_approved=(scope == "gway:execute"))
+                    registry.return_value.issue_operator.assert_not_called()
                 self.assertEqual(self.state, {"uid": 995, "gid": 999})
 
     def test_invalid_scope_fails_before_identity_switch(self):

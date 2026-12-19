@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from gway_remote import mcp_android
-from gway_remote.android_release_candidate import Candidate, CandidateLedger, PACKAGE
+from gway_remote.android_release_candidate import Candidate, RepositoryCandidate, CandidateLedger, PACKAGE
 from gway_remote.android_release_status import release_status
 
 BASE = "a" * 40
@@ -99,6 +99,21 @@ class ReleaseStatusTests(unittest.TestCase):
         self.assertIn("dispatch_reconciliation_required", result["blockers"])
         self.assertIn({"stage": "ci", "run_id": 55, "status": "in_progress"}, result["operations"])
         self.assertNotIn("PRIVATE", json.dumps(result))
+        self.assertFalse(result["publication_admission"])
+
+    def test_external_reservation_preserves_legacy_status_without_cross_repo_reads(self):
+        c = RepositoryCandidate("f"*40, TREE, 800, "0.2.800")
+        self.allocate(c)
+        from gway_remote.android_rc_external import build_inputs
+        self.db.claim_dispatch(c.candidate_id, "built", build_inputs(c))
+        self.db.bind_dispatch(c.candidate_id, "built", 55)
+        result = self.status()
+        self.assertEqual(result["latest_reserved"]["repository_id"], c.repository_id)
+        self.assertEqual(result["active_candidate"]["next_stage"], "built")
+        self.assertEqual(result["last_verified_installation"]["version_code"], 799)
+        self.assertIn("external_candidate_signer_not_admitted", result["blockers"])
+        self.assertNotIn("main_advanced_compatibility_review_required", result["blockers"])
+        self.assertNotIn("actions/runs/55", self.calls)
         self.assertFalse(result["publication_admission"])
 
     def test_review_ready_keeps_actual_installation_separate(self):

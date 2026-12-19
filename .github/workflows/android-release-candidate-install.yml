@@ -1,8 +1,13 @@
 name: Android release candidate (physical lab only)
-run-name: "Android RC ${{ inputs.mode }} version ${{ inputs.version_code }} artifact ${{ inputs.artifact_id }}"
+run-name: "Android RC ${{ inputs.mode }} version ${{ inputs.version_code }} artifact ${{ inputs.artifact_id }}${{ inputs.source_repository == 'arthexis/gway-android' && ' from arthexis/gway-android' || '' }}"
 on:
   workflow_dispatch:
     inputs:
+      source_repository:
+        type: choice
+        options: [arthexis/gway-remote, arthexis/gway-android]
+        default: arthexis/gway-remote
+        required: false
       mode:
         type: choice
         options: [preflight, install, install-lab-only]
@@ -60,6 +65,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           REVISION_CI_RUN: ${{ inputs.revision_ci_run }}
           BACKEND_RUN: ${{ inputs.backend_run }}
+          SOURCE_REPOSITORY: ${{ inputs.source_repository }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           SOURCE_TREE: ${{ inputs.source_tree }}
           WORKFLOW_SHA: ${{ inputs.workflow_sha }}
@@ -79,6 +85,10 @@ jobs:
           [[ -d "$STATE" && ! -L "$STATE" && "$(stat -c '%a:%U' "$STATE")" == "700:$(id -un)" ]]
           [[ -f "$STATE/ledger.sqlite" && ! -L "$STATE/ledger.sqlite" ]]
           args=()
+          [[ "$SOURCE_REPOSITORY" == arthexis/gway-remote || "$SOURCE_REPOSITORY" == arthexis/gway-android ]]
+          if [[ "$SOURCE_REPOSITORY" == arthexis/gway-android ]]; then
+            [[ "$MODE" != install-lab-only && -z "$REVISION_CI_RUN" && -z "$BACKEND_RUN" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          fi
           case "$MODE" in
             preflight) args+=(--preflight-only) ;;
             install) ;;
@@ -90,7 +100,7 @@ jobs:
             args+=(--revision-ci-run "$REVISION_CI_RUN" --backend-run "$BACKEND_RUN")
           fi
           python3 -B -m gway_remote.android_release_candidate \
-            --ledger "$STATE/ledger.sqlite" --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" \
+            --ledger "$STATE/ledger.sqlite" --repository "$SOURCE_REPOSITORY" --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" \
             --version "$VERSION" lab-install --artifact-dir "$STATE/artifacts" \
             --workflow-sha "$WORKFLOW_SHA" --run-id "$GITHUB_RUN_ID" --artifact-id "$ARTIFACT" \
             --digest "$DIGEST" --certificate "$CERTIFICATE" "${args[@]}" \

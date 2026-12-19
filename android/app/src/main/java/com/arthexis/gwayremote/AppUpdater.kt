@@ -16,52 +16,45 @@ import java.security.MessageDigest
 data class AvailableUpdate(val version: String, val versionCode: Long, val url: String, val sha256: String, val size: Long)
 
 object AppUpdater {
-    private const val RELEASE_URL = "https://api.github.com/repos/arthexis/gway-remote/releases/latest"
     private const val MAX_APK_SIZE = 100L * 1024 * 1024
 
-    private fun connection(url: String): HttpURLConnection {
-        val target = URL(url)
-        require(target.protocol == "https") { "HTTPS required" }
-        return (target.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10000
-            readTimeout = 30000
-            setRequestProperty("User-Agent", "GWayRemote-Android")
-            instanceFollowRedirects = true
+    private fun connection(url: String, hosts: Set<String>): HttpURLConnection {
+        var next = url
+        repeat(6) {
+            AppReleaseOrigin.requireHttpsTarget(next, hosts)
+            val conn = (URL(next).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000
+                readTimeout = 30000
+                setRequestProperty("User-Agent", "GWayRemote-Android")
+                instanceFollowRedirects = false
+            }
+            try {
+                if (conn.responseCode !in setOf(301, 302, 303, 307, 308)) return conn
+                val location = conn.getHeaderField("Location") ?: error("Missing redirect target")
+                next = URL(URL(next), location).toString()
+            } catch (failure: Exception) {
+                conn.disconnect()
+                throw failure
+            }
+            conn.disconnect()
         }
+        error("Too many redirects")
+    }
+
+    private fun latest(origin: AppReleaseOrigin): AvailableUpdate? {
+        val conn = connection(origin.endpoint, setOf("api.github.com"))
+        try {
+            // No extracted release exists before the coordinated cutover.
+            if (conn.responseCode == 404 && origin == AppReleaseOrigin.EXTRACTED) return null
+            require(conn.responseCode == 200) { "Release check HTTP ${conn.responseCode}" }
+            return origin.parse(JSONObject(conn.inputStream.bufferedReader().use { it.readText() }))
+        } finally { conn.disconnect() }
     }
 
     fun check(installedCode: Long, packageName: String): AvailableUpdate? {
         AppUpdateChannel.requireStableUpdates(packageName)
-        val conn = connection(RELEASE_URL)
-        try {
-            require(conn.responseCode == 200) { "Release check HTTP ${conn.responseCode}" }
-            val release = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            require(!release.optBoolean("draft") && !release.optBoolean("prerelease")) { "No stable release" }
-            val version = release.getString("tag_name").removePrefix("android-v")
-            val assets = release.getJSONArray("assets")
-            for (i in 0 until assets.length()) {
-                val asset = assets.getJSONObject(i)
-                if (asset.optString("name") != "gway-remote.apk") continue
-                val digest = asset.optString("digest")
-                require(digest.matches(Regex("sha256:[0-9a-fA-F]{64}"))) {
-                    "Release APK is missing a SHA-256 digest"
-                }
-                val size = asset.getLong("size")
-                require(size in 1..MAX_APK_SIZE) { "Invalid APK size" }
-                val url = asset.getString("browser_download_url")
-                val parsed = URL(url)
-                require(parsed.protocol == "https" && parsed.host == "github.com" &&
-                    parsed.path.startsWith("/arthexis/gway-remote/releases/download/") &&
-                    parsed.path.endsWith("/gway-remote.apk")) { "Unexpected release URL" }
-                // Release tags follow android-vMAJOR.MINOR.PATCH; versionCode is
-                // monotonically bumped independently, so use release body metadata.
-                val code = Regex("(?m)^Android-Version-Code: ([0-9]+)$")
-                    .find(release.optString("body"))?.groupValues?.get(1)?.toLongOrNull()
-                    ?: throw IllegalStateException("Release lacks Android-Version-Code metadata")
-                return if (code > installedCode) AvailableUpdate(version, code, url, digest.substringAfter(":"), size) else null
-            }
-            throw IllegalStateException("Release has no gway-remote.apk asset")
-        } finally { conn.disconnect() }
+        return AppReleaseOrigin.choose(latest(AppReleaseOrigin.LEGACY),
+            latest(AppReleaseOrigin.EXTRACTED), installedCode)
     }
 
     fun download(context: Context, update: AvailableUpdate): File {
@@ -69,7 +62,9 @@ object AppUpdater {
         val output = File(context.cacheDir, "gway-remote-update.apk")
         val partial = File(context.cacheDir, "gway-remote-update.part")
         partial.delete()
-        val conn = connection(update.url)
+        AppReleaseOrigin.requireAsset(update)
+        val conn = connection(update.url, setOf("github.com", "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com"))
         try {
             require(conn.responseCode == 200) { "APK download HTTP ${conn.responseCode}" }
             val digest = MessageDigest.getInstance("SHA-256")
@@ -112,6 +107,7 @@ object AppUpdater {
     fun verifyDownloadedApk(context: Context, apk: File, update: AvailableUpdate) {
         AppUpdateChannel.requireStableUpdates(context.packageName)
         require(apk.isFile && apk.canRead()) { "Downloaded APK is missing; download it again" }
+        AppReleaseOrigin.requireAsset(update)
         require(apk.length() == update.size) { "Downloaded APK size changed; download it again" }
         val digest = MessageDigest.getInstance("SHA-256")
         apk.inputStream().use { input ->
@@ -138,6 +134,13 @@ object AppUpdater {
         }
         @Suppress("DEPRECATION")
         val installed = manager.getPackageInfo(context.packageName, flags)
+        @Suppress("DEPRECATION")
+        val incomingCode = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+        @Suppress("DEPRECATION")
+        val installedCode = if (Build.VERSION.SDK_INT >= 28) installed.longVersionCode else installed.versionCode.toLong()
+        require(incomingCode == update.versionCode && incomingCode > installedCode) {
+            "APK version does not match the selected upgrade"
+        }
         val sameSigner = if (Build.VERSION.SDK_INT >= 28) {
             val incoming = archive.signingInfo
             val current = installed.signingInfo

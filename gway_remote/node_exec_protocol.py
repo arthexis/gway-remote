@@ -14,10 +14,12 @@ import time
 
 from .node_exec_identity import require_account
 from .node_exec_internal_wire import COORDINATION_OPS, OWNER_FIELDS, OWNER_OPS
-from .node_exec_contract import (ABB_PROVIDER_READ_OPERATIONS, RELAY_ONLY_NODE,
-                                 abb_ocpp_catalog_allowed, abb_ocpp_registration,
+from .node_exec_contract import (ABB_DEPLOYMENT_OPERATIONS, ABB_PROVIDER_READ_OPERATIONS, RELAY_ONLY_NODE,
+                                 abb_provider_catalog_allowed, abb_ocpp_registration, abb_drive_registration,
                                  validate_abb_relay_request, validate_command,
-                                 validate_request_id)
+                                 validate_request_id, PROFILE_PROTOCOL_VERSION,
+                                 experimental_runtime_seconds, DEFAULT_MEMORY_BYTES, MEMORY_PROFILE_VERSION,
+                                 profile_memory_bytes, validate_profile_memory, PROFILE_SLOT_COSTS)
 
 MAX_REQUEST_BYTES = 65536
 OPERATIONS = {
@@ -33,6 +35,10 @@ OPERATIONS = {
     "feed_provision_install": frozenset({"operation","node","request_id","principal","credential"}),
     "lcd_sound_event": frozenset({"operation", "node", "request_id", "event"}),
     "submit": frozenset({"operation", "node", "request_id", "command"}),
+    "runtime_profiles": frozenset({"operation", "node", "request_id"}),
+    "submit_profile": frozenset({"operation", "node", "request_id", "command", "profile", "runtime_seconds", "profile_version"}),
+    "result_profile": frozenset({"operation", "node", "request_id", "cursor", "runtime_seconds", "profile_version"}),
+    "cancel_profile": frozenset({"operation", "node", "request_id", "runtime_seconds", "profile_version"}),
     "health_probe_submit": frozenset({"operation", "node", "request_id"}),
     "health_probe_result": frozenset({"operation", "node", "request_id"}),
     "result": frozenset({"operation", "node", "request_id", "cursor"}),
@@ -57,6 +63,26 @@ OPERATIONS = {
 OPERATIONS.update({op: frozenset(OWNER_FIELDS) for op in OWNER_OPS})
 OPERATIONS.update(COORDINATION_OPS)
 
+def _provider_relay_receipt(request_id, operation, phase, *, started, error=None):
+    import syslog
+
+    row = {"request_id": request_id, "operation": operation, "phase": phase}
+    if phase != "received":
+        row["elapsed_ms"] = (time.monotonic_ns() - started) // 1_000_000
+    if error is not None:
+        row["category"] = error.code if error.code in (
+            "provider_timeout", "provider_unavailable", "permission_denied",
+            "tool_declaration_changed", "invalid_provider", "provider_not_registered",
+        ) else "provider_error"
+        if error.stage in ("initialize", "catalog", "call"):
+            row["provider_phase"] = error.stage
+    priority = syslog.LOG_WARNING if row.get("category") == "provider_timeout" else syslog.LOG_INFO
+    try:
+        syslog.syslog(priority, "gway_provider_relay " + json.dumps(row, separators=(",", ":")))
+    except OSError:
+        pass
+
+
 def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     """One message per process, no interactive shell or arbitrary Python calls."""
     protocol_started = time.monotonic_ns()
@@ -71,17 +97,20 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         raise ValueError("invalid operation")
     op = req["operation"]
     fields = set(req)
-    if fields != OPERATIONS[op]:
+    expected = OPERATIONS[op]
+    if op in ("submit_profile", "result_profile", "cancel_profile") and req.get("profile_version") == MEMORY_PROFILE_VERSION:
+        expected = expected | {"memory_max_bytes"}
+    if fields != expected:
         raise ValueError("invalid request fields")
     host = hostname if hostname is not None else socket.gethostname()
     if (not re.fullmatch(r"gway-[0-9]+", host) and host != RELAY_ONLY_NODE) or req["node"] != host:
         raise PermissionError("unapproved node")
     if host == RELAY_ONLY_NODE:
         validate_abb_relay_request(req)
-        if op in ABB_PROVIDER_READ_OPERATIONS and trusted_relay is not True:
+        if op in (ABB_PROVIDER_READ_OPERATIONS | ABB_DEPLOYMENT_OPERATIONS) and trusted_relay is not True:
             raise PermissionError("ABB provider read requires trusted relay")
     rid = validate_request_id(req["request_id"])
-    if op in ("submit", "result", "cancel"):
+    if op in ("submit", "result", "cancel", "submit_profile", "result_profile", "cancel_profile"):
         from .periodic_health_contract import slot_for
         if slot_for(host, rid) is not None:
             raise PermissionError("periodic probe identity reserved")
@@ -138,20 +167,28 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     if op == "deployment_discovery":
         from .mcp_deployment_resolver import deployment_catalog
         try:
-            result = deployment_catalog()
+            if host == RELAY_ONLY_NODE:
+                from .abb_deployment_policy import catalog
+                result = catalog()
+            else:
+                result = deployment_catalog()
         except (ValueError, PermissionError, OSError):
             return {"node": host, "request_id": rid, "error": "deployment_declaration_invalid"}
         return {"node": host, "request_id": rid, "result": result}
     if op in ("deployment_preview", "deployment_status", "deployment_run"):
         from .mcp_deployment_broker import preview, request_status, accept
         from .mcp_deployment_resolver import deployment_error_code
+        options = {}
+        if host == RELAY_ONLY_NODE:
+            from .abb_deployment_policy import resolve
+            options["resolve"] = resolve
         try:
             if op == "deployment_preview":
-                result = preview(req["application"])
+                result = preview(req["application"], **options)
             elif op == "deployment_status":
-                result = request_status(req["application"], rid)
+                result = request_status(req["application"], rid, **options)
             else:
-                result = accept(req["application"], rid, expected_revision=req["expected_revision"])
+                result = accept(req["application"], rid, expected_revision=req["expected_revision"], **options)
         except (ValueError, PermissionError, OSError) as exc:
             return {"node": host, "request_id": rid, "error": deployment_error_code(exc)}
         return {"node": host, "request_id": rid, "result": result}
@@ -168,20 +205,31 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         from .mcp_node_providers import provider_call
         scope = validate(req, host)
         reserve(req)
-        result = provider_call(discover_installed_providers(), provider=req["provider"],
+        registrations = discover_installed_providers()
+        if host == RELAY_ONLY_NODE:
+            registrations = tuple(r for r in registrations if abb_drive_registration(r))
+        result = provider_call(registrations, provider=req["provider"],
                                tool=req["tool"], arguments=req["arguments"],
                                authorized_scope=scope, verified_principal=req["principal"])
         return {"node": host, "request_id": rid, "result": result}
     if op in ("provider_list", "provider_select", "provider_select_tool", "provider_call", "provider_read"):
-        from .mcp_node_providers import dispatch_node_provider_request
+        from .mcp_node_providers import NodeProviderError, dispatch_node_provider_request
         from .mcp_installed_providers import discover_installed_providers
+        from .mcp_provider_deadlines import ssh_read_deadline
+
+        deadline = (ssh_read_deadline(req["provider"], req["tool"])
+                    if trusted_relay is True and op in ("provider_read", "provider_call") else None)
+        if deadline is not None:
+            operation = req["provider"] + "_" + req["tool"]
+            _provider_relay_receipt(rid, operation, "received", started=protocol_started)
         registry_started = time.monotonic_ns()
         registrations = discover_installed_providers()
         registry_ms = (time.monotonic_ns() - registry_started) // 1_000_000
         if host == RELAY_ONLY_NODE:
-            # No other installed provider, mutable mode or arbitrary argv may
-            # acquire authority through this node's read-only extension.
-            registrations = tuple(r for r in registrations if abb_ocpp_registration(r))
+            # Only exact OCPP reads or fixed Drive discovery are admitted.
+            # Drive invocation exclusively uses the owner RPC branch above.
+            registrations = tuple(r for r in registrations if abb_ocpp_registration(r) or
+                                  (op == "provider_list" and abb_drive_registration(r)))
         if op == "provider_list":
             request, scope = {"operation": "provider_list"}, "read"
         elif op == "provider_select":
@@ -202,6 +250,8 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             request = {key: req[key] for key in ("provider", "tool", "arguments")}
             request["operation"] = "provider_call"
         options = {"node_id": host, "trusted_scope": scope}
+        if deadline is not None:
+            options["ssh_deadline"] = deadline
         android_call = request.get("provider") == "android"
         started = time.monotonic_ns()
         if android_call or request.get("provider") == "agentops":
@@ -219,9 +269,19 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                 timing.record("node_registry_ms", registry_ms)
                 timing.record("node_protocol_ms", timing.elapsed(protocol_started))
         else:
-            result = dispatch_node_provider_request(registrations, request, **options)
+            try:
+                result = dispatch_node_provider_request(registrations, request, **options)
+            except NodeProviderError as exc:
+                if deadline is not None:
+                    _provider_relay_receipt(rid, operation, "failed",
+                                            started=protocol_started, error=exc)
+                    if exc.code == "provider_timeout":
+                        return {"node": host, "request_id": rid, "error": "provider_timeout"}
+                raise
+            if deadline is not None:
+                _provider_relay_receipt(rid, operation, "returned", started=protocol_started)
         if host == RELAY_ONLY_NODE and op == "provider_list":
-            if not all(abb_ocpp_catalog_allowed(p) for p in result["providers"]):
+            if not all(abb_provider_catalog_allowed(p) for p in result["providers"]):
                 raise PermissionError("ABB provider catalog denied")
             for provider in result["providers"]:
                 # The generic discovery helper also advertises optimizations
@@ -243,10 +303,68 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
 
         return {"node": host, "request_id": rid,
                 "concurrent_jobs_per_node": configured_max_active()}
+    if op == "runtime_profiles":
+        from .node_exec_profile_policy import allowed_profiles
+        from .node_exec_worker import configured_max_active, profile_memory_capacity
+        capacity = configured_max_active()
+        profiles = {p: seconds for p, seconds in allowed_profiles(host).items()
+                    if PROFILE_SLOT_COSTS[p] <= capacity}
+        memory_capacity = profile_memory_capacity()
+        return {"node": host, "request_id": rid, "profile_version": PROFILE_PROTOCOL_VERSION,
+                "profiles": profiles, "concurrent_jobs_per_node": capacity,
+                "memory_profile_version": MEMORY_PROFILE_VERSION,
+                "profile_slot_costs": dict(PROFILE_SLOT_COSTS),
+                "slot_capacity": capacity,
+                "memory_capacity_bytes": memory_capacity,
+                "profile_memory_bytes": {p: profile_memory_bytes(p) for p in profiles
+                                         if profile_memory_bytes(p) + (DEFAULT_MEMORY_BYTES if PROFILE_SLOT_COSTS[p] < capacity else 0) <= memory_capacity}}
     if jobs is None:
         from .node_exec_worker import Jobs
 
         jobs = Jobs()
+    if op in ("submit_profile", "result_profile", "cancel_profile"):
+        if (type(req["profile_version"]) is not int or req["profile_version"] not in (PROFILE_PROTOCOL_VERSION, MEMORY_PROFILE_VERSION)
+                or type(req["runtime_seconds"]) is not int or req["runtime_seconds"] not in (300, 900)):
+            raise ValueError("invalid negotiated profile")
+        budget = req["runtime_seconds"]
+        memory = req.get("memory_max_bytes", DEFAULT_MEMORY_BYTES)
+        validate_profile_memory(budget, memory)
+        if req["profile_version"] == MEMORY_PROFILE_VERSION and memory == DEFAULT_MEMORY_BYTES:
+            raise ValueError("memory profile requires enlarged budget")
+        envelope = {"node": host, "request_id": rid,
+                    "profile_version": req["profile_version"], "runtime_seconds": budget}
+        if req["profile_version"] == MEMORY_PROFILE_VERSION:
+            envelope["memory_max_bytes"] = memory
+        if op == "submit_profile":
+            from .node_exec_profile_policy import allowed_profiles
+            profile = req["profile"]
+            if experimental_runtime_seconds(profile) != budget:
+                raise ValueError("profile budget mismatch")
+            if allowed_profiles(host).get(profile) != budget:
+                raise PermissionError("node runtime profile not enabled")
+            validate_command(host, req["command"])
+            try:
+                jobs.submit(host, req["command"], request_id=rid, experimental_profile=profile,
+                            **({"memory_max_bytes": memory} if req["profile_version"] == MEMORY_PROFILE_VERSION else {}))
+            except RuntimeError as exc:
+                # Only these pre-admission failures are conclusive; other
+                # failures can follow reservation or an uncertain launch.
+                if str(exc) in ("experimental runtime capacity exhausted", "executor busy",
+                                "executor admission closed"):
+                    return {**envelope, "status": "rejected", "reason": "capacity_or_admission"}
+                raise
+            return {**envelope, "status": "accepted"}
+        # Revocation prevents NEW work, not safe receipt recovery/cancellation.
+        if jobs.runtime_profile_binding(rid) != budget or jobs.runtime_memory_binding(rid) != memory:
+            raise PermissionError("runtime profile receipt binding mismatch")
+        if op == "result_profile":
+            result = jobs.result(rid, req["cursor"])
+            if result["node"] != host:
+                raise PermissionError("job belongs to another node")
+            return {**result, **envelope}
+        if jobs.row(rid)["node"] != host:
+            raise PermissionError("job belongs to another node")
+        return {**envelope, "status": jobs.cancel(rid)}
     if op in ('periodic_health_submit', 'periodic_health_result'):
         from .periodic_health_contract import COMMAND, validate_probe
         slot = validate_probe(host, rid, submit=op == 'periodic_health_submit')
@@ -272,8 +390,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             raise PermissionError('probe_node_denied')
         command = nonce_command(rid)
         if op == 'health_probe_submit':
+            from .node_exec_worker import ExecutorBusy
             try:
                 jobs.submit(host, command, request_id=rid,health_probe=True)
+            except ExecutorBusy:
+                return {'node': host, 'request_id': rid, 'status': 'busy'}
             except RuntimeError as exc:
                 if str(exc) == 'executor user manager unavailable':
                     return {'node':host,'request_id':rid,'status':'rejected','failure_stage':'worker_readiness'}

@@ -219,8 +219,14 @@ class _Session:
                     raise SourceProtocolError("source response too large")
 
     def request(self, request_id, method, params):
-        self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
-        return self.receive(request_id)
+        try:
+            self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+            return self.receive(request_id)
+        except SourceProtocolError as exc:
+            if exc.code == "provider_timeout":
+                exc.stage = {"initialize": "initialize", "tools/list": "catalog",
+                             "tools/call": "call"}.get(method, "protocol")
+            raise
 
     def initialize(self):
         result = self.request(1, "initialize", {

@@ -12,6 +12,10 @@ on:
         description: "Exact 40-character lowercase PR HEAD SHA"
         required: true
         type: string
+      firebase_lab:
+        description: "Enable Firebase only for the separate Galaxy Lab package"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -118,8 +122,22 @@ jobs:
       - name: Build only a debug canary APK
         working-directory: android
         shell: bash
+        env:
+          FIREBASE_LAB: ${{ inputs.firebase_lab }}
+          LAB_APP_ID: ${{ vars.GWAY_ANDROID_LAB_FCM_APP_ID }}
+          LAB_SENDER_ID: ${{ vars.GWAY_ANDROID_LAB_FCM_SENDER_ID }}
+          LAB_API_KEY: ${{ vars.GWAY_ANDROID_LAB_FCM_API_KEY }}
+          LAB_PROJECT: ${{ vars.GWAY_ANDROID_LAB_FCM_PROJECT_ID }}
         run: |
           set -euo pipefail
+          unset GWAY_ANDROID_FCM_APP_ID GWAY_ANDROID_FCM_SENDER_ID GWAY_ANDROID_FCM_API_KEY GWAY_ANDROID_FCM_PROJECT_ID
+          if [[ "$FIREBASE_LAB" == "true" ]]; then
+            [[ "$GITHUB_ACTOR" == arthexis && "$GITHUB_TRIGGERING_ACTOR" == arthexis ]]
+            grep -q 'applicationId = "com.arthexis.gwayremote.canary"' app/build.gradle.kts
+            [[ -n "$LAB_APP_ID" && -n "$LAB_SENDER_ID" && -n "$LAB_API_KEY" && "$LAB_PROJECT" == gway-remote ]]
+            export GWAY_ANDROID_FCM_APP_ID="$LAB_APP_ID" GWAY_ANDROID_FCM_SENDER_ID="$LAB_SENDER_ID"
+            export GWAY_ANDROID_FCM_API_KEY="$LAB_API_KEY" GWAY_ANDROID_FCM_PROJECT_ID="$LAB_PROJECT"
+          fi
           build_log="$RUNNER_TEMP/android-canary-gradle.log"
           for attempt in 1 2 3; do
             if gradle :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon >"$build_log" 2>&1; then
@@ -142,6 +160,7 @@ jobs:
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          FIREBASE_LAB: ${{ inputs.firebase_lab }}
         shell: bash
         run: |
           set -euo pipefail
@@ -178,6 +197,7 @@ jobs:
           (cd "$DEST" && sha256sum gway-remote-canary.apk gway-remote-canary-test.apk > SHA256SUMS)
           printf 'Repository: %s\nPull-Request: %s\nSource-Commit: %s\nCanary-Overlay: package-and-label-v1\nPackage: com.arthexis.gwayremote.canary\nSigning: ephemeral Android debug certificate\nTest-Package: com.arthexis.gwayremote.canary.test\nTest-Runner: androidx.test.runner.AndroidJUnitRunner\nActions-Run: %s\n' \
             "$GITHUB_REPOSITORY" "$PR_NUMBER" "$SOURCE_SHA" "$GITHUB_RUN_ID" > "$DEST/PROVENANCE.txt"
+          if [[ "$FIREBASE_LAB" == "true" ]]; then printf 'Firebase-Lab: true\n' >> "$DEST/PROVENANCE.txt"; fi
           echo "### Android canary for PR #$PR_NUMBER" >> "$GITHUB_STEP_SUMMARY"
           echo "Full source commit: $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
           echo "Package: com.arthexis.gwayremote.canary" >> "$GITHUB_STEP_SUMMARY"

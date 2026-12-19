@@ -55,6 +55,48 @@
       ansible.builtin.assert:
         that: mcp_original_target.stdout is match('^releases/[0-9a-f]{40}$')
 
+    - name: Inspect any unfinished runtime transition before convergence
+      become: true
+      ansible.builtin.stat:
+        path: /opt/gway-mcp/.runtime-transition.json
+        follow: false
+      register: mcp_pending_transition
+
+    - name: Stage reviewed superseding release without activating it
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ mcp_source }}/scripts/stage-mcp-runtime.py",
+               --source, "{{ mcp_source }}", --revision, "{{ mcp_sha.stdout }}", --stage-only]
+      changed_when: false
+      when:
+        - mcp_supersede_untouched_preparation | default(false) | bool
+        - mcp_pending_transition.stat.exists | default(false)
+        - not (mcp_pending_transition.stat.islnk | default(false))
+
+    - name: Preserve only an untouched preparation before superseding it
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ mcp_source }}/scripts/stage-mcp-runtime.py",
+               --operation, supersede-prepared, --revision, "{{ mcp_sha.stdout }}"]
+      when:
+        - mcp_supersede_untouched_preparation | default(false) | bool
+        - mcp_pending_transition.stat.exists | default(false)
+        - not (mcp_pending_transition.stat.islnk | default(false))
+
+    - name: Recheck unfinished runtime transition after guarded recovery
+      become: true
+      ansible.builtin.stat:
+        path: /opt/gway-mcp/.runtime-transition.json
+        follow: false
+      register: mcp_pending_transition
+
+    - name: Refuse new activation while recovery is required
+      ansible.builtin.assert:
+        that:
+          - not (mcp_pending_transition.stat.exists | default(false))
+          - not (mcp_pending_transition.stat.islnk | default(false))
+        fail_msg: Unfinished Watchtower runtime transition; use explicit journal recovery.
+
     - name: Verify original isolated runtime before convergence
       become: true
       ansible.builtin.command:
@@ -145,21 +187,59 @@
     - name: Converge independent MCP health monitoring
       ansible.builtin.include_tasks: ../roles/gway_remote/tasks/watchtower-mcp-monitor.yml
 
+    # Stage and journal immutable releases without changing admission unless
+    # the owner explicitly authorizes an incompatible transition.
+    - name: Stage immutable runtime for execution ledger transition
+      become: true
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+          - --source
+          - "{{ mcp_source }}"
+          - --revision
+          - "{{ mcp_sha.stdout }}"
+          - --stage-only
+      changed_when: false
+
+    - name: Prepare exact runtime transition
+      block:
+        - name: Journal exact releases and guard incompatible transitions
+          become: true
+          ansible.builtin.command:
+            argv: >-
+              {{ ['/usr/bin/python3', '-I', mcp_source ~ '/scripts/stage-mcp-runtime.py',
+                  '--operation', 'begin', '--revision', mcp_sha.stdout,
+                  '--token', mcp_correlation.stdout, '--previous', mcp_original_target.stdout.split('/')[1]]
+                 + (['--supervised'] if mcp_supervised | default(false) | bool else [])
+                 + (['--maintenance-transition'] if mcp_maintenance_transition | default(false) | bool else []) }}
+          changed_when: true
+          no_log: true
+      rescue:
+        - name: Report only validated gateway admission diagnostics
+          ansible.builtin.fail:
+            msg: "{{ (ansible_failed_result.stderr | default('') | trim | regex_search(mcp_gate_error_pattern)) or 'Watchtower admission failed without a validated diagnostic' }}"
+          vars:
+            mcp_gate_error_pattern: '\Awatchtower_gate (owner|freeze) (helper_error|owner_mismatch|auxiliary_freeze_failed(?: recovered)?|preactivation_recovery_failed|permission_denied|ledger_busy|ledger_error|helper_timeout|helper_launch_failed|helper_exit_failed|invalid_helper_output|invalid_failure_report|drain_blocked dispatching=[0-9]{1,9} profile_bindings=[0-9]{1,9} periodic_inflight=[0-9]{1,9}(?: recovered)?)\Z'
+
     - name: Stage and activate only the dedicated MCP runtime
       block:
-        - name: Stage reviewed isolated MCP runtime and advance current pointer
+        - name: Activate only the journal-bound candidate
           become: true
           ansible.builtin.command:
             argv:
               - /usr/bin/python3
               - -I
               - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
-              - --source
-              - "{{ mcp_source }}"
+              - --operation
+              - activate
               - --revision
               - "{{ mcp_sha.stdout }}"
+              - --token
+              - "{{ mcp_correlation.stdout }}"
+          changed_when: true
           register: mcp_staging
-          changed_when: mcp_activation_needed | bool
 
         - name: Verify staged runtime before service restart
           become: true
@@ -313,6 +393,8 @@
           ansible.builtin.uri:
             url: http://127.0.0.1:19010/mcp
             method: GET
+            follow_redirects: none
+            use_proxy: false
             status_code: 405
             timeout: 8
           register: mcp_gateway_check
@@ -332,6 +414,8 @@
           ansible.builtin.uri:
             url: http://127.0.0.1:19012/.well-known/oauth-authorization-server
             method: GET
+            follow_redirects: none
+            use_proxy: false
             status_code: 200
             return_content: true
             timeout: 8
@@ -348,19 +432,22 @@
               - mcp_discovery.json.authorization_response_iss_parameter_supported | bool
               - "'S256' in mcp_discovery.json.code_challenge_methods_supported"
       rescue:
-        - name: Restore previous pointer atomically if activation failed
+        - name: Restore journal-bound previous pointer atomically if activation failed
           become: true
-          ansible.builtin.shell: |
-            set -eu
-            cd /opt/gway-mcp
-            rm -f .mcp-rollback-new
-            ln -s "{{ mcp_original_target.stdout }}" .mcp-rollback-new
-            mv -Tf .mcp-rollback-new current
-          args:
-            executable: /bin/sh
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -I
+              - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+              - --operation
+              - rollback
+              - --revision
+              - "{{ mcp_original_target.stdout.split('/')[1] }}"
+              - --token
+              - "{{ mcp_correlation.stdout }}"
+          changed_when: true
           register: mcp_rollback_pointer
           ignore_errors: true
-          when: mcp_original_target.stdout is match('^releases/[0-9a-f]{40}$')
 
         - name: Restore original OAuth service unit exactly
           become: true
@@ -371,6 +458,9 @@
             group: root
             mode: '0644'
           register: mcp_rollback_oauth_unit
+          when:
+            - not (mcp_rollback_pointer.failed | default(true))
+            - not (mcp_rollback_pointer.skipped | default(false))
           ignore_errors: true
           no_log: true
 
@@ -383,6 +473,9 @@
             group: root
             mode: '0644'
           register: mcp_rollback_gateway_unit
+          when:
+            - not (mcp_rollback_pointer.failed | default(true))
+            - not (mcp_rollback_pointer.skipped | default(false))
           ignore_errors: true
           no_log: true
 
@@ -391,6 +484,9 @@
           ansible.builtin.systemd:
             daemon_reload: true
           register: mcp_rollback_reload
+          when:
+            - not (mcp_rollback_pointer.failed | default(true))
+            - not (mcp_rollback_pointer.skipped | default(false))
           ignore_errors: true
 
         - name: Restart previous private gateway after release rollback
@@ -426,6 +522,8 @@
           ansible.builtin.uri:
             url: http://127.0.0.1:19010/mcp
             method: GET
+            follow_redirects: none
+            use_proxy: false
             status_code: 405
             timeout: 3
           register: mcp_rollback_gateway_check
@@ -440,6 +538,8 @@
           ansible.builtin.uri:
             url: http://127.0.0.1:19012/.well-known/oauth-authorization-server
             method: GET
+            follow_redirects: none
+            use_proxy: false
             status_code: 200
             return_content: true
             timeout: 3
@@ -487,6 +587,23 @@
           changed_when: false
           no_log: true
 
+        - name: Reopen gateway admission only after verified rollback
+          become: true
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -I
+              - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+              - --operation
+              - finish
+              - --revision
+              - "{{ mcp_original_target.stdout.split('/')[1] }}"
+              - --token
+              - "{{ mcp_correlation.stdout }}"
+              - --verified
+          changed_when: true
+          when: mcp_rollback_result == 'rollback_healthy'
+
         - name: Stop on failed MCP release activation
           ansible.builtin.fail:
             msg: >-
@@ -500,3 +617,19 @@
                 'S256' in (mcp_rollback_oauth_check.json.code_challenge_methods_supported | default([])) else 'unhealthy' }};
               receipt: {{ 'written' if mcp_rollback_receipt.rc | default(1) == 0 else 'unavailable' }};
               correlation: {{ mcp_correlation.stdout }}.
+
+    - name: Finalize verified runtime transition
+      become: true
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+          - --operation
+          - finish
+          - --revision
+          - "{{ mcp_sha.stdout }}"
+          - --token
+          - "{{ mcp_correlation.stdout }}"
+          - --verified
+      changed_when: true

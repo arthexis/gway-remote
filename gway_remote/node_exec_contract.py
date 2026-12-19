@@ -6,10 +6,8 @@ imports no SSH, subprocess, os.system or execution service and makes no writes.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-import hashlib
 import json
 import re
-import secrets
 
 SCHEMA_VERSION = 1
 MAX_COMMAND_BYTES = 4096
@@ -25,6 +23,64 @@ DEFAULT_LIMITS = {
     "tasks_max": 32,
     "concurrent_jobs_per_node": 1,
 }
+# Candidate profiles require independent, explicit gateway and node opt-in.
+# The ordinary v1 operation and its 60-second default remain unchanged.
+PROFILE_PROTOCOL_VERSION = 2
+MEMORY_PROFILE_VERSION = 3
+PROFILE_SLOT_COSTS = {"default": 1, "standard": 2, "extended": 3}
+PROFILE_MEMORY_BYTES = {"standard": 512 * 2**20, "extended": 2**30}
+DEFAULT_MEMORY_BYTES = DEFAULT_LIMITS["memory_max_bytes"]
+MAX_PROFILE_MEMORY_CAPACITY = 2 * 2**30
+PROFILE_SUBMIT_OPERATION = "submit_profile"
+PROFILE_CAPABILITIES_OPERATION = "runtime_profiles"
+PROFILE_POLICY = "/etc/gway-remote/experimental-runtime-profiles.json"
+PROFILE_RPC_SECONDS = 15
+# /mcp's deployed upstream inactivity budget is 35s. Keep experimental
+# start replies below it; neither budget is a job runtime deadline.
+PROFILE_START_BRIDGE_SECONDS = 32
+PROFILE_START_WORK_SECONDS = 29
+EXPERIMENTAL_RUNTIME_PROFILES = {"standard": 300, "extended": 900}
+SYSTEMD_RUNTIME_MARGIN_SECONDS = 10
+STALE_RUNTIME_MARGIN_SECONDS = 30
+SYSTEMD_STOP_GRACE_SECONDS = 2
+LAUNCH_ACK_SECONDS = 10
+UNIT_PROBE_SECONDS = 5
+
+
+def experimental_runtime_seconds(profile):
+    if type(profile) is not str or profile not in EXPERIMENTAL_RUNTIME_PROFILES:
+        raise ValueError("unsupported experimental runtime profile")
+    return EXPERIMENTAL_RUNTIME_PROFILES[profile]
+
+
+def profile_memory_bytes(profile):
+    experimental_runtime_seconds(profile)
+    return PROFILE_MEMORY_BYTES[profile]
+
+
+def validate_profile_memory(seconds, memory):
+    # v2 receipts retain the historical 128 MiB limit.
+    expected = {300: PROFILE_MEMORY_BYTES["standard"], 900: PROFILE_MEMORY_BYTES["extended"]}
+    if type(seconds) is not int or seconds not in expected or type(memory) is not int or memory not in (DEFAULT_MEMORY_BYTES, expected[seconds]):
+        raise ValueError("invalid profile memory binding")
+    return memory
+
+
+def profile_wire_fields(binding):
+    memory = binding.get("memory_max_bytes", DEFAULT_MEMORY_BYTES)
+    fields = {"runtime_seconds": binding["seconds"], "profile_version": PROFILE_PROTOCOL_VERSION}
+    if memory != DEFAULT_MEMORY_BYTES:
+        fields.update(profile_version=MEMORY_PROFILE_VERSION, memory_max_bytes=memory)
+    return fields
+
+
+def runtime_drain_budget(seconds):
+    if type(seconds) is not int or seconds not in (60, 300, 900):
+        raise ValueError("unsupported runtime budget")
+    # Independent administrative upper bound, including launch/reconcile margin.
+    return seconds + 40
+
+
 STATES = frozenset({"queued", "running", "succeeded", "failed", "cancelled", "timed_out", "unknown"})
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "timed_out", "unknown"})
 TRANSITIONS = {
@@ -34,7 +90,7 @@ TRANSITIONS = {
 RELAY_ONLY_NODE = "ocpp-abb-1"
 RELAY_ONLY_OPERATIONS = frozenset({"submit", "result", "cancel", "limits", "periodic_health_submit", "periodic_health_result",
                                    "feed_provision_status", "feed_provision_install"})
-# ABB remains excluded from managed deployment and general provider federation.
+# ABB retains its relay-only boundary except for explicit deployment-only opt-ins.
 # Only the existing root-console, feed-only credential delivery is admitted.
 # The original relay-only grant remains unchanged. This narrow extension
 # allows discovery and read RPCs for one installed, read-only CSMS provider.
@@ -43,13 +99,161 @@ ABB_OCPP_READ_TOOLS = frozenset({"charger_list", "charger_status", "connector_li
                                  "transaction_list", "event_list"})
 
 
+# Exact typed Drive exception; no legacy provider_call or generic execute grant.
+ABB_DRIVE_SCOPES = {
+    "arthexis_drive_preview": "read", "arthexis_drive_context": "read",
+    "arthexis_drive_inspect": "read", "arthexis_drive_history": "read",
+    "arthexis_drive_prepare": "execute", "arthexis_drive_checkpoint": "execute",
+    "arthexis_drive_abandon": "execute",
+}
+
+
+# Keep the exact legacy catalog during the guarded receiver/gateway upgrade.
+ABB_ARTHEXIS_REVIEW_SCOPES = {**ABB_DRIVE_SCOPES, "arthexis_financial_evidence_review": "read"}
+ABB_ARTHEXIS_FINANCIAL_SCOPES = {**ABB_ARTHEXIS_REVIEW_SCOPES, "arthexis_financial_evidence_verify": "execute"}
+ABB_ARTHEXIS_DEPENDENCY_SCOPES = {
+    "arthexis_dependency_list": "read", "arthexis_dependency_inspect": "read",
+    "arthexis_dependency_impact": "read", "arthexis_dependency_cycles": "read",
+    "arthexis_dependency_affected": "read", "arthexis_dependency_extract": "read",
+    "arthexis_dependency_capture": "execute", "arthexis_dependency_incremental": "execute",
+}
+ABB_ARTHEXIS_PRODUCT_SCOPES = {**ABB_ARTHEXIS_FINANCIAL_SCOPES, **ABB_ARTHEXIS_DEPENDENCY_SCOPES}
+ABB_ARTHEXIS_WEBHOOK_SCOPES = {
+    "arthexis_webhook_status": "read",
+    "arthexis_webhook_enable": "execute",
+    "arthexis_webhook_disable": "execute",
+}
+ABB_ARTHEXIS_SCOPES = {**ABB_ARTHEXIS_PRODUCT_SCOPES, **ABB_ARTHEXIS_WEBHOOK_SCOPES}
+ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES = {
+    "arthexis_drive_release_train_bind": "execute",
+    "arthexis_drive_release_train_context": "read",
+    "arthexis_drive_release_train_checkpoint": "execute",
+    "arthexis_drive_release_train_checkpoint_reference": "read",
+    "arthexis_drive_release_train_track_effect": "execute",
+    "arthexis_drive_release_train_prepare_merge": "execute",
+    "arthexis_drive_release_train_reconcile": "read",
+    "arthexis_drive_release_train_refresh": "execute",
+}
+ABB_ARTHEXIS_TRAIN_CATALOG = {**ABB_ARTHEXIS_SCOPES, **ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES}
+ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES = {
+    "arthexis_drive_issue_lookup": "execute",
+    "arthexis_drive_issue_preview": "read",
+    "arthexis_drive_issue_start": "execute",
+}
+ABB_ARTHEXIS_ISSUE_CATALOG = {**ABB_ARTHEXIS_TRAIN_CATALOG, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES}
+ABB_ARTHEXIS_OBSERVATION_SCOPES = {"arthexis_observation_plan": "read", "arthexis_observation_refresh": "execute"}
+ABB_ARTHEXIS_CURRENT_SCOPES = {**ABB_ARTHEXIS_ISSUE_CATALOG, **ABB_ARTHEXIS_OBSERVATION_SCOPES}
+ABB_ARTHEXIS_CATALOGS = (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_REVIEW_SCOPES,
+                         ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_PRODUCT_SCOPES,
+                         ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG, ABB_ARTHEXIS_ISSUE_CATALOG, ABB_ARTHEXIS_CURRENT_SCOPES)
+
+
+def abb_drive_allowed(provider, tool, scope):
+    return (provider == "arthexis" and type(tool) is str
+            and tool in ABB_ARTHEXIS_CURRENT_SCOPES and scope in ("read", "execute")
+            and (scope == "execute" or ABB_ARTHEXIS_CURRENT_SCOPES[tool] == "read"))
+
+
+def abb_drive_registration(registration):
+    if registration.source_id != "arthexis" or not registration.enabled:
+        return False
+    executable = ("/opt/arthexis/releases/" + registration.revision
+                  + "/source/scripts/drive-provider-bridge.py")
+    return (registration.executable == executable
+            and registration.argv == (executable,) and registration.deployment is None)
+
+
+def webhook_annotations_allowed(tool):
+    annotations = tool.get("annotations")
+    return (type(annotations) is dict
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_WEBHOOK_SCOPES[tool["name"]] == "read")
+            and annotations.get("destructiveHint") is False
+            and annotations.get("idempotentHint") is True
+            and annotations.get("openWorldHint") is False)
+
+
+def release_train_annotations_allowed(tool):
+    annotations = tool.get("annotations")
+    return (type(annotations) is dict
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES[tool["name"]] == "read")
+            and annotations.get("destructiveHint") is False
+            and annotations.get("idempotentHint") is True
+            and annotations.get("openWorldHint") is False)
+
+
+def issue_drive_annotations_allowed(tool):
+    annotations = tool.get("annotations")
+    return (type(annotations) is dict
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES[tool["name"]] == "read")
+            and annotations.get("destructiveHint") is False
+            and annotations.get("idempotentHint") is True
+            and annotations.get("openWorldHint") is False)
+
+
+def observation_annotations_allowed(tool):
+    annotations = tool.get("annotations")
+    return (type(annotations) is dict
+            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_OBSERVATION_SCOPES[tool["name"]] == "read")
+            and annotations.get("destructiveHint") is False
+            and annotations.get("idempotentHint") is True
+            and annotations.get("openWorldHint") is False)
+
+
+def abb_provider_catalog_allowed(provider):
+    if abb_ocpp_catalog_allowed(provider):
+        return True
+    if type(provider) is not dict or provider.get("provider") != "arthexis":
+        return False
+    tools = provider.get("tools")
+    if type(tools) is not list:
+        return False
+    if provider.get("status") == "unavailable":
+        return not tools
+    from .mcp_tool_scope import required_scope
+    return (provider.get("status") == "available"
+            and provider.get("supports_provider_read") is True
+            and len(tools) in tuple(map(len, ABB_ARTHEXIS_CATALOGS))
+            and all(type(t) is dict and type(t.get("name")) is str
+                    and ABB_ARTHEXIS_CURRENT_SCOPES.get(t["name"]) == required_scope(t)
+                    and (t["name"] not in ABB_ARTHEXIS_WEBHOOK_SCOPES
+                         or webhook_annotations_allowed(t))
+                    and (t["name"] not in ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES
+                         or release_train_annotations_allowed(t))
+                    and (t["name"] not in ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES
+                         or issue_drive_annotations_allowed(t))
+                    and (t["name"] not in ABB_ARTHEXIS_OBSERVATION_SCOPES
+                         or observation_annotations_allowed(t))
+                    for t in tools)
+            and len({t["name"] for t in tools}) == len(tools)
+            and {t["name"] for t in tools} in tuple(map(set, ABB_ARTHEXIS_CATALOGS)))
+
+
+ABB_DEPLOYMENT_APPLICATIONS = frozenset({"arthexis", "ocpp_reports"})
+ABB_DEPLOYMENT_OPERATIONS = frozenset({"deployment_discovery", "deployment_preview",
+                                       "deployment_status", "deployment_run"})
+
+
+def validate_abb_deployment_application(application):
+    if type(application) is not str or application not in ABB_DEPLOYMENT_APPLICATIONS:
+        raise PermissionError("deployment_permission_denied")
+
+
 def validate_abb_relay_request(request):
     op = request["operation"]
+    if op in ABB_DEPLOYMENT_OPERATIONS:
+        if op != "deployment_discovery":
+            validate_abb_deployment_application(request.get("application"))
+        return
     if op in RELAY_ONLY_OPERATIONS or op == "provider_list":
         return
     if (op == "provider_read" and request.get("provider") == "ocpp"
             and type(request.get("tool")) is str
             and request["tool"] in ABB_OCPP_READ_TOOLS
+            and type(request.get("arguments")) is dict):
+        return
+    if (op in ("provider_owner_read", "provider_owner_execute")
+            and abb_drive_allowed(request.get("provider"), request.get("tool"),
+                                  op.removeprefix("provider_owner_"))
             and type(request.get("arguments")) is dict):
         return
     raise PermissionError("relay-only node operation denied")
@@ -90,6 +294,7 @@ _REQUEST = re.compile(r"[a-f0-9]{32}$")
 
 def command_digest(node: str, command: str, identity: str) -> str:
     """Unambiguous digest of request data, not a grant of permission."""
+    import hashlib
     encoded = json.dumps([SCHEMA_VERSION, node, command, identity],
                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -123,6 +328,7 @@ def preview(node, command, inventory, *, effective_concurrency=1):
         raise ValueError("invalid reported executor concurrency")
     # A preview is information, not a dispatch permit.
     # Its nonce must never be used as an execution request ID.
+    import secrets
     now = datetime.now(timezone.utc)
     return {
         "schema": SCHEMA_VERSION,

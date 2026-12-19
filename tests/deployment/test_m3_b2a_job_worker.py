@@ -37,7 +37,11 @@ class JobTests(unittest.TestCase):
             job_id = self.submit(cmd, runner=run)
         args, kwargs = captured[0]
         self.assertEqual(args[:3], ["systemd-run", "--user", "--collect"])
-        self.assertIn("--setenv=PYTHONPATH=/opt/gway-remote", args)
+        self.assertNotIn("--setenv=PYTHONPATH=/opt/gway-remote", args)
+        i = args.index("-c")
+        self.assertEqual(args[i-2:i], ["-I", "-B"])
+        self.assertIn("gway_remote.node_exec_worker", args[i+1])
+        self.assertEqual(args[i+2], str(worker.PACKAGE_DIRECTORY.parent))
         self.assertIn("--working-directory=/var/lib/gway-exec", args)
         self.assertIn("--property=KillMode=control-group", args)
         self.assertIn("--property=MemoryMax=134217728", args)

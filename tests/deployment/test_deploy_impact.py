@@ -23,6 +23,16 @@ class PushImpactTests(unittest.TestCase):
                      "gway_remote/development_evidence.py/extra"):
             self.assertEqual(classify_paths([*SAFE_PATHS, path]), "deploy")
 
+    def test_arthexis_abb_delivery_does_not_redeploy_backend(self):
+        reviewed = deploy_impact.ARTHEXIS_ABB_DELIVERY_PATHS | POLICY_PATHS
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_deployment_broker.py"})), "deploy")
+
+    def test_standalone_mail_changes_do_not_redeploy_backend(self):
+        reviewed = deploy_impact.GWAY_MAIL_DELIVERY_PATHS | POLICY_PATHS
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_http.py"})), "deploy")
+
     def test_agentops_status_readiness_workflow_does_not_redeploy(self):
         reviewed = deploy_impact._AGENTOPS_HTTPS_CUTOVER_PATHS | POLICY_PATHS
         self.assertIn("tests/core/test_task_status_cutover.py", reviewed)
@@ -314,11 +324,14 @@ class PushImpactTests(unittest.TestCase):
         self.assertIn("needs: admission", workflow)
         self.assertIn("WATCHTOWER_DEPLOY: ", workflow)
         self.assertEqual(workflow.count("needs.admission.outputs.deploy == 'true'"), 1)
-        admission, execution = workflow.split("\n  deploy:\n", 1)
+        admission, execution = workflow.split("\n  watchtower-baseline:\n", 1)
         self.assertNotIn("self-hosted", admission)
         self.assertIn("needs.admission.outputs.deploy == 'true'", execution)
         self.assertIn("needs.admission.outputs.watchtower_deploy", execution)
-        self.assertIn("needs.admission.result == 'success'", workflow)
+        self.assertIn("needs: admission", execution)
+        self.assertIn("needs: plan", execution)
+        self.assertIn("needs: [admission, watchtower-baseline]", execution)
+        self.assertIn("needs.admission.result == 'success'", execution)
         self.assertIn("github.event.before", workflow)
         self.assertIn("github.sha", workflow)
         # The guard must not classify changes to itself as safe.

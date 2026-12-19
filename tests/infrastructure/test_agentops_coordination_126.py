@@ -54,6 +54,42 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(self.ledger.resolve(NODES[0],intent(HIST))["state"],"replayed")
         self.assertEqual(self.ledger.counts(),{"historical":1,"released":1,"reserved":1})
 
+    def test_issue_scope_admits_two_issues_but_one_owner_per_issue(self):
+        first = {**intent("1"*64, "1"*32), "issue_key": "a"*64}
+        duplicate = {**intent("2"*64, "2"*32), "issue_key": "a"*64}
+        other = {**intent("3"*64, "3"*32), "issue_key": "b"*64}
+        gate = Barrier(2)
+        def attempt(pair):
+            node, row = pair
+            gate.wait(timeout=5)
+            return self.ledger.resolve(node, row)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            admitted = list(pool.map(attempt, zip(NODES, [first, duplicate])))
+        self.assertEqual(sorted(row["state"] for row in admitted), ["busy", "reserved"])
+        winner = next(i for i, row in enumerate(admitted) if row["state"] == "reserved")
+        self.assertEqual(self.ledger.resolve(NODES[1-winner], other)["state"], "reserved")
+        rival = [first, duplicate][1-winner]
+        # Terminal evidence for the other issue cannot release the winning claim.
+        self.assertEqual(self.ledger.resolve(NODES[1-winner], {**other, "state": "terminal"})["state"], "released")
+        self.assertEqual(self.ledger.resolve(NODES[1-winner], rival)["state"], "busy")
+        claim = {**admitted[winner], "state": "terminal"}
+        with self.assertRaises(ValueError):
+            self.ledger.resolve(NODES[winner], {**claim, "issue_key": "b"*64})
+        self.assertEqual(self.ledger.resolve(NODES[winner], claim)["state"], "released")
+        self.assertEqual(self.ledger.resolve(NODES[1-winner], rival)["state"], "reserved")
+
+    def test_legacy_and_repo_wide_claims_do_not_cross_issue_cutover(self):
+        legacy = intent("1"*64, "1"*32)
+        scoped = {**intent("2"*64, "2"*32), "issue_key": "a"*64}
+        self.assertEqual(self.ledger.resolve(NODES[0], legacy)["state"], "reserved")
+        self.assertEqual(self.ledger.resolve(NODES[1], scoped)["state"], "busy")
+        self.assertEqual(self.ledger.resolve(NODES[0], {**legacy, "state": "terminal"})["state"], "released")
+        self.assertEqual(self.ledger.resolve(NODES[1], scoped)["state"], "reserved")
+        self.assertEqual(self.ledger.resolve(NODES[0], intent("3"*64, "3"*32))["state"], "busy")
+        external = {**intent("4"*64, "4"*32), "kind": "external_repository"}
+        enabled = c.Ledger(self.path, epoch=EPOCH, members=NODES, external_enabled=True)
+        self.assertEqual(enabled.resolve(NODES[0], external)["state"], "busy")
+
     def test_legacy_repo_index_migrates_without_retiring_claims(self):
         first=self.ledger.resolve(NODES[0],intent())
         with sqlite3.connect(self.path) as db:
@@ -198,3 +234,69 @@ class ExternalClaims(unittest.TestCase):
         self.ledger.resolve(NODES[0],external)
         self.assertEqual(disabled.resolve(NODES[1],intent("2"*64))["state"],"busy")
         self.assertEqual(disabled.resolve(NODES[0],{**external,"state":"terminal"})["state"],"released")
+
+
+class ScopedQuotaTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timedelta, timezone
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path=Path(tmp.name)/"state.sqlite3"
+        self.scope={"node":NODES[0],"issue_identity":IDENT,"account_partition":"7"*64,
+                    "probe_identity":"8"*64,
+                    "expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()}
+        self.ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_scopes=[self.scope])
+        self.ledger.initialize([])
+        self.probe={**intent("8"*64,token="9"*32,repo="7"*64),"kind":"quota_probe"}
+
+    def test_exact_issue_claim_and_single_probe(self):
+        with self.assertRaises(ValueError):
+            self.ledger.resolve(NODES[0],self.probe)
+        claim=self.ledger.resolve(NODES[0],intent())
+        for node,row in [(NODES[1],self.probe),(NODES[0],{**self.probe,"repo":"6"*64}),
+                         (NODES[0],{**self.probe,"identity":"5"*64})]:
+            with self.assertRaises(ValueError):
+                self.ledger.resolve(node,row)
+        self.assertEqual(self.ledger.resolve(NODES[0],self.probe)["state"],"reserved")
+        # Existing global authority is unchanged; same account still exclusive.
+        broad=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True)
+        self.assertEqual(broad.resolve(NODES[1],{**self.probe,"identity":"5"*64})["state"],"busy")
+        revoked=c.Ledger(self.path,epoch=EPOCH,members=NODES)
+        self.assertEqual(revoked.resolve(NODES[0],{**self.probe,"state":"terminal","outcome":"eligible"})["state"],"released")
+        self.assertEqual(self.ledger.resolve(NODES[0],self.probe)["state"],"replayed")
+        self.assertEqual(self.ledger.resolve(NODES[0],{**claim,"state":"pending"})["state"],"reserved")
+
+    def test_expired_or_released_issue_denied(self):
+        claim=self.ledger.resolve(NODES[0],intent())
+        expired=c.Ledger(self.path,epoch=EPOCH,members=NODES,
+                         quota_scopes=[{**self.scope,"expires_at":"2000-01-01T00:00:00Z"}])
+        with self.assertRaises(ValueError):
+            expired.resolve(NODES[0],self.probe)
+        self.ledger.resolve(NODES[0],{**claim,"state":"terminal"})
+        with self.assertRaises(ValueError):
+            self.ledger.resolve(NODES[0],self.probe)
+
+    def test_denied_pending_does_not_block_independent_ack(self):
+        self.ledger.resolve(NODES[0],intent())
+        other=intent("f"*64,token="1"*32)
+        denied={**self.probe,"identity":"5"*64}
+        applied=[]
+        class Wire:
+            def invoke(self,p):
+                node=p["node"]
+                if p["operation"].endswith("snapshot"):
+                    data={"node":node,"epoch":EPOCH,"intents":[denied,other] if node==NODES[0] else []}
+                else:
+                    applied.extend(p["decisions"])
+                    data={"node":node,"epoch":EPOCH,"applied":len(p["decisions"])}
+                return {"node":node,"request_id":p["request_id"],"result":data}
+        result=c.tick(self.ledger,Wire())
+        self.assertEqual(result[NODES[0]]["quota_denied"],1)
+        self.assertEqual(applied,[{**other,"state":"reserved"}])
+        self.assertEqual(self.ledger.counts()["reserved"],2)
+
+    def test_scope_rejects_other_node_and_duplicate_issue(self):
+        for scopes in ([{**self.scope,"node":NODES[1]}],
+                       [self.scope,{**self.scope,"probe_identity":"5"*64}]):
+            with self.assertRaises(ValueError):
+                c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_scopes=scopes)

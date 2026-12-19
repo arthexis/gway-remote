@@ -38,7 +38,29 @@ exec 9<>"$state/deploy.lock"
 flock -n 9 || { echo "Watchtower deployment already running" >&2; exit 3; }
 
 tmp=$(mktemp -d "$state/watchtower-auto.XXXXXXXX")
-trap 'rm -rf -- "$tmp"' EXIT HUP INT TERM
+# One identity per deployment attempt, including repeated deployments of a SHA.
+notice_id=
+notice_ready=false
+watchtower_notice() {
+  [ "$notice_ready" = true ] || return 0
+  GWAY_DEPLOY_LCD_NOTIFICATIONS=1 PYTHONPATH="$tmp/source" /usr/bin/python3 -c '
+import sys
+from gway_remote.deployment_sound import DeploymentSound
+DeploymentSound("gway-remote", sys.argv[1], revision=sys.argv[2],
+                node="watchtower", origin_node="gelectriic.com")(sys.argv[3])
+' "$notice_id" "$sha" "$1" >/dev/null 2>&1 || :
+}
+watchtower_cleanup() {
+  result=$?
+  trap - EXIT HUP INT TERM
+  if [ "$result" -ne 0 ]; then watchtower_notice deploy-failed; fi
+  rm -rf -- "$tmp"
+  exit "$result"
+}
+trap watchtower_cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # A disposable, pinned checkout avoids modifying a dirty operator checkout.
 # This is the reviewed public/private repo URL already used by the operator.
@@ -49,13 +71,31 @@ observed=$(git -C "$tmp/source" rev-parse --verify HEAD)
   echo "Main advanced or does not match reviewed SHA; refusing deployment" >&2
   exit 3
 }
+# Recheck the admitted local baseline under the ordinary deployment lock.
+if [ "${GWAY_DEPLOY_PARALLEL:-false}" = true ]; then
+  baseline=$(readlink /opt/gway-mcp/current)
+  [ "$baseline" = "releases/${PUSH_BEFORE:?missing admitted baseline}" ] ||
+    [ "$baseline" = "releases/$sha" ] || {
+      echo "Watchtower baseline changed after admission" >&2; exit 3;
+    }
+fi
 git -C "$tmp/source" checkout --quiet --detach "$sha"
 [ -z "$(git -C "$tmp/source" status --porcelain)" ] || exit 3
 
-# This existing playbook performs staged activation, checks the OAuth/gateway
-# services and restores the previous release pointer/units on failure.
-ansible-playbook -i localhost, -c local \
-  "$tmp/source/ansible/playbooks/watchtower-mcp.yml"
+# Opt in only when the private source route is provisioned.
+if [ -f "$HOME/.config/gway-lcd-sound/server-source.json" ] &&
+   [ -f "$HOME/.config/gway-lcd-sound/server-source.token" ] &&
+   notice_id=$(/usr/bin/python3 -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null) &&
+   [ -n "$notice_id" ]; then
+  notice_ready=true
+fi
+watchtower_notice deploy-started
+
+# Reuse the operator handoff in this shell so it can release and reacquire
+# fd 9 around the local transaction. Unfinished journals require recovery.
+. "$tmp/source/scripts/watchtower-mcp-transaction.sh"
+watchtower_mcp_transaction "$tmp/source" "$sha"
+watchtower_notice deploy-activated
 
 # Enrollment is a distinct pre-provisioned Watchtower-only service. Refresh it
 # from the same reviewed SHA; never run this play on a satellite or gway-001.
@@ -102,4 +142,5 @@ with urlopen("http://127.0.0.1:19012/.well-known/oauth-authorization-server",
 assert result["issuer"] == "https://remote.arthexis.com"
 assert "S256" in result["code_challenge_methods_supported"]
 PY
+watchtower_notice deploy-verified
 printf 'watchtower_mcp_revision=%s\n' "$sha"

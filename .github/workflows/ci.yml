@@ -28,17 +28,53 @@ jobs:
       - name: Install isolated B2 verifier dependency (infrastructure only)
         if: matrix.group == 'infrastructure'
         run: python -m pip install 'webauthn==3.0.1'
+      - name: Install WayVNC deployment test dependencies
+        if: matrix.group == 'deployment'
+        run: |
+          python -m pip install 'PyYAML>=6,<7' 'Jinja2>=3,<4'
+          sudo apt-get update
+          sudo apt-get install -y acl
       - name: Run subsystem tests with timings
         run: python -m pytest tests/${{ matrix.group }} -v --durations=0 --durations-min=0
+      - name: Exercise AgentOps provider and runtime contract
+        if: matrix.group == 'core'
+        run: python -m pytest tests/test_agentops_mcp_submit.py tests/test_mcp_agentops_runtime.py -v
       - name: Exercise root-level workspace inspect security suite
         if: matrix.group == 'core'
-        run: python -m pytest tests/test_workspace_inspect_mcp.py -v
+        run: python -m pytest tests/test_workspace_inspect_mcp.py tests/test_abb_deployment_policy.py -v
       - name: Exercise signed bridge response budgets and isolated HTTP gateway
         if: matrix.group == 'core'
         run: python -m pytest tests/test_mcp_bridge_gateway_dispatch.py tests/test_mcp_bridge_multinode_p2.py tests/test_mcp_bridge_transport.py -v
       - name: Exercise root-level Android MCP security and federation contracts
         if: matrix.group == 'core'
         run: python -m pytest tests/test_mcp_android_device.py -v
+
+  networkmanager-uplink:
+    name: NetworkManager uplink / isolated DHCP and routing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise real NetworkManager in a disposable container and namespaces
+        run: |
+          sudo modprobe wireguard
+          # Docker Official Image mirrored by ECR Public, pinned to the same manifest.
+          image=public.ecr.aws/docker/library/debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          for attempt in 1 2 3; do
+            if docker pull "$image"; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep "$((attempt * 15))"
+          done
+          docker run --rm --privileged \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" \
+            --workdir /workspace "$image" bash -ec '
+              apt-get update
+              apt-get install -y --no-install-recommends ansible-core busybox dbus iproute2 \
+                iputils-ping network-manager procps python3-websockets systemd wireguard-tools
+              bash scripts/test-nm-uplink-isolated.sh
+            '
 
   bootstrap:
     name: Bootstrap / enrollment, repair and host trust
@@ -115,15 +151,31 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/periodic-health-receiver.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-periodic-execution-health.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-node-routing.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-supervisor.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/validate-mcp-source-provision.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/mcp-external-monitor.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
           ansible-playbook --syntax-check -i 'gway-004,' ansible/migrate-executor-004.yml
+      - name: Validate isolated satellite staging plan
+        run: python -m pytest tests/deployment/test_satellite_profile.py -v
       - name: Observe deployment E2E in disposable inventory (no deployment)
         env:
           GWAY_OBSERVE_RUN_E2E: '1'
         run: python -m pytest tests/deployment/test_observe_ansible_e2e.py -v
+
+      - name: Check out the exact Watchtower PR revision for isolated acceptance
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exercise Watchtower transaction supervisor on isolated systemd runner
+        env:
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          python -m pytest tests/deployment/test_mcp_runtime_stage.py tests/deployment/test_watchtower_mcp_ansible.py tests/deployment/test_watchtower_auto_deploy.py -q
+          bash scripts/test-watchtower-supervisor-systemd.sh
 
   ansible-core-2-12:
     name: Ansible Core 2.12 syntax
@@ -143,6 +195,8 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/periodic-health-receiver.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-periodic-execution-health.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-node-routing.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-supervisor.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/validate-mcp-source-provision.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
           ansible-playbook --syntax-check -i 'gway-004,' ansible/migrate-executor-004.yml
@@ -164,12 +218,16 @@ jobs:
       - name: Validate generated relay configuration on real Debian OpenSSH
         run: |
           set -euo pipefail
-          for release in bookworm trixie; do
+          # Docker Official Images mirrored by ECR Public, pinned to the same manifests.
+          for image in \
+            bookworm@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75 \
+            trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2; do
+            release=${image%%@*}
             echo "::group::Debian ${release} sshd -t and sshd -T"
             docker run --rm --network=bridge \
               --mount type=bind,src="$PWD",dst=/repo,readonly \
               --workdir /repo \
-              "debian:${release}" \
+              "public.ecr.aws/docker/library/debian:${image}" \
               sh -ec 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server python3 python3-yaml >/dev/null && python3 scripts/validate-ssh-relay.py'
             echo "::endgroup::"
           done
@@ -178,7 +236,7 @@ jobs:
     name: CI
     if: always()
     # Every independent PR validation job must be required here; see tests/support/test_ci_gate.py.
-    needs: [unit, bootstrap, mcp-provider-lifecycle-ansible, webauthn-python310, validation, ansible-core-2-12, ssh-config]
+    needs: [unit, bootstrap, mcp-provider-lifecycle-ansible, webauthn-python310, validation, ansible-core-2-12, ssh-config, networkmanager-uplink]
     runs-on: ubuntu-latest
     steps:
       - name: Require all pull request checks

@@ -63,6 +63,22 @@ def check_receipt(receipt,*,invoke):
     return {'node':NODE,'scope':PROBE_SCOPE,'configured':True,'parent_id':receipt['parent_id'],'parent_expires_at':receipt['parent_expires_at'],'delivery':'verified','live_probe':'pending','recovery_enabled_by_command':False}
 
 
+def diagnostic(*, invoke=child):
+    """Return only bounded, non-secret evidence; never provision a credential."""
+    old = invoke(GATEWAY, 'renewal-status', {})
+    if type(old) is not dict: raise ValueError('invalid node status')
+    result = {'configured': old.get('configured') is True,
+              'pending': old.get('pending') if type(old.get('pending')) is bool else None,
+              'refresh_ready': old.get('refresh_state') == 'ready', 'parent_valid': False}
+    parent = old.get('parent_id')
+    if result['configured'] and isinstance(parent, str) and ID.fullmatch(parent):
+        verified = invoke(AUTH, 'verify', {'parent_id': parent})
+        if type(verified) is not dict: raise ValueError('invalid parent status')
+        result['parent_valid'] = (verified.get('valid') is True and
+                                  verified.get('parent_expires_at') == old.get('parent_expires_at'))
+    return result
+
+
 def provision(days,*,invoke=child):
     old=invoke(GATEWAY,'status',{})
     if old!={'configured':False}:return check_receipt(old,invoke=invoke)
@@ -108,9 +124,13 @@ def renew_existing(days, lead_days, *, invoke=child, now=time.time, force=False)
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('node',choices=[NODE]);parser.add_argument('--days',type=int,default=30)
-    parser.add_argument('--renew-before-days',type=int);parser.add_argument('--force',action='store_true');args=parser.parse_args(argv)
+    parser.add_argument('--renew-before-days',type=int);parser.add_argument('--force',action='store_true');parser.add_argument('--status',action='store_true');args=parser.parse_args(argv)
     try:
-        if os.geteuid()!=0 or not sys.stdin.isatty() or not sys.stdout.isatty():raise PermissionError('interactive root console required')
+        if os.geteuid()!=0:raise PermissionError('root required')
+        if args.status:
+            if args.force or args.renew_before_days is not None: raise ValueError('invalid status options')
+            print(json.dumps(diagnostic(),sort_keys=True)); return 0
+        if not sys.stdin.isatty() or not sys.stdout.isatty():raise PermissionError('interactive root console required')
         if not 1<=args.days<=30:raise ValueError('invalid lifetime')
         if args.renew_before_days is not None and not 1<=args.renew_before_days<args.days:raise ValueError('invalid renewal window')
         if args.force and args.renew_before_days is None:raise ValueError('force requires renewal mode')

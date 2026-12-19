@@ -67,7 +67,7 @@ class ApiTests(LocalApiCase):
         self.assertGreaterEqual(body["execution_ns"], 0)
 
     def test_agent_issue_acknowledgement_is_not_execution_completion(self):
-        payload = b'{"command":"agent-issue","arguments":{"ref":"owner/repo#2","at":"2026-10-13T15:00:00Z"}}'
+        payload = b'{"command":"agent-issue","arguments":{"ref":"owner/repo#2","at":"2026-10-13T15:00:00Z","execution_mode":"automatic"}}'
         for state, expected in (("requested", "requested"),
                                 ("already_requested", "already_requested"),
                                 ("launch_unconfirmed", "unknown")):

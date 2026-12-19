@@ -194,3 +194,11 @@ without links. Check the entire response, including counts and truncation,
 and separately verify a matching HTTPS timing receipt per call. Do not treat
 a transport receipt on its own as proof of success. Preserve the existing
 fallback only when the worker has not accepted the call.
+
+The provider prerequisite is a separate rollout: the revision bound by the
+active 001 repo manifest must include gway-repo #23
+(`ccbc9ef7f95b2c1f0177f5175f1cbefc0d72e820`) or equivalent page-bound validation.
+A normal linked-PR reply does not prove this guard. The active 001 manifest on
+2026-12-19 was still at `32a5aee13d02943a893a099cfe895dcea5f60f2f`, before the fix.
+Do not enable either peer until the installed version is verified; this change
+does not stage, roll out, or activate the provider.

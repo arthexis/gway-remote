@@ -50,13 +50,24 @@ class WireModeTests(unittest.TestCase):
         self.assertTrue(repo_prs_evidence(envelope(payload), args))
         self.assertTrue(repo_prs_evidence(envelope({
             **payload, "summary": {"pull_requests": 21, "events_scanned": 300, "timeline_truncated": True},
-            "pull_requests": [{}] * 20, "pull_requests_truncated": True,
+            "pull_requests": [{"repository": "arthexis/gway-remote", "number": n}
+                              for n in range(1, 21)], "pull_requests_truncated": True,
         }), args))
         for changed in ({"issue": 982}, {"repository": "other/gway-remote"},
                         {"pull_requests_truncated": 0}, {"pull_requests": [{}]},
                         {"summary": {**payload["summary"], "events_scanned": 301}}):
             self.assertFalse(repo_prs_evidence(envelope({**payload, **changed}), args))
         self.assertFalse(repo_prs_evidence(envelope(payload, error=True), args))
+        linked = {**payload, "summary": {**payload["summary"], "pull_requests": 2}}
+        first = {"repository": "arthexis/gway-remote", "number": 17}
+        valid = {"repository": "arthexis/gway-box", "number": 17}
+        self.assertTrue(repo_prs_evidence(envelope({**linked, "pull_requests": [first, valid]}), args))
+        for invalid in ({}, {**first, "number": True}, {**first, "number": -1},
+                        {**first, "repository": "arthexis/.."},
+                        {**first, "repository": "Arthexis/GWay-Remote"}):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(repo_prs_evidence(
+                    envelope({**linked, "pull_requests": [first, invalid]}), args))
 
     def test_ledger_pages_have_separate_flags_and_require_v3(self):
         self.assertEqual(sc.ledger_pages_enabled({}), frozenset())
@@ -948,6 +959,44 @@ class LoopbackTLS(unittest.TestCase):
                                   (sc.REVIEW_SUMMARY, {"number": 977, "summary_only": True})):
             self._assert_exact_tls_lookup(operation, "repo_reads",
                                           {"repository": "arthexis/gway-remote", **params}, data)
+
+    def test_repo_prs_tls_receipt_preserves_result_and_rejects_invalid_evidence(self):
+        self.channel.extended_reads = self.channel.page_reads = True
+        self.channel.repo_reads = frozenset({sc.REPO_PRS})
+        args = {"repository": "arthexis/gway-remote", "number": 981}
+        base = {"repository": args["repository"], "issue": args["number"],
+                "kind": "issue_pull_requests", "pull_requests_truncated": False,
+                "summary": {"pull_requests": 1, "events_scanned": 1, "timeline_truncated": False},
+                "pull_requests": [{"repository": "arthexis/gway-box", "number": 17}]}
+        for changes, envelope, outcome in (({}, {}, "returned"),
+                                            ({"pull_requests": [{}]}, {}, "invalid_result"),
+                                            ({"issue": 982}, {}, "invalid_result"),
+                                            ({}, {"isError": True}, "invalid_result")):
+            with self.subTest(outcome=outcome, changes=changes, envelope=envelope):
+                connection = self.connect()
+                self.waiting.clear()
+                with ThreadPoolExecutor() as pool, patch("sys.stderr") as stderr:
+                    waiting = pool.submit(self.exchange, connection,
+                        {"poll": True, "offers": [*sorted(sc.BASE_READS), sc.REPO_PRS]}, sc.PATH_V3)
+                    self.assertTrue(self.waiting.wait(2))
+                    pending = pool.submit(self.channel.call, sc.REPO_PRS, args)
+                    status, raw = waiting.result(2)
+                    self.assertEqual(status, 200)
+                    rid = json.loads(raw)["request"]
+                    result = {"content": [{"type": "text", "text": json.dumps({**base, **changes})}],
+                              **envelope}
+                    self.assertEqual(self.exchange(connection, {"request": rid, "result": result},
+                                                   sc.PATH_V3), (204, b""))
+                    self.assertEqual(pending.result(2), result)
+                    evidence = "".join(str(call.args[0]) for call in stderr.write.call_args_list)
+                    self.assertIn("operation=github_issue_prs outcome=" + outcome, evidence)
+                    self.assertNotIn(args["repository"], evidence)
+                    self.assertNotIn("arthexis/gway-box", evidence)
+                    self.assertNotIn(rid, evidence)
+                connection.close()
+                with self.channel._lock:
+                    self.assertTrue(self.channel._lock.wait_for(
+                        lambda: not self.channel._active, timeout=2))
 
     def test_observe_summary_requires_both_https_opt_ins(self):
         self.channel.extended_reads = self.channel.page_reads = True

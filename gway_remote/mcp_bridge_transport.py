@@ -235,7 +235,22 @@ class BridgeUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServe
                 self._lock_fd = None
 
 
-def call_unix(path, key, envelope, *, timeout=5, session_id=None, require_signed_reply=False):
+def call_unix(path, key, envelope, *, timeout=5, session_id=None, require_signed_reply=False,
+              total_timeout=None):
+    # The legacy timeout remains a per-socket-operation bound. Profile starts
+    # additionally have a monotonic deadline across connect/send/read.
+    if total_timeout is not None and (type(total_timeout) not in (int, float)
+            or not 0 < total_timeout <= 60):
+        raise ValueError("invalid bridge total timeout")
+    deadline = None if total_timeout is None else time.monotonic() + total_timeout
+
+    def budget():
+        if deadline is None:
+            return timeout
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("bridge response deadline exceeded")
+        return min(timeout, remaining)
     if session_id is None:
         payload = canonical({"envelope": envelope, "signature": sign(key, envelope)})
     else:
@@ -244,11 +259,28 @@ def call_unix(path, key, envelope, *, timeout=5, session_id=None, require_signed
     if len(payload) > MAX_WIRE:
         raise ValueError("request too large")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(timeout)
+        sock.settimeout(budget())
         sock.connect(str(path))
+        sock.settimeout(budget())
         sock.sendall(payload + b"\n")
-        with sock.makefile("rb") as stream:
-            reply = stream.readline(MAX_REPLY + 2)
+        if deadline is None:
+            with sock.makefile("rb") as stream:
+                reply = stream.readline(MAX_REPLY + 2)
+        else:
+            # readline with a socket timeout permits indefinitely trickled
+            # fragments. Bound every recv by the remaining total budget.
+            reply = bytearray()
+            while len(reply) < MAX_REPLY + 2:
+                sock.settimeout(budget())
+                chunk = sock.recv(min(4096, MAX_REPLY + 2 - len(reply)))
+                if not chunk:
+                    break
+                newline = chunk.find(b"\n")
+                reply.extend(chunk if newline < 0 else chunk[:newline+1])
+                if newline >= 0:
+                    break
+            budget()
+            reply = bytes(reply)
     if not reply.endswith(b"\n") or len(reply) > MAX_REPLY + 1:
         raise ValueError("invalid bridge response")
     response = json.loads(reply)

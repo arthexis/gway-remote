@@ -36,7 +36,7 @@
   },
   "register --help": {
     "code": 0,
-    "stdout_sha256": "25ea797c52a75627d3bffc077a56c79b87e58d556439fc483d2362489a00508d",
+    "stdout_sha256": "9098e8b696d5b52afaa9516f12aef09a4e316e4bb50956a01d49ba493f80a52c",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "watchtower --help": {
@@ -82,12 +82,12 @@
   "register": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "776585ee8ce3ef3501efbec1b3029a4d1b114a1ef9eddaef07abf5ee74bb91c9"
+    "stderr_sha256": "ab7dbd5d1516986cf3bcb42bb3f918cc0cfb1c58c43e4b7c66aa72d36435cfbc"
   },
   "bearer issue --days oops": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "1e68d7da5b4e22ccf36bbdb05d23849bf2bc7a97f0c94a296bab307565c671c1"
+    "stderr_sha256": "b38e4c88865120972c63b82ca5c365df72b998b808e8494f0094e5563ceb2621"
   },
   "exec status": {
     "code": 2,

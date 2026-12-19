@@ -273,7 +273,6 @@ def observe_summary_evidence(result, arguments, request_id):
             and all(type(value[key]) is bool for key in value.keys() & _OBSERVE_FLAGS))
 
 
-
 def repo_prs_evidence(result, arguments):
     """Verify a linked-PR result without changing or logging its contents."""
     if type(result) is not dict or result.get("isError", False) is not False:
@@ -297,9 +296,19 @@ def repo_prs_evidence(result, arguments):
     if type(summary) is not dict or type(pulls) is not list:
         return False
     count, scanned = summary.get("pull_requests"), summary.get("events_scanned")
-    return (_integer(scanned, 0, 300) and _integer(count, 0, scanned)
+    if not (_integer(scanned, 0, 300) and _integer(count, 0, scanned)
             and type(summary.get("timeline_truncated")) is bool
             and summary["timeline_truncated"] == (scanned == 300)
             and len(pulls) == min(count, 20)
-            and all(type(pull) is dict for pull in pulls)
-            and value.get("pull_requests_truncated") is (count > 20))
+            and value.get("pull_requests_truncated") is (count > 20)):
+        return False
+    identities = set()
+    for pull in pulls:
+        if (type(pull) is not dict or not _repo(pull.get("repository"))
+                or not _integer(pull.get("number"), 1, 2**31 - 1)):
+            return False
+        identity = (pull["repository"].lower(), pull["number"])
+        if identity in identities:
+            return False
+        identities.add(identity)
+    return True

@@ -15,13 +15,19 @@ PLAYBOOK = ROOT / "ansible/playbooks/watchtower-mcp.yml"
 class WatchtowerMCPDeployContract(unittest.TestCase):
     def test_standard_deploy_calls_separate_mcp_ansible_when_enabled(self):
         text = WRAPPER.read_text()
-        self.assertIn("ansible/playbooks/watchtower-mcp.yml", text)
+        supervisor = (ROOT / "scripts/stage-mcp-runtime.py").read_text()
+        handoff = (ROOT / "scripts/watchtower-mcp-transaction.sh").read_text()
+        self.assertIn('. "$ROOT/scripts/watchtower-mcp-transaction.sh"', text)
+        self.assertIn("ansible/playbooks/watchtower-mcp-supervisor.yml", handoff)
+        self.assertNotIn("ansible/playbooks/watchtower-mcp.yml", text)
+        self.assertIn("ansible/playbooks/watchtower-mcp.yml", supervisor)
+        self.assertIn("--supervised-deploy", handoff)
         self.assertIn("ansible/playbook.yml", text)
         self.assertIn("/etc/gway-mcp-gateway/link.env", text)
         self.assertIn("systemctl is-enabled --quiet gway-mcp-link.service", text)
         self.assertIn("GWAY_REMOTE_SKIP_MCP", text)
         self.assertIn("flock -n 9", text)
-        self.assertLess(text.index("watchtower-mcp.yml"), text.index("# This marker is only a hint"))
+        self.assertLess(text.index("watchtower_mcp_transaction "), text.index("# This marker is only a hint"))
         outcome = subprocess.run(["sh", "-n", str(WRAPPER)], text=True, capture_output=True)
         self.assertEqual(outcome.returncode, 0, outcome.stderr)
 
@@ -32,7 +38,8 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
             "gway-mcp-link.service", "mcp_sha.stdout",
             "authorization_response_iss_parameter_supported",
             "mcp_original_target", "mcp_original_unit",
-            "ansible.builtin.uri", "rescue:", "mv -Tf",
+            "ansible.builtin.uri", "rescue:", "Journal exact releases",
+            "Restore journal-bound previous pointer", "--operation", "--token", "--verified",
             "gway-mcp-gateway.service",
         ):
             self.assertIn(required, text)
@@ -41,7 +48,7 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
             "ocpp-reports", "ssh-config", "authorized_keys",
             "gway-mcp-private-bridge.service",
             "link.env\n            content:", "state: enabled",
-            "apt:", "pip:",
+            "apt:", "pip:", "mv -Tf",
         ):
             self.assertNotIn(forbidden, text)
 

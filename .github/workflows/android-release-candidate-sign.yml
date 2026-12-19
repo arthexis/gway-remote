@@ -2,6 +2,12 @@ name: Android release candidate (sign only)
 on:
   workflow_dispatch:
     inputs:
+      source_repository:
+        description: Exact repository origin (legacy default)
+        required: false
+        type: choice
+        options: [arthexis/gway-remote, arthexis/gway-android]
+        default: arthexis/gway-remote
       build_run_id:
         required: true
         type: string
@@ -34,6 +40,12 @@ jobs:
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
+      SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+      APPROVED_REPOSITORY: ${{ vars.RC_APPROVED_SOURCE_REPOSITORY }}
+      APPROVED_REPOSITORY_ID: ${{ vars.RC_APPROVED_REPOSITORY_ID }}
+      APPROVED_SOURCE_TREE: ${{ vars.RC_APPROVED_SOURCE_TREE }}
+      APPROVED_CANDIDATE_ID: ${{ vars.RC_APPROVED_CANDIDATE_ID }}
+      EXTERNAL_SIGNING_ENABLED: ${{ vars.ANDROID_RC_EXTERNAL_SIGNING_ENABLED }}
       BUILD_RUN: ${{ inputs.build_run_id }}
       ARTIFACT_ID: ${{ inputs.artifact_id }}
       EXPECTED_SHA: ${{ inputs.expected_sha }}
@@ -58,6 +70,25 @@ jobs:
           [[ "$BUILD_RUN" =~ ^[1-9][0-9]*$ && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" == "$APPROVED_SOURCE" ]]
           [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && "$WORKFLOW_SHA" == "$APPROVED_WORKFLOW" ]]
+          if [[ "$SOURCE_REPOSITORY" == arthexis/gway-android ]]; then
+            [[ "$EXTERNAL_SIGNING_ENABLED" == true && "$GITHUB_REPOSITORY" == arthexis/gway-remote && "$GITHUB_SHA" == "$WORKFLOW_SHA" ]]
+            check_main() {
+              [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$WORKFLOW_SHA" ]]
+              [[ "$(gh api "repos/arthexis/gway-android/branches/main" --jq .commit.sha)" == "$EXPECTED_SHA" ]]
+            }
+            check_main
+            # Fetch only trusted backend verification modules at the exact signer
+            # revision. Never execute client repository or APK contents.
+            TRUSTED="$RUNNER_TEMP/rc-trusted"
+            mkdir -m 700 "$TRUSTED"
+            mkdir -m 700 "$TRUSTED/gway_remote"
+            for module in android_release_candidate android_rc_external android_rc_contracts android_rc_metrics; do
+              gh api "repos/$GITHUB_REPOSITORY/contents/gway_remote/$module.py?ref=$GITHUB_SHA" --jq .content | base64 --decode > "$TRUSTED/gway_remote/$module.py"
+              test -s "$TRUSTED/gway_remote/$module.py"
+            done
+            (cd "$TRUSTED"; PYTHONPATH="$TRUSTED" python3 -B -m gway_remote.android_rc_external)
+          else
+          [[ "$SOURCE_REPOSITORY" == arthexis/gway-remote && ( -z "$APPROVED_REPOSITORY" || "$APPROVED_REPOSITORY" == arthexis/gway-remote ) ]]
           ancestor() {
             [[ "$1" == "$2" ]] || gh api "repos/$GITHUB_REPOSITORY/compare/$1...$2" | jq -e --arg sha "$1" '.status=="ahead" and .merge_base_commit.sha==$sha' >/dev/null
           }
@@ -132,6 +163,10 @@ jobs:
           fi
           TREE=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$EXPECTED_SHA" --jq .tree.sha)
           jq -e --arg sha "$EXPECTED_SHA" --arg tree "$TREE" --arg digest "$APPROVED_DIGEST" --arg run "$BUILD_RUN" --arg version "$APPROVED_VERSION" --arg repo "$GITHUB_REPOSITORY" '.repository == $repo and .source_sha == $sha and .source_tree == $tree and .unsigned_sha256 == $digest and (.build_run_id|tostring) == $run and (.version_code|tostring) == $version and .version_name == ("0.2." + $version) and .package == "com.arthexis.gwayremote"' "$SRC/manifest.json" >/dev/null
+          fi
+          SRC="$RUNNER_TEMP/rc-input"
+          [[ -f "$SRC/gway-remote-unsigned.apk" && ! -L "$SRC/gway-remote-unsigned.apk" ]]
+          [[ "$(sha256sum "$SRC/gway-remote-unsigned.apk" | cut -d' ' -f1)" == "$APPROVED_DIGEST" ]]
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           AAPT="$SDK/build-tools/35.0.0/aapt"
           BADGING=$("$AAPT" dump badging "$SRC/gway-remote-unsigned.apk")
@@ -150,6 +185,7 @@ jobs:
           REF_CERT=$(printf '%s\n' "$REPORT" | sed -nE 's/^Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\1/p')
           [[ "${REF_CERT,,}" == "$PINNED_CERT" ]]
           [[ "$(grep -Ec '^Signer #[0-9]+ certificate SHA-256 digest:' <<< "$REPORT")" == 1 ]]
+          check_main
       - name: Sign only the verified immutable candidate
         shell: bash
         env:
@@ -160,6 +196,11 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          [[ "$(sha256sum "$RUNNER_TEMP/rc-input/gway-remote-unsigned.apk" | cut -d' ' -f1)" == "$APPROVED_DIGEST" ]]
+          if [[ "$SOURCE_REPOSITORY" == arthexis/gway-android ]]; then
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$WORKFLOW_SHA" ]]
+            [[ "$(gh api "repos/arthexis/gway-android/branches/main" --jq .commit.sha)" == "$EXPECTED_SHA" ]]
+          fi
           : "${KEYSTORE:?}" "${STORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}"
           KEY=$(mktemp "$RUNNER_TEMP/rc-key.XXXXXX")
           trap 'rm -f "$KEY"' EXIT

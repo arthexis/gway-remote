@@ -25,7 +25,8 @@ class IsolatedCutoverTests(unittest.TestCase):
         blocks = [t for t in source if t.get("name") == "Activate selected execution identity and update only existing relay"]
         self.assertEqual(len(blocks), 1)
         self.assertEqual(len(blocks[0]["block"]), 8)
-        self.assertEqual(len(blocks[0]["rescue"]), 10)
+        self.assertEqual(len(blocks[0]["rescue"]), 11)
+        self.assertEqual(blocks[0]["rescue"][-2]["name"], "Reopen restored identity only after verified relay rollback")
         for fault, reader_existed in product(("Validate full sshd configuration", "Reload SSH with", "Verify selected executor can import"), (True, False)):
             with self.subTest(fault=fault, reader_existed=reader_existed), tempfile.TemporaryDirectory(prefix="gway533-", dir="/tmp") as tmp:
                 root = Path(tmp)
@@ -70,6 +71,7 @@ class IsolatedCutoverTests(unittest.TestCase):
                 present = {"stat": {"exists": True}}
                 variables = {
                     "gway_remote_exec_run_user": "arthe",
+                    "exec_identity_transition": {"stdout": "a"*32},
                     "ansible_hostname": "gway-001",
                     "exec_file_reader_old": present if reader_existed else {"stat": {"exists": False}},
                     "exec_file_reader_original": {"content": base64.b64encode(originals[3]).decode()},
@@ -92,6 +94,7 @@ class IsolatedCutoverTests(unittest.TestCase):
                 )
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("Restore previous isolated file reader policy", result.stdout)
+                self.assertIn("Reopen restored identity only after verified relay rollback", result.stdout)
                 self.assertIn("Refuse partially switched executor identity", result.stdout)
                 self.assertIn("Executor identity change failed", result.stdout)
                 for name, original in zip(names, originals):

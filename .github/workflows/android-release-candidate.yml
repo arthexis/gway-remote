@@ -94,6 +94,12 @@ jobs:
       - name: Build unsigned distribution APK
         working-directory: android
         shell: bash
+        env:
+          # Public app identifiers only; never an FCM sender credential.
+          GWAY_ANDROID_FCM_APP_ID: ${{ vars.GWAY_ANDROID_FCM_APP_ID }}
+          GWAY_ANDROID_FCM_SENDER_ID: ${{ vars.GWAY_ANDROID_FCM_SENDER_ID }}
+          GWAY_ANDROID_FCM_API_KEY: ${{ vars.GWAY_ANDROID_FCM_API_KEY }}
+          GWAY_ANDROID_FCM_PROJECT_ID: ${{ vars.GWAY_ANDROID_FCM_PROJECT_ID }}
         run: |
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]

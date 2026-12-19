@@ -120,3 +120,32 @@ readers become unusable after the temporary registry is revoked and removed.
 If physical acceptance is blocked, no alternate general shell/ADB route is
 authorized. A separately reviewed runner activation and approved bounded
 volumes are prerequisites; do not merge or deploy main simply to run a test.
+
+## Optional isolated FCM lab receiver
+
+The receiver now accepts one injected lab sender and one exact installation
+binding. Registration is available only on its existing USB-loopback TLS
+listener, uses the temporary reader, and rejects both the temporary writer
+and any non-matching device. The producer can append only the
+`notification.requested` event type for the synthetic gway-001 source. The
+database and registrations are independent from Watchtower's shared Feed and
+are removed on exit. A regular Feed canary leaves registration off.
+
+Use the separate Firebase application `com.arthexis.gwayremote.canary`; its
+sender must select that restricted Android package explicitly. Do not point
+a canary at the public Feed, reuse its identity, or install a production APK.
+The existing #706 field runner does not exercise live push. A separate
+`push-v1` instrumentation mode uses the temporary reader and binding only in
+its test process and checks the exact configured text and visible notification.
+It does not claim production WorkManager or cold-process acceptance. The
+manual APK workflow has an owner-only, opt-in `firebase_lab` build flag and
+reads only the four `GWAY_ANDROID_LAB_FCM_*` client variables. The production
+APK never uses those variables. A separate owner-dispatched `RUN_ISOLATED_FCM` install mode invokes it
+with a verified marked lab artifact, one network send attempt, private
+loopback Feed, and no APK reset. Its sanitized receipt measures publish to
+instrumentation completion, not lock-screen latency. The runner requires the
+existing dedicated Feed volumes and a pre-provisioned lab-only ADC file,
+`~/.config/gway-remote/fcm-lab/adc.json` (0600 in a 0700 directory), with
+Cloud Messaging send permission for this project and Google auth support.
+It does not create or copy credentials. The live sender is not part of
+the hermetic suite; use only a protected, send-only identity for a physical run.

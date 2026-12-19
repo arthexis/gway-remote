@@ -313,3 +313,62 @@ enable hooks, send events or perform backups. Default aggregate-only output
 is unchanged. Verify producer execution accounts and service opt-ins separately.
 OCPP Reports can run under a distinct service account: never copy the
 installation user's publisher token or relax private file permissions.
+
+### Optional prompt Android alerts for Aeon MUD
+
+`//watch "You get [item]" --remote "Picked up [item]"` continues to use the
+existing publisher. The Android notification displays the configured remote
+message after explicit capture expansion (e.g. “Picked up a coin”), not the
+raw MUD line. In particular a template without placeholders does not leak
+matched text. The message is fetched from the authenticated Feed. Firebase
+Cloud Messaging (FCM) carries only a wake type and a revocable-by-rotation
+installation nonce, not the title, match, notification message or mobile key.
+Polling remains authoritative and uses the same notification cursor/tag, so
+a push and a poll do not create two alerts for the same Feed receipt.
+
+This is **off by default**; no credential, Firebase project, protected config
+or app publication is provided by the code change. Rollout requirements:
+
+- Configure a Firebase Android app for the production package
+  `com.arthexis.gwayremote`; supply the four public app identifiers at APK
+  build time (`GWAY_ANDROID_FCM_APP_ID`, `GWAY_ANDROID_FCM_SENDER_ID`,
+  `GWAY_ANDROID_FCM_API_KEY`, `GWAY_ANDROID_FCM_PROJECT_ID`) and use the normal
+  signed artifact process. Canary and alternate Feed origins stay poll-only.
+- On Watchtower, provision a gateway-user-owned mode-0700
+  `/var/lib/gwayfeed/mobile-push` on the private Feed volume, and make the
+  optional `google-auth[requests]` dependency available to the gateway
+  Python in the reviewed host environment. Supply a dedicated FCM sender
+  identity via Application Default Credentials, restricted to the Firebase
+  project's Cloud Messaging send permission. Do not place sender credentials
+  in the APK, repo, CLI output, or logs. Set `GWAY_MOBILE_FCM_PROJECT` and
+  `GWAY_MOBILE_FCM_ENABLED=1` only after validating the prerequisites.
+- Enable the exact registration location via
+  `gway_mobile_push_proxy_enabled=true` in the mobile Feed route playbook.
+  Registration requires the existing mobile Feed credential. No command or
+  generic notification ingress is opened. Leases expire after 24 hours;
+  the app renews them while configured. The relay sends only for recent,
+  accepted `MUD watch` notifications from the existing gway-001 publisher.
+- To avoid the existing one-minute outbox timer on gway-001, enable the
+  best-effort immediate kick with a mode-0600 file
+  `~/.config/gway-remote/mud-watch-fast-flush.enabled` containing `enabled`
+  for the existing MUD user. It wakes the same user flusher after durable
+  enqueue. It does not replace the timer or bypass publisher authorization.
+  A concurrent drain or unavailable user systemd can fall back to the timer.
+
+For a Galaxy-only canary, set `GWAY_MOBILE_FCM_CANARY_BINDING` in the
+gateway's protected configuration to the verified installation binding (32
+lowercase hex digits). Registration refuses other bindings; the dispatcher
+also ignores any preexisting registrations for other devices. A malformed or
+empty configured value does not enable push. Supply the Firebase app config
+only to the signed internal build, not to a public build. The canary gates
+FCM only: an event published to the shared Feed is still visible to its
+authorized readers. Use an isolated test Feed for synthetic acceptance.
+
+Acceptance: on one signed test phone, with the app backgrounded and screen
+locked, use a labeled watch whose configured message differs from the MUD
+line. Verify enqueue, Watchtower receipt, pushed wake, and the exact remote
+message on the phone; repeat with Wi-Fi off then restored and with push
+disabled to verify polling and duplicate suppression. Measure enqueue-to-receipt
+separately from receipt-to-visible. FCM and Android scheduling are best effort.
+Rollback leaves the Feed and existing watch rules in place: disable the relay
+and remove the opt-in registration location and the 001 fast-flush marker.

@@ -42,6 +42,15 @@ class ProbeContractTests(unittest.TestCase):
         self.assertTrue(p.serve_one(json.dumps(req).encode(),jobs=jobs,hostname='gway-001')['nonce_match'])
         self.assertNotIn('stdout',jobs.probe_result.return_value)
 
+    @patch.object(p, 'require_account')
+    def test_node_reports_typed_pre_admission_busy(self, _):
+        from gway_remote.node_exec_worker import ExecutorBusy
+        jobs = Mock()
+        jobs.submit.side_effect = ExecutorBusy('executor busy')
+        request = {'operation': 'health_probe_submit', 'node': 'gway-001', 'request_id': RID}
+        self.assertEqual(p.serve_one(json.dumps(request).encode(), jobs=jobs, hostname='gway-001'),
+                         {'node': 'gway-001', 'request_id': RID, 'status': 'busy'})
+
 
 
 class ProbeScopeTests(unittest.TestCase):
@@ -277,3 +286,139 @@ class ProbeFullChainCanary(unittest.TestCase):
                             with self.assertRaises(HTTPError):call(next_pair['access_token'],'node_result',{'request_id':RID})
                         finally:server.shutdown();ht.join(5)
                 finally:bridge.shutdown();bt.join(5)
+
+class MissingProbeTests(ProbeLedgerTests):
+    def test_recovery_requires_exact_missing_response_after_remote_rejection(self):
+        from gway_remote.watchtower_exec_transport import SSHTransportFailure
+        failure = SSHTransportFailure('private details')
+        failure.stage = 'remote_rejected'
+        self.transport.invoke.side_effect = failure
+        self.start(RID)
+        self.probe.clock = lambda: 12000
+        with self.assertRaises(SSHTransportFailure):
+            self.probe.retire_missing(self.principal, RID)
+        self.transport.invoke.side_effect = None
+        self.transport.invoke.return_value = {'schema': 1, 'node': 'gway-001', 'request_id': RID,
+                                              'status': 'missing', 'nonce_match': False}
+        self.assertEqual(self.probe.retire_missing(self.principal, RID)['status'], 'unknown')
+        with self.ledger.read_connection() as db:
+            row = db.execute('SELECT previous_status, failure_stage FROM health_probe_retirements '
+                             'WHERE request_id=?', (RID,)).fetchone()
+        self.assertEqual(tuple(row), ('uncertain', 'remote_rejected'))
+
+    def test_busy_claim_is_terminal_and_never_submitted_again(self):
+        self.transport.invoke.return_value = {'node': 'gway-001', 'request_id': RID, 'status': 'busy'}
+        args = {'node': 'gway-001', 'request_id': RID, 'command': c.nonce_command(RID),
+                'wait_seconds': 0}
+        self.assertEqual(self.probe.start(self.principal, args)['status'], 'failed')
+        self.assertEqual(self.probe.start(self.principal, args)['status'], 'failed')
+        self.assertEqual(self.probe.result(self.principal, {'request_id': RID})['status'], 'failed')
+        self.assertEqual(self.probe.diagnostic(self.principal, {'request_id': RID})['stage'],
+                         'executor_busy')
+        self.transport.invoke.assert_called_once()
+        self.assertEqual(self.start('c'*32)['status'], 'dispatched')
+
+    def test_operator_retires_missing_claim_without_replay(self):
+        self.start(RID)
+        missing = {'schema': 1, 'node': 'gway-001', 'request_id': RID,
+                   'status': 'missing', 'nonce_match': False}
+        self.transport.invoke.return_value = missing
+        self.probe.result(self.principal, {'request_id': RID})
+        with self.assertRaises(PermissionError):
+            self.probe.retire_missing(self.principal, RID)
+        self.probe.clock = lambda: 12000
+        with self.assertRaises(PermissionError):
+            self.probe.retire_missing('d'*24, RID)
+        self.transport.invoke.return_value = {**missing, 'request_id': 'b'*32}
+        with self.assertRaises(PermissionError):
+            self.probe.retire_missing(self.principal, RID)
+        self.transport.invoke.return_value = missing
+        with self.ledger.connection() as db:
+            db.execute('INSERT INTO request_admission_gate VALUES (1,?)', ('f'*32,))
+        with self.assertRaises(PermissionError):
+            self.probe.retire_missing(self.principal, RID)
+        with self.ledger.connection() as db:
+            db.execute('DELETE FROM request_admission_gate')
+
+        self.assertEqual(self.probe.retire_missing(self.principal, RID),
+                         {'status': 'unknown', 'evidence': 'receipt_missing'})
+        with self.ledger.read_connection() as db:
+            row = db.execute('SELECT previous_status, failure_stage FROM health_probe_retirements '
+                             'WHERE request_id=?', (RID,)).fetchone()
+            self.assertEqual(tuple(row), ('dispatched', 'receipt_missing'))
+        self.assertEqual(self.start(RID)['status'], 'unknown')
+        self.assertEqual(self.probe.result(self.principal, {'request_id': RID})['status'], 'unknown')
+        self.assertTrue(self.finish(self.start('e'*32)['request_id'])['nonce_match'])
+        submitted = [call.args[0]['request_id'] for call in self.transport.invoke.call_args_list
+                     if call.args[0]['operation'] == 'health_probe_submit']
+        self.assertEqual(submitted, [RID, 'e'*32])
+
+    def test_missing_receipt_keeps_claim_and_blocks_replay(self):
+        self.start(RID)
+        self.transport.invoke.return_value={'schema':1,'node':'gway-001','request_id':RID,'status':'missing','nonce_match':False}
+        self.assertEqual(self.probe.result(self.principal,{'request_id':RID})['status'],'dispatched')
+        self.assertEqual(self.probe.diagnostic(self.principal,{'request_id':RID})['stage'],'receipt_missing')
+        self.assertEqual(self.start(RID)['status'],'dispatched')
+        self.assertEqual(self.transport.invoke.call_count,2)
+        with self.assertRaises(PermissionError):
+            self.start('e'*32)
+
+    def test_result_transport_failure_preserves_claim(self):
+        from gway_remote.watchtower_exec_transport import SSHTransportFailure
+        self.start(RID)
+        failure=SSHTransportFailure('private');failure.stage='remote_rejected'
+        self.transport.invoke.side_effect=failure
+        self.assertEqual(self.probe.result(self.principal,{'request_id':RID})['status'],'dispatched')
+        self.assertEqual(self.probe.diagnostic(self.principal,{'request_id':RID})['stage'],'remote_rejected')
+
+    def test_ssh_exit_one_during_lookup_preserves_claim(self):
+        import subprocess
+        from gway_remote.watchtower_exec_transport import SSHTransport
+
+        operations = []
+
+        def run(argv, **kwargs):
+            request = json.loads(kwargs['input'])
+            operations.append(request['operation'])
+            if request['operation'] == 'health_probe_result':
+                raise subprocess.CalledProcessError(1, argv, stderr=b'private details')
+            response = {'node': 'gway-001', 'request_id': RID, 'status': 'accepted'}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(response).encode(), b'')
+
+        node = self.transport.node
+        node.known_hosts = '/unused/known_hosts'
+        node.identity_file = '/unused/key'
+        node.ssh_host_alias = 'synthetic'
+        node.remote_user = 'synthetic'
+        node.wireguard_address = '192.0.2.1'
+        self.probe.execution.relay.transport = SSHTransport(node, run=run)
+        self.start(RID)
+
+        projected = self.probe.result(self.principal, {'request_id': RID})
+        self.assertEqual(projected['status'], 'dispatched')
+        self.assertIs(projected['nonce_match'], False)
+        self.assertEqual(
+            self.probe.diagnostic(self.principal, {'request_id': RID}),
+            {'request_id': RID, 'status': 'failure', 'stage': 'remote_rejected'},
+        )
+        self.assertEqual(self.start(RID)['status'], 'dispatched')
+        self.assertEqual(operations, ['health_probe_submit', 'health_probe_result'])
+
+    def test_node_missing_without_tag_or_tombstone(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from gway_remote import node_exec_worker as w
+        with TemporaryDirectory() as d, patch.object(w,'require_account'):
+            jobs=w.Jobs(Path(d)/'jobs.sqlite3',max_active=2)
+            self.assertEqual(jobs.probe_result(RID)['status'],'missing')
+
+class MissingProbeIngressTests(unittest.TestCase):
+    def test_new_diagnostic_stages_are_projected_without_raw_errors(self):
+        from gway_remote.mcp_health_probe_ingress import dispatch
+        server=Mock();server.bridge_transport=None
+        server.registry.health_probe_principal.return_value='c'*24
+        for stage in ('ssh_timeout','remote_rejected','receipt_missing'):
+            with patch('gway_remote.mcp_health_probe_ingress.ProbeExecution') as adapter:
+                expected={'request_id':RID,'status':'failure','stage':stage}
+                adapter.return_value.diagnostic.return_value=expected
+                self.assertEqual(dispatch(server,'token','node_exec_diagnostic',{'request_id':RID}),expected)

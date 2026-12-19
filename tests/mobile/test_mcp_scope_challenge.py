@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 from tests.helpers.mcp_http import mcp_call, bearer_post
 from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier
+from gway_remote.watchtower_exec_transport import RequestLedger
 from gway_remote.mcp_bearer_gateway import make_server, EXEC_TOOLS, NODE_TOOLS, scoped_tool, EXEC_SECURITY, READ_SECURITY
 from gway_remote.watchtower_exec_failure_receipts import ExecutionStageError
 
@@ -18,7 +19,7 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
     def test_tool_schemes_annotate_read_and_execute_separately(self):
         self.assertEqual({item["name"] for item in EXEC_TOOLS},
                          {"node_exec", "node_result", "node_cancel",
-                          "node_deploy", "node_deploy_status", "node_exec_diagnostic"})
+                          "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set"})
         for tool in EXEC_TOOLS:
             self.assertEqual(scoped_tool(tool, EXEC_SECURITY)["securitySchemes"],
                              [{"type": "oauth2", "scopes": ["gway:execute"]}])
@@ -64,10 +65,11 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
     def test_diagnostic_http_scope_and_principal_isolation(self):
         with tempfile.TemporaryDirectory() as home:
             registry = BearerRegistry(Path(home) / "tokens.db")
-            read_token = registry.issue()
+            read_token = registry.issue(scope="gway:feed-publish", operator_approved=True)
             owner = registry.issue(scope="gway:execute", operator_approved=True)
             other = registry.issue(scope="gway:execute", operator_approved=True)
             executor = Mock()
+            executor.ledger = RequestLedger(Path(home) / "requests.sqlite3")
             executor.exec.side_effect = ExecutionStageError("pinned_transport")
             with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
                              "http://127.0.0.1:19011/mcp", "backend-secret",
@@ -91,10 +93,10 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
                     args = {"node": "gway-001", "command": "hostname", "request_id": rid}
                     self.assertTrue(call(owner, "node_exec", args)["isError"])
                     query = {"request_id": rid}
-                    denied = call(read_token, "node_exec_diagnostic", query)
-                    self.assertTrue(denied["isError"])
-                    self.assertIn("insufficient_scope",
-                                  denied["_meta"]["mcp/www_authenticate"][0])
+                    with self.assertRaises(HTTPError) as denied:
+                        call(read_token, "node_exec_diagnostic", query)
+                    self.assertEqual(denied.exception.code, 401)
+                    denied.exception.close()
                     outsider = call(other, "node_exec_diagnostic", query)
                     self.assertEqual(json.loads(outsider["content"][0]["text"])["status"], "unknown")
                     own = call(owner, "node_exec_diagnostic", query)
@@ -111,6 +113,7 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
             registry = BearerRegistry(Path(home) / "tokens.db")
             token = registry.issue(scope="gway:execute", operator_approved=True)
             executor = Mock()
+            executor.ledger = RequestLedger(Path(home) / "requests.sqlite3")
             executor.exec.side_effect = PermissionError("opaque backend")
             with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
                              "http://127.0.0.1:19011/mcp", "backend-secret",
@@ -142,12 +145,13 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
                     gateway.shutdown()
                     thread.join(timeout=3)
 
-    def test_read_bearer_receives_execute_scope_challenge_without_dispatch(self):
+    def test_restricted_bearer_is_denied_without_dispatch(self):
         with tempfile.TemporaryDirectory() as home:
             registry = BearerRegistry(Path(home) / "tokens.db")
-            read_token = registry.issue()
+            read_token = registry.issue(scope="gway:feed-publish", operator_approved=True)
             execute_token = registry.issue(scope="gway:execute", operator_approved=True)
             executor = Mock()
+            executor.ledger = RequestLedger(Path(home) / "requests.sqlite3")
             executor.exec.return_value = {"request_id": "a" * 32, "node": "gway-001", "status": "dispatched"}
             with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
                              "http://127.0.0.1:19011/mcp", "backend-secret",
@@ -162,15 +166,11 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
                     def request(token):
                         return Request(url, payload, {"Authorization": "Bearer " + token,
                                      "Content-Type": "application/json"}, method="POST")
-                    with urlopen(request(read_token), timeout=3) as denied:
-                        self.assertEqual(denied.status, 200)
-                        reply = json.loads(denied.read())
-                    self.assertTrue(reply["result"]["isError"])
-                    self.assertEqual(reply["id"], 1)
-                    challenge = reply["result"]["_meta"]["mcp/www_authenticate"][0]
-                    self.assertIn('scope="gway:execute"', challenge)
-                    self.assertIn('error="insufficient_scope"', challenge)
-                    self.assertNotIn(read_token, json.dumps(reply))
+                    with self.assertRaises(HTTPError) as denied:
+                        urlopen(request(read_token), timeout=3)
+                    self.assertEqual(denied.exception.code, 401)
+                    self.assertNotIn(read_token, denied.exception.read().decode())
+                    denied.exception.close()
                     executor.exec.assert_not_called()
                     with urlopen(request(execute_token), timeout=3) as accepted:
                         self.assertEqual(accepted.status, 200)

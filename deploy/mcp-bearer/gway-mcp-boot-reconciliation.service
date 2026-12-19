@@ -1,0 +1,14 @@
+[Unit]
+Description=Reconcile abandoned Watchtower runtime transaction
+ConditionPathExists=/opt/gway-mcp/.runtime-transition.json
+After=gway-mcp-gateway.service gway-mcp-link.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/gway-mcp-recovery-stager --reconcile-watchtower
+TimeoutStartSec=240s
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

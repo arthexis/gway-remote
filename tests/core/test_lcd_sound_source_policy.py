@@ -76,3 +76,13 @@ class SourcePolicyTests(unittest.TestCase):
             policy["oauth:abb-service"].update(change)
             with self.subTest(change=change), self.assertRaises(PermissionError):
                 authorize(event(), verified_principal="oauth:abb-service", grants=policy)
+
+    def test_watchtower_and_new_sources_require_explicit_grants(self):
+        for source in ("watchtower", "new.example"):
+            policy = grants()
+            policy["producer"] = {"source": source, "targets": ["gway-001"],
+                                  "operations": ["sound.play"], "enabled": True}
+            self.assertEqual(authorize(event(origin=source), verified_principal="producer",
+                                       grants=policy)["source"], source)
+            with self.assertRaises(PermissionError):
+                authorize(event(origin=source), verified_principal="oauth:abb-service", grants=policy)

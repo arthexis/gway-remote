@@ -40,7 +40,7 @@ class CheckedNodeTransport:
         except (OSError, ValueError, TypeError, KeyError):
             raise NodeUnavailable("node unavailable") from None
 
-    def invoke(self, payload):
+    def invoke(self, payload, *, deadline=None):
         node = self.node
         try:
             inventory = node_registry_inventory.load()
@@ -55,10 +55,11 @@ class CheckedNodeTransport:
                 raise ValueError("ineligible node")
         except (OSError, ValueError, TypeError, KeyError):
             raise NodeUnavailable("node unavailable") from None
-        return SSHTransport(node).invoke(payload)
+        return SSHTransport(node).invoke(payload, **(
+            {"deadline":deadline} if deadline is not None else {}))
 
 
-def load_service(path=CONFIG):
+def configured_transports(path=CONFIG):
     info = Path(path).lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
             or info.st_mode & 0o022 or info.st_size > 4096):
@@ -86,8 +87,23 @@ def load_service(path=CONFIG):
         if entry["ssh_host_alias"] != name:
             raise PermissionError("SSH host alias must match enrolled node")
         transports[name] = CheckedNodeTransport(entry)
+    return transports
+
+
+class ConfiguredNodeTransport(MultiNodeTransport):
+    """Re-read the existing root-owned pin configuration on each selection."""
+    def __init__(self, path):
+        self.path = Path(path)
+
+    @property
+    def transports(self):
+        return configured_transports(self.path)
+
+
+def load_service(path=CONFIG):
+    configured_transports(path)  # Refuse invalid initial configuration.
     ledger = RequestLedger()
-    relay = DormantRelay(ledger, MultiNodeTransport(transports), enabled=True)
+    relay = DormantRelay(ledger, ConfiguredNodeTransport(path), enabled=True)
     return AuthorizedExecution(ledger, None, relay, enabled=True)
 
 def main(argv=None):

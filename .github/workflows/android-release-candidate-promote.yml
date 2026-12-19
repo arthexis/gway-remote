@@ -1,5 +1,5 @@
 name: Android release candidate (exact artifact promotion)
-run-name: Promote RC ${{ inputs.version_code }} ${{ inputs.apk_sha256 }} ${{ inputs.confirmation == 'PUBLISH_EXACT_OWNER_TESTED_APK' && format('owner-tested {0} install {1}', inputs.review_sign_run, inputs.lab_install_run) || inputs.confirmation == 'PUBLISH_EXACT_OWNER_REVIEWED_APK' && format('owner-review {0}', inputs.review_sign_run) || format('acceptance {0}', inputs.acceptance_run) }}
+run-name: ${{ inputs.confirmation == 'APPROVE_EXACT_EXTERNAL_APK' && format('Approve external RC {0} {1} {2}', inputs.candidate_id, inputs.destination, inputs.apk_sha256) || format('Promote RC {0} {1} {2}', inputs.version_code, inputs.apk_sha256, inputs.confirmation == 'PUBLISH_EXACT_OWNER_TESTED_APK' && format('owner-tested {0} install {1}', inputs.review_sign_run, inputs.lab_install_run) || inputs.confirmation == 'PUBLISH_EXACT_OWNER_REVIEWED_APK' && format('owner-review {0}', inputs.review_sign_run) || format('acceptance {0}', inputs.acceptance_run)) }}
 on:
   workflow_dispatch:
     inputs:
@@ -27,10 +27,19 @@ on:
         required: false
         type: string
         default: '0'
+      candidate_id:
+        required: false
+        type: string
+        default: ''
+      destination:
+        required: false
+        type: choice
+        options: [arthexis/gway-remote, arthexis/gway-android]
+        default: arthexis/gway-remote
       confirmation:
         required: true
         type: choice
-        options: [PLAN_ONLY, PUBLISH_EXACT_ACCEPTED_APK, PUBLISH_EXACT_OWNER_REVIEWED_APK, PUBLISH_EXACT_OWNER_TESTED_APK]
+        options: [PLAN_ONLY, PUBLISH_EXACT_ACCEPTED_APK, PUBLISH_EXACT_OWNER_REVIEWED_APK, PUBLISH_EXACT_OWNER_TESTED_APK, APPROVE_EXACT_EXTERNAL_APK]
         default: PLAN_ONLY
 permissions:
   contents: read
@@ -87,3 +96,40 @@ jobs:
             --artifact-dir "$STATE/artifacts" --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
             --revision "$GITHUB_SHA" "${EVIDENCE[@]}" --publish-run "$GITHUB_RUN_ID" \
             --confirm "$CONFIRMATION" --digest "$DIGEST"
+  approve-external:
+    # Authorization only. No cross-repository token, release mutation or ledger write.
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && inputs.confirmation == 'APPROVE_EXACT_EXTERNAL_APK'
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact external promotion authorization
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_TREE: ${{ inputs.source_tree }}
+          VERSION: ${{ inputs.version_code }}
+          DIGEST: ${{ inputs.apk_sha256 }}
+          CANDIDATE: ${{ inputs.candidate_id }}
+          DESTINATION: ${{ inputs.destination }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          ACCEPTANCE: ${{ inputs.acceptance_run }}
+          REVIEW_SIGN_RUN: ${{ inputs.review_sign_run }}
+          LAB_INSTALL_RUN: ${{ inputs.lab_install_run }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$ACCEPTANCE" == 0 && "$REVIEW_SIGN_RUN" == 0 && "$LAB_INSTALL_RUN" == 0 ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          STATE="$HOME/.local/state/gway-android-rc"
+          python3 -B -m gway_remote.android_rc_external_promotion --ledger "$STATE/ledger.sqlite" \
+            --artifact-dir "$STATE/artifacts" --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" \
+            --version "$VERSION" --revision "$GITHUB_SHA" --destination "$DESTINATION" \
+            --candidate-id "$CANDIDATE" --digest "$DIGEST" --approval-preview --confirm "$CONFIRMATION"

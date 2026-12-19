@@ -66,6 +66,11 @@ The existing external monitor additionally samples public MCP initialization,
 list, catalog/scope, representative provider reads and execution preview every
 15 minutes when healthy; failures are retried at the existing two-minute cadence.
 The root-owned sanitized projection is `/var/lib/gway-mcp-external-health/status.json`.
+An authenticated read failure includes a fixed `read_failure_stage` and, when
+an HTTP error was received, `read_http_status`. If the gateway provided its
+validated opaque ID, use `read_request_id` for a 401/403 rejection or
+`read_incident_id` for a 502/503 incident to correlate the private gateway journal.
+The projection never includes response bodies or exception text.
 No OAuth credential is shared with AgentOps. The observer remains read-only.
 Deploy the observer with `ansible-playbook -i localhost, -c local ansible/playbooks/mcp-external-monitor.yml --tags mcp_external_monitor` from the approved revision.
 
@@ -177,3 +182,24 @@ existing identity requires explicit console reconciliation. This command does
 not enable the ingress or recovery policy. It reports live probe acceptance
 as pending; perform separate controlled acceptance afterward. The existing
 read-only observer and all operator grants are unchanged.
+
+
+## Provider deadlines over SSH
+
+Use `gway_remote/mcp_provider_deadlines.py` to review an exception for a specific
+read tool on the pinned SSH route. The policy validates the provider and SSH
+budgets together. Keep time for SSH setup and cleanup and for forwarding within
+the public proxy timeout. HTTPS, unlisted operations, and existing operation
+authorization use their own paths. A policy change takes effect through the
+normal backend deployment to the gateway and relay.
+
+On the node, inspect `gway_provider_relay` journal records. A warning with
+`category=provider_timeout` includes the operation, relay request ID, elapsed
+milliseconds, and the provider phase when known. Group repeated warnings by
+operation and phase before extending a budget. An SSH exit alone does not
+establish a provider timeout. Match it to the node using the relay request ID
+from the gateway's rejection record. If warnings persist after an extension,
+inspect the failing phase before raising the deadline again.
+
+The selected routes return HTTP 503 when the relay reports a provider timeout
+with the matching node and request ID. The policy does not retry a call.

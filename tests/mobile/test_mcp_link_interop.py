@@ -92,7 +92,7 @@ class OAuthInteropTests(unittest.TestCase):
         exchange.update(client_id=ANDROID_CLIENT, redirect_uri=ANDROID_REDIRECT)
         good, _, response = self.request("POST", "/oauth/token", urlencode(exchange), token_form)
         self.assertEqual(good, 200)
-        self.assertEqual(json.loads(response)["scope"], "gway:read")
+        self.assertEqual(json.loads(response)["scope"], "gway:execute")
         repeat, _, _ = self.request("POST", "/oauth/token", urlencode(exchange), token_form)
         self.assertEqual(repeat, 400)
         status, _, response = self.request("GET", "/oauth/android/callback?" + urlencode({"code": code}))
@@ -123,7 +123,7 @@ class OAuthInteropTests(unittest.TestCase):
         status, _, body = self.exchange({'client_secret': '', 'extension': 'opaque-private'})
         self.assertEqual(status, 200)
         payload = json.loads(body)
-        self.assertEqual(payload['scope'], 'gway:read')
+        self.assertEqual(payload['scope'], 'gway:execute')
         self.assertTrue(BearerVerifier(self.registry.path).verify(payload['access_token']))
 
     def test_nonempty_secret_is_not_silently_treated_as_authenticated(self):
@@ -207,18 +207,18 @@ class OAuthInteropTests(unittest.TestCase):
                     {'Content-Type': 'application/x-www-form-urlencoded', 'Cookie': cookie})
                 self.assertEqual(status, 200)
                 self.assertIn(b'Returning to ChatGPT', page)
-                self.assertEqual(next(reversed(self.flow.codes.values()))[3], 'gway:execute gway:read')
+                self.assertEqual(next(reversed(self.flow.codes.values()))[3], 'gway:execute')
                 import html
                 import re
                 callback = html.unescape(re.search(rb"href='([^']+)'", page).group(1).decode())
                 code = parse_qs(urlsplit(callback).query)['code'][0]
                 result = self.flow.redeem(client_id=CLIENT, code=code, redirect_uri=CALLBACK,
                                           code_verifier=self.verifier, grant_type='authorization_code', resource=RESOURCE)
-                self.assertEqual(result['scope'], 'gway:execute gway:read')
+                self.assertEqual(result['scope'], 'gway:execute')
                 self.assertTrue(BearerVerifier(self.registry.path).verify(result['access_token'], required_scope='gway:execute'))
                 refreshed = self.flow.refresh(client_id=CLIENT, refresh_token=result['refresh_token'],
                                               grant_type='refresh_token', resource=RESOURCE)
-                self.assertEqual(refreshed['scope'], 'gway:execute gway:read')
+                self.assertEqual(refreshed['scope'], 'gway:execute')
 
                 status, headers, _ = self.authorize({**self.params, 'scope': scope})
                 self.assertEqual(status, 200)
@@ -229,6 +229,38 @@ class OAuthInteropTests(unittest.TestCase):
                     {'Content-Type': 'application/x-www-form-urlencoded', 'Cookie': cookie})
                 self.assertEqual(status, 200)
                 self.assertEqual(next(reversed(self.flow.codes.values()))[3], 'gway:read')
+
+    def test_unified_operator_http_connect_has_no_scope_picker(self):
+        import html
+        import re
+
+        anchor = self.registry.issue(scope="gway:execute", operator_approved=True)
+        root = anchor.split("_", 2)[1]
+        self.registry.initialize_operator(principal=root, passkey_principal="admin",
+                                          operator_approved=True)
+        proof = self.registry.issue_operator(operator_approved=True)
+        status, headers, page = self.authorize({**self.params, "scope": "gway:read gway:execute"})
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"name='scope'", page)
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        session = cookie.split("=", 1)[1]
+        form = {"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie}
+        status, _, page = self.request("POST", "/connect",
+            urlencode({"csrf": self.flow.pending[session][0], "bearer": proof}), form)
+        self.assertEqual(status, 200)
+        self.assertNotIn(proof.encode(), page)
+        callback = html.unescape(re.search(rb"href='([^']+)'", page).group(1).decode())
+        code = parse_qs(urlsplit(callback).query)["code"][0]
+        exchange = dict(client_id=CLIENT, redirect_uri=CALLBACK, resource=RESOURCE,
+                        grant_type="authorization_code", code=code, code_verifier=self.verifier)
+        status, _, body = self.request("POST", "/oauth/token", urlencode(exchange),
+                                      {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 200)
+        result = json.loads(body)
+        self.assertEqual(result["scope"], "gway:execute")
+        verifier = BearerVerifier(self.registry.path)
+        self.assertEqual(verifier.federated_principal(result["access_token"], scope="read"), root)
+        self.assertEqual(verifier.execution_principal(result["access_token"]), root)
 
     def test_unknown_scopes_are_denied_without_logging_their_values(self):
         output = io.StringIO()
@@ -266,3 +298,164 @@ class OAuthAuditTests(unittest.TestCase):
         with patch.dict('os.environ', {'GWAY_MCP_OAUTH_DIAGNOSTICS': '0'}), patch('sys.stderr', output):
             mcp_link_http.OAuthAudit().emit('token', 'issued', 200)
         self.assertEqual(output.getvalue(), '')
+
+
+class UnifiedOperatorTests(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.registry = BearerRegistry(Path(home.name) / "registry.sqlite")
+        self.verifier = BearerVerifier(self.registry.path)
+        self.old_read = self.registry.issue()
+        self.anchor = self.registry.issue(scope="gway:execute", operator_approved=True)
+        self.root = self.anchor.split("_", 2)[1]
+        self.flow = LinkFlow(self.registry, client_id=CLIENT, redirect_uri=CALLBACK)
+        self.pkce = "v"*43
+        self.challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(self.pkce.encode()).digest()).rstrip(b"=").decode()
+
+    def initialize(self):
+        self.registry.initialize_operator(principal=self.root, passkey_principal="owner",
+                                          operator_approved=True)
+
+    def begin(self, scope=None):
+        return self.flow.begin(client_id=CLIENT, redirect_uri=CALLBACK, resource=RESOURCE,
+                               response_type="code", code_challenge=self.challenge,
+                               code_challenge_method="S256", state="fixture-state", scope=scope)
+
+    def connect(self, token, scope=None, selected_scope=None):
+        session, page = self.begin(scope)
+        destination = self.flow.connect(session, self.flow.pending[session][0], token,
+                                        selected_scope=selected_scope)
+        code = parse_qs(urlsplit(destination).query)["code"][0]
+        return self.flow.redeem(client_id=CLIENT, code=code, redirect_uri=CALLBACK,
+                                code_verifier=self.pkce, grant_type="authorization_code",
+                                resource=RESOURCE)
+
+    def test_migration_upgrades_legacy_operator_but_not_machine_credentials(self):
+        with self.assertRaises(PermissionError):
+            self.registry.issue_operator()
+        self.assertIsNone(self.registry.operator_identity())
+        with self.assertRaises(PermissionError):
+            self.registry.initialize_operator(principal=self.root, passkey_principal="owner")
+        with self.assertRaises(ValueError):
+            self.registry.initialize_operator(principal=self.old_read.split("_", 2)[1],
+                                              passkey_principal="owner", operator_approved=True)
+        feed = self.registry.issue(scope="gway:feed-publish", operator_approved=True)
+        probe = self.registry.issue_health_probe(operator_approved=True)
+        old_access = self.connect(self.old_read)
+        self.initialize()
+        with self.assertRaises(ValueError):
+            self.initialize()
+        self.assertTrue(self.verifier.verify(self.old_read))
+        self.assertTrue(self.verifier.verify(self.old_read, required_scope="gway:execute"))
+        self.assertTrue(self.verifier.verify(self.anchor, required_scope="gway:read"))
+        refreshed = self.flow.refresh(client_id=CLIENT, refresh_token=old_access["refresh_token"],
+                                      grant_type="refresh_token", resource=RESOURCE)
+        self.assertEqual(refreshed["scope"], "gway:execute")
+        self.assertTrue(self.verifier.verify(refreshed["access_token"], required_scope="gway:execute"))
+        for legacy in (self.old_read, self.anchor, feed, probe,
+                       self.registry.issue_combined(operator_approved=True)):
+            with self.assertRaises(ValueError):
+                self.connect(legacy)
+        self.assertTrue(self.verifier.verify(feed, required_scope="gway:feed-publish"))
+        self.assertTrue(self.verifier.verify(probe, required_scope="gway:health-probe"))
+        self.assertFalse(self.verifier.verify(feed, required_scope="gway:execute"))
+        self.assertFalse(self.verifier.verify(probe, required_scope="gway:execute"))
+
+    def test_first_issue_automatically_adopts_unique_legacy_root_without_passkey(self):
+        token = self.registry.issue_operator(operator_approved=True)
+        self.assertEqual(self.registry.operator_identity(), (self.root, ""))
+        self.assertEqual(self.verifier.execution_principal(token), self.root)
+        replacement = self.registry.issue_operator(operator_approved=True)
+        self.assertEqual(self.verifier.execution_principal(replacement), self.root)
+        self.assertTrue(self.verifier.verify(self.old_read, required_scope="gway:execute"))
+        self.assertTrue(self.verifier.verify(self.anchor, required_scope="gway:execute"))
+        self.assertEqual(self.verifier.execution_principal(self.anchor), self.root)
+        with self.assertRaises(ValueError):
+            self.registry.issue_operator(operator_approved=True, adopt_existing_root=self.root)
+
+    def test_fresh_registry_and_ambiguous_history(self):
+        fresh = BearerRegistry(self.registry.path.with_name("fresh.sqlite"))
+        first = fresh.issue_operator(operator_approved=True)
+        identity = fresh.operator_identity()[0]
+        self.assertEqual(BearerVerifier(fresh.path).execution_principal(first), identity)
+        self.assertNotEqual(identity, first.split("_", 2)[1])
+        other = self.registry.issue(scope="gway:execute", operator_approved=True)
+        with self.assertRaisesRegex(ValueError, "operator_history_ambiguous"):
+            self.registry.issue_operator(operator_approved=True)
+        self.assertIsNone(self.registry.operator_identity())
+        with self.assertRaises(ValueError):
+            self.registry.issue_operator(operator_approved=True,
+                                         adopt_existing_root=self.old_read.split("_", 2)[1])
+        token = self.registry.issue_operator(operator_approved=True, adopt_existing_root=self.root)
+        self.assertEqual(self.verifier.execution_principal(token), self.root)
+        self.assertEqual(self.verifier.execution_principal(other), other.split("_", 2)[1])
+
+    def test_migration_invalidates_unredeemed_legacy_consent_and_code(self):
+        from gway_remote.mcp_bearer import COMBINED_SCOPE
+        # Include the old combined proof so matching scope text alone cannot
+        # substitute for a post-migration consent decision.
+        combined = self.registry.issue_combined(operator_approved=True)
+        old_session, _ = self.begin("gway:read")
+        old_csrf = self.flow.pending[old_session][0]
+        session, _ = self.begin("gway:execute")
+        callback = self.flow.connect(session, self.flow.pending[session][0], combined)
+        code = parse_qs(urlsplit(callback).query)["code"][0]
+        self.assertEqual(next(iter(self.flow.codes.values()))[3], 'gway:execute')
+        self.initialize()
+        with self.assertRaises(ValueError):
+            self.flow.connect(old_session, old_csrf, self.old_read)
+        with self.assertRaises(ValueError):
+            self.flow.redeem(client_id=CLIENT, code=code, redirect_uri=CALLBACK,
+                             code_verifier=self.pkce, grant_type="authorization_code",
+                             resource=RESOURCE)
+        self.assertEqual(self.flow.codes, {})
+        # Simulate initialization between the browser's mode check and the
+        # registry's final token exchange. The write lock is the final fence.
+        with self.assertRaises(ValueError):
+            self.registry.issue_oauth_pair(
+                parent_id=combined.split("_", 2)[1], scope=COMBINED_SCOPE,
+                client_id=CLIENT, expected_operator_mode=False)
+        with self.assertRaises(ValueError):
+            self.registry.issue_oauth_pair(
+                parent_id=combined.split("_", 2)[1], scope=COMBINED_SCOPE,
+                client_id=CLIENT, expected_operator_mode=True)
+
+    def test_one_operator_screen_and_rotation_stable_principal(self):
+        from gway_remote.mcp_bearer import COMBINED_SCOPE
+        self.initialize()
+        with self.assertRaises(PermissionError):
+            self.registry.issue_operator(operator_approved=True, passkey_principal="other")
+        first = self.registry.issue_operator(operator_approved=True)
+        second = self.registry.issue_operator(operator_approved=True, passkey_principal="owner")
+        self.assertNotEqual(first, second)
+        for scope in (None, "gway:read", "gway:execute", "gway:read gway:execute"):
+            session, page = self.begin(scope)
+            self.assertNotIn("name='scope'", page)
+            self.assertIn("operator bearer", page)
+            with self.assertRaises(ValueError):
+                self.flow.connect(session, self.flow.pending[session][0], first,
+                                  selected_scope="gway:read")
+            result = self.connect(first, scope)
+            self.assertEqual(result["scope"], "gway:execute")
+            for s in ("read", "execute"):
+                self.assertEqual(self.verifier.federated_principal(result["access_token"], scope=s), self.root)
+        next_pair = self.connect(second)
+        renewed = self.flow.refresh(client_id=CLIENT, refresh_token=next_pair["refresh_token"],
+                                    grant_type="refresh_token", resource=RESOURCE)
+        self.registry.revoke(first.split("_", 2)[1])
+        self.registry.revoke(self.root)
+        self.assertFalse(self.verifier.verify(first, required_scope="gway:execute"))
+        self.assertFalse(self.verifier.verify(result["access_token"]))
+        restarted = BearerVerifier(self.registry.path)
+        self.assertEqual(restarted.execution_principal(renewed["access_token"]), self.root)
+        self.assertEqual(restarted.federated_principal(renewed["access_token"], scope="read"), self.root)
+        self.assertEqual(restarted.bridge_read_principal(renewed["access_token"]), self.root)
+        self.assertEqual(restarted.bridge_read_principal(self.old_read),
+                         self.old_read.split("_", 2)[1])
+        with self.assertRaises(PermissionError):
+            restarted.bridge_read_principal(result["access_token"])
+        self.assertFalse(restarted.verify(second, required_scope="gway:feed-publish"))
+        with self.assertRaises(ValueError):
+            self.connect(renewed["access_token"])

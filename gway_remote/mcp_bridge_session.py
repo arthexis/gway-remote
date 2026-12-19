@@ -142,9 +142,18 @@ class SessionBridgeDispatch:
                 raise
         if scope != "gway:execute" or self.execution is None:
             raise PermissionError("execution unavailable")
-        if operation == "execution.start" and set(args) in (
-                {"node", "command", "request_id"},
-                {"node", "command", "request_id", "wait_seconds"}):
+        if (operation == "execution.start"
+                and {"node", "command", "request_id"} <= set(args)
+                and set(args) <= {"node", "command", "request_id", "wait_seconds", "profile"}):
+            if "profile" in args:
+                import time
+                from .node_exec_contract import experimental_runtime_seconds, PROFILE_START_WORK_SECONDS
+                experimental_runtime_seconds(args["profile"])
+                # Signed ingress timestamp is second-granular; count elapsed
+                # bridge time conservatively, never extend due to clock skew.
+                elapsed = max(0, time.time() - envelope["issued_at"])
+                deadline = time.monotonic() + max(0, PROFILE_START_WORK_SECONDS - elapsed)
+                return self.execution.exec(principal=principal, _profile_deadline=deadline, **args)
             return self.execution.exec(principal=principal, **args)
         if operation == "execution.result" and set(args) in (
                 {"request_id"}, {"request_id", "cursor"}):

@@ -383,3 +383,160 @@ and exit status to its run summary, including on a Gradle failure. Compare
 with the existing cache restore bytes/timing in job logs; a restored Gradle
 home is not proof that every dependency was present. No warm-up or benchmark
 workflow runs are needed.
+
+## Repository-bound external unsigned candidates (#1067 P2)
+
+The existing ledger is still the sole version allocator. Legacy Candidate
+serialization and SHA-256 identities are unchanged. RepositoryCandidate
+schema 2 adds the exact repository name and numeric GitHub ID
+(arthexis/gway-android, 1498223820); source SHA, full source tree, package and
+version remain immutable. Both formats use the same candidate table and
+BEGIN IMMEDIATE version-floor transaction; no second database or counter.
+The new CLI origin accepts only the existing private 001 ledger and owner
+identity. Allocation and initial dispatch require the external build switch;
+do not enable it until the remaining migration gates are accepted.
+
+The existing coordinator's external-build-only mode reserves its original
+dispatch_intent before dispatch and reconciles attempt one, exact protected
+main and premerge CI, repository ID, workflow path, run identity, complete
+artifact listing, exact artifact ID, bounded archive, manifest and byte
+digest. An explicit adoption can bind a unique matching run to an existing
+uncertain intent; it never dispatches again. No artifact name-only adoption.
+Status preserves legacy release and installed evidence, identifies the new
+origin and does not query the legacy repository for external run IDs.
+
+This increment ends at unsigned_verified_signer_not_admitted. Schema 2
+cannot progress through legacy signing, installation or publication. A
+separate reviewed signer change must independently verify the external
+artifact and current backend compatibility while retaining the existing
+protected environment, key, authorization, version floors and historical
+receipts. Legacy unresolved candidates remain to be reconciled; no live
+allocation, external-build enablement, sign, install or promotion is part
+of this source increment.
+
+### External origin admission in the existing protected signer
+
+The same sign-only workflow accepts an explicit source_repository choice.
+Legacy defaults remain unchanged. For external candidates it requires a
+separate disabled-by-default ANDROID_RC_EXTERNAL_SIGNING_ENABLED switch
+and exact environment pins for repository name/ID, full source tree and
+v2 candidate ID, in addition to the original source, backend workflow,
+artifact, build run, unsigned digest, version and production certificate
+pins. The existing owner-only protected signing environment and key are
+unchanged. No additional credential is introduced.
+
+Before secrets are exposed, the workflow loads only the four trusted
+verification modules from its exact protected backend revision. It
+independently checks the fixed public client repository, protected current
+main, premerge CI, successful first-attempt build, complete artifact
+listing, exact ID, bounded zip members and canonical manifest/digest.
+It rejects signature markers and applies the existing package, version,
+debug/test-only and reference-certificate checks. Both source pointers
+are checked again before key decoding. The first extraction bridge
+requires identical application subtrees to the current backend's audited
+Android tree; later independent client changes require a separate reviewed
+compatibility policy. The signed artifact retains its origin manifest.
+
+This is source admission only. Neither external build nor external
+signing is enabled, the hosted signer's existing token's cross-repository
+artifact read has not been exercised, and no signing credential or grant
+has been changed. The coordinator still stops at unsigned verification;
+external signed-receipt admission and the upgrade/publication bridge
+must be integrated before any live sign dispatch. No parallel signing
+workflow, allocation, key, publisher or production mutation.
+
+### Signed receipts and upgrade preparation
+
+The existing coordinator now has an explicit external-sign continuation for
+an allocated and verified-built v2 candidate. It does not set authorization
+variables. The existing protected signer must already have exact origin,
+source/tree, candidate, backend revision, unsigned run/artifact/digest,
+version and certificate pins plus both enabled switches. A newer allocation,
+untracked prior sign run or unresolved dispatch blocks new dispatch.
+The existing dispatch_intent reserves before mutation. Reconciliation
+verifies the exact successful backend signer run, numeric source and signing
+repository IDs, archive ID, byte digest, complete manifest, certificate
+and predecessor unsigned evidence before appending an immutable signed
+receipt and caching the APK in the existing private artifact directory.
+No second signer or allocator. An uncertain sign intent is not replayed.
+
+The upgrade_bridge_plan is a read-only preflight projection. It compares a
+fresh independently verified lab observation with the existing immutable
+installation receipt, verifies unchanged package and production certificate,
+and requires the new signed version to exceed installed and published
+versions. It does not confer installation or publication authority.
+The first physical upgrade must use the existing authorized gway-001
+incremental install mechanism without reset, verify authenticated access
+before/after, preserve application data, and retain the old stable update
+channel (arthexis/gway-remote) until coordinated cutover. The existing
+installation workflow still rejects external candidates: its origin-aware
+dispatch, physical receipt, and publication bridge remain pending.
+
+Read-only hosted cross-repository access was verified on 2026-12-15 via
+GWay Remote run 49659639879, job 152954406609, at f26a63813eeec879460bdf9bc360c3ccfc51f7f8.
+The existing hosted workflow token with contents/actions read downloaded
+the exact public Android Compose artifact 16933264054 (run 49655790370)
+and verified repository, run, size/digest and archive shape. No signing
+environment, secret or new grant was used. The temporary probe is removed
+from the delivery branch; its immutable run is retained.
+
+### Origin-aware physical upgrade and transitional updater (#1067 P3)
+
+The same physical lab workflow accepts the fixed extracted source repository.
+It uses the existing private ledger, bound USB session and exact signed
+backend revision. External candidates cannot use install-lab-only, reset,
+alternate devices, downgraded versions or unverified authentication. The
+installed predecessor must match its historical signed/install receipt.
+The coordinator reserves the outer install request in coordinator_run;
+the hardware workflow reserves its inner installed intent before ADB.
+Only an in-place install -r is permitted; a missing receipt or uncertain
+dispatch is never replayed. The physical receipt retains source repository,
+numeric repository ID, signing run and predecessor candidate. The separate
+upgrade_health receipt requires fresh authenticated responses before and
+after and an unchanged canary path. No health receipt means blocked,
+even if the APK was physically installed. Successful upgrade is not
+publication or full module acceptance.
+
+The transitional stable updater is mirrored byte-for-byte into both
+application trees during extraction. The existing legacy release URL and
+package remain; the only additional trusted origin is the fixed public
+arthexis/gway-android repository. Until its first stable release, HTTP 404
+means no extracted update. Both manifests require exact stable tag/version,
+unique uploaded APK, digest and canonical asset URL; the extracted manifest
+also requires Source-Repository and Source-Commit. Equal version with
+different bytes fails closed. Otherwise the highest newer version wins.
+Bounded HTTPS redirects allow only known GitHub asset hosts, and downloaded
+APK package, actual increasing version and installed signer must match.
+Canary updates remain disabled. No change to stored credentials, Firebase
+configuration or application preferences. The legacy stable release must
+remain discoverable throughout cutover.
+
+Classification-only reconciliation 49660899656 succeeded for previous
+reviewed head 15fb2e0ed2f0103b88e771e90f92eebf49a55a6b; accept job skipped.
+Native status was No Android changes at that head. Repeated historical
+pull_request_target startup_failure runs had no jobs, no check annotations,
+and their root cause remains unverified. The new bridge app changes require
+their own native CI; never reuse the old classification as their acceptance.
+
+### Origin-aware promotion during extraction (#1067)
+
+Schema-2 candidates keep their Android source repository and original signing
+revision. The canonical owner coordinator previews promotion using
+`python -m gway_remote.android_rc_external_promotion`, the existing ledger and
+private artifact directory, exact SHA/tree/version/candidate ID/digest,
+current protected backend revision and fixed destination. Preview never grants
+publication authority. An explicit owner dispatch of the existing promotion
+workflow with `APPROVE_EXACT_EXTERNAL_APK` creates an exact read-only approval
+run; the legacy writer is skipped. A subsequent canonical owner invocation
+with its run ID and `PUBLISH_EXACT_EXTERNAL_APK` revalidates the plan, records
+immutable intent, creates a draft, verifies bytes/tag, then publishes.
+The existing owner credential is used only by the writer; no new credentials
+or cross-repository permissions are introduced.
+
+The first schema-2 release goes to the legacy repository using the trusted
+signing commit as tag target and preserving external source metadata. It
+requires authenticated incremental upgrade evidence. After that bridge, only
+higher-version extracted candidates may use the new destination; the legacy
+publisher is closed. Routine extracted candidates do not acquire a recurring
+physical gate. Reconcile uncertain creation rather than creating another
+draft. Preview, build, signing, install and merge never authorize publication.

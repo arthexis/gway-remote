@@ -17,18 +17,35 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from .exec_sqlite_schema import ensure_schema
 import stat
 import subprocess
+import time
 
-from .node_exec_contract import validate_command, RELAY_ONLY_NODE, validate_abb_relay_request
+from .node_exec_contract import (validate_command, RELAY_ONLY_NODE, validate_abb_relay_request,
+    PROFILE_PROTOCOL_VERSION, PROFILE_RPC_SECONDS, experimental_runtime_seconds,
+    DEFAULT_MEMORY_BYTES, MEMORY_PROFILE_VERSION, profile_wire_fields, validate_profile_memory)
 from .node_exec_worker import validate_request_id
 
 DEFAULT_LEDGER = Path("/var/lib/gway-mcp-exec/requests.sqlite3")
 MAX_RECORDS = 100000
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
 ACTIVE_STATES = frozenset({"reserved", "dispatching", "dispatched", "uncertain"})
+WATCHTOWER_PROFILE_LEDGER_VERSION = 3
 TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timed_out", "unknown"})
 ALL_STATES = ACTIVE_STATES | TERMINAL_STATES
+
+
+class LegacyTransitionBlocked(RuntimeError):
+    """Drain counters read in the same transaction that refused the freeze."""
+
+    def __init__(self, report):
+        super().__init__("gateway transition evidence incomplete")
+        self.report = report
+
+
+class TransitionOwnershipMismatch(RuntimeError):
+    """A different transition owns the gateway fence."""
 
 
 def _now():
@@ -47,10 +64,96 @@ def _parse_expiry(value):
     return value
 
 
-def _digest(node, command, principal, host_key):
-    data = json.dumps([node, command, principal, host_key],
+def _digest(node, command, principal, host_key, profile=None, memory_max_bytes=None):
+    binding = [node, command, principal, host_key]
+    if profile is not None:
+        seconds = experimental_runtime_seconds(profile)
+        memory = DEFAULT_MEMORY_BYTES if memory_max_bytes is None else memory_max_bytes
+        validate_profile_memory(seconds, memory)
+        if memory == DEFAULT_MEMORY_BYTES:
+            binding.extend([PROFILE_PROTOCOL_VERSION, profile, seconds])
+        else:
+            binding.extend([MEMORY_PROFILE_VERSION, profile, seconds, memory])
+    elif memory_max_bytes is not None:
+        raise ValueError("memory budget requires profile")
+    data = json.dumps(binding,
                       ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(data).hexdigest()
+
+
+def _migrate_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS requests (
+        request_id TEXT PRIMARY KEY,
+        node TEXT NOT NULL,
+        principal TEXT NOT NULL,
+        host_key_sha256 TEXT NOT NULL,
+        command_sha256 TEXT NOT NULL,
+        command TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        state TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""")
+    # Advisory evidence only: independent of dispatch claims and state transitions.
+    db.execute("""CREATE TABLE IF NOT EXISTS execution_failure_receipts (
+        request_id TEXT NOT NULL, principal TEXT NOT NULL,
+        stage TEXT NOT NULL, outcome TEXT NOT NULL, observed_at REAL NOT NULL,
+        PRIMARY KEY(request_id,principal)
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS request_admission_gate (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), token TEXT NOT NULL
+    )""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_admission_closed
+        BEFORE INSERT ON requests
+        WHEN EXISTS (SELECT 1 FROM request_admission_gate)
+        BEGIN SELECT RAISE(ABORT, 'gateway admission closed'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_dispatch_closed
+        BEFORE UPDATE OF state ON requests
+        WHEN OLD.state='reserved' AND NEW.state='dispatching'
+        AND EXISTS (SELECT 1 FROM request_admission_gate)
+        BEGIN SELECT RAISE(ABORT, 'gateway dispatch closed'); END""")
+    # Periodic probes bypass ordinary requests but share this ledger.
+    # Install the fence before an old timer process can claim another slot.
+    db.execute("""CREATE TABLE IF NOT EXISTS periodic_health_receipts (
+        node TEXT NOT NULL, slot INTEGER NOT NULL, request_id TEXT UNIQUE NOT NULL,
+        host_key_sha256 TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY(node,slot))""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS periodic_admission_closed
+        BEFORE INSERT ON periodic_health_receipts
+        WHEN EXISTS (SELECT 1 FROM request_admission_gate)
+        BEGIN SELECT RAISE(ABORT, 'periodic admission closed'); END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_profile (
+        request_id TEXT PRIMARY KEY, profile TEXT NOT NULL,
+        seconds INTEGER NOT NULL CHECK(seconds IN (300,900)),
+        dispatch_allowed INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_allowed IN (0,1))
+    )""")
+    if "memory_max_bytes" not in {row[1] for row in db.execute("PRAGMA table_info(request_runtime_profile)")}:
+        db.execute("ALTER TABLE request_runtime_profile ADD COLUMN memory_max_bytes INTEGER NOT NULL DEFAULT 134217728 CHECK(memory_max_bytes=134217728 OR (seconds=300 AND memory_max_bytes=536870912) OR (seconds=900 AND memory_max_bytes=1073741824))")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_memory_immutable
+        BEFORE UPDATE OF memory_max_bytes ON request_runtime_profile
+        BEGIN SELECT RAISE(ABORT, 'runtime memory immutable'); END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_rejection (
+        request_id TEXT PRIMARY KEY,
+        reason TEXT NOT NULL CHECK(reason='capacity_or_admission')
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_expiry (
+        request_id TEXT PRIMARY KEY,
+        reason TEXT NOT NULL CHECK(reason='dispatch_deadline_exhausted')
+    )""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_immutable
+        BEFORE UPDATE OF profile,seconds ON request_runtime_profile
+        BEGIN SELECT RAISE(ABORT, 'runtime profile immutable'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_dispatch_guard
+        BEFORE UPDATE OF state ON requests
+        WHEN OLD.state='reserved' AND NEW.state='dispatching'
+        AND EXISTS (SELECT 1 FROM request_runtime_profile WHERE request_id=OLD.request_id AND dispatch_allowed=0)
+        BEGIN SELECT RAISE(ABORT, 'profile-aware relay required'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_runtime_terminal_guard
+        BEFORE UPDATE OF state ON requests
+        WHEN NEW.state IN ('succeeded','failed','cancelled','timed_out','unknown')
+        AND NEW.state<>OLD.state
+        AND EXISTS (SELECT 1 FROM request_runtime_profile WHERE request_id=OLD.request_id AND dispatch_allowed=0)
+        BEGIN SELECT RAISE(ABORT, 'profile-aware receipt required'); END""")
 
 
 class RequestLedger:
@@ -69,7 +172,7 @@ class RequestLedger:
             raise PermissionError("ledger cannot be a symlink")
 
     @contextmanager
-    def connection(self):
+    def connection(self, *, timeout=10):
         self._check_path()
         if self.path.exists():
             info = self.path.lstat()
@@ -78,32 +181,152 @@ class RequestLedger:
                 raise PermissionError("unsafe Watchtower ledger")
         old_mask = os.umask(0o077)
         try:
-            db = sqlite3.connect(self.path, timeout=10)
+            db = sqlite3.connect(self.path, timeout=timeout)
         finally:
             os.umask(old_mask)
         db.row_factory = sqlite3.Row
         try:
-            db.execute("""CREATE TABLE IF NOT EXISTS requests (
-                request_id TEXT PRIMARY KEY,
-                node TEXT NOT NULL,
-                principal TEXT NOT NULL,
-                host_key_sha256 TEXT NOT NULL,
-                command_sha256 TEXT NOT NULL,
-                command TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                state TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )""")
+            ensure_schema(db, "gateway_requests", 6, _migrate_schema)
             with db:
                 yield db
         finally:
             db.close()
 
+    @contextmanager
+    def read_connection(self):
+        """Observe committed records without schema initialization or writes."""
+        self._check_path()
+        info = self.path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077):
+            raise PermissionError("unsafe Watchtower ledger")
+        db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro",
+                             uri=True, timeout=2)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA query_only=ON")
+            yield db
+        finally:
+            db.close()
+
+    def freeze_admission(self, token):
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT token FROM request_admission_gate").fetchone()
+            if row is not None and row["token"] != token:
+                raise RuntimeError("gateway already frozen; recovery required")
+            db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
+
+    def freeze_for_legacy_transition(self, token, *, profile_aware=False, memory_forward=False):
+        """Atomically deny unsafe rollback before changing any pointer."""
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            owner = db.execute("SELECT token FROM request_admission_gate").fetchone()
+            if owner is not None and owner["token"] != token:
+                raise TransitionOwnershipMismatch("gateway already frozen; explicit recovery required")
+            db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
+            report = self._transition_status(db, token, profile_aware=profile_aware, memory_forward=memory_forward)
+            if not report["memory_forward_ready" if memory_forward else ("profile_rollback_ready" if profile_aware else "legacy_rollback_ready")]:
+                # No transition was started. Roll back the newly inserted gate.
+                raise LegacyTransitionBlocked(report)
+            return report
+
+    def transition_owner_status(self, token):
+        """Report only ownership, never the other owner's token."""
+        validate_request_id(token)
+        with self.connection() as db:
+            row = db.execute("SELECT token FROM request_admission_gate").fetchone()
+            if row is not None and row["token"] != token:
+                raise TransitionOwnershipMismatch("gateway freeze ownership mismatch")
+            return {"frozen":row is not None}
+
+    def transition_status(self, token, *, profile_aware=False, memory_forward=False):
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return self._transition_status(db, token, profile_aware=profile_aware, memory_forward=memory_forward)
+
+    @staticmethod
+    def _transition_status(db, token, *, profile_aware=False, memory_forward=False):
+        if memory_forward and not profile_aware:
+            raise ValueError("forward memory requires profile-aware inspection")
+        row = db.execute("SELECT token FROM request_admission_gate").fetchone()
+        if row is None or row["token"] != token:
+            raise TransitionOwnershipMismatch("gateway freeze ownership mismatch")
+        inflight = db.execute("SELECT count(*) FROM requests WHERE state='dispatching'").fetchone()[0]
+        profiles = db.execute("SELECT count(*) FROM request_runtime_profile").fetchone()[0]
+        # A historical uncertain probe outside the node result window cannot
+        # submit or retrieve a live probe. Keep the claim and its state intact.
+        # One extra slot covers an already-started bounded RPC at the boundary.
+        from .periodic_health_contract import current_slot, NODE_RETENTION
+        cutoff = current_slot() - NODE_RETENTION - 1
+        periodic = db.execute("SELECT count(*) FROM periodic_health_receipts "
+                              "WHERE state IN ('uncertain','dispatched') AND slot >= ?",
+                              (cutoff,)).fetchone()[0]
+        report = {"dispatching":inflight,"profile_bindings":profiles,"periodic_inflight":periodic,
+                  "legacy_rollback_ready":inflight==0 and profiles==0 and periodic==0}
+        if profile_aware:
+            # Preserve the exact historical binding. Never allow a live,
+            # orphaned, malformed or temporarily dispatch-enabled binding.
+            unresolved = db.execute(
+                "SELECT count(*) FROM request_runtime_profile p LEFT JOIN requests r "
+                "ON p.request_id=r.request_id WHERE r.state IS NULL "
+                "OR r.state NOT IN ('succeeded','failed','cancelled','timed_out','unknown') "
+                "OR p.dispatch_allowed != 0 OR NOT "
+                "((p.profile='standard' AND p.seconds=300) OR "
+                "(p.profile='extended' AND p.seconds=900))").fetchone()[0]
+            report["profile_rollback_ready"] = inflight==0 and periodic==0 and unresolved==0
+            if memory_forward:
+                # An expired, non-replayable v2 uncertain claim need not be
+                # fabricated into a terminal result merely to adopt v3.
+                # Retain the exact digest, state and profile binding; refuse
+                # live, malformed, orphaned or enlarged-memory claims.
+                from .node_exec_contract import runtime_drain_budget
+                preserved = 0
+                now = datetime.now(timezone.utc)
+                rows = db.execute(
+                    "SELECT r.*,p.profile,p.seconds,p.memory_max_bytes FROM requests r "
+                    "JOIN request_runtime_profile p ON p.request_id=r.request_id "
+                    "WHERE r.state='uncertain' AND p.dispatch_allowed=0 "
+                    "AND p.memory_max_bytes=?", (DEFAULT_MEMORY_BYTES,))
+                for claim in rows:
+                    try:
+                        if experimental_runtime_seconds(claim["profile"]) != claim["seconds"]:
+                            continue
+                        if _digest(claim["node"], claim["command"], claim["principal"],
+                                   claim["host_key_sha256"], claim["profile"]) != claim["command_sha256"]:
+                            continue
+                        stamps = [datetime.fromisoformat(claim[k]) for k in ("expires_at", "updated_at")]
+                        if any(t.tzinfo is None or (now-t).total_seconds() <=
+                               runtime_drain_budget(claim["seconds"]) for t in stamps):
+                            continue
+                    except (ValueError, TypeError, OverflowError):
+                        continue
+                    preserved += 1
+                enlarged = db.execute("SELECT count(*) FROM request_runtime_profile "
+                    "WHERE memory_max_bytes != ?", (DEFAULT_MEMORY_BYTES,)).fetchone()[0]
+                report["uncertain_v2_preserved"] = preserved
+                report["memory_forward_ready"] = (inflight==0 and periodic==0
+                    and unresolved==preserved and enlarged==0)
+        return report
+
+    def thaw_admission(self, token, *, profile_aware=False, memory_forward=False):
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            report = self._transition_status(db, token, profile_aware=profile_aware, memory_forward=memory_forward)
+            if not report["memory_forward_ready" if memory_forward else ("profile_rollback_ready" if profile_aware else "legacy_rollback_ready")]:
+                raise RuntimeError("gateway transition evidence incomplete")
+            db.execute("DELETE FROM request_admission_gate WHERE token=?", (token,))
+
     def reserve(self, *, request_id, node, command, principal,
-                host_key_sha256, expires_at):
+                host_key_sha256, expires_at, profile=None, memory_max_bytes=None):
         validate_request_id(request_id)
         validate_command(node, command)
+        if profile is not None:
+            experimental_runtime_seconds(profile)
         from .periodic_health_contract import slot_for
         if slot_for(node, request_id) is not None:
             raise PermissionError("request ID reserved for periodic probe")
@@ -111,7 +334,7 @@ class RequestLedger:
             raise ValueError("invalid principal")
         if type(host_key_sha256) is not str or not HEX_SHA256.fullmatch(host_key_sha256):
             raise ValueError("invalid pinned host identity")
-        identity_digest = _digest(node, command, principal, host_key_sha256)
+        identity_digest = _digest(node, command, principal, host_key_sha256, profile, memory_max_bytes)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='health_probe_requests'").fetchone() and db.execute('SELECT 1 FROM health_probe_requests WHERE request_id=?',(request_id,)).fetchone():
@@ -135,6 +358,9 @@ class RequestLedger:
                 VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (request_id,node,principal,host_key_sha256,identity_digest,
                  command,expires_at,"reserved",now,now))
+            if profile is not None:
+                db.execute("INSERT INTO request_runtime_profile (request_id,profile,seconds,memory_max_bytes) VALUES (?,?,?,?)",
+                           (request_id, profile, experimental_runtime_seconds(profile), DEFAULT_MEMORY_BYTES if memory_max_bytes is None else memory_max_bytes))
             return dict(db.execute("SELECT * FROM requests WHERE request_id=?",
                                    (request_id,)).fetchone())
 
@@ -146,8 +372,11 @@ class RequestLedger:
         if (type(application) is not str or not _APP.fullmatch(application)
                 or type(revision) is not str or not re.fullmatch(r"[0-9a-f]{40}", revision)):
             raise ValueError("invalid deployment target")
-        if type(node) is not str or not re.fullmatch(r"gway-[0-9]+", node):
+        if type(node) is not str or (node != RELAY_ONLY_NODE and not re.fullmatch(r"gway-[0-9]+", node)):
             raise ValueError("invalid deployment node")
+        if node == RELAY_ONLY_NODE:
+            from .node_exec_contract import validate_abb_deployment_application
+            validate_abb_deployment_application(application)
         if type(principal) is not str or not principal or len(principal) > 256:
             raise ValueError("invalid principal")
         if type(host_key_sha256) is not str or not HEX_SHA256.fullmatch(host_key_sha256):
@@ -179,7 +408,75 @@ class RequestLedger:
             return dict(db.execute("SELECT * FROM requests WHERE request_id=?",
                                    (request_id,)).fetchone())
 
-    def claim_dispatch(self, request_id):
+    def profile_binding(self, request_id):
+        validate_request_id(request_id)
+        with self.connection() as db:
+            row = db.execute("SELECT profile,seconds,memory_max_bytes FROM request_runtime_profile WHERE request_id=?",
+                             (request_id,)).fetchone()
+        if row is None:
+            return None
+        binding = dict(row)
+        if binding["memory_max_bytes"] == DEFAULT_MEMORY_BYTES:
+            del binding["memory_max_bytes"]
+        return binding
+
+    def record_profile_rejection(self, request_id, profile):
+        """A correlated node rejection proves that this submission did not admit."""
+        validate_request_id(request_id)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            bound = db.execute("SELECT profile FROM request_runtime_profile WHERE request_id=?",
+                               (request_id,)).fetchone()
+            row = db.execute("SELECT state FROM requests WHERE request_id=?", (request_id,)).fetchone()
+            if (bound is None or bound["profile"] != profile or row is None
+                    or row["state"] != "dispatching"):
+                raise ValueError("invalid profile rejection transition")
+            db.execute("INSERT INTO request_runtime_rejection VALUES (?,?)",
+                       (request_id, "capacity_or_admission"))
+            db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?", (request_id,))
+            db.execute("UPDATE requests SET state='failed',updated_at=? WHERE request_id=?", (_now(),request_id))
+            db.execute("UPDATE request_runtime_profile SET dispatch_allowed=0 WHERE request_id=?", (request_id,))
+
+    def profile_rejection(self, request_id):
+        validate_request_id(request_id)
+        with self.connection() as db:
+            row = db.execute("SELECT reason FROM request_runtime_rejection WHERE request_id=? "
+                             "UNION ALL SELECT reason FROM request_runtime_expiry WHERE request_id=?",
+                             (request_id,request_id)).fetchone()
+        return row["reason"] if row is not None else None
+
+    @staticmethod
+    def _expire_reserved(db, row, deadline=None):
+        """Only a reserved, never-claimed profile is eligible for expiry."""
+        if row["state"] != "reserved":
+            return False
+        if not db.execute("SELECT 1 FROM request_runtime_profile WHERE request_id=?",
+                          (row["request_id"],)).fetchone():
+            return False
+        wall_expired = datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc)
+        if not wall_expired and (deadline is None or time.monotonic() < deadline):
+            return False
+        rid = row["request_id"]
+        db.execute("INSERT INTO request_runtime_expiry VALUES (?,?)",
+                   (rid,"dispatch_deadline_exhausted"))
+        db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?", (rid,))
+        changed = db.execute("UPDATE requests SET state='failed',updated_at=? WHERE request_id=? AND state='reserved'",
+                             (_now(),rid)).rowcount
+        if changed != 1:
+            raise RuntimeError("reservation expiry lost claim")
+        db.execute("UPDATE request_runtime_profile SET dispatch_allowed=0 WHERE request_id=?", (rid,))
+        return True
+
+    def expire_profile_reservation(self, request_id, *, deadline=None):
+        validate_request_id(request_id)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM requests WHERE request_id=?", (request_id,)).fetchone()
+            if row is None:
+                raise ValueError("request not found")
+            return self._expire_reserved(db, row, deadline)
+
+    def claim_dispatch(self, request_id, *, profile=None, deadline=None):
         """Only the first caller wins; crashes leave an uncertain non-replayable claim."""
         validate_request_id(request_id)
         with self.connection() as db:
@@ -190,9 +487,19 @@ class RequestLedger:
                 raise ValueError("request not found")
             if row["state"] != "reserved":
                 return False
+            bound = db.execute("SELECT profile FROM request_runtime_profile WHERE request_id=?",
+                               (request_id,)).fetchone()
+            if (bound["profile"] if bound is not None else None) != profile:
+                raise PermissionError("runtime dispatch binding mismatch")
+            if bound is not None and self._expire_reserved(db,row,deadline):
+                return False
             _parse_expiry(row["expires_at"])
+            if bound is not None:
+                db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?", (request_id,))
             db.execute("UPDATE requests SET state='dispatching', updated_at=? WHERE request_id=?",
                        (_now(),request_id))
+            if bound is not None:
+                db.execute("UPDATE request_runtime_profile SET dispatch_allowed=0 WHERE request_id=?", (request_id,))
             return True
 
     def mark_dispatched(self, request_id, *, confirmed):
@@ -206,7 +513,7 @@ class RequestLedger:
             db.execute("UPDATE requests SET state=?, updated_at=? WHERE request_id=?",
                        ("dispatched" if confirmed else "uncertain", _now(), request_id))
 
-    def record_result_state(self, request_id, state):
+    def record_result_state(self, request_id, state, *, profile=None):
         """Persist terminal node result; uncertain jobs may be reconciled."""
         validate_request_id(request_id)
         if state not in TERMINAL_STATES:
@@ -219,9 +526,17 @@ class RequestLedger:
                 raise ValueError("request never dispatched")
             if row["state"] in TERMINAL_STATES and row["state"] != state:
                 raise ValueError("conflicting terminal state")
+            bound = db.execute("SELECT profile FROM request_runtime_profile WHERE request_id=?",
+                               (request_id,)).fetchone()
+            if (bound["profile"] if bound is not None else None) != profile:
+                raise PermissionError("runtime receipt binding mismatch")
             if row["state"] != state:
+                if bound is not None:
+                    db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?", (request_id,))
                 db.execute("UPDATE requests SET state=?, updated_at=? WHERE request_id=?",
                            (state, _now(), request_id))
+                if bound is not None:
+                    db.execute("UPDATE request_runtime_profile SET dispatch_allowed=0 WHERE request_id=?", (request_id,))
 
     def get(self, request_id):
         validate_request_id(request_id)
@@ -294,9 +609,9 @@ class SSHTransport:
         self.node = node
         self._run = run
 
-    def invoke(self, payload):
+    def invoke(self, payload, *, deadline=None):
         from .agentops_coordination import OPS as COORDINATION_OPS
-        if type(payload) is not dict or payload.get("operation") not in {"periodic_health_submit","periodic_health_result","submit","result","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
+        if type(payload) is not dict or payload.get("operation") not in {"periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
             raise ValueError("invalid node operation")
         fields = {"periodic_health_submit":{"operation","node","request_id"},
                   "periodic_health_result":{"operation","node","request_id"},"probe_provision_status":{"operation","node","request_id"},
@@ -308,6 +623,10 @@ class SSHTransport:
                   "feed_provision_status":{"operation","node","request_id"},
                   "feed_provision_install":{"operation","node","request_id","principal","credential"},
                   "submit":{"operation","node","request_id","command"},
+                  "runtime_profiles":{"operation","node","request_id"},
+                  "submit_profile":{"operation","node","request_id","command","profile","runtime_seconds","profile_version"},
+                  "result_profile":{"operation","node","request_id","cursor","runtime_seconds","profile_version"},
+                  "cancel_profile":{"operation","node","request_id","runtime_seconds","profile_version"},
                   "health_probe_submit":{"operation","node","request_id"},
                   "health_probe_result":{"operation","node","request_id"},
                   "lcd_sound_event":{"operation","node","request_id","event"},
@@ -333,6 +652,8 @@ class SSHTransport:
             validate(payload, self.node.node)
         actual_fields = set(payload)
         expected_fields = fields[payload["operation"]]
+        if payload["operation"] in ("submit_profile", "result_profile", "cancel_profile") and payload.get("profile_version") == MEMORY_PROFILE_VERSION:
+            expected_fields = expected_fields | {"memory_max_bytes"}
         # Scoped legacy SSH messages are not accepted.
         if actual_fields != expected_fields:
             raise ValueError("unexpected transport arguments")
@@ -361,7 +682,14 @@ class SSHTransport:
                 "-i",str(self.node.identity_file),
                 "-l",self.node.remote_user,
                 self.node.wireguard_address, "gway-exec-protocol-v1"]
-        timeout = 15
+        timeout = PROFILE_RPC_SECONDS if payload["operation"] in (
+            "runtime_profiles", "submit_profile", "result_profile", "cancel_profile") else 15
+        if payload["operation"] in ("provider_read", "provider_call"):
+            from .mcp_provider_deadlines import ssh_read_deadline
+
+            policy = ssh_read_deadline(payload.get("provider"), payload.get("tool"))
+            if policy is not None:
+                timeout = policy.ssh_seconds
         if payload['operation'] == 'observer_provision_install':
             timeout = 70
         # The node's 30s PDF stdio budget includes initialization; allow
@@ -377,6 +705,13 @@ class SSHTransport:
         try:
             from .mcp_read_ssh_mux import run_ssh
             from . import mcp_warm_navigation_ssh, mcp_warm_status_ssh
+            if deadline is not None:
+                if payload["operation"] not in ("runtime_profiles","submit_profile","result_profile","cancel_profile"):
+                    raise ValueError("profile deadline on legacy operation")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("profile RPC deadline exhausted")
+                timeout = min(timeout, remaining)
             options = {"input": raw, "capture_output": True, "timeout": timeout, "check": True}
             if mcp_warm_status_ssh.applies(self.node, payload):
                 completed = mcp_warm_status_ssh.run(self.node, argv, self._run, **options)
@@ -384,6 +719,14 @@ class SSHTransport:
                 completed = mcp_warm_navigation_ssh.run(self.node, argv, self._run, **options)
             else:
                 completed = run_ssh(self.node, payload["operation"], argv, self._run, **options)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if payload["operation"] not in ("health_probe_submit", "health_probe_result"):
+                raise
+            stage = ("ssh_timeout" if isinstance(exc, subprocess.TimeoutExpired)
+                     else "ssh_transport" if exc.returncode == 255 else "remote_rejected")
+            failure = SSHTransportFailure("probe transport failed")
+            failure.stage = stage
+            raise failure from None
         except OSError:
             # Local SSH invocation failed; never classify a remote exit code.
             raise SSHTransportFailure("ssh transport unavailable") from None
@@ -410,10 +753,11 @@ class MultiNodeTransport:
         except (KeyError, TypeError):
             raise PermissionError("node has no pinned execution transport") from None
 
-    def invoke(self, payload):
+    def invoke(self, payload, *, deadline=None):
         if type(payload) is not dict:
             raise ValueError("invalid transport payload")
-        return self.for_node(payload.get("node")).invoke(payload)
+        return self.for_node(payload.get("node")).invoke(payload, **(
+            {"deadline":deadline} if deadline is not None else {}))
 
 
 def pinned_transport(transport, node):
@@ -442,13 +786,30 @@ class DormantRelay:
             raise PermissionError("enrolled node identity changed")
         return row
 
-    def dispatch(self, request_id):
+    def dispatch(self, request_id, *, deadline=None):
         row = self._authorized_row(request_id)
-        if not self.ledger.claim_dispatch(request_id):
-            return self.ledger.get(request_id)["state"]
+        binding = self.ledger.profile_binding(request_id)
+        profile = binding["profile"] if binding else None
+        if not self.ledger.claim_dispatch(request_id, profile=profile, **(
+                {"deadline":deadline} if binding and deadline is not None else {})):
+            current = self.ledger.get(request_id)["state"]
+            if binding:
+                reason = self.ledger.profile_rejection(request_id)
+                if reason is not None:
+                    return {"status":current,"reason":reason}
+            return current
+        payload = {"operation":"submit","node":row["node"],
+                   "request_id":request_id,"command":row["command"]}
+        if binding:
+            payload.update(operation="submit_profile", profile=profile,
+                           **profile_wire_fields(binding))
         try:
-            response = self.transport.invoke({"operation":"submit","node":row["node"],
-                                               "request_id":request_id,"command":row["command"]})
+            if binding and deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("profile dispatch deadline exhausted")
+            response = self.transport.invoke(payload, **(
+                {"deadline":deadline} if binding and deadline is not None else {}))
+            if binding and not self._profile_reply(response, row, binding):
+                raise ValueError("unverified runtime profile acknowledgement")
         except SSHTransportFailure:
             self.ledger.mark_dispatched(request_id, confirmed=False)
             return {"status": "uncertain", "failure_stage": "ssh_transport"}
@@ -461,21 +822,55 @@ class DormantRelay:
                 and response.get("failure_stage") == "worker_readiness"):
             self.ledger.mark_dispatched(request_id, confirmed=False)
             return {"status": "uncertain", "failure_stage": "worker_readiness"}
+        if (binding and response.get("status") == "rejected"
+                and response.get("reason") == "capacity_or_admission"):
+            self.ledger.record_profile_rejection(request_id, profile)
+            return {"status":"failed", "reason":"capacity_or_admission"}
         if response.get("status") not in {"accepted","queued","running","succeeded"}:
             self.ledger.mark_dispatched(request_id, confirmed=False)
             return "uncertain"
         self.ledger.mark_dispatched(request_id, confirmed=True)
         return "dispatched"
 
+    @staticmethod
+    def _profile_reply(data, row, binding):
+        return (type(data) is dict and data.get("request_id") == row["request_id"]
+                and data.get("node") == row["node"]
+                and all(type(data.get(key)) is int and data[key] == value
+                        for key, value in profile_wire_fields(binding).items())
+                and ("memory_max_bytes" in data) == ("memory_max_bytes" in binding))
+
+    def _rejection_receipt(self, row, binding):
+        if not binding:
+            return None
+        reason = self.ledger.profile_rejection(row["request_id"])
+        if reason is None:
+            return None
+        return {"node":row["node"], "request_id":row["request_id"],
+                "status":"failed", "reason":reason, "result_available":False,
+                **profile_wire_fields(binding)}
+
     def result(self, request_id, cursor=0):
         row = self._authorized_row(request_id)
         if row["state"] == "reserved":
-            raise ValueError("request not dispatched")
+            if self.ledger.profile_binding(request_id):
+                self.ledger.expire_profile_reservation(request_id)
+                row = self._authorized_row(request_id)
+            if row["state"] == "reserved":
+                raise ValueError("request not dispatched")
         if type(cursor) is not int or not 0 <= cursor <= 1048576:
             raise ValueError("invalid cursor")
+        binding = self.ledger.profile_binding(request_id)
+        rejection = self._rejection_receipt(row, binding)
+        if rejection is not None:
+            return rejection
+        payload = {"operation":"result","node":row["node"],"request_id":request_id,"cursor":cursor}
+        if binding:
+            payload.update(operation="result_profile", **profile_wire_fields(binding))
         try:
-            data = self.transport.invoke({"operation":"result","node":row["node"],
-                                          "request_id":request_id,"cursor":cursor})
+            data = self.transport.invoke(payload)
+            if binding and not self._profile_reply(data, row, binding):
+                raise ValueError("unverified runtime profile receipt")
         except (OSError, ValueError, subprocess.SubprocessError):
             # A failed read does not prove the remote command never ran.
             # Never replay submit, erase the ledger, or expose SSH stderr.
@@ -483,12 +878,25 @@ class DormantRelay:
                     "status": row["state"], "result_available": False,
                     "reason": "node_result_unavailable"}
         if data.get("status") in TERMINAL_STATES:
-            self.ledger.record_result_state(request_id, data["status"])
+            self.ledger.record_result_state(request_id, data["status"], **({"profile":binding["profile"]} if binding else {}))
         return data
 
     def cancel(self, request_id):
         row = self._authorized_row(request_id)
         if row["state"] == "reserved":
-            raise ValueError("request not dispatched")
-        return self.transport.invoke({"operation":"cancel","node":row["node"],
-                                      "request_id":request_id})
+            if self.ledger.profile_binding(request_id):
+                self.ledger.expire_profile_reservation(request_id)
+                row = self._authorized_row(request_id)
+            if row["state"] == "reserved":
+                raise ValueError("request not dispatched")
+        binding = self.ledger.profile_binding(request_id)
+        rejection = self._rejection_receipt(row, binding)
+        if rejection is not None:
+            return rejection
+        payload = {"operation":"cancel","node":row["node"],"request_id":request_id}
+        if binding:
+            payload.update(operation="cancel_profile", **profile_wire_fields(binding))
+        data = self.transport.invoke(payload)
+        if binding and not self._profile_reply(data, row, binding):
+            raise ValueError("unverified runtime profile cancellation")
+        return data

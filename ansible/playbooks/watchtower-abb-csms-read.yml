@@ -15,11 +15,13 @@
       sys.path.insert(0, '/opt/gway-mcp/current')
       from gway_remote.watchtower_exec_service import load_service
       from gway_remote.mcp_provider_transport import ProviderTransport
-      from gway_remote.node_exec_contract import abb_ocpp_catalog_allowed
+      from gway_remote.node_exec_contract import abb_ocpp_catalog_allowed, abb_provider_catalog_allowed
       relay = ProviderTransport(load_service().relay.transport, abb_read_enabled=True)
       node = 'ocpp-abb-1'
       providers = relay.invoke(node, {'operation': 'provider_list'}, trusted_scope='read')['providers']
-      if len(providers) != 1 or not abb_ocpp_catalog_allowed(providers[0]):
+      ocpp = [p for p in providers if p.get('provider') == 'ocpp']
+      if (len(ocpp) != 1 or not abb_ocpp_catalog_allowed(ocpp[0])
+              or not all(abb_provider_catalog_allowed(p) for p in providers)):
           raise SystemExit('ABB read catalog prerequisite failed')
       result = relay.invoke(node, {'operation': 'provider_read', 'provider': 'ocpp',
                                    'tool': 'charger_list', 'arguments': {}}, trusted_scope='read')

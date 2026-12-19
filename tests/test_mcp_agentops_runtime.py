@@ -31,7 +31,10 @@ class AgentOpsRuntimeTests(unittest.TestCase):
 
     def test_rejects_untrusted_runtime_file(self):
         with patch("gway_remote.mcp_source_stdio.Path") as path:
-            runtime = path.return_value
+            runtime = MagicMock()
+            policy = MagicMock()
+            policy.exists.return_value = False
+            path.side_effect = lambda value: policy if value == "/etc/gway-mcp-providers/agentops.repositories" else runtime
             runtime.exists.return_value = True
             runtime.is_symlink.return_value = False
             runtime.is_file.return_value = True
@@ -43,7 +46,10 @@ class AgentOpsRuntimeTests(unittest.TestCase):
 
     def test_rejects_relative_paths(self):
         with patch("gway_remote.mcp_source_stdio.Path") as path:
-            runtime = path.return_value
+            runtime = MagicMock()
+            policy = MagicMock()
+            policy.exists.return_value = False
+            path.side_effect = lambda value: policy if value == "/etc/gway-mcp-providers/agentops.repositories" else runtime
             runtime.exists.return_value = True
             runtime.is_symlink.return_value = False
             runtime.is_file.return_value = True

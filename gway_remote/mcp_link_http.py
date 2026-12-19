@@ -199,14 +199,14 @@ class Handler(BaseHTTPRequestHandler):
                     "grant_types_supported": ["authorization_code", "refresh_token"],
                     "code_challenge_methods_supported": ["S256"],
                     "token_endpoint_auth_methods_supported": ["none"],
-                    "scopes_supported": ["gway:read", "gway:execute"],
+                    "scopes_supported": ["gway:execute"],
                     "authorization_response_iss_parameter_supported": True}
             self.audit("metadata", "discovery", 200)
             return self.respond(200, json.dumps(data), "application/json")
         if path.path == "/.well-known/oauth-protected-resource/mcp":
             self.audit("metadata", "discovery", 200)
             return self.respond(200, json.dumps({"resource": RESOURCE,
-                   "authorization_servers": [ISSUER], "scopes_supported": ["gway:read", "gway:execute"]}), "application/json")
+                   "authorization_servers": [ISSUER], "scopes_supported": ["gway:execute"]}), "application/json")
         if path.path == "/oauth/android/callback" and getattr(self.server, "android_link", None):
             # A browser fallback must never echo the authorization code.
             return self.respond(200, "Return to GWay Remote on your phone and reopen the authorization link.")
@@ -269,7 +269,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(403, "This sign-in form expired or was already submitted. "
                                         "Return to ChatGPT and start Connect again.")
                 # Do not reveal bearer validity; show scope guidance only.
-                return self.respond(403, _connect_error("gway:read or gway:execute"),
+                return self.respond(403, _connect_error("operator access" if self.flow.registry.operator_identity() is not None
+                                                       else "gway:read or gway:execute"),
                                     "text/html; charset=utf-8")
             # Respond with a document, not a cross-origin 303 chained to
             # the POST. Chromium may suppress the latter under form-action CSP,

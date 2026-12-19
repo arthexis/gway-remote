@@ -37,7 +37,7 @@ def authorize(event, *, verified_principal, grants):
     } or grant["enabled"] is not True:
         raise PermissionError("source not authorized")
     source = grant["source"]
-    if type(source) is not str or not SOURCE.fullmatch(source) or source == "watchtower":
+    if type(source) is not str or not SOURCE.fullmatch(source):
         raise PermissionError("invalid external source grant")
     targets, operations = grant["targets"], grant["operations"]
     if (type(targets) is not list or not targets

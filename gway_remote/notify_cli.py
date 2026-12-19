@@ -2,11 +2,27 @@
 import argparse
 import json
 import sys
+import subprocess
 
-from .activity_feed_cli import main as feed_main
+from .activity_feed_cli import CONFIG, load_config, read_private, main as feed_main
 
 EVENT_TYPE = "notification.requested"
 CATEGORY = "notification"
+
+
+def wake_mud_watch_flusher():
+    # Optional and best-effort: a failed wake must not cause a successfully
+    # queued notification to be submitted again. The existing timer retries.
+    try:
+        if read_private(CONFIG.parent / "mud-watch-fast-flush.enabled", 16).strip() != b"enabled":
+            return
+        if load_config().get("node") != "gway-001":
+            return
+        subprocess.run(["/usr/bin/systemctl", "--user", "start", "--no-block", "gway-activity-feed.service"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=1, check=False)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
 
 
 def main(argv=None, *, enqueue=feed_main, request_client=None):
@@ -56,4 +72,7 @@ def main(argv=None, *, enqueue=feed_main, request_client=None):
             options.append("--" + ("summary" if name == "message" else name) + "=" + value)
     # Reuse private producer configuration, strict validation and durable outbox.
     # Never expand the grant, issue credentials, or bypass the normal flusher.
-    return enqueue(options + ["--", args.title])
+    result = enqueue(options + ["--", args.title])
+    if result == 0 and args.title == "MUD watch":
+        wake_mud_watch_flusher()
+    return result

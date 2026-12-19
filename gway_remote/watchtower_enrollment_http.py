@@ -6,12 +6,14 @@ client artifact stays in this package directory without importing it.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import subprocess
+import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .bootstrap_script import render_bootstrap_script
+from .bootstrap_script import MANAGED_PROFILES, SATELLITE_PROFILE, render_bootstrap_script
 from .watchtower_enrollment_ledger import EnrollmentRejected
 from .watchtower_enrollment_provisioner import Provisioner
 from .wireguard_enrollment_contract import (
@@ -21,7 +23,7 @@ from .wireguard_enrollment_contract import (
 
 
 def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_endpoint: str,
-                 read_only_stage: bool = False):
+                 read_only_stage: bool = False, metadata_verifier=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "gway-remote-watchtower"
         sys_version = ""
@@ -40,11 +42,11 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                 self.wfile.write(encoded)
 
         def _script(self, secret: str, device: str, server_key: str,
-                    *, repair_host_identity: bool = False) -> bytes:
+                    *, repair_host_identity: bool = False, profile: str | None = None) -> bytes:
             """HTTPS-distributed stage-one script; never includes an invitation token."""
             # URL bearer characters are restricted by the route regexp.
             return render_bootstrap_script(secret, device, server_key,
-                                           repair_host_identity=repair_host_identity)
+                                           repair_host_identity=repair_host_identity, profile=profile)
 
         def _send_artifact(self, data: bytes, media_type: str) -> None:
             self.send_response(200)
@@ -82,7 +84,8 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         ).stdout.strip()
                         self._send_artifact(
                             self._script(bootstrap_match.group(1), session["device"], key,
-                                         repair_host_identity=session["repair_host_identity"]),
+                                         repair_host_identity=session["repair_host_identity"],
+                                         profile=session.get("profile")),
                             "text/x-shellscript; charset=utf-8",
                         )
                 except (EnrollmentRejected, OSError, subprocess.CalledProcessError):
@@ -95,26 +98,124 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
 
         do_HEAD = do_GET
 
+        def _owner_metadata(self):
+            # Independently verify the original bearer inside the root owner.
+            from .node_metadata_mcp import MAX_METADATA_BYTES, apply_owner_metadata, decode_json
+            from .mcp_bearer import BearerVerifier
+            if read_only_stage or provisioner is None:
+                self._send(404, {"error": "not_found"})
+                return
+            try:
+                self.connection.settimeout(8)
+                if (self.client_address[0] != "127.0.0.1"
+                        or self.headers.get("Transfer-Encoding") is not None
+                        or len(self.headers.get_all("Content-Length", [])) != 1
+                        or len(self.headers.get_all("Authorization", [])) != 1
+                        or len(self.headers.get_all("Content-Type", [])) != 1
+                        or self.headers.get("Content-Type") != "application/json"
+                        or any(self.headers.get(key) is not None for key in
+                               ("Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Real-IP"))):
+                    raise PermissionError("invalid internal request")
+                supplied = self.headers["Authorization"]
+                if not supplied.startswith("Bearer ") or len(supplied) > 512:
+                    raise PermissionError("owner credential required")
+                size = int(self.headers["Content-Length"])
+                if not 0 < size <= MAX_METADATA_BYTES:
+                    raise ValueError("invalid size")
+                verifier = metadata_verifier or BearerVerifier("/var/lib/gway-mcp-auth/credentials.sqlite3")
+                verifier.owner_execution_principal(supplied[7:])
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    raise ValueError("truncated request")
+                result = apply_owner_metadata(verifier, supplied[7:], decode_json(raw),
+                                              ledger=provisioner.ledger.path)
+            except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, RecursionError):
+                self._send(403, {"error": "metadata_update_rejected"})
+            else:
+                self._send(200, result)
+
         def do_POST(self) -> None:
+            from .node_metadata_mcp import INTERNAL_PATH
+            if self.path == INTERNAL_PATH:
+                return self._owner_metadata()
+            collector = re.fullmatch(
+                r"/v1/bootstrap/([A-Za-z0-9_-]{32,128})/collector", self.path,
+            )
+            if collector:
+                if read_only_stage or provisioner is None:
+                    self._send(404, {"error": "not_found"})
+                    return
+                stage = "request_validation"
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < size <= 4096:
+                        raise ValueError("invalid request")
+                    data = json.loads(self.rfile.read(size))
+                    if not isinstance(data, dict) or set(data) != {"device", "public_key", "signature"}:
+                        raise ValueError("invalid request")
+                    device, public_key, secret = validate_enrollment(
+                        {"device": data["device"], "public_key": data["public_key"],
+                         "token": collector.group(1)})
+                    stage = "session_binding"
+                    provisioner.ledger.bootstrap_session(secret)
+                    stage = "host_proof_and_credential"
+                    from .bootstrap_collector import authorized_config
+                    config = authorized_config(provisioner.ledger, secret, device, public_key, data["signature"])
+                    stage = "relay_key"
+                    from .managed_satellite import relay_public_key
+                    config["relay_public_key"] = relay_public_key()
+                except (EnrollmentRejected, ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError) as exc:
+                    logging.getLogger(__name__).warning(
+                        "collector bootstrap rejected: stage=%s category=%s", stage, type(exc).__name__)
+                    self._send(403, {"error": "collector_provisioning_rejected"})
+                else:
+                    self._send(200, config)
+                return
             completion = re.fullmatch(
                 r"/v1/bootstrap/([A-Za-z0-9_-]{32,128})/complete", self.path,
             )
             if completion and not read_only_stage and provisioner is not None:
+                stage = "request_validation"
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < size <= 1024:
+                    if not 0 < size <= 4096:
                         raise ValueError("bad request")
                     data = json.loads(self.rfile.read(size))
-                    if not isinstance(data, dict) or set(data) != {"device", "public_key"}:
+                    if not isinstance(data, dict) or set(data) not in ({"device", "public_key"}, {"device", "public_key", "profile"}, {"device", "public_key", "profile", "signature"}):
                         raise ValueError("bad request")
                     device, public_key, _session = validate_enrollment(
                         {"device": data["device"], "public_key": data["public_key"],
                          "token": completion.group(1)}
                     )
-                    provisioner.ledger.complete_bootstrap(completion.group(1), device, public_key)
+                    if "profile" in data:
+                        if data["profile"] not in (SATELLITE_PROFILE, *MANAGED_PROFILES):
+                            raise ValueError("bad profile")
+                        if data["profile"] in MANAGED_PROFILES:
+                            stage = "session_binding"
+                            if provisioner.ledger.bootstrap_session(_session).get("profile") != data["profile"]:
+                                raise EnrollmentRejected("managed bootstrap profile mismatch")
+                            from .bootstrap_collector import verify_host_proof
+                            from .managed_satellite import prepare_transport
+                            stage = "host_proof"
+                            host_key = verify_host_proof(provisioner.ledger, _session, device, public_key,
+                                                         data.get("signature"), completion=True)
+                            stage = "restricted_transport"
+                            prepare_transport(provisioner.ledger, _session, device, public_key, host_key)
+                            stage = "ledger_commit"
+                            provisioner.ledger.complete_bootstrap(_session, device, public_key,
+                                                                  profile=data["profile"], managed_host_key=host_key)
+                        else:
+                            if "signature" in data:
+                                raise ValueError("unexpected managed proof")
+                            provisioner.ledger.complete_bootstrap(_session, device, public_key, profile=data["profile"])
+                    else:
+                        provisioner.ledger.complete_bootstrap(completion.group(1), device, public_key)
                 except (ValueError, TypeError, KeyError):
                     self._send(400, {"error": "invalid_request"})
-                except EnrollmentRejected:
+                except (EnrollmentRejected, OSError, subprocess.SubprocessError, RuntimeError) as exc:
+                    # Never log the URL, bearer, body, signature, exception text or subprocess output.
+                    logging.getLogger(__name__).warning(
+                        "bootstrap completion rejected: stage=%s category=%s", stage, type(exc).__name__)
                     self._send(403, {"error": "enrollment_rejected"})
                 else:
                     self._send(200, {"complete": True})

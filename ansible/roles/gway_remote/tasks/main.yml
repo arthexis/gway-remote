@@ -6,6 +6,7 @@
   ansible.builtin.command:
     argv:
       - /usr/bin/python3
+      - -B
       - "{{ playbook_dir }}/../scripts/resolve-executor-user.py"
       - --installer
       - "{{ gway_remote_runner_user }}"
@@ -85,17 +86,45 @@
     mode: "0644"
   register: gway_remote_inventory
 
+# A bootstrap may already have selected the operator, while the CLI and
+# selected user's ledger are not installed yet. The root-owned policy was
+# validated by the resolver above. Never change its contents here.
+- name: Inspect existing executor policy before guarded package activation
+  ansible.builtin.stat:
+    path: /etc/gway-remote/executor-identity.json
+    follow: false
+  register: gway_preinstall_identity
+  when: (ansible_hostname | default('')) is match('^gway-[0-9]+$')
+
+- name: Prepare already selected executor before guarded package activation
+  when:
+    - (ansible_hostname | default('')) is match('^gway-[0-9]+$')
+    - gway_preinstall_identity.stat.exists | default(false)
+  block:
+    - name: Require a validated root-controlled identity policy
+      ansible.builtin.assert:
+        that:
+          - gway_preinstall_identity.stat.isreg | default(false)
+          - not (gway_preinstall_identity.stat.islnk | default(false))
+          - gway_preinstall_identity.stat.uid == 0
+          - gway_preinstall_identity.stat.mode in ['0600', '0644']
+    - name: Ensure selected executor can read non-secret identity policy
+      ansible.builtin.file:
+        path: /etc/gway-remote/executor-identity.json
+        mode: '0644'
+        follow: false
+    - name: Converge prerequisites for the already bound executor
+      ansible.builtin.include_tasks: node-exec-selected-prerequisites.yml
+
 - name: Install committed application package from one local archive
   ansible.builtin.command:
-    argv:
-      - /usr/bin/python3
-      - "{{ playbook_dir }}/../scripts/install-package-archive.py"
-      - --source
-      - "{{ playbook_dir }}/.."
-      - --root
-      - "{{ gway_remote_install_root }}"
+    argv: >-
+      {{ ['/usr/bin/python3', playbook_dir ~ '/../scripts/install-package-archive.py',
+          '--source', playbook_dir ~ '/..', '--root', gway_remote_install_root]
+         + (['--guard-executor'] if (ansible_hostname | default('')) is match('^gway-[0-9]+$') else [])
+         + (['--maintenance-transition'] if gway_remote_maintenance_transition | default(false) | bool else []) }}
   register: gway_remote_source
-  changed_when: (gway_remote_source.stdout | from_json).changed | bool
+  changed_when: gway_remote_source.rc == 0 and ((gway_remote_source.stdout | from_json).changed | bool)
 
 # deploy.sh uses a transient local inventory; read the committed node policy explicitly.
 - name: Load gway-001 AgentOps repository policy from canonical inventory
