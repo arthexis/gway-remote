@@ -211,6 +211,8 @@ class ExternalPromotionTests(unittest.TestCase):
             plan, match = preflight()
             self.assertEqual(plan,self.plan)
             self.assertEqual(match,self.release())
+            for ancestor in (self.plan["publication_revision"], self.plan["target_commit"]):
+                self.gate.api.assert_any_call(f"compare/{ancestor}...{revision}?per_page=1")
             binding.assert_called_with(self.ledger,self.c,p.LEGACY,self.plan["publication_revision"])
             protected.assert_called_with(self.gate,self.c,revision=revision)
             self.assertEqual(review.call_args.args[1].source_sha,revision)
