@@ -6,10 +6,15 @@ Render is pure: it does not install, enroll, connect or reveal a token in logs.
 """
 from __future__ import annotations
 
+import re
 import shlex
 
 # Immutable reviewed composition from #1055. A different recipe needs a
 # new profile version rather than silently changing an issued session.
+REMOTE_ONLY_PROFILE = "remote-only-v1"
+REMOTE_ONLY_PROFILES = (REMOTE_ONLY_PROFILE,)
+# Candidate installer commit; preserve ancestry when merging this PR.
+REMOTE_ONLY_REVISION = "446965d74b76d3df5340e148e553579ad9935bee"
 SATELLITE_PROFILE = "ocpp-satellite-v1"
 SATELLITE_PROFILE_V2 = "ocpp-satellite-v2"
 SATELLITE_PROFILE_V3 = "ocpp-satellite-v3"
@@ -19,7 +24,10 @@ COLLECTOR_CONTINUATION = "ocpp-satellite-collector-v1"
 COLLECTOR_CONTINUATION_V2 = "ocpp-satellite-collector-v2"
 SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5)
 COLLECTOR_CONTINUATIONS = (COLLECTOR_CONTINUATION, COLLECTOR_CONTINUATION_V2)
-MANAGED_PROFILES = (SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, *COLLECTOR_CONTINUATIONS)
+MANAGED_SATELLITE_PROFILES = (SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, *COLLECTOR_CONTINUATIONS)
+
+# Keep satellite-specific consumers distinct from remote-only.
+MANAGED_PROFILES = MANAGED_SATELLITE_PROFILES
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
 SATELLITE_REMOTE_V2 = "bc3cd572fd3b21fca1bebf369387b47ef63a6d14"
 SATELLITE_REMOTE_V3 = "ccf8882918804a183bdc4e032b8cfa8958fe2f91"
@@ -30,14 +38,24 @@ SATELLITE_CSMS = "ed787d8908a3cb4c95e514aa974fecb3999dba4d"
 SATELLITE_REPORTS = "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
 
 
+def is_remote_only_device(device: str) -> bool:
+    # The canonical node installer supports numbered GWay appliances, not ABB
+    # or Watchtower gateways. General named-host enrollment remains unchanged.
+    return isinstance(device, str) and bool(re.fullmatch(r"gway-[0-9]{3,}", device)) and device != "gway-001"
+
+
 def remote_revision(profile: str) -> str:
+    if profile == REMOTE_ONLY_PROFILE:
+        return REMOTE_ONLY_REVISION
     if profile == SATELLITE_PROFILE:
         return SATELLITE_REMOTE
     if profile == SATELLITE_PROFILE_V5:
         return SATELLITE_REMOTE_V5
     if profile in (SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, COLLECTOR_CONTINUATION_V2):
         return SATELLITE_REMOTE_V3
-    return SATELLITE_REMOTE_V2
+    if profile in (SATELLITE_PROFILE_V2, COLLECTOR_CONTINUATION):
+        return SATELLITE_REMOTE_V2
+    raise ValueError("unsupported or not yet installable bootstrap profile")
 
 
 def satellite_install_script(profile: str = SATELLITE_PROFILE, device: str = 'gway-003') -> str:
@@ -88,6 +106,35 @@ checkout gway-remote {remote}
 
 
 
+def remote_only_install_script(device: str, relay_public_key: str) -> str:
+    """Render only the local installer; central completion is a separate stage."""
+    if not is_remote_only_device(device):
+        raise ValueError("unsupported remote-only device")
+    if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+(?: [A-Za-z0-9_.@-]+)?", relay_public_key):
+        raise ValueError("invalid relay public key")
+    revision = remote_revision(REMOTE_ONLY_PROFILE)
+    return f'''set -eu
+umask 022
+export PYTHONDONTWRITEBYTECODE=1
+unset SUDO_USER SUDO_UID SUDO_GID SUDO_COMMAND
+[ "$(id -u)" != 0 ] && [ "$(hostname -s)" = {device} ] || exit 1
+if ! sudo -n true 2>/dev/null; then sudo -v </dev/tty; fi
+sudo -n true
+work="$1"
+[ -d "$work" ] && [ "$(stat -c %u "$work")" = "$(id -u)" ] || exit 1
+git init -q "$work/gway-remote"
+git -C "$work/gway-remote" remote add origin https://github.com/arthexis/gway-remote.git
+git -C "$work/gway-remote" -c http.sslVerify=true fetch --no-tags --depth=1 origin {revision}
+git -C "$work/gway-remote" checkout -q --detach {revision}
+[ "$(git -C "$work/gway-remote" rev-parse HEAD)" = {revision} ] || exit 1
+cd "$work/gway-remote"
+sh scripts/provision-remote-only.sh {device} {revision} {shlex.quote(relay_public_key)}
+# Confirm that the active content-addressed package matches the reviewed Git archive.
+package_digest=$(git archive --format=tar HEAD -- gway_remote | sha256sum | cut -d ' ' -f 1)
+[ "$(readlink /opt/gway-remote/gway_remote)" = ".package-releases/$package_digest/gway_remote" ] || exit 1
+'''
+
+
 def satellite_workspace_script(profile: str, device: str = 'gway-003') -> str:
     """Root-owned parent; only its source child is owned by the operator.
 
@@ -105,9 +152,17 @@ def satellite_workspace_script(profile: str, device: str = 'gway-003') -> str:
 
 def render_bootstrap_script(secret: str, device: str, server_key: str,
                             *, repair_host_identity: bool = False,
-                            profile: str | None = None) -> bytes:
+                            profile: str | None = None,
+                            relay_public_key: str | None = None,
+                            client_sha256: str | None = None) -> bytes:
     """Return the established stage-one shell bytes, without side effects."""
-    if profile is not None and (profile not in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS) or device not in ("gway-003", "gway-006")
+    remote_only = profile == REMOTE_ONLY_PROFILE
+    if remote_only:
+        if (repair_host_identity or relay_public_key is None or not isinstance(client_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", client_sha256)):
+            raise ValueError("remote-only requires fresh profile, relay key and pinned client")
+        local_install = remote_only_install_script(device, relay_public_key)
+    if not remote_only and profile is not None and (profile not in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS) or device not in ("gway-003", "gway-006")
                                 or (profile == SATELLITE_PROFILE and device != "gway-003")
                                 or repair_host_identity):
         raise ValueError("unsupported bootstrap profile")
@@ -116,7 +171,19 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
     ack_profile = ""
     continuation = profile in COLLECTOR_CONTINUATIONS
     collector_install = ""
-    if profile:
+    if remote_only:
+        profile_preflight = """case "$(uname -m)" in aarch64|x86_64) ;; *) exit 1;; esac
+"""
+        operator_read = 'import runpy,sys; print(runpy.run_path(sys.argv[1])["read_executor_policy"]())'
+        profile_install = ('operator="$(python3 -c ' + shlex.quote(operator_read)
+                           + ' "$temp/client.py")"\n'
+                           + 'workspace="$(mktemp -d)"\n'
+                           + 'chmod 0711 "$workspace"\n'
+                           + 'install -d -m 0700 -o "$operator" "$workspace/source"\n'
+                           + 'runuser -u "$operator" -- /bin/sh -c '
+                           + shlex.quote(local_install)
+                           + ' remote-only-install "$workspace/source"\n')
+    elif profile:
         profile_preflight = """[ "$(uname -m)" = aarch64 ] && [ -e /sys/class/net/eth0 ] || { echo 'unsupported satellite hardware' >&2; exit 1; }
 """
         ack_profile = ',"profile":"' + profile + '"'
@@ -128,7 +195,7 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
             collector_install = (f'python3 "$temp/client.py" collector --device \'{device}\' '
                                  f'--token-file "$temp/session" --relay-checkout "$workspace/source/gway-remote" '
                                  f'--revision {remote_revision(profile)} --profile {profile}\n')
-    if profile in (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5):
+    if remote_only or profile in (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5):
         # The existing authenticated artifact HEAD route checks live session lifetime.
         # Do not start expensive owner installers on an expired or revoked session.
         profile_install = ("curl -fsSI --proto '=https' --max-redirs 0 "
@@ -139,11 +206,15 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
         stage_one = ""
         dependencies = ""
     else:
-        stage_one = f"""python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''}{' --managed-enrollment' if profile in (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5) else ''} "$@"
+        stage_one = f"""python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''}{' --managed-enrollment' if remote_only or profile in (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5) else ''} "$@"
 """
         dependencies = """export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 curl wireguard-tools""" + (' git ansible-core python3-venv openssh-server' if profile else '') + '\n'
+    client_check = ""
+    if remote_only:
+        client_check = f"""[ "$(sha256sum "$temp/client.py" | cut -d ' ' -f 1)" = "{client_sha256}" ] || exit 1
+"""
     source = f"""#!/bin/sh
 set -eu
 umask 077
@@ -191,9 +262,13 @@ cleanup() {{
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 curl -fsS --proto '=https' --max-redirs 0 'https://register.gelectriic.com/v1/bootstrap/{secret}/client.py' -o "$temp/client.py"
-printf '%s' '{secret}' > "$temp/session"
+{client_check}printf '%s' '{secret}' > "$temp/session"
 {stage_one}{profile_install}{collector_install}"""
-    if profile not in MANAGED_PROFILES:
+    if remote_only:
+        # Never acknowledge a managed profile through the legacy WireGuard ACK.
+        source += (f'python3 "$temp/client.py" remote-only-complete --device {device} '
+                   f'--token-file "$temp/session" --revision {remote_revision(profile)}\\n')
+    elif profile not in MANAGED_PROFILES:
         source += f"""pub="$(wg show gway public-key)"
 printf '{{"device":"%s","public_key":"%s"{ack_profile}}}' '{device}' "$pub" > "$temp/ack.json"
 curl -fsS --proto '=https' --max-redirs 0 -X POST -H 'Content-Type: application/json' --data-binary @"$temp/ack.json" 'https://register.gelectriic.com/v1/bootstrap/{secret}/complete' >/dev/null

@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 
 from .bootstrap_collector import SOURCES
+from .bootstrap_script import REMOTE_ONLY_PROFILE, is_remote_only_device
 from .host_identity import validate_public_key
 from .watchtower_enrollment_ledger import EnrollmentRejected
 from .watchtower_exec_service import CONFIG
@@ -117,15 +118,24 @@ def _probe(entry, uid):
         raise EnrollmentRejected("restricted relay unavailable")
 
 
-def prepare_transport(ledger, secret, device, public_key, host_key, *, config=CONFIG, probe=_probe):
+def prepare_transport(ledger, secret, device, public_key, host_key, *, config=CONFIG, probe=_probe,
+                      profile=None):
     """Stage exact pin and verify transport; eligibility is committed separately.
 
     A failed attempt may leave an inert, identity-bound pin, but never grants
     execution. Other node entries and keys are unchanged. A mismatch is an
     explicit operator repair, not a silent host-key rotation.
     """
-    if os.geteuid() != 0 or device not in SOURCES:
-        raise PermissionError("managed satellite authorization required")
+    if profile == REMOTE_ONLY_PROFILE:
+        allowed = is_remote_only_device(device)
+        session_identity = ledger.remote_only_session_identity
+    elif profile is None:
+        allowed = device in SOURCES
+        session_identity = ledger.collector_session_identity
+    else:
+        raise PermissionError("unsupported managed transport profile")
+    if os.geteuid() != 0 or not allowed:
+        raise PermissionError("managed transport authorization required")
     host_key = validate_public_key(host_key)
     config = Path(config)
     parent = config.parent.lstat()
@@ -137,7 +147,7 @@ def prepare_transport(ledger, secret, device, public_key, host_key, *, config=CO
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
             raise PermissionError("unsafe admission lock")
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if ledger.collector_session_identity(secret, device, public_key) != host_key:
+        if session_identity(secret, device, public_key) != host_key:
             raise EnrollmentRejected("managed satellite identity changed")
         with ledger._connect() as db:
             row = db.execute("SELECT address FROM devices WHERE device=? AND public_key=? AND state='active'",
@@ -191,7 +201,7 @@ def prepare_transport(ledger, secret, device, public_key, host_key, *, config=CO
                      "known_hosts": str(pin), "identity_file": str(identity),
                      "host_key_sha256": fingerprint, "remote_user": "gway-relay"}
         probe(entry, key_info.st_uid)
-        if ledger.collector_session_identity(secret, device, public_key) != host_key:
+        if session_identity(secret, device, public_key) != host_key:
             raise EnrollmentRejected("managed satellite identity changed")
         if not existing:
             new = (json.dumps({"enabled": True, "nodes": entries + [entry]}, sort_keys=True) + "\n").encode()

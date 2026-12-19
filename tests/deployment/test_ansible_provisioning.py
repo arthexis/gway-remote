@@ -57,12 +57,22 @@ class ProvisioningTests(unittest.TestCase):
         self.assertIn("gway_remote", playbook)
 
     def test_sound_helper_is_provisioned_root_owned(self):
-        tasks = Path("ansible/roles/gway_remote/tasks/main.yml").read_text()
+        tasks = Path("ansible/roles/gway_remote/tasks/appliance-auxiliary.yml").read_text()
         self.assertIn("scripts/gway-promote-sound", tasks)
         self.assertIn("dest: /usr/local/sbin/gway-promote-sound", tasks)
         self.assertIn("validate: \"/usr/sbin/visudo -cf %s\"", tasks)
         self.assertIn("gway_remote_runner_user", tasks)
         self.assertIn('mode: "0440"', tasks)
+
+    def test_remote_only_skips_auxiliary_tasks_not_core_executor(self):
+        import yaml
+        tasks = yaml.safe_load(Path("ansible/roles/gway_remote/tasks/main.yml").read_text())
+        guarded = next(t for t in tasks if t.get("ansible.builtin.include_tasks") == "appliance-auxiliary.yml")
+        self.assertEqual(guarded["when"], "not (gway_remote_minimal_bootstrap | default(false) | bool)")
+        core = [t.get("ansible.builtin.include_tasks") for t in tasks if t is not guarded]
+        self.assertIn("node-exec-select.yml", core)
+        self.assertIn("node-exec-relay.yml", core)
+        self.assertIn("node-mcp-deploy.yml", core)
 
 
 if __name__ == "__main__":
