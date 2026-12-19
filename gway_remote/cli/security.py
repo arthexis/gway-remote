@@ -69,7 +69,7 @@ def register(subparsers, names):
         register_parser.add_argument("--json", action="store_true", help="machine-readable registration metadata")
         register_parser.add_argument("--all", action="store_true", help="include historical bootstrap sessions")
         register_parser.add_argument("--minutes", type=int, default=15)
-        register_parser.add_argument("--profile", choices=("ocpp-satellite", "ocpp-satellite-collector"),
+        register_parser.add_argument("--profile", choices=("ocpp-satellite", "ocpp-satellite-collector", "remote-only"),
                                      help="gway-003 full satellite or credential-only continuation")
         register_parser.add_argument("--collector-config-stdin", action="store_true",
                                      help="import existing authorized forwarder TOML privately from stdin")
@@ -229,11 +229,12 @@ def dispatch(args, parser):
             else:
                 if args.session_id or args.all or args.json or not DEVICE.fullmatch(args.target):
                     parser.error("register requires exactly one valid node identifier")
-                if args.collector_config_stdin and not args.profile:
+                if args.collector_config_stdin and args.profile not in ("ocpp-satellite", "ocpp-satellite-collector"):
                     raise ValueError("Collector credential requires a satellite profile")
                 if args.profile:
                     if args.repair_host_identity or args.replace:
                         raise ValueError("profile cannot repair or replace enrollment")
+                if args.profile in ("ocpp-satellite", "ocpp-satellite-collector"):
                     from ..bootstrap_collector import CollectorLookupUnavailable, ensure_staged_config, stage_config
                     if args.collector_config_stdin:
                         stage_config(ledger, args.target, sys.stdin.buffer.read(4097))
@@ -247,7 +248,9 @@ def dispatch(args, parser):
                         args.target, minutes=args.minutes, public_url=settings["public_url"],
                         profile="ocpp-satellite-collector-v2")["url"]
                 else:
-                    profile_options = {"profile": "ocpp-satellite-v5"} if args.profile else {}
+                    from ..bootstrap_script import REMOTE_ONLY_PROFILE, SATELLITE_PROFILE_V5
+                    profiles = {"remote-only": REMOTE_ONLY_PROFILE, "ocpp-satellite": SATELLITE_PROFILE_V5}
+                    profile_options = {"profile": profiles[args.profile]} if args.profile else {}
                     url = ledger.register(args.target, minutes=args.minutes,
                                           public_url=settings["public_url"],
                                           repair_host_identity=args.repair_host_identity, replace=args.replace,
