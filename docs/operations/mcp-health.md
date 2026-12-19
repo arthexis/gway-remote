@@ -224,13 +224,20 @@ No automatic retries, failover, stale routing or additional authority.
 
 ### SSH delivery evidence across Watchtower activation (#1114)
 
-On 2026-12-16 the gateway reported SSH exit 255 for relay request
-`f3822db2a15961c9b3240ab55f169fb4`; the node recorded both `received`
-and `returned`. The latter was emitted before serialization and stdout
-flush. Provider work completed, but the evidence does not establish whether
-the reply reached the local SSH client, or what caused its exit. Deployment
-run 49892440437 confirms gateway restart tasks; buffered workflow timestamps
-are not per-process termination evidence.
+On 2026-12-16 the gateway reported SSH exit 255 at 20:12:49 UTC for
+relay request `f3822db2a15961c9b3240ab55f169fb4`. A bounded reinspection
+of the node journal (receipt `191b1ff5fd08a1d5c96bc8c93138f957`) established
+`received` at 20:12:46.068 UTC and `returned` at 20:13:00.538 UTC, both
+on node PID 2286177. The provider apparently outlived the gateway failure;
+the historical cross-host clock offset is not independently established.
+The latter receipt precedes serialization and stdout flush. Successful
+provider return does not establish whether a reply reached the local SSH
+client or what caused the exit. The accessible node journal contained no
+matching SSH session events; that is not proof that no such events occurred.
+Deployment run 49892440437 confirms gateway restart tasks; buffered workflow
+timestamps are not per-process termination evidence. The gateway unit has
+no explicit in-flight provider drain at restart; a process/SSH teardown is
+plausible, not proven by these records.
 
 For the three reviewed deadline routes, the gateway now emits
 `gway_provider_ssh` with the relay request ID, node, static operation,
