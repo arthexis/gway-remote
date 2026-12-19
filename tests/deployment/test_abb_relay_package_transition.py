@@ -117,3 +117,20 @@ class TransitionTests(unittest.TestCase):
         self.assertLess(shell.index("ABB_RECEIVER_UPDATED_NO_APPLICATION_DECLARATION_CHANGE"),
                         shell.index('"${stage[@]}" --apply'))
         self.assertIn('echo ABB_RECEIVER_UPDATED_NO_APPLICATION_DECLARATION_CHANGE\n  exit 0', shell)
+
+    def test_receiver_only_workflow_requires_exact_successful_owner_plan(self):
+        import textwrap
+        workflow = (SCRIPT.parents[1] / ".github/workflows/abb-receiver-reconcile.yml").read_text()
+        self.assertIn("github.actor == 'arthexis'", workflow)
+        self.assertIn("group: ocpp-abb-1-deployment", workflow)
+        self.assertIn("options: [receiver-plan, receiver-apply]", workflow)
+        self.assertIn("test \"$REVIEWED_REVISION\" = \"$GITHUB_SHA\"", workflow)
+        self.assertIn("actions/workflows/abb-receiver-reconcile.yml --jq .id", workflow)
+        self.assertIn('.event == "workflow_dispatch"', workflow)
+        self.assertIn('.actor.login == "arthexis"', workflow)
+        self.assertIn('.conclusion == "success" and .display_title == $title', workflow)
+        self.assertIn('test -z "$PLAN_RUN_ID"', workflow)
+        self.assertIn('env -u GH_TOKEN bash scripts/reconcile-abb-deployment-target.sh "$MODE"', workflow)
+        self.assertNotIn("systemctl restart", workflow)
+        script = textwrap.dedent(workflow.split("        run: |\n", 1)[1])
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
