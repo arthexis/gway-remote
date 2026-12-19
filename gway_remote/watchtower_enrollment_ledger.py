@@ -16,6 +16,12 @@ from ipaddress import IPv4Address, IPv4Network, ip_network
 from pathlib import Path
 from typing import Iterable
 
+from .bootstrap_script import (
+    COLLECTOR_CONTINUATIONS, REMOTE_ONLY_PROFILE, SATELLITE_PROFILE,
+    SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, SATELLITE_PROFILES,
+)
+
+MANAGED_FRESH_PROFILES = (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, REMOTE_ONLY_PROFILE)
 from .wireguard_enrollment_contract import DEVICE
 
 
@@ -232,10 +238,17 @@ class Ledger:
         if repair_host_identity and replace:
             raise ValueError("replacement and host identity repair are mutually exclusive")
         if profile is not None:
-            if (profile not in ('ocpp-satellite-v1', 'ocpp-satellite-v2', 'ocpp-satellite-v3', 'ocpp-satellite-v4', 'ocpp-satellite-v5')
-                    or device not in ('gway-003', 'gway-006')
-                    or (profile == 'ocpp-satellite-v1' and device != 'gway-003')
-                    or repair_host_identity or replace):
+            if repair_host_identity or replace:
+                raise ValueError("unsupported bootstrap profile or purpose")
+            if profile == REMOTE_ONLY_PROFILE:
+                if not isinstance(device, str) or not DEVICE.fullmatch(device) or device == "gway-001":
+                    raise ValueError("unsupported remote-only device")
+                # No invitation or session may be issued until signed completion
+                # and transport admission are wired to the existing authority.
+                raise ValueError("remote-only bootstrap issuance is not yet enabled")
+            if (profile not in SATELLITE_PROFILES
+                    or device not in ("gway-003", "gway-006")
+                    or (profile == SATELLITE_PROFILE and device != "gway-003")):
                 raise ValueError("unsupported bootstrap profile or purpose")
         invitation = self._invite_locked(db, device, minutes=minutes,
             purpose="host_identity_repair" if repair_host_identity else "enroll",
@@ -307,7 +320,7 @@ class Ledger:
                     or row["purpose"] != "enroll" or row["replace_authorized"]):
                 raise RegistrationLifecycleError("no renewable bootstrap; inspect history and explicitly register the node")
             profile = row["profile"]
-            if profile in ("ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"):
+            if profile in COLLECTOR_CONTINUATIONS:
                 return self._register_collector_locked(db, device, minutes=minutes,
                     public_url=public_url, profile=profile)
             if row["invitation_consumed"]:
@@ -415,6 +428,25 @@ class Ledger:
             db.execute("UPDATE provisioning_resets SET state='completed',completed_at=? WHERE id=?",
                        (_now(), ident))
 
+    def remote_only_session_identity(self, secret: str, device: str, public_key: str) -> str:
+        """Resolve the current attestation for a live remote-only enrollment."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT h.host_public_key FROM bootstrap_sessions s "
+                "JOIN invitations i ON i.id=s.invitation_id "
+                "JOIN devices d ON d.device=s.device "
+                "JOIN operations o ON o.id=d.operation_id AND o.token_hash=i.token_hash "
+                "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
+                "WHERE s.session_hash=? AND s.device=? AND d.public_key=? AND s.profile=? "
+                "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>? "
+                "AND i.device=s.device AND i.purpose='enroll' AND i.replace_authorized=0 "
+                "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
+                "AND d.state='active' AND o.state='committed' AND h.state='active' AND h.valid_until>?",
+                (_digest(secret), device, public_key, REMOTE_ONLY_PROFILE, _now(), _now())).fetchone()
+        if row is None or not DEVICE.fullmatch(device) or device == "gway-001":
+            raise EnrollmentRejected("remote-only completion rejected")
+        return row["host_public_key"]
+
     def collector_session_identity(self, secret: str, device: str, public_key: str) -> str:
         """Return the attested public host key only for a live, bound session."""
         with self._connect() as db:
@@ -456,6 +488,10 @@ class Ledger:
     def complete_bootstrap(self, secret: str, device: str, public_key: str, *,
                            profile: str | None = None, managed_host_key: str | None = None) -> bool:
         """Consume URL after client confirms local installation and startup."""
+        from .bootstrap_script import MANAGED_SATELLITE_PROFILES
+        managed = profile in (*MANAGED_SATELLITE_PROFILES, REMOTE_ONLY_PROFILE)
+        if profile == REMOTE_ONLY_PROFILE and (managed_host_key is None or not DEVICE.fullmatch(device) or device == "gway-001"):
+            raise EnrollmentRejected("remote-only completion rejected")
         with self._transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM bootstrap_sessions WHERE session_hash=?", (_digest(secret),),
@@ -479,11 +515,17 @@ class Ledger:
                 ).fetchone()
                 if binding is None:
                     raise EnrollmentRejected("bootstrap rejected")
+            if profile == REMOTE_ONLY_PROFILE:
+                invitation = connection.execute(
+                    "SELECT 1 FROM invitations WHERE id=? AND device=? AND purpose='enroll' AND replace_authorized=0",
+                    (row["invitation_id"], device)).fetchone()
+                if invitation is None or row["consumed_at"]:
+                    raise EnrollmentRejected("remote-only completion rejected")
             if row["consumed_at"]:
                 return False
-            if profile in ("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-v5", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2") and row["expires_at"] <= _now():
+            if managed and row["expires_at"] <= _now():
                 raise EnrollmentRejected("bootstrap rejected")
-            if profile in ("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-v5", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"):
+            if managed:
                 # Completion is a privileged issuance-bound management admission,
                 # not a general-purpose grant. Commit with the session atomically.
                 from .watchtower_exec_eligibility import DDL
@@ -646,13 +688,13 @@ class Ledger:
                 ).fetchone()
                 if (session is None or session["device"] != device or session["revoked_at"]
                         or session["consumed_at"] or session["expires_at"] <= now
-                        or ("profile" in session.keys() and session["profile"] in ("ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"))):
+                        or session["profile"] in COLLECTOR_CONTINUATIONS):
                     raise EnrollmentRejected("enrollment rejected")
                 invitation = connection.execute(
                     "SELECT * FROM invitations WHERE id=?", (session["invitation_id"],),
                 ).fetchone()
                 token_hash = invitation["token_hash"]
-                managed_fresh = session["profile"] in ("ocpp-satellite-v4", "ocpp-satellite-v5")
+                managed_fresh = session["profile"] in MANAGED_FRESH_PROFILES
             if invitation is None or invitation["revoked_at"]:
                 raise EnrollmentRejected("enrollment rejected")
             if invitation["device"] != device:

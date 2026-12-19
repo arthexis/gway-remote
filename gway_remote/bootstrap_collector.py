@@ -146,5 +146,11 @@ def verify_host_proof(ledger, secret, device, public_key, signature, *, completi
 
 
 def authorized_config(ledger, secret, device, public_key, signature):
+    # Keep credential handoff narrower than generic managed enrollment.
+    from .bootstrap_script import MANAGED_SATELLITE_PROFILES
+    session = ledger.bootstrap_session(secret)
+    if (device not in SOURCES or session.get("device") != device
+            or session.get("profile") not in MANAGED_SATELLITE_PROFILES):
+        raise EnrollmentRejected("Collector provisioning rejected")
     verify_host_proof(ledger, secret, device, public_key, signature)
     return load_staged_config(ledger, device)

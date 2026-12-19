@@ -13,7 +13,7 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .bootstrap_script import MANAGED_PROFILES, SATELLITE_PROFILE, render_bootstrap_script
+from .bootstrap_script import MANAGED_PROFILES, REMOTE_ONLY_PROFILE, SATELLITE_PROFILE, render_bootstrap_script
 from .watchtower_enrollment_ledger import EnrollmentRejected
 from .watchtower_enrollment_provisioner import Provisioner
 from .wireguard_enrollment_contract import (
@@ -45,8 +45,13 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                     *, repair_host_identity: bool = False, profile: str | None = None) -> bytes:
             """HTTPS-distributed stage-one script; never includes an invitation token."""
             # URL bearer characters are restricted by the route regexp.
+            options = {}
+            if profile == REMOTE_ONLY_PROFILE:
+                from .managed_satellite import relay_public_key
+                options["relay_public_key"] = relay_public_key()
             return render_bootstrap_script(secret, device, server_key,
-                                           repair_host_identity=repair_host_identity, profile=profile)
+                                           repair_host_identity=repair_host_identity, profile=profile,
+                                           **options)
 
         def _send_artifact(self, data: bytes, media_type: str) -> None:
             self.send_response(200)
@@ -88,7 +93,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                                          profile=session.get("profile")),
                             "text/x-shellscript; charset=utf-8",
                         )
-                except (EnrollmentRejected, OSError, subprocess.CalledProcessError):
+                except (EnrollmentRejected, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
                     self._send(404, {"error": "not_found"})
                 return
             if self.path == "/health":
@@ -157,7 +162,9 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         {"device": data["device"], "public_key": data["public_key"],
                          "token": collector.group(1)})
                     stage = "session_binding"
-                    provisioner.ledger.bootstrap_session(secret)
+                    session = provisioner.ledger.bootstrap_session(secret)
+                    if session.get("profile") == REMOTE_ONLY_PROFILE:
+                        raise EnrollmentRejected("Collector provisioning rejected")
                     stage = "host_proof_and_credential"
                     from .bootstrap_collector import authorized_config
                     config = authorized_config(provisioner.ledger, secret, device, public_key, data["signature"])
@@ -188,9 +195,26 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                          "token": completion.group(1)}
                     )
                     if "profile" in data:
-                        if data["profile"] not in (SATELLITE_PROFILE, *MANAGED_PROFILES):
+                        if data["profile"] not in (SATELLITE_PROFILE, REMOTE_ONLY_PROFILE, *MANAGED_PROFILES):
                             raise ValueError("bad profile")
-                        if data["profile"] in MANAGED_PROFILES:
+                        if data["profile"] == REMOTE_ONLY_PROFILE:
+                            if set(data) != {"device", "public_key", "profile", "signature"}:
+                                raise ValueError("remote-only proof required")
+                            stage = "session_binding"
+                            session = provisioner.ledger.bootstrap_session(_session)
+                            if session.get("profile") != REMOTE_ONLY_PROFILE or session["device"] != device:
+                                raise EnrollmentRejected("managed bootstrap profile mismatch")
+                            from .bootstrap_remote_only import verify_host_proof
+                            stage = "host_proof"
+                            host_key = verify_host_proof(provisioner.ledger, _session, device, public_key, data["signature"])
+                            from .managed_satellite import prepare_transport
+                            stage = "restricted_transport"
+                            prepare_transport(provisioner.ledger, _session, device, public_key, host_key,
+                                              profile=REMOTE_ONLY_PROFILE)
+                            stage = "ledger_commit"
+                            provisioner.ledger.complete_bootstrap(_session, device, public_key,
+                                                                  profile=REMOTE_ONLY_PROFILE, managed_host_key=host_key)
+                        elif data["profile"] in MANAGED_PROFILES:
                             stage = "session_binding"
                             if provisioner.ledger.bootstrap_session(_session).get("profile") != data["profile"]:
                                 raise EnrollmentRejected("managed bootstrap profile mismatch")
