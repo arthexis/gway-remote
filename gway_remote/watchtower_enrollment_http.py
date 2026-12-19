@@ -211,9 +211,9 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                             stage = "restricted_transport"
                             prepare_transport(provisioner.ledger, _session, device, public_key, host_key,
                                               profile=REMOTE_ONLY_PROFILE)
-                            # Transport alone does not grant execution eligibility.
                             stage = "ledger_commit"
-                            raise EnrollmentRejected("remote-only completion not yet enabled")
+                            provisioner.ledger.complete_bootstrap(_session, device, public_key,
+                                                                  profile=REMOTE_ONLY_PROFILE, managed_host_key=host_key)
                         elif data["profile"] in MANAGED_PROFILES:
                             stage = "session_binding"
                             if provisioner.ledger.bootstrap_session(_session).get("profile") != data["profile"]:
