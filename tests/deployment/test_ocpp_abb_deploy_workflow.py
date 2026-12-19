@@ -7,33 +7,51 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/deploy-ocpp-abb-1.sh"
+LOCAL = ROOT / "scripts/deploy-ocpp-abb-1-local.sh"
+ADMISSION = ROOT / "scripts/ocpp-reports-abb-admission.sh"
+ARTHEXIS = ROOT / "scripts/reconcile-arthexis-main.sh"
+SHA = "a" * 40
 WORKFLOW = ROOT / ".github/workflows/ocpp-abb-deploy.yml"
 
 
 class OcppAbbDeployWorkflowTests(unittest.TestCase):
     def test_bash_syntax(self):
-        subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
+        for script in (SCRIPT, LOCAL, ADMISSION, ARTHEXIS):
+            subprocess.run(["bash", "-n", str(script)], check=True)
 
     def test_fixed_ssh_target_and_remote_identity(self):
         script = SCRIPT.read_text()
+        local = LOCAL.read_text()
         self.assertIn("StrictHostKeyChecking=yes", script)
         self.assertIn("ocpp-abb-1", script)
         self.assertIn('[[ "$(hostname -s)" == "gway-001" ]]', script)
-        self.assertIn('[[ "$(hostname -s)" == "ocpp-abb-1" ]]', script)
-        self.assertIn('[[ "$(id -un)" == "ubuntu" ]]', script)
-        self.assertIn("git merge --ff-only FETCH_HEAD", script)
-        self.assertIn("flock -n 9", script)
-        self.assertIn("git status --porcelain", script)
-        self.assertIn("./deploy.sh --watchtower", script)
-        self.assertIn("  ./deploy.sh\n", script)
+        self.assertIn('[[ "$(hostname -s)" == "ocpp-abb-1" ]]', local)
+        self.assertIn('[[ "$(id -un)" == "ubuntu" ]]', local)
+        self.assertIn("git merge --ff-only FETCH_HEAD", local)
+        self.assertIn("flock -n 9", local)
+        self.assertIn("git status --porcelain", local)
+        self.assertIn("./deploy.sh --watchtower", local)
+        self.assertIn("  ./deploy.sh\n", local)
         self.assertNotIn("StrictHostKeyChecking=no", script)
+        self.assertNotIn("ssh ", local)
+        self.assertNotIn("ssh ", ARTHEXIS.read_text())
+        self.assertIn("ocpp-abb-1-deploy.lock", local)
 
     def test_dispatch_cannot_choose_host_or_arbitrary_repository(self):
         workflow = WORKFLOW.read_text()
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("github.actor == 'arthexis'", workflow)
         self.assertIn("github.ref == 'refs/heads/main'", workflow)
-        self.assertIn("gway-001", workflow)
+        csms, reports = workflow.split("  reports-admission:", 1)
+        reports = reports.split("  reports-deploy:", 1)[1]
+        self.assertIn("inputs.repository == 'ocpp-csms'", csms)
+        self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", csms)
+        self.assertIn("inputs.repository == 'ocpp-reports'", reports)
+        self.assertIn("runs-on: [self-hosted, Linux, X64, ocpp-abb-1]", reports)
+        self.assertIn("needs.reports-admission.result == 'success'", reports)
+        self.assertNotIn("gway-001", reports)
+        self.assertIn("group: ocpp-abb-1-deployment", workflow)
+        self.assertNotIn("pull_request:", workflow)
         self.assertIn("ocpp-csms", workflow)
         self.assertIn("ocpp-reports", workflow)
         self.assertIn("preview", workflow)

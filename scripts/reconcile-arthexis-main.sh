@@ -1,18 +1,23 @@
 #!/bin/bash
-# Trusted GWay main workflow only. No application checkout on bastion.
+# Trusted GWay main workflow, executed directly on ABB.
 set -euo pipefail
-[[ ( $# == 2 || $# == 3 || $# == 4 ) && $(hostname -s) == gway-001 ]] || exit 2
-for sha in "$1" "$2"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
-retry=${3:-}; provider_only=${4:-0}
-[[ "$provider_only" =~ ^[01]$ && ( "$provider_only" == 0 || -z "$retry" ) ]] || exit 2
-[[ -z "$retry" || "$retry" =~ ^[a-f0-9]{32}$ ]] || exit 2
-ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 ocpp-abb-1 "bash -s -- '$1' '$2' '$retry' '$provider_only'" <<'ABB'
-set -euo pipefail
-[[ $(hostname -s) == ocpp-abb-1 && $(id -un) == ubuntu ]] || exit 2
-gway=$1; target=$2; retry=${3:-}; provider_only=${4:-0}
+[[ $# -ge 2 && $# -le 5 ]] || exit 2
+[[ $(hostname -s) == ocpp-abb-1 && $(id -un) == ubuntu && "$HOME" == /home/ubuntu ]] || exit 2
+gway=$1; target=$2; retry=${3:-}; provider_only=${4:-0}; preview_only=${5:-0}
 [[ "$provider_only" =~ ^[01]$ && ( "$provider_only" == 0 || -z "$retry" ) ]] || exit 2
 [[ -z "$retry" || "$retry" =~ ^[a-f0-9]{32}$ ]] || exit 2
 for sha in "$gway" "$target"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
+[[ "$preview_only" =~ ^[01]$ ]] || exit 2
+if [[ "$preview_only" == 1 ]]; then
+    [[ "$provider_only" == 0 && -z "$retry" ]] || exit 2
+    active=$(readlink -f /opt/arthexis/current)
+    [[ "$active" =~ ^/opt/arthexis/releases/[a-f0-9]{40}/source$ ]] || exit 4
+    systemctl is-active --quiet arthexis.service
+    systemctl is-active --quiet ocpp-csms.service
+    curl --noproxy '*' --max-time 5 -fsS -H 'Host: arthexis.com' http://127.0.0.1:8888/health/
+    printf '\nARTHEXIS_ABB_PREVIEW target=%s active=%s\n' "$target" "$active"
+    exit 0
+fi
 umask 077
 state="$HOME/.local/state"
 [[ -d "$state" && ! -L "$state" && ! -L "$state/arthexis-main-reconcile.lock" ]] || exit 2
@@ -207,4 +212,3 @@ sudo -n test ! -L /opt/arthexis/.activation-pending
 curl --noproxy '*' --max-time 5 -fsS -H 'Host: arthexis.com' http://127.0.0.1:8888/health/
 [[ "$(fingerprint)" == "$before" ]] || { echo "OCPP service baseline changed" >&2; exit 5; }
 echo "ARTHEXIS_MAIN_DEPLOYMENT_ACCEPTED $target"
-ABB

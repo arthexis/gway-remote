@@ -20,6 +20,11 @@ on:
           - deploy
           - csms-read-plan
           - csms-read-apply
+      expected_reports_sha:
+        description: Exact current Reports main SHA with passing main CI (required for Reports deploy)
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -27,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
-    if: ${{ github.actor == 'arthexis' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main' && inputs.repository == 'ocpp-csms' }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 40
     steps:
@@ -38,6 +43,7 @@ jobs:
         shell: bash
         run: |
           bash -n scripts/deploy-ocpp-abb-1.sh
+          bash -n scripts/deploy-ocpp-abb-1-local.sh
           test "$(hostname -s)" = gway-001
       - name: Preview or deploy using existing pinned bastion SSH
         shell: bash
@@ -45,3 +51,39 @@ jobs:
           OCPP_REPO: ${{ inputs.repository }}
           DEPLOY_MODE: ${{ inputs.mode }}
         run: bash scripts/deploy-ocpp-abb-1.sh "$OCPP_REPO" "$DEPLOY_MODE"
+  reports-admission:
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main' && inputs.repository == 'ocpp-reports' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate the Reports mode and exact main CI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_MODE: ${{ inputs.mode }}
+          EXPECTED_REPORTS_SHA: ${{ inputs.expected_reports_sha }}
+        run: bash scripts/ocpp-reports-abb-admission.sh "$DEPLOY_MODE" "$EXPECTED_REPORTS_SHA"
+  reports-deploy:
+    needs: reports-admission
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main' && inputs.repository == 'ocpp-reports' && needs.reports-admission.result == 'success' }}
+    runs-on: [self-hosted, Linux, X64, ocpp-abb-1]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify GWay main and run Reports locally on ABB
+        shell: bash
+        env:
+          DEPLOY_MODE: ${{ inputs.mode }}
+          EXPECTED_REPORTS_SHA: ${{ inputs.expected_reports_sha }}
+        run: |
+          set -eu
+          test "$(hostname -s)" = ocpp-abb-1
+          test "$(id -un)" = ubuntu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote https://github.com/arthexis/gway-remote.git refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          bash scripts/deploy-ocpp-abb-1-local.sh ocpp-reports "$DEPLOY_MODE" "$EXPECTED_REPORTS_SHA"

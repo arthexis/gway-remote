@@ -8,9 +8,9 @@ owner manual dispatch. It admits only the current exact SHA with all
 four successful push workflows. A newer main supersedes an older one;
 the workflow does not install stale intermediate revisions.
 
-The deployment lane runs only on the existing gway-001 trusted runner.
-No Arthexis source executes on the bastion. The pinned ABB SSH owner
-route stages only the Arthexis pin, preserving the existing Reports
+Hosted CI admission stays on GitHub. The deployment lane runs directly
+on the `ocpp-abb-1` Linux X64 runner as the existing ABB owner account,
+with no gway-001 or SSH hop. Staging changes only the Arthexis pin, preserving the existing Reports
 declaration even when its upstream changes. Existing shared locks,
 root-owned recipes and the node-local durable deployment broker remain
 authoritative. The request ID is deterministic per SHA; failed or
@@ -22,6 +22,10 @@ requires exact activation, local health and unchanged OCPP service
 process identities. The canonical activation recipe provides a SQLite
 backup and rollback; a pending activation blocks subsequent automation.
 No DNS, ingress, runner registration, provider activation or new secrets.
+
+Use an owner-only dispatch with `preview_only=true` and no recovery inputs
+to verify the local route without staging or changing anything. See
+[ABB-local deployments](../abb-direct-deploy.md) for the cutover sequence.
 
 ## Persistent email and default administrator
 
