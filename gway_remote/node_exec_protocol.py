@@ -202,15 +202,31 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             raise PermissionError("owner_rpc_requires_trusted_relay")
         from .mcp_owner_bound_wire import validate, reserve
         from .mcp_installed_providers import discover_installed_providers
-        from .mcp_node_providers import provider_call
+        from .mcp_node_providers import NodeProviderError, provider_call
+        from .node_exec_contract import (ABB_ARTHEXIS_TRANSIENT_ERRORS, abb_drive_allowed)
         scope = validate(req, host)
         reserve(req)
         registrations = discover_installed_providers()
         if host == RELAY_ONLY_NODE:
             registrations = tuple(r for r in registrations if abb_drive_registration(r))
-        result = provider_call(registrations, provider=req["provider"],
-                               tool=req["tool"], arguments=req["arguments"],
-                               authorized_scope=scope, verified_principal=req["principal"])
+        reviewed = host == RELAY_ONLY_NODE and abb_drive_allowed(req["provider"], req["tool"], scope)
+        operation = req["provider"] + "_" + req["tool"]
+        if reviewed:
+            _provider_relay_receipt(rid, operation, "received", started=protocol_started)
+        try:
+            result = provider_call(registrations, provider=req["provider"],
+                                   tool=req["tool"], arguments=req["arguments"],
+                                   authorized_scope=scope, verified_principal=req["principal"])
+        except NodeProviderError as exc:
+            if reviewed:
+                _provider_relay_receipt(rid, operation, "failed", started=protocol_started, error=exc)
+                if exc.code in ABB_ARTHEXIS_TRANSIENT_ERRORS and exc.provider == req["provider"]:
+                    # Dispatch may already have happened. Return a correlated
+                    # failure, not a retry directive or proof of no effects.
+                    return {"node": host, "request_id": rid, "error": exc.code}
+            raise
+        if reviewed:
+            _provider_relay_receipt(rid, operation, "returned", started=protocol_started)
         return {"node": host, "request_id": rid, "result": result}
     if op in ("provider_list", "provider_select", "provider_select_tool", "provider_call", "provider_read"):
         from .mcp_node_providers import NodeProviderError, dispatch_node_provider_request

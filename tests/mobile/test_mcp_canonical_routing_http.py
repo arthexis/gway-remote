@@ -51,6 +51,99 @@ class Transport:
 
 
 class CanonicalHTTPTests(unittest.TestCase):
+    def test_abb_provider_outage_is_not_an_authentication_failure(self):
+        from gway_remote.node_exec_contract import ABB_ARTHEXIS_CURRENT_SCOPES
+        from gway_remote.mcp_provider_transport import ProviderUnavailable
+        node = "ocpp-abb-1"
+        lookup = "arthexis__arthexis_drive_issue_lookup"
+        inspect = "arthexis__arthexis_drive_inspect"
+
+        class ABBTransport:
+            status = "provider_unavailable"
+            forwarded = []
+            def invoke(self, target, request, *, trusted_scope):
+                if target != node or request["operation"] != "provider_list":
+                    raise AssertionError("unexpected route")
+                tools = [
+                    {"name": name, "inputSchema": {"type": "object"},
+                     "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False,
+                                     "idempotentHint": True, "openWorldHint": False}}
+                    for name, scope in ABB_ARTHEXIS_CURRENT_SCOPES.items()
+                ]
+                response = reply(node, source="arthexis", tools=tools)
+                provider = response["providers"][0]
+                if self.status != "available":
+                    provider.update(status="unavailable", tools=[], error={
+                        "provider": "arthexis", "code": self.status, "stage": "initialize",
+                        "retryable": False})
+                return response
+            def invoke_principal(self, target, request, *, trusted_scope, verified_principal):
+                self.forwarded.append((target, request["tool"], trusted_scope))
+                if self.fail_on_call:
+                    raise ProviderUnavailable(target, "f"*32, "provider_unavailable")
+                return {"content": [{"type": "text", "text": "{}"}],
+                        "structuredContent": {}, "isError": False}
+
+        transport = ABBTransport()
+        transport.fail_on_call = False
+        federation = FederatedProviders(transport=transport, nodes=lambda: (node,), canonical=True)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            read = registry.issue()
+            restricted = registry.issue(scope="gway:feed-publish", operator_approved=True)
+            parent = registry.issue(scope="gway:execute", operator_approved=True)
+            execute = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                    def call(name, args, token):
+                        try:
+                            with urlopen(bearer_post(endpoint, mcp_call(name, args), token),
+                                         timeout=3) as response:
+                                return response.status, json.loads(response.read())
+                        except HTTPError as exc:
+                            with exc:
+                                body = exc.read()
+                                return exc.code, json.loads(body) if body else None
+                    # Cold discovery: the node is online but its provider is not.
+                    self.assertEqual(call(lookup, {"node": node}, execute)[0], 503)
+                    self.assertEqual(call(inspect, {"node": node}, read)[0], 503)
+                    self.assertEqual(call(lookup, {"node": node}, restricted)[0], 401)
+                    for name, args in ((lookup, {}), (lookup, {"node": "gway-001"}),
+                                       ("arthexis__unknown_tool", {"node": node})):
+                        self.assertEqual(call(name, args, execute)[0], 403)
+                    transport.status = "permission_denied"
+                    self.assertEqual(call(lookup, {"node": node}, execute)[0], 403)
+                    transport.status = "provider_timeout"
+                    self.assertEqual(call(lookup, {"node": node}, execute)[0], 503)
+                    self.assertEqual(transport.forwarded, [])
+                    # A fresh valid catalog recovers naturally, without stale dispatch.
+                    transport.status = "available"
+                    self.assertEqual(call(lookup, {"node": node}, execute)[0], 200)
+                    self.assertEqual(transport.forwarded, [(node, "arthexis_drive_issue_lookup", "execute")])
+                    # The provider may disappear between admission and dispatch.
+                    transport.fail_on_call = True
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr):
+                        status, body = call(lookup, {"node": node, "locator": "private-locator"}, execute)
+                    self.assertEqual(status, 503)
+                    self.assertEqual(body["error"]["code"], "federation_unavailable")
+                    self.assertEqual(len(transport.forwarded), 2)
+                    rows = [json.loads(line.split(" ", 1)[1]) for line in stderr.getvalue().splitlines()
+                            if line.startswith("gway_mcp_federation_failure ")]
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0]["incident_id"], body["error"]["incident_id"])
+                    self.assertEqual(rows[0]["relay_request_id"], "f"*32)
+                    self.assertEqual(rows[0]["detail"], "provider_unavailable")
+                    self.assertNotIn("private-locator", stderr.getvalue())
+                    self.assertNotIn(execute, stderr.getvalue())
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
     def test_transport_rejection_correlates_verified_route_without_retry(self):
         transport = Transport()
         federation = FederatedProviders(transport=transport,

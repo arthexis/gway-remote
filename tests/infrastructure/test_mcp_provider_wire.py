@@ -6,6 +6,68 @@ from gway_remote.mcp_gateway_federation import FederatedProviders
 
 
 class ProviderWireTests(unittest.TestCase):
+    def test_abb_owner_outage_is_correlated_without_replaying(self):
+        import json
+        import subprocess
+        from types import SimpleNamespace
+        from gway_remote.mcp_node_providers import NodeProviderError
+        from gway_remote.mcp_provider_transport import ProviderTransport, ProviderUnavailable, ProviderSSHExit
+
+        node = "ocpp-abb-1"
+        request = {"provider": "arthexis", "tool": "arthexis_drive_issue_lookup",
+                   "arguments": {"locator": "private-locator"}}
+        sent = []
+        transport = ProviderTransport(object(), abb_read_enabled=True)
+        def send(payload):
+            sent.append(payload)
+            return serve_one(json.dumps(payload).encode(), hostname=node, trusted_relay=True)
+        with (patch("gway_remote.node_exec_protocol.require_account"),
+              patch("gway_remote.mcp_owner_bound_wire.reserve") as reserve,
+              patch("gway_remote.mcp_installed_providers.discover_installed_providers", return_value=[]),
+              patch("gway_remote.mcp_node_providers.provider_call") as dispatch,
+              patch("gway_remote.mcp_provider_transport.pinned_transport",
+                    return_value=SimpleNamespace(invoke=send)),
+              patch("syslog.syslog") as journal):
+            for code in ("provider_unavailable", "provider_timeout"):
+                dispatch.side_effect = NodeProviderError(code, provider="arthexis", stage="call")
+                with self.assertRaises(ProviderUnavailable) as caught:
+                    transport.invoke_principal(node, request, trusted_scope="execute",
+                                               verified_principal="a"*24)
+                self.assertEqual((caught.exception.node, caught.exception.code,
+                                  caught.exception.request_id), (node, code, sent[-1]["request_id"]))
+                self.assertEqual(reserve.call_count, len(sent))
+                self.assertEqual(dispatch.call_count, len(sent))
+                rows = [json.loads(c.args[1].split(" ", 1)[1]) for c in journal.call_args_list[-2:]]
+                self.assertEqual([r["phase"] for r in rows], ["received", "failed"])
+                self.assertEqual(rows[-1]["request_id"], sent[-1]["request_id"])
+                self.assertEqual(rows[-1]["category"], code)
+                self.assertEqual(rows[-1]["provider_phase"], "call")
+                self.assertNotIn("private-locator", repr(rows))
+            dispatch.side_effect = NodeProviderError("permission_denied", provider="arthexis")
+            with self.assertRaises(NodeProviderError):
+                transport.invoke_principal(node, request, trusted_scope="execute",
+                                           verified_principal="a"*24)
+            self.assertEqual(len(sent), 3)
+
+        def invalid_reply(payload):
+            return {"node": node, "request_id": "0"*32, "error": "provider_unavailable"}
+        with patch("gway_remote.mcp_provider_transport.pinned_transport",
+                   return_value=SimpleNamespace(invoke=invalid_reply)):
+            with self.assertRaisesRegex(ValueError, "uncorrelated_owner_response"):
+                transport.invoke_principal(node, request, trusted_scope="execute",
+                                           verified_principal="a"*24)
+        def bare_exit(payload):
+            sent.append(payload)
+            raise subprocess.CalledProcessError(255, ["private-command"], stderr=b"private-stderr")
+        with patch("gway_remote.mcp_provider_transport.pinned_transport",
+                   return_value=SimpleNamespace(invoke=bare_exit)):
+            with self.assertRaises(ProviderSSHExit) as caught:
+                transport.invoke_principal(node, request, trusted_scope="execute",
+                                           verified_principal="a"*24)
+            self.assertEqual(caught.exception.request_id, sent[-1]["request_id"])
+            self.assertEqual(caught.exception.returncode, 255)
+            self.assertNotIn("private-stderr", str(caught.exception))
+
     def test_configured_provider_timeout_is_correlated_without_raw_data(self):
         import json
         from types import SimpleNamespace

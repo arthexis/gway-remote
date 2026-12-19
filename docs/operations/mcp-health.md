@@ -203,3 +203,21 @@ inspect the failing phase before raising the deadline again.
 
 The selected routes return HTTP 503 when the relay reports a provider timeout
 with the matching node and request ID. The policy does not retry a call.
+
+### Arthexis service activation on ABB (#998)
+
+A successful node discovery does not imply every installed provider is healthy.
+An exact, authenticated ABB Arthexis discovery entry reporting
+`provider_unavailable` or `provider_timeout` is classified as HTTP 503 for
+explicitly addressed, reviewed tools after the ordinary scope check. Missing,
+unknown, invalid or denied declarations do not become routes; the reviewed
+scope table is used only to classify the failure, not to authorize work.
+
+On an admitted ABB owner RPC, an exact request-ID/node-bound relay reply for
+those two error codes also yields HTTP 503. The gateway records
+`gway_mcp_federation_failure` with the incident ID and relay request ID; the
+node records `gway_provider_relay` without credentials or arguments. Raw
+SSH exits and permission/policy failures retain their existing rejection
+semantics. Never interpret either 503 or a lost SSH response as proof that a
+write did not run: reconcile canonical application receipts before proceeding.
+No automatic retries, failover, stale routing or additional authority.
