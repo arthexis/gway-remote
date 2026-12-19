@@ -203,6 +203,16 @@ A normal linked-PR reply does not prove this guard. The active 001 manifest on
 Do not enable either peer until the installed version is verified; this change
 does not stage, roll out, or activate the provider.
 
+The HTTPS worker checks its installed registration before each poll and
+only offers `repo__prs` for the exact reviewed release. A changed, missing,
+or unreadable registration withdraws this one capability on reconnection;
+other offers are unchanged. The node also checks the actual registration
+snapshot used for dispatch. If the provider changes during a pending poll,
+the delivered request fails closed without invoking the incompatible release
+or replaying over SSH; later calls use the existing SSH path until the
+reviewed release is available again. A new provider revision must be
+reviewed and the runtime pin updated before it becomes HTTPS-eligible.
+
 The owner-only cutover workflow now offers `preflight-github-issue-prs`,
 `enable-github-issue-prs`, `verify-github-issue-prs`, and
 `rollback-github-issue-prs`. Preflight, enable, and verify on 001 require the

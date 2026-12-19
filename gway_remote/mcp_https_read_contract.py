@@ -2,6 +2,7 @@
 import json
 import re
 from datetime import datetime
+from pathlib import Path
 
 NODE = "gway-001"
 AGENTOPS = "agentops_status"
@@ -23,6 +24,8 @@ WORKFLOW_LIST = "github_workflow_list"
 REPO_PR = "github_pr"
 REPO_ISSUE = "github_issue"
 REPO_PRS = "github_issue_prs"
+# Exact reviewed gway-repo release containing the bounded timeline page guard.
+REPO_PRS_PROVIDER_SHA = "ccbc9ef7f95b2c1f0177f5175f1cbefc0d72e820"
 WORKFLOW_HEALTH = "github_workflow_health"
 REVIEW_SUMMARY = "github_review_summary"
 COMMIT_CHECKS = "github_commit_checks"
@@ -271,6 +274,19 @@ def observe_summary_evidence(result, arguments, request_id):
             and value["mcp_trace_id"] == request_id
             and type(value["state"]) is str and value["state"] in _OBSERVE_STATES
             and all(type(value[key]) is bool for key in value.keys() & _OBSERVE_FLAGS))
+
+
+def repo_prs_provider_compatible(registrations):
+    """Only the reviewed, release-pinned installed repo provider may use HTTPS."""
+    selected = [registration for registration in registrations
+                if registration.source_id == "repo"]
+    if len(selected) != 1:
+        return False
+    registration = selected[0]
+    executable = str(Path.home() / ".local/share/gway-repo/releases" /
+                     REPO_PRS_PROVIDER_SHA / "bin/gway-repo-mcp")
+    return (registration.enabled is True and registration.revision == REPO_PRS_PROVIDER_SHA
+            and registration.executable == executable and registration.argv == (executable,))
 
 
 def repo_prs_evidence(result, arguments):

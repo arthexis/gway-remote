@@ -14,6 +14,15 @@ from gway_remote import agentops_status_channel as sc
 from gway_remote.mcp_gateway_federation import FederatedProviders
 
 
+def _repo_registration(revision="ccbc9ef7f95b2c1f0177f5175f1cbefc0d72e820", *, executable=None):
+    from gway_remote.mcp_source_registry import SourceRegistration
+
+    if executable is None:
+        executable = str(Path.home() / ".local/share/gway-repo/releases" /
+                         revision / "bin/gway-repo-mcp")
+    return SourceRegistration("repo", revision, executable, (executable,), "arthe", True)
+
+
 class WireModeTests(unittest.TestCase):
     def test_repo_operations_have_independent_v3_flags(self):
         self.assertEqual(sc.repo_reads_enabled({}), frozenset())
@@ -34,6 +43,57 @@ class WireModeTests(unittest.TestCase):
                                     scheduled_get=True, recurring_get=True, repo_reads=sc.REPO_READS,
                                     workspace_status=True, task_list=True, ledger_pages=sc.LEDGER_PAGES,
                                     daily_health=True, observe_summary=True), offers)
+
+    def test_repo_prs_offer_requires_current_reviewed_registration(self):
+        with patch("gway_remote.mcp_installed_providers.discover_installed_providers") as discover:
+            reviewed = _repo_registration()
+            legacy = _repo_registration("32a5aee13d02943a893a099cfe895dcea5f60f2f")
+            mismatched = _repo_registration(executable=legacy.executable)
+            for registry, expected in (((), False), ((legacy,), False),
+                                       ((mismatched,), False), ((reviewed, reviewed), False),
+                                       ((reviewed,), True), ((legacy,), False)):
+                discover.return_value = registry
+                with self.subTest(registry=registry):
+                    self.assertIs(sc._repo_prs_available(), expected)
+            discover.side_effect = PermissionError("untrusted registry")
+            self.assertFalse(sc._repo_prs_available())
+
+    def test_repo_prs_dispatch_checks_same_live_registry_and_leaves_ssh_unchanged(self):
+        from gway_remote.node_exec_protocol import serve_one
+        from gway_remote.mcp_https_read_contract import read_request
+
+        args = {"repository": "arthexis/gway-remote", "number": 981}
+        rid = "c" * 32
+        reviewed = (_repo_registration(),)
+        legacy = (_repo_registration("32a5aee13d02943a893a099cfe895dcea5f60f2f"),)
+        result = {"content": [{"type": "text", "text": "synthetic"}]}
+        with (patch("gway_remote.node_exec_protocol.require_account"),
+              patch("gway_remote.node_exec_protocol.socket.gethostname", return_value="gway-001"),
+              patch("gway_remote.mcp_installed_providers.discover_installed_providers") as discover,
+              patch("gway_remote.mcp_node_providers.dispatch_node_provider_request",
+                    return_value=result) as dispatch):
+            discover.return_value = reviewed
+            self.assertTrue(sc._repo_prs_available())
+            # The release changes after it was offered, before dispatch.
+            discover.return_value = legacy
+            with self.assertRaisesRegex(PermissionError, "reviewed repo prs release unavailable"):
+                sc._run_https_read(sc.REPO_PRS, args, rid)
+            dispatch.assert_not_called()
+            discover.return_value = ()
+            with self.assertRaises(PermissionError):
+                sc._run_https_read(sc.REPO_PRS, args, rid)
+            dispatch.assert_not_called()
+            # Ordinary SSH uses the original verb and no HTTPS-only pin.
+            discover.return_value = legacy
+            raw = json.dumps({"node": "gway-001", "request_id": rid,
+                              **read_request(sc.REPO_PRS, args)}).encode()
+            self.assertEqual(serve_one(raw, trusted_relay=True)["result"], result)
+            self.assertIs(dispatch.call_args.args[0], legacy)
+            dispatch.reset_mock()
+            discover.return_value = reviewed
+            self.assertEqual(sc._run_https_read(sc.REPO_PRS, args, rid), result)
+            self.assertIs(dispatch.call_args.args[0], reviewed)
+            self.assertEqual(dispatch.call_args.kwargs["trusted_scope"], "read")
 
     def test_repo_prs_evidence_rejects_wrong_issue_counts_and_mcp_error(self):
         from gway_remote.mcp_https_read_contract import repo_prs_evidence
@@ -960,6 +1020,49 @@ class LoopbackTLS(unittest.TestCase):
             self._assert_exact_tls_lookup(operation, "repo_reads",
                                           {"repository": "arthexis/gway-remote", **params}, data)
 
+    def test_repo_prs_changed_revision_reconnects_without_losing_other_offers(self):
+        self.channel.extended_reads = self.channel.page_reads = True
+        self.channel.repo_reads = frozenset({sc.REPO_PRS, sc.REPO_ISSUE})
+        args = {"repository": "arthexis/gway-remote", "number": 981}
+        approved = threading.Event()
+        approved.set()
+        handled = threading.Event()
+
+        def read(op, arguments, _request):
+            self.assertEqual(arguments, args)
+            if op == sc.REPO_PRS:
+                approved.clear()
+            else:
+                self.assertEqual(op, sc.REPO_ISSUE)
+                handled.set()
+            return {"synthetic": True}
+
+        with (patch.object(sc, "_repo_prs_available", side_effect=approved.is_set),
+              ThreadPoolExecutor() as pool):
+            first = self.connect()
+            worker = pool.submit(sc.worker_session, first, extended_reads=True,
+                                 page_reads=True, repo_reads=self.channel.repo_reads,
+                                 read_extended=read)
+            self.assertTrue(self.waiting.wait(2))
+            self.assertEqual(self.channel.call(sc.REPO_PRS, args), {"synthetic": True})
+            # Capability changes cannot be published on an active connection.
+            worker.result(2)
+            first.close()
+            with self.channel._lock:
+                self.assertTrue(self.channel._lock.wait_for(
+                    lambda: not self.channel._active, timeout=2))
+            self.waiting.clear()
+            second = self.connect()
+            worker = pool.submit(sc.worker_session, second, extended_reads=True,
+                                 page_reads=True, repo_reads=self.channel.repo_reads,
+                                 read_extended=read, clock=lambda: 60 if handled.is_set() else 0)
+            self.assertTrue(self.waiting.wait(2))
+            with self.assertRaises(sc.NotDispatched):
+                self.channel.call(sc.REPO_PRS, args)
+            self.assertEqual(self.channel.call(sc.REPO_ISSUE, args), {"synthetic": True})
+            worker.result(2)
+            second.close()
+
     def test_repo_prs_tls_receipt_preserves_result_and_rejects_invalid_evidence(self):
         self.channel.extended_reads = self.channel.page_reads = True
         self.channel.repo_reads = frozenset({sc.REPO_PRS})
@@ -1065,7 +1168,8 @@ class LoopbackTLS(unittest.TestCase):
                 handled.set()
                 return synthetic
 
-            with ThreadPoolExecutor() as pool:
+            with (patch.object(sc, "_repo_prs_available", return_value=True),
+                  ThreadPoolExecutor() as pool):
                 worker = pool.submit(sc.worker_session, connection, extended_reads=True,
                                      page_reads=True, **options,
                                      read_extended=lambda op, a, r: read(op, a, r) if op == operation

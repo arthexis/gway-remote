@@ -15,6 +15,11 @@ spec.loader.exec_module(cutover)
 
 
 class CutoverTests(unittest.TestCase):
+    def test_repo_prs_cutover_and_runtime_pin_the_same_release(self):
+        from gway_remote.mcp_https_read_contract import REPO_PRS_PROVIDER_SHA
+
+        self.assertEqual(cutover.REPO_PRS_PROVIDER_SHA, REPO_PRS_PROVIDER_SHA)
+
     def test_typed_routes_are_fixed_and_independently_reversible(self):
         for name in ("recurring-get", "task-cancel", "github-commit-checks", "github-workflow-runs", "github-branch-rules"):
             _, flag, _, _, path, content = cutover.next_route_spec("node", name)
