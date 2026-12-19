@@ -70,7 +70,7 @@ def register(subparsers, names):
         register_parser.add_argument("--all", action="store_true", help="include historical bootstrap sessions")
         register_parser.add_argument("--minutes", type=int, default=15)
         register_parser.add_argument("--profile", choices=("ocpp-satellite", "ocpp-satellite-collector", "remote-only"),
-                                     help="gway-003 full satellite or credential-only continuation")
+                                     help="full satellite, Collector continuation, or managed remote-only bootstrap")
         register_parser.add_argument("--collector-config-stdin", action="store_true",
                                      help="import existing authorized forwarder TOML privately from stdin")
         register_parser.add_argument("--replace", action="store_true", help="issue a server-authorized replacement URL")
