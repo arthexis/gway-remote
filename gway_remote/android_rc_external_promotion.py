@@ -30,7 +30,7 @@ SCOPE = "external_owner_review_v1"
 TAG = re.compile(r"android-v0[.]2[.]([1-9][0-9]*)\Z")
 
 
-def validate_draft_repair(gate, approved_revision, revision, *, error="publication_repair_not_admitted"):
+def validate_recovery_ancestry(gate, approved_revision, revision, *, error="publication_repair_not_admitted"):
     """Allow a reviewed descendant to reconcile the exact existing release.
 
     The approval binds the artifact and destination, not an arbitrary number
@@ -133,7 +133,7 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     if repair:
         require(state.get("accepted") == prior,
                 "publication_repair_requires_original_approval")
-        validate_draft_repair(gate, original_revision, revision)
+        validate_recovery_ancestry(gate, original_revision, revision)
     plan = binding(ledger, candidate, destination, original_revision)
     require(ledger.db.execute("SELECT MAX(version) FROM candidate").fetchone()[0] ==
             candidate.version_code, "external_candidate_superseded")
@@ -154,7 +154,7 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     signed = state["signed"]
     signing_revision = signed["workflow_sha"]
     if revision != signing_revision:
-        validate_draft_repair(gate, signing_revision, revision,
+        validate_recovery_ancestry(gate, signing_revision, revision,
                               error="signing_revision_not_ancestor")
     require(_tree_path(ext, candidate.source_sha, "app") ==
             _tree_path(gate, signing_revision, "android", "app"),
