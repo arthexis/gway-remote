@@ -10,18 +10,9 @@ import time
 from .watchtower_exec_transport import pinned_transport
 from .mcp_perf_profile import transport as record_transport
 from .mcp_provider_deadlines import ssh_read_deadline
+from .mcp_provider_delivery import ProviderSSHExit
 from .node_exec_contract import (RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS,
                                  ABB_ARTHEXIS_TRANSIENT_ERRORS, abb_drive_allowed)
-
-
-class ProviderSSHExit(RuntimeError):
-    """Safe correlation for a provider call whose pinned SSH process exited."""
-
-    def __init__(self, node, request_id, returncode):
-        super().__init__("provider_ssh_exit")
-        self.node = node
-        self.request_id = request_id
-        self.returncode = returncode
 
 
 class ProviderUnavailable(OSError):
