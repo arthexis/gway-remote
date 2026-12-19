@@ -10,6 +10,8 @@ import shlex
 
 # Immutable reviewed composition from #1055. A different recipe needs a
 # new profile version rather than silently changing an issued session.
+REMOTE_ONLY_PROFILE = "remote-only-v1"
+REMOTE_ONLY_PROFILES = (REMOTE_ONLY_PROFILE,)
 SATELLITE_PROFILE = "ocpp-satellite-v1"
 SATELLITE_PROFILE_V2 = "ocpp-satellite-v2"
 SATELLITE_PROFILE_V3 = "ocpp-satellite-v3"
@@ -19,7 +21,10 @@ COLLECTOR_CONTINUATION = "ocpp-satellite-collector-v1"
 COLLECTOR_CONTINUATION_V2 = "ocpp-satellite-collector-v2"
 SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5)
 COLLECTOR_CONTINUATIONS = (COLLECTOR_CONTINUATION, COLLECTOR_CONTINUATION_V2)
-MANAGED_PROFILES = (SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, *COLLECTOR_CONTINUATIONS)
+MANAGED_SATELLITE_PROFILES = (SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, *COLLECTOR_CONTINUATIONS)
+
+# Keep the new profile reserved until its installer and completion are wired.
+MANAGED_PROFILES = MANAGED_SATELLITE_PROFILES
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
 SATELLITE_REMOTE_V2 = "bc3cd572fd3b21fca1bebf369387b47ef63a6d14"
 SATELLITE_REMOTE_V3 = "ccf8882918804a183bdc4e032b8cfa8958fe2f91"
@@ -37,7 +42,9 @@ def remote_revision(profile: str) -> str:
         return SATELLITE_REMOTE_V5
     if profile in (SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, COLLECTOR_CONTINUATION_V2):
         return SATELLITE_REMOTE_V3
-    return SATELLITE_REMOTE_V2
+    if profile in (SATELLITE_PROFILE_V2, COLLECTOR_CONTINUATION):
+        return SATELLITE_REMOTE_V2
+    raise ValueError("unsupported or not yet installable bootstrap profile")
 
 
 def satellite_install_script(profile: str = SATELLITE_PROFILE, device: str = 'gway-003') -> str:
