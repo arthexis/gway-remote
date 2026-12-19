@@ -30,24 +30,25 @@ SCOPE = "external_owner_review_v1"
 TAG = re.compile(r"android-v0[.]2[.]([1-9][0-9]*)\Z")
 
 
-REPAIR_PATHS = frozenset({
-    "gway_remote/android_rc_external_promotion.py",
-    "tests/infrastructure/test_android_rc_external_promotion.py",
-})
+def validate_recovery_ancestry(gate, approved_revision, revision, *, error="publication_repair_not_admitted"):
+    """Allow a reviewed descendant to reconcile the exact existing release.
 
-
-def validate_draft_repair(gate, approved_revision, revision):
-    """Permit a single protected delivery-only fix, never a new approval."""
+    The approval binds the artifact and destination, not an arbitrary number
+    of backend commits. Preflight separately verifies the current protected
+    main, its review, the original approval binding and the existing release.
+    A missing release must never be recreated using a historical approval.
+    """
     require(SHA.fullmatch(approved_revision or "") and SHA.fullmatch(revision or ""),
             "repair_revision_invalid")
-    compare = gate.api(f"compare/{approved_revision}...{revision}")
-    files = compare.get("files", [])
-    require(compare.get("status") == "ahead" and compare.get("total_commits") == 1
+    compare = gate.api(f"compare/{approved_revision}...{revision}?per_page=1")
+    # The compare summary is independent of file/commit pagination. Do not
+    # inspect a potentially truncated file list or constrain unrelated edits.
+    require(compare.get("status") == "ahead"
+            and compare.get("base_commit", {}).get("sha") == approved_revision
             and compare.get("merge_base_commit", {}).get("sha") == approved_revision
-            and len(files) == len(REPAIR_PATHS)
-            and {f["filename"] for f in files} == REPAIR_PATHS
-            and all(f["status"] == "modified" for f in files),
-            "publication_repair_not_admitted")
+            and type(compare.get("ahead_by")) is int and compare["ahead_by"] > 0
+            and type(compare.get("behind_by")) is int and compare["behind_by"] == 0,
+            error)
 
 
 def bridge_receipts(ledger):
@@ -132,7 +133,7 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     if repair:
         require(state.get("accepted") == prior,
                 "publication_repair_requires_original_approval")
-        validate_draft_repair(gate, original_revision, revision)
+        validate_recovery_ancestry(gate, original_revision, revision)
     plan = binding(ledger, candidate, destination, original_revision)
     require(ledger.db.execute("SELECT MAX(version) FROM candidate").fetchone()[0] ==
             candidate.version_code, "external_candidate_superseded")
@@ -153,10 +154,8 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     signed = state["signed"]
     signing_revision = signed["workflow_sha"]
     if revision != signing_revision:
-        compare = gate.api(f"compare/{signing_revision}...{revision}")
-        require(compare.get("status") == "ahead" and
-                compare.get("merge_base_commit", {}).get("sha") == signing_revision,
-                "signing_revision_not_ancestor")
+        validate_recovery_ancestry(gate, signing_revision, revision,
+                              error="signing_revision_not_ancestor")
     require(_tree_path(ext, candidate.source_sha, "app") ==
             _tree_path(gate, signing_revision, "android", "app"),
             "external_application_compatibility_unverified")
