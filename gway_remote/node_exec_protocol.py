@@ -443,6 +443,31 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     return {"node":host, "request_id":rid, "status":jobs.cancel(rid)}
 
 
+def _write_protocol_reply(raw, result, *, trusted_relay, started):
+    # Only a successfully validated serve_one reply can reach this boundary.
+    # The reviewed operation name comes from the same narrow deadline table.
+    from .mcp_provider_delivery import reviewed_operation
+
+    operation = reviewed_operation(json.loads(raw)) if trusted_relay else None
+    if operation is None:
+        print(json.dumps(result, separators=(",", ":")))
+        return 0
+    rid = result["request_id"]
+    try:
+        encoded = json.dumps(result, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError):
+        _provider_relay_receipt(rid, operation, "reply_encode_failed", started=started)
+        return 1
+    try:
+        print(encoded, flush=True)
+    except (OSError, ValueError):
+        _provider_relay_receipt(rid, operation, "reply_write_failed", started=started)
+        return 1
+    # Flush proves only local delivery to stdout, not gateway or HTTP delivery.
+    _provider_relay_receipt(rid, operation, "reply_flushed", started=started)
+    return 0
+
+
 def main():
     # SSH dispatch is not enabled by installing this module. When connected to
     # SSH, the operator must independently bind a fixed, dedicated key to this
@@ -457,10 +482,10 @@ def main():
                        and os.environ.get("SUDO_UID") == str(relay.pw_uid))
         except KeyError:
             trusted = False
-        result = serve_one(sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1),
-                           trusted_relay=trusted)
-        print(json.dumps(result, separators=(",", ":")))
-        return 0
+        started = time.monotonic_ns()
+        raw = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)
+        result = serve_one(raw, trusted_relay=trusted)
+        return _write_protocol_reply(raw, result, trusted_relay=trusted, started=started)
     except (ValueError, PermissionError, RuntimeError, OSError):
         # Never return raw command, stderr secrets, filesystem paths or tokens.
         print(json.dumps({"error":"node operation rejected"}, separators=(",", ":")))

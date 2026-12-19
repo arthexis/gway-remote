@@ -145,6 +145,145 @@ class ProviderWireTests(unittest.TestCase):
         for private in ("private-command", "private-stderr", "private-symbol"):
             self.assertNotIn(private, str(error) + " ".join(messages))
 
+    def test_ssh_exit_delivery_evidence_uses_only_complete_pinned_reply(self):
+        import io
+        import json
+        import subprocess
+        from contextlib import redirect_stderr
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from gway_remote.mcp_provider_transport import ProviderSSHExit, ProviderTransport
+        from gway_remote.watchtower_exec_transport import SSHTransport
+
+        node = SimpleNamespace(node="gway-001", known_hosts="/tmp/private-hosts",
+                               ssh_host_alias="gway-001", identity_file="/tmp/private-key",
+                               remote_user="gway-relay", wireguard_address="10.90.0.2")
+        request = {"operation": "provider_read", "provider": "repo", "tool": "symbols",
+                   "arguments": {"name": "private-symbol"}}
+
+        def wire(payload, **changes):
+            return (json.dumps({"node": node.node, "request_id": payload["request_id"],
+                                "result": {"private": "private-result"}, **changes}) + "\n").encode()
+
+        # Each case executes exactly one subprocess, even for a complete reply.
+        for make_reply, stderr, exit_status, state, hint, recognized in (
+            (wire, b"client_loop: send disconnect: Broken pipe\n", 255,
+             "correlated_result", "connection_lost", True),
+            (wire, b"private-stderr", 255, "correlated_result", "unclassified", True),
+            (lambda p: (json.dumps({"node": node.node, "request_id": p["request_id"],
+                                    "error": "provider_timeout"}) + "\n").encode(),
+             b"", 255, "correlated_error", "absent", True),
+            (wire, b"", 1, "correlated_result", "absent", False),
+            (wire, b"Host key verification failed.\n", 255,
+             "correlated_result", "host_key", False),
+            (lambda p: b"", b"gway-relay@10.90.0.2: Permission denied (publickey).\n",
+             255, "absent", "authentication", False),
+            (lambda p: b"", b"Host key verification failed.\n",
+             255, "absent", "host_key", False),
+            (lambda p: b"", b"ssh: connect to host 10.90.0.2 port 22: Connection refused\n",
+             255, "absent", "connection_setup", False),
+            (lambda p: b"", b"client_loop: send disconnect: Broken pipe\n",
+             255, "absent", "connection_lost", False),
+            (lambda p: wire(p, request_id="0"*32), b"", 255, "invalid", "absent", False),
+            (lambda p: wire(p, node="gway-002"), b"", 255, "invalid", "absent", False),
+            (lambda p: wire(p)[:-1], b"", 255, "invalid", "absent", False),
+            (lambda p: wire(p)[:-3], b"", 255, "invalid", "absent", False),
+            (lambda p: b"x"*131073, b"", 255, "invalid", "absent", False),
+            (lambda p: wire(p).replace(b'"private":', b'"private": 0, "private":'),
+             b"", 255, "invalid", "absent", False),
+            (lambda p: wire(p, extra=True), b"", 255, "invalid", "absent", False),
+        ):
+            with self.subTest(state=state, hint=hint, exit_status=exit_status, recognized=recognized):
+                sent = []
+                def fail(argv, *, input, **kwargs):
+                    payload = json.loads(input)
+                    sent.append(payload)
+                    raise subprocess.CalledProcessError(exit_status, ["private-command"],
+                                                        output=make_reply(payload), stderr=stderr)
+
+                run = Mock(side_effect=fail)
+                transport = ProviderTransport(SSHTransport(node, run=run))
+                logs = io.StringIO()
+                with redirect_stderr(logs), self.assertRaises(ProviderSSHExit) as caught:
+                    transport.invoke(node.node, request, trusted_scope="read")
+                failure = caught.exception
+                self.assertEqual((failure.reply_state, failure.ssh_hint, failure.reply_exit),
+                                 (state, hint, recognized))
+                self.assertEqual(failure.request_id, sent[0]["request_id"])
+                self.assertEqual(run.call_count, 1)
+                rows = [json.loads(line.split(" ", 1)[1]) for line in logs.getvalue().splitlines()
+                        if line.startswith("gway_provider_ssh ")]
+                self.assertEqual([row["phase"] for row in rows], ["ssh_start", "ssh_exit"])
+                self.assertEqual({row["request_id"] for row in rows}, {failure.request_id})
+                self.assertEqual(len({row["gateway_pid"] for row in rows}), 1)
+                self.assertEqual(rows[-1]["reply_state"], state)
+                self.assertEqual(rows[-1]["ssh_hint"], hint)
+                for private in ("private-command", "private-symbol", "private-result",
+                                "private-stderr", "private-hosts", "private-key", "10.90.0.2"):
+                    self.assertNotIn(private, logs.getvalue() + str(failure))
+
+    def test_execute_shaped_reviewed_call_with_reply_exit_is_not_replayed(self):
+        import json
+        import subprocess
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from gway_remote.mcp_provider_transport import ProviderSSHExit, ProviderTransport
+        from gway_remote.watchtower_exec_transport import SSHTransport
+
+        node = SimpleNamespace(node="gway-001", known_hosts="/tmp/private-hosts",
+                               ssh_host_alias="gway-001", identity_file="/tmp/private-key",
+                               remote_user="gway-relay", wireguard_address="10.90.0.2")
+        def fail(argv, *, input, **kwargs):
+            payload = json.loads(input)
+            self.assertEqual(payload["operation"], "provider_call")
+            output = (json.dumps({"node": node.node, "request_id": payload["request_id"],
+                                  "result": {"ok": True}}) + "\n").encode()
+            raise subprocess.CalledProcessError(255, ["private-command"], output=output)
+        run = Mock(side_effect=fail)
+        with self.assertRaises(ProviderSSHExit) as caught:
+            ProviderTransport(SSHTransport(node, run=run)).invoke(
+                node.node, {"operation": "provider_call", "provider": "repo", "tool": "symbols",
+                            "arguments": {}}, trusted_scope="execute")
+        self.assertTrue(caught.exception.reply_exit)
+        self.assertEqual(run.call_count, 1)
+
+    def test_relay_stdout_flush_receipt_distinguishes_local_write_failure(self):
+        import io
+        import json
+        from types import SimpleNamespace
+
+        from gway_remote.node_exec_protocol import main
+
+        request = {"operation": "provider_read", "node": "gway-001", "request_id": "a"*32,
+                   "provider": "repo", "tool": "symbols", "arguments": {"name": "private-symbol"}}
+
+        class BrokenStdout(io.StringIO):
+            def flush(self):
+                raise BrokenPipeError("private-pipe")
+
+        for stdout, status, phase in ((io.StringIO(), 0, "reply_flushed"),
+                                      (BrokenStdout(), 1, "reply_write_failed")):
+            with (self.subTest(phase=phase),
+                  patch("sys.stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode()))),
+                  patch("sys.stdout", stdout),
+                  patch.dict("os.environ", {"SUDO_USER": "gway-relay", "SUDO_UID": "123"}),
+                  patch("pwd.getpwnam", return_value=SimpleNamespace(pw_name="gway-relay", pw_uid=123)),
+                  patch("socket.gethostname", return_value="gway-001"),
+                  patch("gway_remote.node_exec_protocol.require_account"),
+                  patch("gway_remote.mcp_installed_providers.discover_installed_providers", return_value=[]),
+                  patch("gway_remote.mcp_node_providers.dispatch_node_provider_request",
+                        return_value={"private": "private-result"}) as dispatch,
+                  patch("syslog.syslog") as journal):
+                self.assertEqual(main(), status)
+                self.assertEqual(dispatch.call_count, 1)
+                records = [json.loads(call.args[1].split(" ", 1)[1]) for call in journal.call_args_list]
+                self.assertEqual([r["phase"] for r in records], ["received", "returned", phase])
+                self.assertEqual({r["request_id"] for r in records}, {request["request_id"]})
+                self.assertEqual({r["operation"] for r in records}, {"repo_symbols"})
+                self.assertNotIn("private-", repr(records))
+                self.assertEqual(json.loads(stdout.getvalue())["request_id"], request["request_id"])
+
     def test_ssh_deadline_policy_preserves_limits_and_proxy_margin(self):
         from gway_remote.mcp_provider_deadlines import ProviderDeadline, ssh_read_deadline
 

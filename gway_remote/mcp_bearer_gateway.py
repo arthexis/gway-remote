@@ -371,7 +371,7 @@ def _federated_rejection_context(stage, name, exc=None, *, detail=None,
     # Only exact, reviewed exception codes survive. Other exceptions get a
     # fixed classification, including subclasses with arbitrary messages.
     if detail not in ("invalid_node_argument", "resolver_unavailable", "ssh_exit", "runtime_error",
-                      "provider_timeout", "provider_unavailable"):
+                      "provider_timeout", "provider_unavailable", "ssh_reply_exit"):
         if isinstance(exc, FederationError):
             candidate = exc.args[0] if len(exc.args) == 1 else None
             detail = (candidate if type(candidate) is str
@@ -1317,6 +1317,16 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(exc, ProviderSSHExit):
                     context["target_node"] = exc.node
                     context["relay_request_id"] = exc.request_id
+                    if exc.reply_state is not None:
+                        context["reply_state"] = exc.reply_state
+                    if exc.ssh_hint is not None:
+                        context["ssh_hint"] = exc.ssh_hint
+                    if exc.reply_exit:
+                        # A complete matching reply proves only that the node
+                        # emitted an envelope. Never return it after SSH fails.
+                        context["detail"] = "ssh_reply_exit"
+                        return self.reject(503, failure_code="federation_unavailable",
+                                           federation_context=context)
                 return self.reject(403, reason="federated_transport_failure",
                                    federation_context=context)
             except (ValueError, TypeError, KeyError) as exc:
