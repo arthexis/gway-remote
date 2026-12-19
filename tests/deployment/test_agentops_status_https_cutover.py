@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import ssl
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
@@ -47,6 +48,74 @@ class CutoverTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "preflight did not match"):
                 cutover.next_route_phase("enable-recurring-get", "a" * 40)
             apply.assert_not_called()
+
+    def test_linked_pr_cutover_validates_provider_before_touching_either_peer(self):
+        with (patch.object(cutover, "verify_runtime"),
+              patch.object(cutover, "require_repo_prs_provider",
+                           side_effect=RuntimeError("provider not reviewed")),
+              patch.object(cutover, "next_route_preflight") as preflight,
+              patch.object(cutover, "next_route_apply") as apply,
+              patch.object(cutover, "remote", return_value=b"typed_route_rollback=github-issue-prs") as remote):
+            for action in ("preflight", "enable", "verify"):
+                with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, "provider not reviewed"):
+                    cutover.next_route_phase(action + "-github-issue-prs", "a" * 40)
+            preflight.assert_not_called()
+            apply.assert_not_called()
+            remote.assert_not_called()
+            cutover.next_route_phase("rollback-github-issue-prs", "a" * 40)
+            apply.assert_called_once_with("node", "github-issue-prs", False)
+            remote.assert_called_once_with("watchtower-rollback-github-issue-prs", runtime="a" * 40)
+
+    def test_linked_pr_provider_requires_exact_trusted_release_and_read_schema(self):
+        from unittest.mock import MagicMock
+
+        home = Path("/home/arthe")
+        executable = home / ".local/share/gway-repo/releases" / cutover.REPO_PRS_PROVIDER_SHA / "bin/gway-repo-mcp"
+        manifest = MagicMock()
+        declared = {"source_id": "repo", "revision": cutover.REPO_PRS_PROVIDER_SHA,
+                    "executable": str(executable), "argv": [str(executable)]}
+        manifest.read_bytes.return_value = json.dumps(declared).encode()
+        manifest.lstat.return_value = SimpleNamespace(st_mode=0o100644, st_uid=0, st_size=512)
+        tool = {"name": "prs", "annotations": {"readOnlyHint": True}, "inputSchema": {"properties": {
+            "repository": {"type": "string"}, "number": {"type": "integer"}}}}
+
+        with (patch.object(cutover, "Path", return_value=manifest) as paths,
+              patch.object(Path, "is_file", return_value=True),
+              patch.object(cutover, "run") as run):
+            paths.home.return_value = home
+            for changes in ({"revision": "0" * 40}, {"executable": "/wrong"}, {"argv": []}, {"source_id": "other"}):
+                with self.subTest(changes=changes):
+                    manifest.read_bytes.return_value = json.dumps({**declared, **changes}).encode()
+                    with self.assertRaisesRegex(RuntimeError, "reviewed linked-PR release"):
+                        cutover.require_repo_prs_provider()
+            run.assert_not_called()
+            manifest.read_bytes.return_value = json.dumps(declared).encode()
+            manifest.lstat.return_value.st_mode = 0o100666
+            with self.assertRaisesRegex(RuntimeError, "untrusted"):
+                cutover.require_repo_prs_provider()
+            run.assert_not_called()
+            manifest.lstat.return_value.st_mode = 0o100644
+
+            def catalog(tools):
+                return json.dumps({"result": {"tools": tools}}).encode()
+
+            for tools in ([], [tool, tool], [{**tool, "annotations": {"readOnlyHint": False}}]):
+                run.return_value = catalog(tools)
+                with self.assertRaisesRegex(RuntimeError, "read-only"):
+                    cutover.require_repo_prs_provider()
+            run.return_value = catalog([tool])
+            cutover.require_repo_prs_provider()
+            run.assert_called_with(str(executable),
+                                   data=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n', limit=8)
+
+    def test_linked_pr_workflow_exposes_only_existing_owner_cutover_phases(self):
+        flow = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
+        for phase in ("preflight", "enable", "verify", "rollback"):
+            name = phase + "-github-issue-prs"
+            self.assertIn(name, flow)
+            self.assertIn(name, cutover.NEXT_ROUTE_PHASES)
+        self.assertIn("*-github-issue-prs|", flow)
+        self.assertNotIn("pull_request:", flow)
 
     def test_scheduled_pilot_requires_exact_rollout_and_drop_is_independent(self):
         node_drop = cutover.schedule_drop("node")

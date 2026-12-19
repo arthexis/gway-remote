@@ -202,3 +202,18 @@ A normal linked-PR reply does not prove this guard. The active 001 manifest on
 2026-12-19 was still at `32a5aee13d02943a893a099cfe895dcea5f60f2f`, before the fix.
 Do not enable either peer until the installed version is verified; this change
 does not stage, roll out, or activate the provider.
+
+The owner-only cutover workflow now offers `preflight-github-issue-prs`,
+`enable-github-issue-prs`, `verify-github-issue-prs`, and
+`rollback-github-issue-prs`. Preflight, enable, and verify on 001 require the
+root-owned manifest to name the exact reviewed provider release for #23 and
+confirm its read-only `prs` tool. Both peers must pass the existing service
+and exact sudo preflight before the route can be enabled. If current policy
+does not admit the route-specific commands, stop; this PR adds no privileges.
+Rollback intentionally works even when the provider has changed.
+
+After successful cutover and SSH/HTTPS parity, HTTPS is the normal first
+transport for eligible linked-PR requests. Callers keep the same
+`repo__prs` arguments; they do not choose or opt into a transport per request.
+Ineligible calls and workers unavailable before handoff keep the SSH path.
+Rollback restores the prior preference on both peers.

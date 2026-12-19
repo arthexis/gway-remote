@@ -1153,12 +1153,15 @@ def schedule_phase(phase, runtime):
 NEXT_PROVIDER = "3d946776837f72ed56802826844adfaae45412ad"
 TASK_LIST_PROVIDER = "56417cec1c444af477db9bc1b2547cdedd6cca88"
 LEDGER_PAGES_PROVIDER = "ca870b64781102f4b9f027690bdae0bf119bc982"
+# Reviewed gway-repo main with the timeline page bound from gway-repo#23.
+REPO_PRS_PROVIDER_SHA = "ccbc9ef7f95b2c1f0177f5175f1cbefc0d72e820"
 NEXT_ROUTES = {
     "daily-health-status": ("agentops_daily_health_status", b"GWAY_AGENTOPS_STATUS_DAILY_HEALTH=1", b"read"),
     "observe-summary": ("agentops_observe_summary", b"GWAY_AGENTOPS_STATUS_OBSERVE_SUMMARY=1", b"read"),
     "github-workflow-list": ("github_workflow_list", b"GWAY_REPO_HTTPS_WORKFLOW_LIST=1", b"read"),
     "github-pr": ("github_pr", b"GWAY_REPO_HTTPS_PR=1", b"read"),
     "github-issue": ("github_issue", b"GWAY_REPO_HTTPS_ISSUE=1", b"read"),
+    "github-issue-prs": ("github_issue_prs", b"GWAY_REPO_HTTPS_PRS=1", b"read"),
     "github-workflow-health": ("github_workflow_health", b"GWAY_REPO_HTTPS_WORKFLOW_HEALTH=1", b"read"),
     "github-review-summary": ("github_review_summary", b"GWAY_REPO_HTTPS_REVIEW_SUMMARY=1", b"read"),
     "scheduled-list": ("agentops_scheduled_list", b"GWAY_AGENTOPS_STATUS_SCHEDULED_LIST=1", b"read"),
@@ -1302,6 +1305,33 @@ def advertises_observe_summary(tool):
             and tool.get("inputSchema", {}).get("properties", {}).get("summary_only", {}).get("type") == "boolean")
 
 
+def require_repo_prs_provider():
+    manifest = Path("/etc/gway-mcp-providers/repo.json")
+    info = manifest.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 8192:
+        raise RuntimeError("untrusted repo provider declaration")
+    declaration = json.loads(manifest.read_bytes())
+    executable = (Path.home() / ".local/share/gway-repo/releases" /
+                  REPO_PRS_PROVIDER_SHA / "bin/gway-repo-mcp")
+    if (type(declaration) is not dict or declaration.get("source_id") != "repo"
+            or declaration.get("revision") != REPO_PRS_PROVIDER_SHA
+            or declaration.get("executable") != str(executable)
+            or declaration.get("argv") != [str(executable)]
+            or not executable.is_file()):
+        raise RuntimeError("repo provider does not match the reviewed linked-PR release")
+    reply = run(str(executable), data=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n', limit=8)
+    if len(reply) > 65536:
+        raise RuntimeError("oversized repo tool catalog")
+    tools = json.loads(reply)["result"]["tools"]
+    selected = [tool for tool in tools if tool.get("name") == "prs"]
+    if len(selected) != 1 or selected[0].get("annotations", {}).get("readOnlyHint") is not True:
+        raise RuntimeError("read-only repo prs is not installed")
+    properties = selected[0].get("inputSchema", {}).get("properties", {})
+    if (properties.get("repository", {}).get("type") != "string"
+            or properties.get("number", {}).get("type") != "integer"):
+        raise RuntimeError("repo prs argument contract does not match")
+
+
 def next_route_phase(phase, runtime):
     if re.fullmatch(r"[0-9a-f]{40}", runtime) is None:
         raise ValueError("invalid typed-route runtime")
@@ -1314,6 +1344,8 @@ def next_route_phase(phase, runtime):
     verify_runtime(role, runtime)
     if not nested and name == "observe-summary" and action != "rollback":
         require_observe_summary_provider()
+    elif not nested and name == "github-issue-prs" and action != "rollback":
+        require_repo_prs_provider()
     elif not nested and not name.startswith("github-") and action != "rollback":
         provider = {
             "task-list": TASK_LIST_PROVIDER,
