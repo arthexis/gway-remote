@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Stage an exact Git revision as an isolated MCP runtime; never activate it."""
+"""Stage immutable MCP releases and supervise journal-bound runtime transitions."""
 import argparse
 import ast
 import base64
 from contextlib import contextmanager
+from contextvars import ContextVar
+import pwd
 import fcntl
 import stat
 import hashlib
@@ -54,6 +56,7 @@ else:
 '''
 
 
+WATCHTOWER_ROOT = Path("/opt/gway-mcp")
 JOURNAL = ".runtime-transition.json"
 LOCK = ".runtime-transition.lock"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -68,19 +71,26 @@ def sync_directory(path):
         os.close(fd)
 
 
+HELD_TRANSITION_LOCK = ContextVar("held_transition_lock", default=None)
+
+
 @contextmanager
 def transition_lock(prefix):
     if (not prefix.is_absolute() or any(p.is_symlink() for p in (prefix,*prefix.parents))
             or not prefix.is_dir() or prefix.stat().st_uid != os.geteuid()
             or prefix.stat().st_mode & 0o022):
         raise PermissionError("unsafe runtime transition root")
-    fd = os.open(prefix / LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = os.open(prefix / LOCK, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise PermissionError("unsafe runtime transition lock")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        held = HELD_TRANSITION_LOCK.set((prefix, fd))
+        try:
+            yield
+        finally:
+            HELD_TRANSITION_LOCK.reset(held)
     finally:
         os.close(fd)
 
@@ -216,7 +226,8 @@ def read_journal(prefix):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 100000:
             raise PermissionError("unsafe runtime transition journal")
         record = json.load(stream)
-    if (type(record) is not dict or set(record) != {"token","previous","target","digests","phase","selected","units","auxiliary"}
+    if (type(record) is not dict or ("supervised" in record and record["supervised"] is not True)
+            or set(record) - {"supervised"} != {"token","previous","target","digests","phase","selected","units","auxiliary"}
             or not isinstance(record["token"],str) or not TOKEN.fullmatch(record["token"])
             or not all(isinstance(record[k],str) and SHA.fullmatch(record[k]) for k in ("previous","target"))
             or type(record["digests"]) is not dict
@@ -229,7 +240,9 @@ def read_journal(prefix):
             or set(record["units"]) not in (set(),set(UNIT_MODULES))
             or not all(isinstance(v,str) and len(v)<=44000 for v in record["units"].values())
             or record["phase"] not in ("prepared","frozen","verified","compatible")
-            or record["selected"] not in (record["previous"],record["target"])):
+            or record["selected"] not in (record["previous"],record["target"])
+            or (record["phase"] != "verified" and record["selected"] != record["previous"])
+            or ("supervised" in record and not record["units"])):
         raise ValueError("invalid runtime transition journal")
     return record
 
@@ -362,20 +375,50 @@ def transition_ready(prefix, record, report):
     return report.get(key) is True
 
 
+def run_gate_helper(prefix, record, revision, operation, extra=(), *, timeout=15):
+    guarded = record.get("supervised") is True
+    bootstrap = "import sys;sys.path.insert(0,sys.argv.pop(1));"
+    if guarded:
+        bootstrap += "sys.argv.insert(2,sys.stdin.read());"
+    bootstrap += "from gway_remote.watchtower_exec_update_gate import main;main()"
+    argv = ["/usr/bin/python3", "-B", "-I", "-c", bootstrap,
+            str(prefix / "releases" / revision), operation]
+    if not guarded:
+        argv.append(record["token"])
+    argv.extend(extra)
+    if guarded:
+        held = HELD_TRANSITION_LOCK.get()
+        if held is None or held[0] != prefix:
+            raise RuntimeError("gate helper requires the held transition lock")
+        # The same open-file description survives a killed stager until the
+        # helper exits. The inherited descriptor is read-only.
+        account = pwd.getpwnam("gway-mcp-gateway")
+        if account.pw_uid == 0 or account.pw_gid == 0:
+            raise PermissionError("unsafe gateway service identity")
+        identity = ["/usr/bin/setpriv", f"--reuid={account.pw_uid}",
+                    f"--regid={account.pw_gid}", "--init-groups", "--reset-env"]
+        pass_fds = (held[1],)
+    else:
+        identity = ["/usr/bin/sudo", "-n", "-H", "-u", "gway-mcp-gateway"]
+        pass_fds = ()
+    return subprocess.run([*identity, *argv], cwd="/", capture_output=True,
+                          text=True, check=False, timeout=timeout, pass_fds=pass_fds,
+                          input=record["token"] if guarded else None)
+
+
 def gate_call(prefix, record, operation):
-    helper=prefix/"releases"/record["target"]
     try:
-        result=subprocess.run(["/usr/bin/sudo","-n","-H","-u","gway-mcp-gateway",
-            "/usr/bin/python3","-B","-I","-c",
-            "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
-            str(helper),operation,record["token"],
-            *(["--profile-aware"] if operation in ("freeze", "status", "thaw")
-               and profile_transition(prefix, record) else []),
-            *(["--memory-forward"] if operation in ("freeze", "status", "thaw")
-               and memory_admission_transition(prefix, record) and not record.get("auxiliary") else []),
-            *(["--primary-only"] if (operation == "owner" and record.get("phase") == "compatible")
-               or (memory_admission_transition(prefix, record) and not record.get("auxiliary")) else [])],
-            cwd="/",capture_output=True,text=True,check=False,timeout=15)
+        extra = (["--profile-aware"] if operation in ("freeze", "status", "thaw")
+                 and profile_transition(prefix, record) else [])
+        if memory_admission_transition(prefix, record) and not record.get("auxiliary"):
+            if operation in ("freeze", "status", "thaw"):
+                extra.append("--memory-forward")
+            extra.append("--primary-only")
+        elif operation == "owner" and (record.get("phase") == "compatible" or
+                (record.get("supervised") and record.get("phase") == "verified"
+                 and compatible_transition(prefix, record))):
+            extra.append("--primary-only")
+        result = run_gate_helper(prefix, record, record["target"], operation, extra)
     except subprocess.TimeoutExpired:
         raise GateCallError(f"watchtower_gate {operation} helper_timeout") from None
     except OSError:
@@ -432,9 +475,9 @@ def abort_prepared(prefix, revision, token, unit_root):
         sync_directory(prefix)
 
 
-def archive_preparation(prefix):
+def archive_preparation(prefix, *, completed=False):
     """Retain the original journal bytes; safely retry after a lost acknowledgement."""
-    history = prefix / ".runtime-preparation-receipts"
+    history = prefix / (".runtime-transition-receipts" if completed else ".runtime-preparation-receipts")
     history.mkdir(mode=0o700, exist_ok=True)
     info = history.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
@@ -456,7 +499,11 @@ def archive_preparation(prefix):
 def recover_prepared_locked(prefix, record, unit_root):
     """Compensate a failed acquisition, never an activation or uncertain switch."""
     validate_prepared_original(prefix, record, unit_root)
+    if record.get("supervised") and compatible_transition(prefix, record):
+        raise RuntimeError("unexpected preparation on compatible transition")
     verify_processes(prefix, record["previous"], unit_root)
+    if record.get("supervised"):
+        verify_watchtower_http()
     if prepared_owner(prefix, record)["frozen"]:
         result = gate_call(prefix, record, "thaw")
         if result.get("thawed") is not True or result.get("auxiliary") != record["auxiliary"]:
@@ -475,6 +522,174 @@ def recover_prepared(prefix, revision, token, unit_root):
         if record is None or record["token"] != token or record["target"] != revision:
             raise RuntimeError("not an untouched owned preparation")
         recover_prepared_locked(prefix, record, unit_root)
+
+
+@contextmanager
+def existing_deployment_lock(path, owner_uid):
+    """Acquire the existing operator lock without creating a second authority."""
+    if not path.is_absolute() or any(p.is_symlink() for p in (path, *path.parents)):
+        raise PermissionError("unsafe deployment lock path")
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise PermissionError("unsafe deployment lock identity")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not os.path.samestat(info, path.lstat()):
+            raise PermissionError("deployment lock replaced")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def configured_deployment_lock(config):
+    """Resolve the existing operator lock from a root-owned policy."""
+    import pwd
+    if not config.is_absolute() or any(p.is_symlink() for p in (config, *config.parents)):
+        raise PermissionError("unsafe recovery policy path")
+    for parent in config.parents:
+        info = parent.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError("unsafe recovery policy directory")
+    fd = os.open(config, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd) as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                or info.st_mode & 0o022 or info.st_size > 1024):
+            raise PermissionError("unsafe recovery policy")
+        policy = json.load(stream)
+    if (type(policy) is not dict or set(policy) != {"deployment_user"}
+            or type(policy["deployment_user"]) is not str):
+        raise ValueError("invalid recovery policy")
+    account = pwd.getpwnam(policy["deployment_user"])
+    home = Path(account.pw_dir)
+    if account.pw_uid == 0 or not home.is_absolute():
+        raise ValueError("invalid deployment home")
+    return home / ".local/state/gway-remote/deploy.lock", account.pw_uid
+
+
+def reconcile_with_deployment_lock(prefix, unit_root, lock_path, owner_uid):
+    """Preserve deployment-before-transition lock ordering."""
+    with existing_deployment_lock(lock_path, owner_uid):
+        return reconcile_abandoned_preparation(prefix, unit_root)
+
+
+def verify_watchtower_http():
+    """Independent loopback verification; never use an inherited proxy."""
+    import time
+    import urllib.request
+    import urllib.error
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    for attempt in range(5):
+        try:
+            try:
+                with opener.open("http://127.0.0.1:19010/mcp", timeout=3):
+                    raise RuntimeError("unexpected gateway response")
+            except urllib.error.HTTPError as exc:
+                if exc.code != 405:
+                    raise
+            with opener.open("http://127.0.0.1:19012/.well-known/oauth-authorization-server", timeout=3) as response:
+                if response.status != 200:
+                    raise RuntimeError("unexpected OAuth response")
+                metadata = json.loads(response.read(65536))
+            if (not isinstance(metadata, dict) or metadata.get("issuer") != "https://remote.arthexis.com"
+                    or metadata.get("authorization_response_iss_parameter_supported") is not True
+                    or not isinstance(metadata.get("code_challenge_methods_supported"), list)
+                    or "S256" not in metadata["code_challenge_methods_supported"]):
+                raise RuntimeError("unexpected OAuth metadata")
+            return
+        except (OSError, ValueError, RuntimeError):
+            if attempt == 4:
+                raise RuntimeError("Watchtower loopback health not verified") from None
+            time.sleep(1)
+
+
+def reconcile_watchtower(prefix, unit_root):
+    """Caller holds deploy.lock. Keep the runtime lock through verification."""
+    with transition_lock(prefix):
+        record = read_journal(prefix)
+        if record is None:
+            return False
+        if not record.get("supervised") or set(record["units"]) != set(UNIT_MODULES):
+            raise RuntimeError("unsupervised transition requires operator review")
+        if record["phase"] == "prepared":
+            recover_prepared_locked(prefix, record, unit_root)
+            return True
+        token = record["token"]
+        if record["phase"] == "verified":
+            # A successful thaw may have lost its acknowledgement. Never
+            # refreeze, reselect or restart an already verified runtime.
+            revision = record["selected"]
+            if current_revision(prefix) != revision:
+                raise RuntimeError("verified selection changed")
+            transition_locked(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
+            return True
+        revision = record["previous"]
+        transition_locked(prefix, "rollback", revision, token, unit_root=unit_root)
+        try:
+            subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=15)
+            for name in UNIT_MODULES:
+                subprocess.run(["/usr/bin/systemctl", "restart", name], check=True, timeout=25)
+            transition_locked(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
+        except Exception:
+            recovery_receipt(token, "rollback_unhealthy")
+            raise
+        recovery_receipt(token, "rollback_healthy")
+        return True
+
+
+def recovery_receipt(token, result):
+    # Preserve any earlier receipt from the Ansible rescue path.
+    receipt = Path("/var/lib/gway-mcp-deploy/receipts") / (token + "-rollback.json")
+    if not os.path.lexists(receipt):
+        subprocess.run(["/usr/bin/python3", "-I", "/usr/local/libexec/gway-mcp-recovery-receipt",
+                        "--correlation-id", token, "--stage", "rollback", "--rollback", result],
+                       check=True, timeout=25)
+
+
+def supervised_deploy(source, revision, lock_path, owner_uid):
+    """Run a pinned local Ansible transaction independent of the SSH caller."""
+    if os.geteuid() != owner_uid or owner_uid == 0 or not SHA.fullmatch(revision):
+        raise PermissionError("supervised deployment requires the configured operator and exact revision")
+    with existing_deployment_lock(lock_path, owner_uid) as deploy_fd:
+        journal = WATCHTOWER_ROOT / JOURNAL
+        if os.path.lexists(journal):
+            raise RuntimeError("unfinished Watchtower transaction requires recovery")
+        with tempfile.TemporaryDirectory(prefix="gway-mcp-transaction-") as temp:
+            checkout = Path(temp) / "source"
+            subprocess.run(["git", "clone", "--no-local", "--no-checkout", "--",
+                            str(source.resolve()), str(checkout)], check=True)
+            subprocess.run(["git", "-C", str(checkout), "checkout", "--detach", revision], check=True)
+            actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+            if actual != revision:
+                raise RuntimeError("supervised checkout revision mismatch")
+            subprocess.run(["ansible-playbook", str(checkout / "ansible/playbooks/watchtower-mcp.yml"),
+                            "-i", "localhost,", "-c", "local", "-e", "mcp_supervised=true"],
+                           cwd=checkout, check=True, pass_fds=(deploy_fd,))
+        if os.path.lexists(journal):
+            raise RuntimeError("Ansible returned with unfinished Watchtower transaction")
+
+
+def reconcile_abandoned_preparation(prefix, unit_root):
+    """Recover only a proven original-runtime preparation under its existing lock.
+
+    The caller must own the ordinary deployment lock. Other phases require
+    their own verified lifecycle recovery; never infer a rollback here.
+    """
+    with transition_lock(prefix):
+        record = read_journal(prefix)
+        if record is None:
+            return False
+        if (record["phase"] != "prepared" or not record.get("supervised")
+                or set(record["units"]) != set(UNIT_MODULES)):
+            raise RuntimeError("unfinished transition requires phase-specific recovery")
+        recover_prepared_locked(prefix, record, unit_root)
+        return True
 
 
 def supersede_prepared(prefix, revision, unit_root):
@@ -555,12 +770,9 @@ def reconcile_prepared(prefix, revision, token, helper_revision):
             raise RuntimeError("prepared transition has acquired or changed fences")
         verify_release(prefix, helper_revision)
         generation = gateway_generation(prefix, record["previous"])
-        helper = prefix / "releases" / helper_revision
-        result = subprocess.run(["/usr/bin/sudo", "-n", "-H", "-u", "gway-mcp-gateway",
-            "/usr/bin/python3", "-B", "-I", "-c",
-            "import sys;sys.path.insert(0,sys.argv.pop(1));from gway_remote.watchtower_exec_update_gate import main;main()",
-            str(helper), "reconcile-abandoned", token, "--cutoff", generation[2]],
-            cwd="/", capture_output=True, text=True, check=True, timeout=45)
+        result = run_gate_helper(prefix, record, helper_revision, "reconcile-abandoned",
+                                 ["--cutoff", generation[2]], timeout=45)
+        result.check_returncode()
         after = gateway_generation(prefix, record["previous"])
         if after[:2] != generation[:2] or current_revision(prefix) != record["previous"]:
             raise RuntimeError("gateway generation changed during recovery")
@@ -581,147 +793,196 @@ def switch_pointer(prefix, revision):
     sync_directory(prefix)
 
 
-def transition(prefix, operation, revision, token, *, previous=None, verified=False,
-               unit_root=None, maintenance_transition=False):
-    prefix=Path(prefix)
+def transition(prefix, operation, revision, token, **options):
+    prefix = Path(prefix)
+    with transition_lock(prefix):
+        return transition_locked(prefix, operation, revision, token, **options)
+
+
+def transition_locked(prefix, operation, revision, token, *, previous=None, verified=False,
+                      unit_root=None, maintenance_transition=False, supervised=False):
+    held = HELD_TRANSITION_LOCK.get()
+    if held is None or held[0] != prefix:
+        raise RuntimeError("runtime transition lock required")
     if not SHA.fullmatch(revision) or not TOKEN.fullmatch(token):
         raise ValueError("exact revision and token required")
-    with transition_lock(prefix):
-        record=read_journal(prefix)
-        current=current_revision(prefix)
-        if operation=="begin":
-            if record is not None:
-                raise RuntimeError("pending runtime transition; explicit recovery required")
-            if previous is None or current!=previous or not SHA.fullmatch(previous):
-                raise RuntimeError("original runtime changed")
-            digests={r:verify_release(prefix,r,sync=True) for r in {previous,revision}}
-            if not (prefix/"releases"/revision/"gway_remote/watchtower_exec_update_gate.py").is_file():
-                raise RuntimeError("candidate gate helper unavailable")
-            record={"token":token,"previous":previous,"target":revision,"digests":digests,
-                    "phase":"prepared","selected":previous,
-                    "units":snapshot_units(unit_root) if unit_root is not None else {}, "auxiliary":[]}
-            if (profile_ledger_version(prefix / "releases" / previous) == 3
-                    and profile_ledger_version(prefix / "releases" / revision) != 3):
-                raise RuntimeError("memory-aware gateway downgrade refused")
-            compatible = compatible_transition(prefix, record)
-            if not compatible and not maintenance_transition and not memory_admission_transition(prefix, record):
-                raise RuntimeError("incompatible runtime requires explicit maintenance transition")
-            if compatible:
-                record["phase"] = "compatible"
-            owner=gate_call(prefix,record,"owner")
-            if owner.get("frozen") is not False:
-                raise RuntimeError("unowned runtime fence; explicit recovery required")
-            record["auxiliary"]=owner.get("auxiliary",[])
-            not_ready=owner.get("auxiliary_not_ready", [])
-            if (type(not_ready) is not list or any(
-                    type(name) is not str or name not in record["auxiliary"]
-                    or name not in ("coordination", "coordination_canary")
-                    for name in not_ready)):
-                raise RuntimeError("invalid auxiliary preflight evidence")
-            if not compatible and not_ready:
-                raise RuntimeError("auxiliary preflight blocked: " + ", ".join(sorted(set(not_ready))))
-            write_journal(prefix,record)
-        elif record is None or record["token"]!=token:
-            raise RuntimeError("runtime transition ownership mismatch")
-        if revision not in (record["previous"],record["target"]) or current not in (record["previous"],record["target"]):
-            raise RuntimeError("runtime transition revision mismatch")
-        for rev,digest in record["digests"].items():
-            if verify_release(prefix,rev)!=digest:
-                raise RuntimeError("runtime manifest changed")
-        live = record["phase"] == "compatible"
-        if live and not compatible_transition(prefix, record):
-            raise RuntimeError("live package compatibility changed")
-        if operation in ("begin","resume"):
-            if live:
-                if revision != record["target"] or current != record["previous"]:
-                    raise RuntimeError("compatible preparation requires original pointer")
-                return record
-            if record["phase"] not in ("prepared","frozen") or revision!=record["target"] or current!=record["previous"]:
-                raise RuntimeError("runtime freeze recovery requires original pointer")
-            owner=gate_call(prefix,record,"owner")
-            if owner.get("auxiliary",[])!=record["auxiliary"]:
-                raise RuntimeError("auxiliary ledger membership changed")
-            try:
-                report=gate_call(prefix,record,"freeze")
-            except GateCallError as exc:
-                # Only a confirmed helper rejection is safe to compensate here.
-                # Timeout, malformed output, lost response or unknown ownership
-                # may mean a helper is still active: retain the durable journal.
-                confirmed = (str(exc) == "watchtower_gate freeze auxiliary_freeze_failed"
-                             or str(exc).startswith("watchtower_gate freeze drain_blocked "))
-                if operation == "begin" and unit_root is not None and confirmed:
-                    try:
-                        recover_prepared_locked(prefix, record, unit_root)
-                    except Exception:
-                        raise GateCallError("watchtower_gate freeze preactivation_recovery_failed") from None
-                    raise GateCallError(str(exc) + " recovered") from None
-                raise
-            if (not transition_ready(prefix,record,report)
-                    or report.get("auxiliary",[])!=record["auxiliary"]):
-                raise RuntimeError("gateway drain evidence incomplete")
-            record["phase"]="frozen"
-            write_journal(prefix,record)
-        elif operation in ("activate","rollback"):
-            expected=record["target"] if operation=="activate" else record["previous"]
-            if (not live and record["phase"]!="frozen") or revision!=expected:
-                raise RuntimeError("runtime transition not frozen or compatible, or wrong target")
-            if not live and not gate_ready(prefix,record):
-                raise RuntimeError("gateway drain evidence incomplete")
-            if operation=="activate" and current!=revision:
-                pending=prefix/".previous-new"
-                pending.unlink(missing_ok=True)
-                pending.symlink_to(Path("releases")/record["previous"])
-                pending.replace(prefix/"previous")
-                sync_directory(prefix)
-            switch_pointer(prefix,revision)
-            if operation=="rollback" and unit_root is not None:
-                if set(record["units"])!=set(UNIT_MODULES):
-                    raise RuntimeError("missing durable unit snapshot")
-                restore_units(unit_root,record["units"])
-        elif operation=="finish":
-            if not verified or revision!=current:
-                raise RuntimeError("explicit verified current revision required")
-            if unit_root is not None:
-                if set(record["units"])!=set(UNIT_MODULES):
-                    raise RuntimeError("missing durable unit snapshot")
-                # A rollback must restore the durable unit bytes, not a
-                # controller's potentially stale in-memory copy.
-                if revision==record["previous"] and revision!=record["target"]:
-                    if snapshot_units(unit_root)!=record["units"]:
-                        raise RuntimeError("restored units differ from durable snapshot")
-                else:
-                    expected=prefix/"releases"/revision/"deploy/mcp-bearer"
-                    if any(unit_bytes(unit_root,n)!=(expected/n).read_bytes() for n in UNIT_MODULES):
-                        raise RuntimeError("installed units differ from selected release")
-                verify_processes(prefix,revision,unit_root)
-            if live:
-                # There is no maintenance gate to release, including after a
-                # lost acknowledgement. Leave all existing fences untouched.
-                (prefix/JOURNAL).unlink()
-                sync_directory(prefix)
-                return record
-            if record["phase"]=="frozen":
-                if not gate_ready(prefix,record):
-                    raise RuntimeError("gateway drain evidence incomplete")
-                record.update(phase="verified",selected=revision)
-                write_journal(prefix,record)
-            elif record["phase"]!="verified" or record["selected"]!=revision:
-                raise RuntimeError("runtime verification phase mismatch")
-            # Crash after thaw but before unlink: do not reacquire the gate
-            # or move the pointer; finish only the same verified selection.
-            owner=gate_call(prefix,record,"owner")
-            if owner.get("auxiliary",[])!=record["auxiliary"]:
-                raise RuntimeError("auxiliary ledger membership changed")
-            if owner.get("frozen") is True:
-                result=gate_call(prefix,record,"thaw")
-                if result.get("auxiliary",[])!=record["auxiliary"]:
-                    raise RuntimeError("auxiliary ledger membership changed")
-            elif owner.get("frozen") is not False:
-                raise RuntimeError("invalid gate ownership evidence")
+    if supervised and (operation != "begin" or unit_root is None):
+        raise ValueError("supervision requires a Watchtower begin operation")
+    record=read_journal(prefix)
+    current=current_revision(prefix)
+    if operation=="begin":
+        if record is not None:
+            raise RuntimeError("pending runtime transition; explicit recovery required")
+        if previous is None or current!=previous or not SHA.fullmatch(previous):
+            raise RuntimeError("original runtime changed")
+        digests={r:verify_release(prefix,r,sync=True) for r in {previous,revision}}
+        if not (prefix/"releases"/revision/"gway_remote/watchtower_exec_update_gate.py").is_file():
+            raise RuntimeError("candidate gate helper unavailable")
+        record={"token":token,"previous":previous,"target":revision,"digests":digests,
+                "phase":"prepared","selected":previous,
+                "units":snapshot_units(unit_root) if unit_root is not None else {}, "auxiliary":[]}
+        if supervised:
+            record["supervised"] = True
+        if (profile_ledger_version(prefix / "releases" / previous) == 3
+                and profile_ledger_version(prefix / "releases" / revision) != 3):
+            raise RuntimeError("memory-aware gateway downgrade refused")
+        compatible = compatible_transition(prefix, record)
+        if not compatible and not maintenance_transition and not memory_admission_transition(prefix, record):
+            raise RuntimeError("incompatible runtime requires explicit maintenance transition")
+        if compatible:
+            record["phase"] = "compatible"
+        owner=gate_call(prefix,record,"owner")
+        if owner.get("frozen") is not False:
+            raise RuntimeError("unowned runtime fence; explicit recovery required")
+        if supervised and (type(owner.get("auxiliary")) is not list
+                or any(name not in ("coordination", "coordination_canary") for name in owner["auxiliary"])
+                or owner["auxiliary"] != sorted(set(owner["auxiliary"]))):
+            raise RuntimeError("invalid auxiliary membership evidence")
+        record["auxiliary"]=owner.get("auxiliary",[])
+        not_ready=owner.get("auxiliary_not_ready", [])
+        if (type(not_ready) is not list or any(
+                type(name) is not str or name not in record["auxiliary"]
+                or name not in ("coordination", "coordination_canary")
+                for name in not_ready)):
+            raise RuntimeError("invalid auxiliary preflight evidence")
+        if not compatible and not_ready:
+            raise RuntimeError("auxiliary preflight blocked: " + ", ".join(sorted(set(not_ready))))
+        write_journal(prefix,record)
+    elif record is None or record["token"]!=token:
+        raise RuntimeError("runtime transition ownership mismatch")
+    if revision not in (record["previous"],record["target"]) or current not in (record["previous"],record["target"]):
+        raise RuntimeError("runtime transition revision mismatch")
+    for rev,digest in record["digests"].items():
+        if verify_release(prefix,rev)!=digest:
+            raise RuntimeError("runtime manifest changed")
+    if record.get("supervised") and unit_root is None:
+        raise RuntimeError("supervised Watchtower transition requires service evidence")
+    live = record["phase"] == "compatible"
+    if live and not compatible_transition(prefix, record):
+        raise RuntimeError("live package compatibility changed")
+    if record.get("supervised") and live and operation != "begin":
+        if prepared_owner(prefix, record)["frozen"]:
+            raise RuntimeError("unexpected fence on compatible transition")
+    if (record.get("supervised") and record["phase"] in ("prepared", "frozen")
+            and compatible_transition(prefix, record)):
+        raise RuntimeError("unexpected fence phase on compatible transition")
+    if operation in ("begin","resume"):
+        if live:
+            if revision != record["target"] or current != record["previous"]:
+                raise RuntimeError("compatible preparation requires original pointer")
+            return record
+        if record["phase"] not in ("prepared","frozen") or revision!=record["target"] or current!=record["previous"]:
+            raise RuntimeError("runtime freeze recovery requires original pointer")
+        owner=gate_call(prefix,record,"owner")
+        if owner.get("auxiliary",[])!=record["auxiliary"]:
+            raise RuntimeError("auxiliary ledger membership changed")
+        try:
+            report=gate_call(prefix,record,"freeze")
+        except GateCallError as exc:
+            # Only a confirmed helper rejection is safe to compensate here.
+            # Timeout, malformed output, lost response or unknown ownership
+            # may mean a helper is still active: retain the durable journal.
+            confirmed = (str(exc) == "watchtower_gate freeze auxiliary_freeze_failed"
+                         or str(exc).startswith("watchtower_gate freeze drain_blocked "))
+            if operation == "begin" and unit_root is not None and confirmed:
+                try:
+                    recover_prepared_locked(prefix, record, unit_root)
+                except Exception:
+                    raise GateCallError("watchtower_gate freeze preactivation_recovery_failed") from None
+                raise GateCallError(str(exc) + " recovered") from None
+            raise
+        if (not transition_ready(prefix,record,report)
+                or report.get("auxiliary",[])!=record["auxiliary"]):
+            raise RuntimeError("gateway drain evidence incomplete")
+        record["phase"]="frozen"
+        write_journal(prefix,record)
+    elif operation in ("activate","rollback"):
+        expected=record["target"] if operation=="activate" else record["previous"]
+        if (not live and record["phase"]!="frozen") or revision!=expected:
+            raise RuntimeError("runtime transition not frozen or compatible, or wrong target")
+        if not live and not gate_ready(prefix,record):
+            raise RuntimeError("gateway drain evidence incomplete")
+        if record.get("supervised") and operation == "rollback":
+            # Validate every path and snapshot before the first write. An
+            # interrupted restore may leave a mix of original and target units.
+            for name, saved in record["units"].items():
+                original = base64.b64decode(saved, validate=True)
+                installed = unit_bytes(unit_root, name)
+                candidate = prefix / "releases" / record["target"] / "deploy/mcp-bearer" / name
+                if (len(original) > 32768 or
+                        (installed != original and installed != candidate.read_bytes())):
+                    raise RuntimeError("unrecognized service unit during rollback")
+        if operation=="activate" and current!=revision:
+            pending=prefix/".previous-new"
+            pending.unlink(missing_ok=True)
+            pending.symlink_to(Path("releases")/record["previous"])
+            pending.replace(prefix/"previous")
+            sync_directory(prefix)
+        switch_pointer(prefix,revision)
+        if operation=="rollback" and unit_root is not None:
+            if set(record["units"])!=set(UNIT_MODULES):
+                raise RuntimeError("missing durable unit snapshot")
+            restore_units(unit_root,record["units"])
+    elif operation=="finish":
+        if not verified or revision!=current:
+            raise RuntimeError("explicit verified current revision required")
+        if unit_root is not None:
+            if set(record["units"])!=set(UNIT_MODULES):
+                raise RuntimeError("missing durable unit snapshot")
+            # A rollback must restore the durable unit bytes, not a
+            # controller's potentially stale in-memory copy.
+            if revision==record["previous"] and revision!=record["target"]:
+                if snapshot_units(unit_root)!=record["units"]:
+                    raise RuntimeError("restored units differ from durable snapshot")
+            else:
+                expected=prefix/"releases"/revision/"deploy/mcp-bearer"
+                if any(unit_bytes(unit_root,n)!=(expected/n).read_bytes() for n in UNIT_MODULES):
+                    raise RuntimeError("installed units differ from selected release")
+            verify_processes(prefix,revision,unit_root)
+        if record.get("supervised"):
+            verify_watchtower_http()
+            verify_processes(prefix, revision, unit_root)
+        if live and not record.get("supervised"):
+            # There is no maintenance gate to release, including after a
+            # lost acknowledgement. Leave all existing fences untouched.
             (prefix/JOURNAL).unlink()
             sync_directory(prefix)
+            return record
+        if live or record["phase"]=="frozen":
+            if not live and not gate_ready(prefix,record):
+                raise RuntimeError("gateway drain evidence incomplete")
+            record.update(phase="verified",selected=revision)
+            write_journal(prefix,record)
+        elif record["phase"]!="verified" or record["selected"]!=revision:
+            raise RuntimeError("runtime verification phase mismatch")
+        if record.get("supervised") and compatible_transition(prefix, record):
+            # A compatible transaction never acquired a fence.
+            if prepared_owner(prefix, record)["frozen"]:
+                raise RuntimeError("unexpected fence on compatible transition")
+            archive_preparation(prefix, completed=True)
+            return record
+        # Crash after thaw but before unlink: do not reacquire the gate
+        # or move the pointer; finish only the same verified selection.
+        owner=gate_call(prefix,record,"owner")
+        if owner.get("auxiliary",[])!=record["auxiliary"]:
+            raise RuntimeError("auxiliary ledger membership changed")
+        if owner.get("frozen") is True:
+            result=gate_call(prefix,record,"thaw")
+            if record.get("supervised") and result.get("thawed") is not True:
+                raise RuntimeError("missing thaw acknowledgement")
+            if result.get("auxiliary",[])!=record["auxiliary"]:
+                raise RuntimeError("auxiliary ledger membership changed")
+        elif owner.get("frozen") is not False:
+            raise RuntimeError("invalid gate ownership evidence")
+        if record.get("supervised"):
+            if prepared_owner(prefix, record)["frozen"]:
+                raise RuntimeError("admission still fenced after verification")
+            archive_preparation(prefix, completed=True)
         else:
-            raise ValueError("invalid runtime transition operation")
+            (prefix/JOURNAL).unlink()
+            sync_directory(prefix)
+    else:
+        raise ValueError("invalid runtime transition operation")
     return record
 
 
@@ -954,7 +1215,11 @@ def stage(source, revision, prefix, *, stage_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--revision", required=True)
+    parser.add_argument("--revision")
+    parser.add_argument("--recover-abandoned-preparation", action="store_true")
+    parser.add_argument("--reconcile-watchtower", action="store_true")
+    parser.add_argument("--supervised", action="store_true")
+    parser.add_argument("--supervised-deploy", action="store_true")
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--operation",choices=("begin","resume","activate","rollback","finish","abort-prepared","reconcile-prepared","supersede-prepared","recover-prepared"))
@@ -966,6 +1231,34 @@ def main():
     parser.add_argument("--maintenance-transition", action="store_true",
                         help="explicitly authorize an incompatible runtime transition")
     args = parser.parse_args()
+    if args.supervised and args.operation != "begin":
+        parser.error("supervision applies only to begin")
+    if args.recover_abandoned_preparation or args.reconcile_watchtower or args.supervised_deploy:
+        if sum((args.recover_abandoned_preparation, args.reconcile_watchtower, args.supervised_deploy)) != 1:
+            parser.error("select exactly one supervisor operation")
+        if args.supervised_deploy:
+            if (not args.revision or args.prefix != Path("/opt/gway-mcp") or args.operation
+                    or args.stage_only or args.local_converge or args.token or args.previous
+                    or args.verified or args.helper_revision or args.maintenance_transition):
+                parser.error("standalone supervised deployment requires exact revision")
+            lock, uid = configured_deployment_lock(Path("/etc/gway-remote/watchtower-recovery.json"))
+            supervised_deploy(args.source, args.revision, lock, uid)
+            return
+        if (os.geteuid() != 0 or args.prefix != Path("/opt/gway-mcp")
+                or args.revision or args.operation or args.stage_only or args.local_converge
+                or args.token or args.previous or args.verified or args.helper_revision
+                or args.maintenance_transition):
+            parser.error("standalone root-owned preparation recovery required")
+        lock, uid = configured_deployment_lock(
+            Path("/etc/gway-remote/watchtower-recovery.json"))
+        if args.reconcile_watchtower:
+            with existing_deployment_lock(lock, uid):
+                reconcile_watchtower(args.prefix, UNIT_ROOT)
+        else:
+            reconcile_with_deployment_lock(args.prefix, UNIT_ROOT, lock, uid)
+        return
+    if not args.revision:
+        parser.error("--revision is required")
     if args.maintenance_transition and args.operation != "begin":
         parser.error("maintenance authorization applies only to begin")
     if args.local_converge:
@@ -996,7 +1289,7 @@ def main():
         else:
             transition(args.prefix,args.operation,args.revision,args.token,
                        previous=args.previous,verified=args.verified,unit_root=UNIT_ROOT,
-                       maintenance_transition=args.maintenance_transition)
+                       maintenance_transition=args.maintenance_transition, supervised=args.supervised)
     else:
         stage(args.source, args.revision, args.prefix, stage_only=args.stage_only)
 

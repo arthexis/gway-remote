@@ -22,7 +22,7 @@ class AndroidOAuthActivationTests(unittest.TestCase):
 
     def test_activation_after_reviewed_runtime_and_rolls_back(self):
         wrapper = (ROOT / "scripts/watchtower-auto-deploy.sh").read_text()
-        self.assertLess(wrapper.index("/watchtower-mcp.yml"), wrapper.index("/watchtower-android-oauth.yml"))
+        self.assertLess(wrapper.index('watchtower_mcp_transaction "$tmp/source" "$sha"'), wrapper.index("/watchtower-android-oauth.yml"))
         plan = (ROOT / "ansible/playbooks/watchtower-android-oauth.yml").read_text()
         prepare, rollback = plan.split("      rescue:", 1)
         self.assertIn("Verify exact public certificate association", prepare)

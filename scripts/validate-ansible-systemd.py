@@ -9,7 +9,11 @@ import yaml
 from jinja2 import Environment, StrictUndefined
 
 ROOT = Path(__file__).resolve().parents[1]
-tasks = yaml.safe_load((ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text())
+role = ROOT / "ansible/roles/gway_remote/tasks"
+tasks = yaml.safe_load((role / "main.yml").read_text())
+auxiliary = next(t for t in tasks if t.get("ansible.builtin.include_tasks") == "appliance-auxiliary.yml")
+assert auxiliary.get("when") == "not (gway_remote_minimal_bootstrap | default(false) | bool)"
+tasks += yaml.safe_load((role / "appliance-auxiliary.yml").read_text())
 units = ["gway-remote-health.service", "gway-remote-health.timer"]
 install = next(t for t in tasks if t.get("name") == "Install GitHub Health collector systemd units")
 assert "ansible.builtin.template" in install, "Systemd Jinja units must use ansible.builtin.template"

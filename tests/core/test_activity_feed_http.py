@@ -131,7 +131,9 @@ class ActivityFeedHTTPTests(unittest.TestCase):
             "method": "tools/call", "params": {"name": name, "arguments": arguments}})
 
     def test_feed_mcp_and_json_export(self):
-        self.assertEqual(self.rpc("feed__publish", {"event": event()}, self.reader)[0], 401)
+        status, denied = self.rpc("feed__publish", {"event": event()}, self.reader)
+        self.assertEqual(status, 200)
+        self.assertTrue(denied["result"]["isError"])
         status, denied = self.rpc("feed__publish", {"event": event()}, self.other)
         self.assertEqual(status, 200)
         self.assertTrue(denied["result"]["isError"])

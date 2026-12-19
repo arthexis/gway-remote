@@ -50,7 +50,7 @@ class ArthexisMainAdmissionTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/arthexis-abb-auto.yml").read_text()
         self.assertNotIn("pull_request", workflow)
         self.assertIn("runs-on: ubuntu-latest", workflow)
-        self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", workflow)
+        self.assertIn("runs-on: [self-hosted, Linux, X64, ocpp-abb-1]", workflow)
         self.assertIn("needs.admission.result == 'success'", workflow)
         self.assertIn("group: ocpp-abb-1-deployment", workflow)
         self.assertIn("cancel-in-progress: false", workflow)

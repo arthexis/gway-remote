@@ -239,11 +239,13 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
                          "gway-001")
 
     def test_cross_node_spoofing_denial_and_scope(self):
+        restricted = self.registry.issue(
+            scope="gway:feed-publish", operator_approved=True)
         status, rejected = self.call(
             "node_exec", {"node": "gway-002", "command": "true",
-                          "request_id": "a" * 32}, token=self.read_token)
-        self.assertEqual(status, 200)
-        self.assertTrue(rejected["result"]["isError"])
+                          "request_id": "a" * 32}, token=restricted)
+        self.assertEqual(status, 401)
+        self.assertIsNone(rejected)
         self.assertFalse(self.execution.calls)
         self.assertEqual(self.call("node_exec", {"node": "gway-005",
               "command": "true", "request_id": "d" * 32})[1]["result"]["isError"], True)

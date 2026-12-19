@@ -85,13 +85,22 @@ def discover_node(transport, node, selection=None, requested_tool=None):
 
 class DiscoveryRoutes(dict):
     """Live routes only; past names are used solely for 503 classification."""
-    def __init__(self, routes, health, prior, *, canonical=False):
+    def __init__(self, routes, health, prior, *, canonical=False, abb_drive_unavailable=False):
         super().__init__(routes)
         self.health = health
         self.prior = prior
         self.canonical = canonical
+        self.abb_drive_unavailable = abb_drive_unavailable
 
     def unavailable_scope(self, name, arguments):
+        from .node_exec_contract import RELAY_ONLY_NODE, ABB_ARTHEXIS_CURRENT_SCOPES
+        # A healthy node can have an unavailable Arthexis service. Use the exact
+        # reviewed ABB scope table for failure classification only, never routing.
+        # Require the explicit target: no implicit routing or stale declaration.
+        if (self.canonical and self.abb_drive_unavailable
+                and arguments.get("node") == RELAY_ONLY_NODE
+                and name.startswith("arthexis__")):
+            return ABB_ARTHEXIS_CURRENT_SCOPES.get(name.removeprefix("arthexis__"))
         node = arguments.get('node', 'gway-001')
         if type(node) is not str:
             return None
@@ -268,7 +277,20 @@ class FederatedProviders:
                          if node in (route[5] if len(route) > 5 else (route[0],))}
                 self._prior[node] = (now, names)
             prior = {n: entry[1] for n, entry in self._prior.items()}
-        return tools, DiscoveryRoutes(routes, health, prior, canonical=self.canonical)
+        # The replies have passed catalog_from_nodes validation. Only a
+        # positively attested, empty and policy-allowed ABB outage entry qualifies.
+        from .node_exec_contract import (RELAY_ONLY_NODE, ABB_ARTHEXIS_TRANSIENT_ERRORS,
+                                         abb_provider_catalog_allowed)
+        abb_drive_unavailable = any(
+            p["provider"] == "arthexis" and p["status"] == "unavailable"
+            and abb_provider_catalog_allowed(p)
+            and type(p.get("error")) is dict
+            and p["error"].get("provider") == "arthexis"
+            and type(p["error"].get("code")) is str
+            and p["error"]["code"] in ABB_ARTHEXIS_TRANSIENT_ERRORS
+            for p in replies.get(RELAY_ONLY_NODE, {}).get("providers", ()))
+        return tools, DiscoveryRoutes(routes, health, prior, canonical=self.canonical,
+                                     abb_drive_unavailable=abb_drive_unavailable)
 
     def can_direct_agentops_status(self, name, arguments):
         """Only the fixed, explicitly addressed status read skips remote discovery."""

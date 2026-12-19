@@ -14,19 +14,28 @@ from pathlib import Path
 
 SCOPES = frozenset({"gway:read", "gway:execute", "gway:lcd-sound", "gway:feed-publish"})
 REQUEST_SCOPES = frozenset({"gway:request-publish", "gway:feed-respond"})
-COMBINED_SCOPE = "gway:execute gway:read"
+COMBINED_SCOPE = "gway:execute gway:read"  # Legacy wire/storage compatibility
+OPERATOR_SCOPE = "gway:execute"
 PROBE_SCOPE = "gway:health-probe"
 PROBE_CLIENT = "gway-health-probe-001"
 
 
 def _scope_grants(stored, required):
-    """Legacy single-scope rows stay unchanged; combined grants are explicit."""
+    """Canonical operator grants both operations; service scopes stay narrow."""
     if PROBE_SCOPE in (stored, required):
         return stored == required == PROBE_SCOPE
     if required in {"gway:lcd-sound", "gway:feed-publish"} | REQUEST_SCOPES:
         return stored == required
-    return (required in SCOPES and (stored == required or stored == COMBINED_SCOPE)
-            or required == COMBINED_SCOPE and stored == COMBINED_SCOPE)
+    return (required in SCOPES and (stored == required or (stored == COMBINED_SCOPE and required in ("gway:read", "gway:execute")) or
+                (stored == OPERATOR_SCOPE and required == "gway:read"))
+            or required == COMBINED_SCOPE and stored in (COMBINED_SCOPE, OPERATOR_SCOPE))
+
+def _canonical_operator_grant(scope, parent_scope):
+    """Normalize generic grants only when the parent already grants execution."""
+    if scope in {"gway:read", OPERATOR_SCOPE, COMBINED_SCOPE} and _scope_grants(parent_scope, OPERATOR_SCOPE):
+        return OPERATOR_SCOPE
+    return scope
+
 
 TOKEN_PREFIX = "gwr_"
 REFRESH_PREFIX = "gwf_"
@@ -67,6 +76,37 @@ class BearerRegistry:
                 key_id TEXT PRIMARY KEY, principal TEXT NOT NULL,
                 FOREIGN KEY(key_id) REFERENCES credentials(key_id),
                 FOREIGN KEY(principal) REFERENCES operator_identity(principal))""")
+            # Normalize generic human operator lineages. Dedicated service
+            # scopes are not rewritten; historical root identities remain distinct.
+            con.commit()
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("CREATE TABLE IF NOT EXISTS credential_scope_provenance (key_id TEXT PRIMARY KEY, original_scope TEXT NOT NULL)")
+            con.execute("""INSERT OR IGNORE INTO credential_scope_provenance
+                SELECT key_id, scope FROM credentials WHERE scope IN (\'gway:read\',\'gway:execute\',\'gway:execute gway:read\')""")
+            con.execute("""WITH RECURSIVE operator_keys(key_id) AS (
+                SELECT key_id FROM credentials WHERE scope IN ('gway:read','gway:execute','gway:execute gway:read')
+                  AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=credentials.key_id)
+                UNION
+                SELECT d.key_id FROM delegations d JOIN operator_keys o
+                    ON d.parent_id=o.key_id
+                JOIN credentials c ON c.key_id=d.key_id
+                WHERE c.scope IN ('gway:read','gway:execute','gway:execute gway:read')
+            )
+            UPDATE credentials SET scope='gway:execute'
+            WHERE key_id IN (SELECT key_id FROM operator_keys)
+              AND scope IN ('gway:read','gway:execute gway:read')""")
+            con.execute("""WITH RECURSIVE operator_keys(key_id) AS (
+                SELECT key_id FROM credentials WHERE scope IN ('gway:read','gway:execute','gway:execute gway:read')
+                  AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=credentials.key_id)
+                UNION
+                SELECT d.key_id FROM delegations d JOIN operator_keys o
+                    ON d.parent_id=o.key_id
+                JOIN credentials c ON c.key_id=d.key_id
+                WHERE c.scope='gway:execute'
+            )
+            UPDATE oauth_refresh SET scope='gway:execute'
+            WHERE family_id IN (SELECT key_id FROM operator_keys)
+              AND scope IN ('gway:read','gway:execute gway:read')""")
             con.commit()
         except Exception:
             con.close()
@@ -95,7 +135,7 @@ class BearerRegistry:
             if con.execute("SELECT 1 FROM operator_identity").fetchone():
                 raise ValueError("operator_identity_already_initialized")
             anchor = con.execute(
-                "SELECT scope FROM credentials WHERE key_id=? AND NOT EXISTS "
+                "SELECT COALESCE((SELECT original_scope FROM credential_scope_provenance p WHERE p.key_id=credentials.key_id), scope) FROM credentials WHERE key_id=? AND NOT EXISTS "
                 "(SELECT 1 FROM delegations WHERE key_id=?)", (principal, principal)).fetchone()
             if not anchor or anchor[0] not in ("gway:execute", COMBINED_SCOPE):
                 raise ValueError("operator_anchor_not_execute_root")
@@ -127,12 +167,12 @@ class BearerRegistry:
                 "SELECT principal,passkey_principal FROM operator_identity WHERE singleton=1").fetchone()
             if identity is None:
                 candidates = con.execute(
-                    "SELECT c.key_id FROM credentials c WHERE c.scope IN (?,?) "
+                    "SELECT c.key_id FROM credentials c WHERE COALESCE((SELECT p.original_scope FROM credential_scope_provenance p WHERE p.key_id=c.key_id), c.scope) IN (?,?) "
                     "AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=c.key_id) "
                     "ORDER BY c.key_id LIMIT 2", ("gway:execute", COMBINED_SCOPE)).fetchall()
                 if adopt_existing_root is not None:
                     if not con.execute(
-                        "SELECT 1 FROM credentials c WHERE c.key_id=? AND c.scope IN (?,?) "
+                        "SELECT 1 FROM credentials c WHERE c.key_id=? AND COALESCE((SELECT p.original_scope FROM credential_scope_provenance p WHERE p.key_id=c.key_id), c.scope) IN (?,?) "
                         "AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.key_id=c.key_id)",
                         (adopt_existing_root, "gway:execute", COMBINED_SCOPE)).fetchone():
                         raise ValueError("operator_anchor_not_execute_root")
@@ -156,7 +196,7 @@ class BearerRegistry:
             key_id = secrets.token_hex(12)
             secret = secrets.token_urlsafe(32)
             con.execute("INSERT INTO credentials VALUES (?, ?, ?, ?, NULL)",
-                        (key_id, _digest(secret), COMBINED_SCOPE, int(time.time()) + lifetime))
+                        (key_id, _digest(secret), OPERATOR_SCOPE, int(time.time()) + lifetime))
             con.execute("INSERT INTO operator_credentials VALUES (?, ?)", (key_id, identity[0]))
         return TOKEN_PREFIX + key_id + "_" + secret
 
@@ -180,6 +220,7 @@ class BearerRegistry:
             if not parent or parent[3] is not None or parent[2] <= int(time.time()) or not _scope_grants(parent[1], scope):
                 raise ValueError("invalid_parent_credential")
             expires_at = min(expires_at, parent[2])
+            scope = _canonical_operator_grant(scope, parent[1])
         key_id = secrets.token_hex(12)
         secret = secrets.token_urlsafe(32)
         credential = TOKEN_PREFIX + key_id + "_" + secret
@@ -250,13 +291,15 @@ class BearerRegistry:
                     "SELECT principal FROM operator_identity WHERE singleton=1").fetchone()
                 if bool(identity) != expected_operator_mode:
                     raise ValueError("invalid_grant")
-                if expected_operator_mode and (scope != COMBINED_SCOPE or not con.execute(
+                if expected_operator_mode and (scope not in (OPERATOR_SCOPE, COMBINED_SCOPE) or not con.execute(
                         "SELECT 1 FROM operator_credentials WHERE key_id=? AND principal=?",
                         (parent_id, identity[0])).fetchone()):
                     raise ValueError("invalid_grant")
             parent = _lookup(self.path, parent_id)
             if not parent or not _scope_grants(parent[1], scope) or parent[2] <= now or parent[3] is not None:
                 raise ValueError("invalid_grant")
+            # Canonicalize only after validating the requested grant and parent.
+            scope = _canonical_operator_grant(scope, parent[1])
             family_id, _ = _store_oauth_credential(con, scope, parent[2], parent_id)
             _, access = _store_oauth_credential(
                 con, scope, min(now + 3600, parent[2]), family_id)
@@ -405,9 +448,9 @@ def _operator_principal(path, root):
             "SELECT o.principal FROM operator_credentials o "
             "JOIN operator_identity i ON i.principal=o.principal "
             "JOIN credentials c ON c.key_id=o.key_id "
-            "WHERE o.key_id=? AND c.scope=? AND NOT EXISTS "
+            "WHERE o.key_id=? AND c.scope IN (?,?) AND NOT EXISTS "
             "(SELECT 1 FROM delegations d WHERE d.key_id=o.key_id)",
-            (root, COMBINED_SCOPE)).fetchone()
+            (root, OPERATOR_SCOPE, COMBINED_SCOPE)).fetchone()
         return row[0] if row else None
 
 
@@ -514,6 +557,16 @@ class BearerVerifier:
             raise PermissionError("read credential required")
         root = self._feed_root(credential)
         return _operator_principal(self.path, root) or credential.split("_", 2)[1]
+
+    def owner_execution_principal(self, credential):
+        """Require the already enrolled operator lineage, not a legacy execute root."""
+        if not (self.verify(credential, required_scope="gway:read")
+                and self.verify(credential, required_scope="gway:execute")):
+            raise PermissionError("owner execution credential required")
+        principal = _operator_principal(self.path, self._feed_root(credential))
+        if principal is None:
+            raise PermissionError("owner execution credential required")
+        return principal
 
     def execution_principal(self, credential):
         """Verify the actual credential lineage, then resolve the stable operator ID."""

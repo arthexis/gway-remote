@@ -26,7 +26,7 @@ class OAuthScopeDiscoveryTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=3)
         self.assertEqual(resource["scopes_supported"], authorization["scopes_supported"])
-        self.assertEqual(resource["scopes_supported"], ["gway:read", "gway:execute"])
+        self.assertEqual(resource["scopes_supported"], ["gway:execute"])
         self.assertEqual(resource["resource"], "https://remote.arthexis.com/mcp")
 
 

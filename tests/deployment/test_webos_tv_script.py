@@ -138,7 +138,7 @@ class WebOSDeployScriptTests(unittest.TestCase):
         service = (root / "deploy/systemd/gway-webos-auto-deploy.service").read_text()
         timer = (root / "deploy/systemd/gway-webos-auto-deploy.timer").read_text()
         workflow = (root / ".github/workflows/webos-tv-deploy.yml").read_text()
-        tasks = (root / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        tasks = (root / "ansible/roles/gway_remote/tasks/appliance-auxiliary.yml").read_text()
         assert "User={{ gway_remote_runner_user }}" in service
         assert "ExecStart={{ gway_remote_install_root }}/scripts/deploy-webos-tv.sh" in service
         assert "OnCalendar=*-*-* *:0/5:00" in timer

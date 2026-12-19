@@ -1,0 +1,79 @@
+name: Reconcile ABB receiver package
+run-name: ABB receiver ${{ inputs.mode }} ${{ inputs.reviewed_revision }} ${{ inputs.arthexis_revision }} ${{ inputs.reports_revision }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Plan or apply a receiver-only compatibility update
+        required: true
+        type: choice
+        options: [receiver-plan, receiver-apply]
+        default: receiver-plan
+      reviewed_revision:
+        description: Exact reviewed GWay main revision
+        required: true
+        type: string
+      arthexis_revision:
+        description: Exact currently declared Arthexis main revision
+        required: true
+        type: string
+      reports_revision:
+        description: Exact currently declared Reports revision, not necessarily main
+        required: true
+        type: string
+      plan_run_id:
+        description: Successful exact receiver-plan run ID (required for apply)
+        required: false
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ocpp-abb-1-deployment
+  cancel-in-progress: false
+jobs:
+  receiver:
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact reviewed receiver-only plan and reconcile
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode }}
+          REVIEWED_REVISION: ${{ inputs.reviewed_revision }}
+          ARTHEXIS_REVISION: ${{ inputs.arthexis_revision }}
+          REPORTS_REVISION: ${{ inputs.reports_revision }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(hostname -s)" = gway-001
+          case "$MODE" in receiver-plan|receiver-apply) ;; *) exit 2 ;; esac
+          for sha in "$REVIEWED_REVISION" "$ARTHEXIS_REVISION" "$REPORTS_REVISION"; do
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          done
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$REVIEWED_REVISION" = "$GITHUB_SHA"
+          test "$(gh api repos/arthexis/gway-remote/branches/main --jq .commit.sha)" = "$GITHUB_SHA"
+          test "$(gh api repos/arthexis/arthexis/branches/main --jq .commit.sha)" = "$ARTHEXIS_REVISION"
+          if [[ "$MODE" == receiver-apply ]]; then
+            [[ "$PLAN_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || exit 2
+            workflow_id="$(gh api repos/arthexis/gway-remote/actions/workflows/abb-receiver-reconcile.yml --jq .id)"
+            title="ABB receiver receiver-plan $REVIEWED_REVISION $ARTHEXIS_REVISION $REPORTS_REVISION"
+            gh api "repos/arthexis/gway-remote/actions/runs/$PLAN_RUN_ID" |
+              jq -e --arg workflow "$workflow_id" --arg sha "$GITHUB_SHA" --arg title "$title" '
+                (.workflow_id | tostring) == $workflow and .head_sha == $sha
+                and .head_branch == "main" and .event == "workflow_dispatch"
+                and .actor.login == "arthexis" and .status == "completed"
+                and .conclusion == "success" and .display_title == $title
+              ' >/dev/null
+          else
+            test -z "$PLAN_RUN_ID"
+          fi
+          bash -n scripts/reconcile-abb-deployment-target.sh
+          env -u GH_TOKEN bash scripts/reconcile-abb-deployment-target.sh "$MODE" "$REVIEWED_REVISION" "$ARTHEXIS_REVISION" "$REPORTS_REVISION"

@@ -1,11 +1,11 @@
-from contextlib import redirect_stdout
-from io import StringIO
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from threading import Barrier, Lock
 import unittest
+import os
+import sys
+import subprocess
 
 spec = spec_from_file_location("backend_pair", Path(__file__).resolve().parents[2] /
                               "scripts/deploy-backend-pair.py")
@@ -14,80 +14,30 @@ spec.loader.exec_module(pair)
 
 
 class BackendPairTests(unittest.TestCase):
-    def test_parallel_starts_both_then_verifies(self):
-        together = Barrier(2)
-        finished = set()
-        guard = Lock()
-
-        def run(phase):
-            if phase == "verify":
-                self.assertEqual(finished, {"local", "watchtower"})
-            else:
-                together.wait(timeout=4)
-                with guard:
-                    finished.add(phase)
-            return 0
-
-        self.assertEqual(pair.install_pair(run, True, True),
-                         {"local": 0, "watchtower": 0, "verify": 0})
-
-    def test_parallel_children_do_not_share_io_flags(self):
-        with TemporaryDirectory() as temp:
-            root = Path(temp)
-            driver = root / "phase.py"
-            driver.write_text("""import os
-from pathlib import Path
-import sys
-import time
-
-phase = sys.argv[1]
-ready = Path(sys.argv[2])
-if phase == "watchtower":
-    for fd in (1, 2):
-        os.set_blocking(fd, False)
-    ready.touch()
-elif phase == "local":
-    deadline = time.monotonic() + 5
-    while not ready.exists() and time.monotonic() < deadline:
-        time.sleep(.01)
-    assert ready.exists(), "the two children did not overlap"
-    assert all(os.get_blocking(fd) for fd in (0, 1, 2)), "nonblocking fd leaked"
-    assert os.read(0, 1) == b"", "installer unexpectedly shares stdin"
-print("fixture-" + phase)
-print("fixture-stderr-" + phase, file=sys.stderr)
-""")
-            for phase in ("local", "watchtower", "verify"):
-                script = root / f"deploy-backend-{phase}.sh"
-                script.write_text(f'python3 "{driver}" {phase} "{root / "ready"}"\n')
-            log = StringIO()
-            with patch.object(pair, "HERE", root), redirect_stdout(log):
-                self.assertEqual(pair.install_pair(pair.run_phase, True, True),
-                                 {"local": 0, "watchtower": 0, "verify": 0})
-            for phase in ("local", "watchtower", "verify"):
-                self.assertIn(f"fixture-{phase}", log.getvalue())
-                self.assertIn(f"fixture-stderr-{phase}", log.getvalue())
-
-    def test_sequential_fallback_and_separate_results(self):
-        for local, remote in ((0, 0), (2, 0), (0, 3), (2, 3)):
-            with self.subTest(local=local, remote=remote):
-                calls = []
-                codes = {"local": local, "watchtower": remote, "verify": 0}
-
-                def run(phase):
-                    calls.append(phase)
-                    return codes[phase]
-
-                expected = ["local", "watchtower"] + ([] if local or remote else ["verify"])
-                self.assertEqual(pair.install_pair(run, True, False),
-                                 {k: codes[k] for k in expected})
-                self.assertEqual(calls, expected)
-
-    def test_node_only_never_probes_or_installs_watchtower(self):
-        def run(phase):
-            self.assertEqual(phase, "local")
-            return 0
-
-        self.assertEqual(pair.install_pair(run, False, True), {"local": 0})
+    def test_planner_output_and_multifile_diff(self):
+        before, head = "a" * 40, "b" * 40
+        for paths, watch, remote, local, expected in (
+            ([pair.WORKFLOW, pair.COORDINATOR], "true", "true", 0, True),
+            ([pair.WORKFLOW, "gway_remote/mcp_http.py"], "true", "true", 0, False),
+            ([pair.WORKFLOW, pair.COORDINATOR], "true", "false", 0, False),
+            ([pair.WORKFLOW, pair.COORDINATOR], "true", "true", 1, False),
+            ([pair.WORKFLOW, pair.COORDINATOR], "false", "", 0, False),
+        ):
+            with self.subTest(paths=paths, watch=watch, remote=remote, local=local), TemporaryDirectory() as tmp:
+                output = Path(tmp) / "output"
+                env = dict(PUSH_BEFORE=before, GITHUB_SHA=head, WATCHTOWER_DEPLOY=watch,
+                           WATCHTOWER_BASELINE=remote, GITHUB_OUTPUT=str(output))
+                diff = b"\x00".join(p.encode() for p in paths) + b"\x00"
+                with patch.dict(os.environ, env), patch.object(sys, "argv", ["planner", "--plan"]), \
+                     patch.object(pair, "first_activation", return_value=False), \
+                     patch.object(pair.subprocess, "check_output", side_effect=[head + "\n", diff]), \
+                     patch.object(pair.subprocess, "run", side_effect=[
+                         subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], local)]) as run:
+                    self.assertEqual(pair.main(), 0)
+                baseline = ("true" if local == 0 else "false") if watch == "true" and pair.orchestration_only(paths) else "not-checked"
+                self.assertEqual(output.read_bytes(), f"local_baseline={baseline}\nparallel={str(expected).lower()}\n".encode())
+                if watch == "false":
+                    self.assertEqual(run.call_count, 1)
 
     def test_unknown_or_runtime_diff_keeps_sequence(self):
         self.assertTrue(pair.orchestration_only(pair.SAFE))

@@ -29,14 +29,17 @@ ALLOWED_METHODS = frozenset({"server/discover", "initialize", "notifications/ini
 ALLOWED_TOOLS = frozenset({"mcp_source_status",
     "node_list", "node_capabilities", "node_file_download", "node_exec_preview",
     "node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status",
-    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic"})
+    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic", "node_metadata_set"})
 
-EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic"})
+EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set"})
 from .watchtower_exec_failure_receipts import FailureReceipts, ExecutionStageError, REQUEST_ID
 EXEC_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:execute"]}]}
 READ_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:read"]}]}
 
+from .node_metadata_mcp import METADATA_TOOL, call_owner_metadata
+
 EXEC_TOOLS = (
+    METADATA_TOOL,
     {"name": "node_exec_diagnostic", "_meta": EXEC_SECURITY,
      "description": "Read owned ledger state and bounded failure evidence; never executes.",
      "annotations": {"readOnlyHint": True},
@@ -108,10 +111,10 @@ NODE_TOOLS = (
          "revision": {"type": "string", "enum": ["main"]}},
          "required": ["node", "application"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
-    {"name": "node_list", "_meta": READ_SECURITY, "description": "List active enrolled nodes from Watchtower (read-only; reachability unknown).",
+    {"name": "node_list", "_meta": READ_SECURITY, "description": "List active enrolled nodes and owner-declared operational metadata (read-only; unclassified is not a lab assignment).",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
-    {"name": "node_capabilities", "_meta": READ_SECURITY, "description": "Inspect registration capability for one enrolled node; no command execution.",
+    {"name": "node_capabilities", "_meta": READ_SECURITY, "description": "Inspect registration capability and owner-declared operational metadata for one enrolled node; no command execution.",
      "inputSchema": {"type": "object", "properties": {"node": {"type": "string"}},
                      "required": ["node"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
@@ -367,7 +370,8 @@ def _federated_rejection_context(stage, name, exc=None, *, detail=None,
     from .mcp_federated_catalog import FederationError
     # Only exact, reviewed exception codes survive. Other exceptions get a
     # fixed classification, including subclasses with arbitrary messages.
-    if detail not in ("invalid_node_argument", "resolver_unavailable", "ssh_exit", "runtime_error"):
+    if detail not in ("invalid_node_argument", "resolver_unavailable", "ssh_exit", "runtime_error",
+                      "provider_timeout", "provider_unavailable", "ssh_reply_exit"):
         if isinstance(exc, FederationError):
             candidate = exc.args[0] if len(exc.args) == 1 else None
             detail = (candidate if type(candidate) is str
@@ -495,6 +499,13 @@ class Handler(BaseHTTPRequestHandler):
                               separators=(",", ":")).encode("ascii")
             print(f"gway_mcp_failure code={code} incident_id={incident_id}",
                   file=sys.stderr, flush=True)
+            if federation_context is not None:
+                record = {"incident_id": incident_id, **federation_context}
+                try:
+                    print("gway_mcp_federation_failure " + json.dumps(record, separators=(",", ":")),
+                          file=sys.stderr, flush=True)
+                except OSError:
+                    pass
             if catalog_diagnostic is not None:
                 record = {"incident_id": incident_id, **catalog_diagnostic}
                 try:
@@ -914,6 +925,9 @@ class Handler(BaseHTTPRequestHandler):
                     if set(args) != {"request_id"}:
                         raise ValueError("invalid diagnostic arguments")
                     selected = failures.inspect(args["request_id"], principal)
+                elif name == "node_metadata_set":
+                    self.server.registry.owner_execution_principal(token)
+                    selected = call_owner_metadata(token, args)
                 elif self.server.bridge_transport is not None:
                     selected = self._bridge_node_tool(name, args, token)
                 elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds","profile"}):
@@ -1279,9 +1293,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             except PermissionError:
                 return self.reject(403, reason="federated_permission_denied")
-            except (OSError, subprocess.TimeoutExpired):
+            except (OSError, subprocess.TimeoutExpired) as exc:
                 # No retry of a tool call: execution outcome may be uncertain.
-                return self.reject(503, failure_code="federation_unavailable")
+                from .mcp_provider_transport import ProviderUnavailable
+                context = None
+                if isinstance(exc, ProviderUnavailable):
+                    context = _federated_rejection_context(
+                        rejection_stage, name, detail=exc.code,
+                        route=rejection_route, arguments=arguments)
+                    context["target_node"] = exc.node
+                    context["relay_request_id"] = exc.request_id
+                return self.reject(503, failure_code="federation_unavailable",
+                                   federation_context=context)
             except (RuntimeError, subprocess.CalledProcessError) as exc:
                 from .mcp_provider_transport import ProviderSSHExit
 
@@ -1294,6 +1317,16 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(exc, ProviderSSHExit):
                     context["target_node"] = exc.node
                     context["relay_request_id"] = exc.request_id
+                    if exc.reply_state is not None:
+                        context["reply_state"] = exc.reply_state
+                    if exc.ssh_hint is not None:
+                        context["ssh_hint"] = exc.ssh_hint
+                    if exc.reply_exit:
+                        # A complete matching reply proves only that the node
+                        # emitted an envelope. Never return it after SSH fails.
+                        context["detail"] = "ssh_reply_exit"
+                        return self.reject(503, failure_code="federation_unavailable",
+                                           federation_context=context)
                 return self.reject(403, reason="federated_transport_failure",
                                    federation_context=context)
             except (ValueError, TypeError, KeyError) as exc:

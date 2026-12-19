@@ -702,6 +702,10 @@ class SSHTransport:
                 and payload.get("tool") == "scenario_run"):
             from .android_execution_contract import SSH_SECONDS
             timeout = SSH_SECONDS
+        from .mcp_provider_delivery import (ProviderSSHExit, gateway_receipt,
+                                            reply_state, reviewed_operation, ssh_hint)
+        delivery_started = time.monotonic()
+        gateway_receipt(payload, "ssh_start", delivery_started)
         try:
             from .mcp_read_ssh_mux import run_ssh
             from . import mcp_warm_navigation_ssh, mcp_warm_status_ssh
@@ -720,6 +724,16 @@ class SSHTransport:
             else:
                 completed = run_ssh(self.node, payload["operation"], argv, self._run, **options)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if reviewed_operation(payload) is not None:
+                if isinstance(exc, subprocess.CalledProcessError):
+                    failure = ProviderSSHExit(self.node.node, payload["request_id"],
+                                              exc.returncode,
+                                              reply_state=reply_state(exc.stdout, self.node.node,
+                                                                      payload["request_id"]),
+                                              ssh_hint=ssh_hint(exc.stderr))
+                    gateway_receipt(payload, "ssh_exit", delivery_started, failure=failure)
+                    raise failure from None
+                gateway_receipt(payload, "ssh_timeout", delivery_started)
             if payload["operation"] not in ("health_probe_submit", "health_probe_result"):
                 raise
             stage = ("ssh_timeout" if isinstance(exc, subprocess.TimeoutExpired)
@@ -728,14 +742,23 @@ class SSHTransport:
             failure.stage = stage
             raise failure from None
         except OSError:
+            gateway_receipt(payload, "ssh_local_error", delivery_started)
             # Local SSH invocation failed; never classify a remote exit code.
             raise SSHTransportFailure("ssh transport unavailable") from None
-        if len(completed.stdout) > 131072:
-            raise ValueError("node response exceeds limit")
-        result = json.loads(completed.stdout)
-        if (type(result) is not dict or result.get("request_id") != payload["request_id"]
-                or result.get("node") != self.node.node):
-            raise ValueError("incorrect node response identity")
+        except ValueError:
+            gateway_receipt(payload, "ssh_preparation_rejected", delivery_started)
+            raise
+        try:
+            if len(completed.stdout) > 131072:
+                raise ValueError("node response exceeds limit")
+            result = json.loads(completed.stdout)
+            if (type(result) is not dict or result.get("request_id") != payload["request_id"]
+                    or result.get("node") != self.node.node):
+                raise ValueError("incorrect node response identity")
+        except (ValueError, TypeError):
+            gateway_receipt(payload, "ssh_reply_invalid", delivery_started)
+            raise
+        gateway_receipt(payload, "ssh_reply_verified", delivery_started)
         return result
 
 

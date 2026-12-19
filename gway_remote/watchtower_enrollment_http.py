@@ -5,14 +5,16 @@ client artifact stays in this package directory without importing it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import subprocess
+import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .bootstrap_script import MANAGED_PROFILES, SATELLITE_PROFILE, render_bootstrap_script
+from .bootstrap_script import MANAGED_PROFILES, REMOTE_ONLY_PROFILE, SATELLITE_PROFILE, render_bootstrap_script
 from .watchtower_enrollment_ledger import EnrollmentRejected
 from .watchtower_enrollment_provisioner import Provisioner
 from .wireguard_enrollment_contract import (
@@ -22,7 +24,7 @@ from .wireguard_enrollment_contract import (
 
 
 def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_endpoint: str,
-                 read_only_stage: bool = False):
+                 read_only_stage: bool = False, metadata_verifier=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "gway-remote-watchtower"
         sys_version = ""
@@ -41,11 +43,18 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                 self.wfile.write(encoded)
 
         def _script(self, secret: str, device: str, server_key: str,
-                    *, repair_host_identity: bool = False, profile: str | None = None) -> bytes:
+                    *, repair_host_identity: bool = False, profile: str | None = None,
+                    client_sha256: str | None = None) -> bytes:
             """HTTPS-distributed stage-one script; never includes an invitation token."""
             # URL bearer characters are restricted by the route regexp.
+            options = {}
+            if profile == REMOTE_ONLY_PROFILE:
+                from .managed_satellite import relay_public_key
+                options["relay_public_key"] = relay_public_key()
+                options["client_sha256"] = client_sha256
             return render_bootstrap_script(secret, device, server_key,
-                                           repair_host_identity=repair_host_identity, profile=profile)
+                                           repair_host_identity=repair_host_identity, profile=profile,
+                                           **options)
 
         def _send_artifact(self, data: bytes, media_type: str) -> None:
             self.send_response(200)
@@ -73,8 +82,15 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         # No replacement transaction is implemented yet: never present a regular
                         # enrollment script as a valid replacement operation.
                         raise EnrollmentRejected("replacement bootstrap not yet supported")
+                    options = {}
+                    if session.get("profile") == REMOTE_ONLY_PROFILE:
+                        client = Path(__file__).with_name("wireguard_satellite.py").read_bytes()
+                        if hashlib.sha256(client).hexdigest() != session["client_sha256"]:
+                            raise EnrollmentRejected("pinned bootstrap client unavailable")
+                        options["client_sha256"] = session["client_sha256"]
                     if bootstrap_match.group(2):
-                        data = Path(__file__).with_name("wireguard_satellite.py").read_bytes()
+                        data = (client if options else
+                                Path(__file__).with_name("wireguard_satellite.py").read_bytes())
                         self._send_artifact(data, "text/x-python; charset=utf-8")
                     else:
                         key = subprocess.run(
@@ -84,10 +100,10 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         self._send_artifact(
                             self._script(bootstrap_match.group(1), session["device"], key,
                                          repair_host_identity=session["repair_host_identity"],
-                                         profile=session.get("profile")),
+                                         profile=session.get("profile"), **options),
                             "text/x-shellscript; charset=utf-8",
                         )
-                except (EnrollmentRejected, OSError, subprocess.CalledProcessError):
+                except (EnrollmentRejected, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
                     self._send(404, {"error": "not_found"})
                 return
             if self.path == "/health":
@@ -97,7 +113,46 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
 
         do_HEAD = do_GET
 
+        def _owner_metadata(self):
+            # Independently verify the original bearer inside the root owner.
+            from .node_metadata_mcp import MAX_METADATA_BYTES, apply_owner_metadata, decode_json
+            from .mcp_bearer import BearerVerifier
+            if read_only_stage or provisioner is None:
+                self._send(404, {"error": "not_found"})
+                return
+            try:
+                self.connection.settimeout(8)
+                if (self.client_address[0] != "127.0.0.1"
+                        or self.headers.get("Transfer-Encoding") is not None
+                        or len(self.headers.get_all("Content-Length", [])) != 1
+                        or len(self.headers.get_all("Authorization", [])) != 1
+                        or len(self.headers.get_all("Content-Type", [])) != 1
+                        or self.headers.get("Content-Type") != "application/json"
+                        or any(self.headers.get(key) is not None for key in
+                               ("Forwarded", "X-Forwarded-For", "X-Forwarded-Proto", "X-Real-IP"))):
+                    raise PermissionError("invalid internal request")
+                supplied = self.headers["Authorization"]
+                if not supplied.startswith("Bearer ") or len(supplied) > 512:
+                    raise PermissionError("owner credential required")
+                size = int(self.headers["Content-Length"])
+                if not 0 < size <= MAX_METADATA_BYTES:
+                    raise ValueError("invalid size")
+                verifier = metadata_verifier or BearerVerifier("/var/lib/gway-mcp-auth/credentials.sqlite3")
+                verifier.owner_execution_principal(supplied[7:])
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    raise ValueError("truncated request")
+                result = apply_owner_metadata(verifier, supplied[7:], decode_json(raw),
+                                              ledger=provisioner.ledger.path)
+            except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, RecursionError):
+                self._send(403, {"error": "metadata_update_rejected"})
+            else:
+                self._send(200, result)
+
         def do_POST(self) -> None:
+            from .node_metadata_mcp import INTERNAL_PATH
+            if self.path == INTERNAL_PATH:
+                return self._owner_metadata()
             collector = re.fullmatch(
                 r"/v1/bootstrap/([A-Za-z0-9_-]{32,128})/collector", self.path,
             )
@@ -117,7 +172,9 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         {"device": data["device"], "public_key": data["public_key"],
                          "token": collector.group(1)})
                     stage = "session_binding"
-                    provisioner.ledger.bootstrap_session(secret)
+                    session = provisioner.ledger.bootstrap_session(secret)
+                    if session.get("profile") == REMOTE_ONLY_PROFILE:
+                        raise EnrollmentRejected("Collector provisioning rejected")
                     stage = "host_proof_and_credential"
                     from .bootstrap_collector import authorized_config
                     config = authorized_config(provisioner.ledger, secret, device, public_key, data["signature"])
@@ -136,6 +193,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
             )
             if completion and not read_only_stage and provisioner is not None:
                 stage = "request_validation"
+                reply = {"complete": True}
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
                     if not 0 < size <= 4096:
@@ -148,9 +206,35 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                          "token": completion.group(1)}
                     )
                     if "profile" in data:
-                        if data["profile"] not in (SATELLITE_PROFILE, *MANAGED_PROFILES):
+                        if data["profile"] not in (SATELLITE_PROFILE, REMOTE_ONLY_PROFILE, *MANAGED_PROFILES):
                             raise ValueError("bad profile")
-                        if data["profile"] in MANAGED_PROFILES:
+                        if data["profile"] == REMOTE_ONLY_PROFILE:
+                            if set(data) != {"device", "public_key", "profile", "signature"}:
+                                raise ValueError("remote-only proof required")
+                            stage = "session_binding"
+                            session = provisioner.ledger.bootstrap_session(_session)
+                            if session.get("profile") != REMOTE_ONLY_PROFILE or session["device"] != device:
+                                raise EnrollmentRejected("managed bootstrap profile mismatch")
+                            from .bootstrap_remote_only import verify_host_proof
+                            stage = "host_proof"
+                            host_key = verify_host_proof(provisioner.ledger, _session, device, public_key, data["signature"])
+                            stage = "runtime_receipt"
+                            provisioner.ledger.record_remote_only_runtime(_session, device, public_key, host_key)
+                            from .managed_satellite import prepare_transport
+                            stage = "restricted_transport"
+                            prepare_transport(provisioner.ledger, _session, device, public_key, host_key,
+                                              profile=REMOTE_ONLY_PROFILE)
+                            stage = "ledger_commit"
+                            if not provisioner.ledger.complete_bootstrap(_session, device, public_key,
+                                                                         profile=REMOTE_ONLY_PROFILE, managed_host_key=host_key):
+                                raise EnrollmentRejected("remote-only completion rejected")
+                            reply = {"complete": True, "profile": REMOTE_ONLY_PROFILE,
+                                     "installer_revision": session["installer_revision"],
+                                     "client_sha256": session["client_sha256"],
+                                     "wireguard_enrolled": True, "runtime_configured": True,
+                                     "transport_verified": True, "execution_eligibility": "eligible",
+                                     "execution_terminal": "unverified"}
+                        elif data["profile"] in MANAGED_PROFILES:
                             stage = "session_binding"
                             if provisioner.ledger.bootstrap_session(_session).get("profile") != data["profile"]:
                                 raise EnrollmentRejected("managed bootstrap profile mismatch")
@@ -178,7 +262,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         "bootstrap completion rejected: stage=%s category=%s", stage, type(exc).__name__)
                     self._send(403, {"error": "enrollment_rejected"})
                 else:
-                    self._send(200, {"complete": True})
+                    self._send(200, reply)
                 return
             if self.path != "/v1/enroll":
                 self._send(404, {"error": "not_found"})

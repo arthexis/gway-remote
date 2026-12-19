@@ -10,17 +10,19 @@ import time
 from .watchtower_exec_transport import pinned_transport
 from .mcp_perf_profile import transport as record_transport
 from .mcp_provider_deadlines import ssh_read_deadline
-from .node_exec_contract import RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS
+from .mcp_provider_delivery import ProviderSSHExit
+from .node_exec_contract import (RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS,
+                                 ABB_ARTHEXIS_TRANSIENT_ERRORS, abb_drive_allowed)
 
 
-class ProviderSSHExit(RuntimeError):
-    """Safe correlation for a provider call whose pinned SSH process exited."""
+class ProviderUnavailable(OSError):
+    """Correlated owner RPC failure; its execution outcome may be uncertain."""
 
-    def __init__(self, node, request_id, returncode):
-        super().__init__("provider_ssh_exit")
+    def __init__(self, node, request_id, code):
+        super().__init__("owner_provider_unavailable")
         self.node = node
         self.request_id = request_id
-        self.returncode = returncode
+        self.code = code
 
 
 class ProviderTransport:
@@ -38,7 +40,17 @@ class ProviderTransport:
         payload = make_payload(node, request, trusted_scope, verified_principal,
                                secrets.token_hex(16))
         record_transport("ssh")
-        response = pinned_transport(self.execution_transport, node).invoke(payload)
+        try:
+            response = pinned_transport(self.execution_transport, node).invoke(payload)
+        except subprocess.CalledProcessError as exc:
+            # A bare SSH exit is not a verified provider outage. Preserve the
+            # existing denial, but correlate it to the reserved relay request.
+            raise ProviderSSHExit(node, payload["request_id"], exc.returncode) from None
+        if (node == RELAY_ONLY_NODE and abb_drive_allowed(request["provider"], request["tool"], trusted_scope)
+                and type(response) is dict and set(response) == {"node", "request_id", "error"}
+                and response["node"] == node and response["request_id"] == payload["request_id"]
+                and type(response["error"]) is str and response["error"] in ABB_ARTHEXIS_TRANSIENT_ERRORS):
+            raise ProviderUnavailable(node, payload["request_id"], response["error"])
         if (type(response) is not dict or response.get("node") != node
                 or response.get("request_id") != payload["request_id"]
                 or "result" not in response):

@@ -64,7 +64,10 @@ if [ "${GWAY_REMOTE_SKIP_MCP:-0}" != "1" ] &&
    [ -f /etc/gway-mcp-gateway/link.env ] &&
    [ -f /etc/systemd/system/gway-mcp-link.service ] &&
    systemctl is-enabled --quiet gway-mcp-link.service; then
-  ansible-playbook "$ROOT/ansible/playbooks/watchtower-mcp.yml" -i localhost, -c local
+  revision=$(git -C "$ROOT" rev-parse --verify HEAD)
+  git -C "$ROOT" diff --quiet "$revision" -- scripts/watchtower-mcp-transaction.sh || exit 3
+  . "$ROOT/scripts/watchtower-mcp-transaction.sh"
+  watchtower_mcp_transaction "$ROOT" "$revision"
 fi
 
 # Fast-path identity comes only from the root-owned installed policy, never

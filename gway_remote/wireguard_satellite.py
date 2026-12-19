@@ -661,6 +661,51 @@ def provision_collector(device, token, relay_checkout, revision):
     return public
 
 
+def complete_remote_only(device, token, revision):
+    """Sign completion using the existing local identity, without Collector access."""
+    import stat
+    if (os.geteuid() != 0 or not re.fullmatch(r"gway-[0-9]{3,}", device)
+            or device == "gway-001" or _run("hostname", "-s") != device
+            or not re.fullmatch(r"[0-9a-f]{40}", revision)):
+        raise PermissionError("intended root console and reviewed revision required")
+    config = Path("/etc/wireguard/gway.conf")
+    info = config.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise PermissionError("unsafe existing tunnel")
+    _, public, existing = _identity(config)
+    if (existing is None or f"# GWAY Remote Device = {device}" not in existing.splitlines()
+            or _run("wg", "show", "gway", "public-key") != public):
+        raise ValueError("existing active tunnel required")
+    key = Path("/etc/ssh/ssh_host_ed25519_key")
+    info = key.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise PermissionError("existing private host key required")
+    import hashlib
+    client_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    namespace = "gway-remote-only-bootstrap-v1"
+    profile = "remote-only-v1"
+    message = ("\n".join((namespace + "-complete", profile, revision, client_sha256,
+                         token, device, public)) + "\n").encode("ascii")
+    signed = subprocess.run(
+        ["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", namespace],
+        input=message, capture_output=True, check=True, timeout=10,
+    ).stdout.decode("ascii")
+    body = json.dumps({"device": device, "public_key": public, "profile": profile,
+                       "signature": signed}).encode()
+    request = Request("https://register.gelectriic.com/v1/bootstrap/" + token + "/complete",
+                      data=body, headers={"Content-Type": "application/json"}, method="POST")
+    with build_opener(NoRedirect()).open(request, timeout=60) as response:
+        raw = response.read(1025)
+        expected = {"complete": True, "profile": profile, "installer_revision": revision,
+                    "client_sha256": client_sha256, "wireguard_enrolled": True,
+                    "runtime_configured": True, "transport_verified": True,
+                    "execution_eligibility": "eligible", "execution_terminal": "unverified"}
+        if response.status != 200 or len(raw) > 1024 or json.loads(raw) != expected:
+            raise RuntimeError("managed bootstrap completion rejected")
+    print("WireGuard enrolled; local runtime configured; restricted management transport verified; "
+          "execution eligibility admitted; terminal execution not yet verified.")
+
+
 def complete_managed_bootstrap(device, token, profile, public):
     signed = _collector_checked("managed_completion_host_proof", _collector_signature,
                                 device, token, public, completion=True)
@@ -694,6 +739,10 @@ def main(argv=None):
     collector.add_argument("--relay-checkout", required=True)
     collector.add_argument("--revision", required=True)
     collector.add_argument("--profile", choices=("ocpp-satellite-v2", "ocpp-satellite-v3", "ocpp-satellite-v4", "ocpp-satellite-v5", "ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2"), required=True)
+    remote = sub.add_parser("remote-only-complete")
+    remote.add_argument("--device", required=True)
+    remote.add_argument("--token-file", type=Path, required=True)
+    remote.add_argument("--revision", required=True)
     status = sub.add_parser("status")
     status.add_argument("--config", type=Path, default=Path("/etc/wireguard/gway.conf"))
     args = parser.parse_args(argv)
@@ -709,6 +758,10 @@ def main(argv=None):
                 token = getpass.getpass("Watchtower invitation token: ")
             if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
                 raise ValueError("invalid invitation")
+            if args.action == "remote-only-complete":
+                stage = "managed_completion"
+                complete_remote_only(args.device, token, args.revision)
+                return
             if args.action == "collector":
                 stage = "collector"
                 public = provision_collector(args.device, token, args.relay_checkout, args.revision)
