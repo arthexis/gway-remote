@@ -16,6 +16,7 @@ from ipaddress import IPv4Address, IPv4Network, ip_network
 from pathlib import Path
 from typing import Iterable
 
+from .bootstrap_script import REMOTE_ONLY_PROFILE, SATELLITE_PROFILE, SATELLITE_PROFILES
 from .wireguard_enrollment_contract import DEVICE
 
 
@@ -232,10 +233,17 @@ class Ledger:
         if repair_host_identity and replace:
             raise ValueError("replacement and host identity repair are mutually exclusive")
         if profile is not None:
-            if (profile not in ('ocpp-satellite-v1', 'ocpp-satellite-v2', 'ocpp-satellite-v3', 'ocpp-satellite-v4', 'ocpp-satellite-v5')
-                    or device not in ('gway-003', 'gway-006')
-                    or (profile == 'ocpp-satellite-v1' and device != 'gway-003')
-                    or repair_host_identity or replace):
+            if repair_host_identity or replace:
+                raise ValueError("unsupported bootstrap profile or purpose")
+            if profile == REMOTE_ONLY_PROFILE:
+                if not isinstance(device, str) or not DEVICE.fullmatch(device) or device == "gway-001":
+                    raise ValueError("unsupported remote-only device")
+                # No invitation or session may be issued until signed completion
+                # and transport admission are wired to the existing authority.
+                raise ValueError("remote-only bootstrap issuance is not yet enabled")
+            if (profile not in SATELLITE_PROFILES
+                    or device not in ("gway-003", "gway-006")
+                    or (profile == SATELLITE_PROFILE and device != "gway-003")):
                 raise ValueError("unsupported bootstrap profile or purpose")
         invitation = self._invite_locked(db, device, minutes=minutes,
             purpose="host_identity_repair" if repair_host_identity else "enroll",
