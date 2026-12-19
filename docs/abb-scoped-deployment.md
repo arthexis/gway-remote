@@ -71,7 +71,15 @@ uses the canonical guarded receiver installer and retains OCPP service
 fingerprints and the exact existing application declaration file. It
 does not publish new recipes or pins, or deploy either product. This
 avoids restaging a previously immutable application recipe just to update
-its receiver. Subsequent Arthexis main deployment stages its own new
+its receiver. The owner-only **Reconcile ABB receiver package** Actions workflow wraps these two
+receiver-only modes using the existing gway-001 runner. Dispatch `receiver-plan`
+with the three exact pins; only a completed successful plan for that exact
+workflow, owner, revision and product pins can be used as `plan_run_id` for
+`receiver-apply`. It rechecks the current GWay and Arthexis main revisions and
+the existing ABB declarations. No product deployment or legacy transition
+receipt mutation occurs.
+
+Subsequent Arthexis main deployment stages its own new
 revision through the ordinary automatic workflow.
 
 The financial evidence verification tool (Arthexis #756) uses the
