@@ -178,3 +178,64 @@ The workflow verifies transport evidence, not cross-transport equality;
 leave the flag off (or roll back the trial) if parity or evidence is missing.
 The summary avoids report content and progress snapshots in the response;
 it does not eliminate reading the acceptance ledger or underlying reports.
+
+## Linked pull requests for an issue
+
+`repo__prs` can use the private HTTPS worker when explicitly directed at
+`gway-001` with an exact repository and issue number. The existing read
+admission, provider identity and repository permissions remain unchanged.
+The provider still returns up to 20 linked PRs from 300 timeline events,
+including both truncation indicators. No response cache is introduced.
+
+`GWAY_REPO_HTTPS_PRS` is off by default. Before a temporary canary, confirm
+the installed provider rejects malformed timeline pages, and compare the same
+provider revision over SSH and HTTPS. Include an issue with links and an issue
+without links. Check the entire response, including counts and truncation,
+and separately verify a matching HTTPS timing receipt per call. Do not treat
+a transport receipt on its own as proof of success. Preserve the existing
+fallback only when the worker has not accepted the call.
+
+The provider prerequisite is a separate rollout: the revision bound by the
+active 001 repo manifest must include gway-repo #23
+(`ccbc9ef7f95b2c1f0177f5175f1cbefc0d72e820`) or equivalent page-bound validation.
+A normal linked-PR reply does not prove this guard. The active 001 manifest on
+2026-12-19 was still at `32a5aee13d02943a893a099cfe895dcea5f60f2f`, before the fix.
+Do not enable either peer until the installed version is verified; this change
+does not stage, roll out, or activate the provider.
+
+The HTTPS worker checks its installed registration before each poll and
+only offers `repo__prs` for the exact reviewed release. A changed, missing,
+or unreadable registration withdraws this one capability on reconnection;
+other offers are unchanged. The node also checks the actual registration
+snapshot used for dispatch. If the provider changes during a pending poll,
+the delivered request fails closed without invoking the incompatible release
+or replaying over SSH; later calls use the existing SSH path until the
+reviewed release is available again. A new provider revision must be
+reviewed and the runtime pin updated before it becomes HTTPS-eligible.
+
+The owner-only cutover workflow now offers `preflight-github-issue-prs`,
+`enable-github-issue-prs`, `verify-github-issue-prs`, and
+`rollback-github-issue-prs`. Preflight, enable, and verify on 001 require the
+node's exact active runtime to validate the installed provider registry
+(including directory, manifest, and executable safety), the reviewed release
+pin, and the live `prs` declaration through normal selective MCP discovery.
+The check initializes and lists the provider catalog only, with the same
+bounded session, identity, and read classification as node discovery.
+It refuses unavailable, destructive, or incompatible declarations; it does
+not invoke `prs`. Both peers must pass the existing service
+and exact sudo preflight before the route can be enabled. If current policy
+does not admit the route-specific commands, stop; this PR adds no privileges.
+Rollback intentionally works even when the provider has changed.
+
+The pinned gway-repo release's `src/gway_repo/mcp_stdio.py` declares
+`prs` through `_tool` with exactly the required `repository` string and
+`number` integer (minimum 1), `additionalProperties: false`, and
+`readOnlyHint: true`. This source contract matches the preflight validator;
+no schema relaxation is needed. Source compatibility is not evidence that
+the release is installed or that its live catalog passes preflight.
+
+After successful cutover and SSH/HTTPS parity, HTTPS is the normal first
+transport for eligible linked-PR requests. Callers keep the same
+`repo__prs` arguments; they do not choose or opt into a transport per request.
+Ineligible calls and workers unavailable before handoff keep the SSH path.
+Rollback restores the prior preference on both peers.

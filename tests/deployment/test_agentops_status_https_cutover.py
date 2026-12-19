@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import ssl
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,6 +15,74 @@ spec.loader.exec_module(cutover)
 
 
 class CutoverTests(unittest.TestCase):
+    @patch.object(cutover.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="arthe", pw_dir="/home/arthe"))
+    @patch.object(cutover.os, "geteuid", return_value=1000)
+    @patch.object(cutover.Path, "home", return_value=Path("/home/arthe"))
+    def test_repo_prs_cutover_rejects_wrong_worker_identity(self, *_identity):
+        with patch.object(cutover, "run", return_value=b"root\n"), \
+                patch.object(cutover.os, "readlink") as link:
+            with self.assertRaises(PermissionError):
+                cutover.require_repo_prs_provider("a" * 40)
+            link.assert_not_called()
+
+    @patch.object(cutover.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="arthe", pw_dir="/home/arthe"))
+    @patch.object(cutover.os, "geteuid", return_value=1000)
+    @patch.object(cutover.Path, "home", return_value=Path("/home/arthe"))
+    def test_repo_prs_cutover_delegates_to_exact_active_runtime(self, *_identity):
+        runtime = "a" * 40
+        target = "releases/" + runtime
+        proof = b"repo_prs_provider=reviewed\n"
+        with (patch.object(cutover.os, "readlink", return_value=target) as link,
+              patch.object(cutover, "run", side_effect=lambda *args, **kwargs: b"arthe\n" if args[0] == "/usr/bin/systemctl" else run.return_value, return_value=proof) as run):
+            cutover.require_repo_prs_provider(runtime)
+            args = run.call_args.args
+            self.assertEqual(args[:4], ("/usr/bin/python3", "-B", "-I", "-c"))
+            self.assertIn("from gway_remote.mcp_repo_prs_preflight import require_repo_prs_provider", args[4])
+            compile(args[4], "<repo-prs-preflight>", "exec")
+            self.assertEqual(args[5], str(cutover.STAGED.parent / target))
+            self.assertEqual(run.call_args.kwargs, {"limit": 15})
+            self.assertEqual(link.call_count, 2)
+            for bad in (b"", b"repo_prs_provider=reviewed\nextra\n"):
+                run.return_value = bad
+                with self.assertRaisesRegex(RuntimeError, "proof did not match"):
+                    cutover.require_repo_prs_provider(runtime)
+            run.return_value = proof
+            link.side_effect = [target, "releases/" + "b" * 40]
+            with self.assertRaisesRegex(RuntimeError, "proof did not match"):
+                cutover.require_repo_prs_provider(runtime)
+            run.reset_mock()
+            link.side_effect = None
+            link.return_value = "releases/" + "b" * 40
+            with self.assertRaisesRegex(RuntimeError, "unexpected active release"):
+                cutover.require_repo_prs_provider(runtime)
+            with self.assertRaises(ValueError):
+                cutover.require_repo_prs_provider("../unsafe")
+            self.assertTrue(all(c.args[0] == "/usr/bin/systemctl" for c in run.call_args_list))
+
+    @patch.object(cutover.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="arthe", pw_dir="/home/arthe"))
+    @patch.object(cutover.os, "geteuid", return_value=1000)
+    @patch.object(cutover.Path, "home", return_value=Path("/home/arthe"))
+    def test_repo_prs_cutover_bootstraps_only_selected_release(self, *_identity):
+        # Exercise the real isolated interpreter without any live provider:
+        # an absent helper in the selected release must not import the checkout.
+        runtime = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp)
+            release = prefix / "releases" / runtime
+            package = release / "gway_remote"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("")
+            helper = package / "mcp_repo_prs_preflight.py"
+            helper.write_text("def require_repo_prs_provider():\n    return None\n")
+            staged = prefix / "current"
+            staged.symlink_to("releases/" + runtime)
+            real_run = cutover.run
+            with patch.object(cutover, "STAGED", staged), patch.object(cutover, "run", side_effect=lambda *args, **kwargs: b"arthe\n" if args[0] == "/usr/bin/systemctl" else real_run(*args, **kwargs)):
+                cutover.require_repo_prs_provider(runtime)
+                helper.unlink()
+                with self.assertRaises(cutover.subprocess.CalledProcessError):
+                    cutover.require_repo_prs_provider(runtime)
+
     def test_typed_routes_are_fixed_and_independently_reversible(self):
         for name in ("recurring-get", "task-cancel", "github-commit-checks", "github-workflow-runs", "github-branch-rules"):
             _, flag, _, _, path, content = cutover.next_route_spec("node", name)
@@ -47,6 +116,135 @@ class CutoverTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "preflight did not match"):
                 cutover.next_route_phase("enable-recurring-get", "a" * 40)
             apply.assert_not_called()
+
+    def test_linked_pr_cutover_validates_provider_before_touching_either_peer(self):
+        with (patch.object(cutover, "verify_runtime"),
+              patch.object(cutover, "require_repo_prs_provider",
+                           side_effect=RuntimeError("provider not reviewed")) as check,
+              patch.object(cutover, "next_route_preflight") as preflight,
+              patch.object(cutover, "next_route_apply") as apply,
+              patch.object(cutover, "remote", return_value=b"typed_route_rollback=github-issue-prs") as remote):
+            for action in ("preflight", "enable", "verify"):
+                with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, "provider not reviewed"):
+                    cutover.next_route_phase(action + "-github-issue-prs", "a" * 40)
+            self.assertEqual([call.args for call in check.call_args_list], [("a" * 40,)] * 3)
+            preflight.assert_not_called()
+            apply.assert_not_called()
+            remote.assert_not_called()
+            check.reset_mock()
+            cutover.next_route_phase("rollback-github-issue-prs", "a" * 40)
+            check.assert_not_called()
+            apply.assert_called_once_with("node", "github-issue-prs", False)
+            remote.assert_called_once_with("watchtower-rollback-github-issue-prs", runtime="a" * 40)
+
+    def test_linked_pr_provider_uses_canonical_installed_registry_and_catalog(self):
+        from gway_remote import mcp_repo_prs_preflight as gate
+        from gway_remote.mcp_https_read_contract import REPO_PRS_PROVIDER_SHA
+        from gway_remote.mcp_installed_providers import discover_installed_providers
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            registry = home / "providers"
+            registry.mkdir(mode=0o755)
+            executable = home / ".local/share/gway-repo/releases" / REPO_PRS_PROVIDER_SHA / "bin/gway-repo-mcp"
+            executable.parent.mkdir(parents=True)
+            executable.write_text("#!/bin/sh\nexit 1\n")
+            executable.chmod(0o755)
+            manifest = registry / "repo.json"
+            declared = {"source_id": "repo", "revision": REPO_PRS_PROVIDER_SHA,
+                        "executable": str(executable), "argv": [str(executable)]}
+            manifest.write_text(json.dumps(declared))
+            manifest.chmod(0o644)
+            schema = {"type": "object", "properties": {
+                "repository": {"type": "string"}, "number": {"type": "integer", "minimum": 1}},
+                "required": ["repository", "number"], "additionalProperties": False}
+            tool = {"name": "prs", "annotations": {"readOnlyHint": True}, "inputSchema": schema}
+
+            original_lstat = Path.lstat
+            owners = {registry: 0, manifest: 0}
+
+            def root_owned(path):
+                info = original_lstat(path)
+                if path in owners:
+                    return SimpleNamespace(st_uid=owners[path], st_mode=info.st_mode, st_size=info.st_size)
+                return info
+
+            with (patch.object(Path, "home", return_value=home),
+                  patch.object(Path, "lstat", root_owned),
+                  patch.object(gate, "discover_installed_providers",
+                               side_effect=lambda: discover_installed_providers(registry)),
+                  patch("gway_remote.mcp_node_providers.os.geteuid", return_value=1000),
+                  patch("gway_remote.mcp_node_providers.pwd.getpwuid",
+                        return_value=SimpleNamespace(pw_name="arthe")),
+                  patch("gway_remote.mcp_node_providers.list_source_tools",
+                        return_value=[tool]) as catalog):
+                gate.require_repo_prs_provider()
+                registration = catalog.call_args.args[0]
+                self.assertEqual(registration.revision, REPO_PRS_PROVIDER_SHA)
+                self.assertEqual(registration.argv, (str(executable),))
+                self.assertEqual(registration.run_as, "arthe")
+                catalog.reset_mock()
+
+                # The runtime's real directory, manifest and executable checks
+                # must fail *before* any provider process is opened.
+                for path, bad_mode, good_mode in ((registry, 0o777, 0o755),
+                                                  (manifest, 0o666, 0o644),
+                                                  (executable, 0o777, 0o755),
+                                                  (executable, 0o644, 0o755)):
+                    with self.subTest(path=path.name, mode=bad_mode):
+                        try:
+                            path.chmod(bad_mode)
+                            with self.assertRaises(ValueError):
+                                gate.require_repo_prs_provider()
+                        finally:
+                            path.chmod(good_mode)
+                owners[registry] = 1000
+                try:
+                    with self.assertRaisesRegex(ValueError, "untrusted provider installation directory"):
+                        gate.require_repo_prs_provider()
+                finally:
+                    owners[registry] = 0
+                target = executable.with_name("other")
+                executable.rename(target)
+                executable.symlink_to(target)
+                try:
+                    with self.assertRaisesRegex(ValueError, "unsafe provider executable"):
+                        gate.require_repo_prs_provider()
+                finally:
+                    executable.unlink()
+                    target.rename(executable)
+                for update in ({"revision": "0" * 40}, {"argv": [str(executable), "--other"]}):
+                    manifest.write_text(json.dumps({**declared, **update}))
+                    with self.assertRaisesRegex(RuntimeError, "reviewed linked-PR release"):
+                        gate.require_repo_prs_provider()
+                manifest.write_text(json.dumps({**declared, "unknown": True}))
+                with self.assertRaisesRegex(ValueError, "invalid provider manifest"):
+                    gate.require_repo_prs_provider()
+                manifest.write_text(json.dumps(declared))
+                catalog.assert_not_called()
+
+                # Canonical discovery rejects malformed/duplicate catalogs and
+                # the same access classifier rejects a destructive declaration.
+                for tools in ([], [tool, tool], [{**tool, "annotations": {"readOnlyHint": False}}],
+                              [{**tool, "annotations": {"readOnlyHint": True, "destructiveHint": True}}],
+                              [{**tool, "inputSchema": {"type": "array"}}],
+                              [{**tool, "inputSchema": {**schema, "required": ["repository"]}}],
+                              [{**tool, "inputSchema": {**schema, "properties": {
+                                  **schema["properties"], "number": {"type": "string"}}}}]):
+                    with self.subTest(tools=tools), self.assertRaises(RuntimeError):
+                        catalog.return_value = tools
+                        gate.require_repo_prs_provider()
+                catalog.return_value = [tool]
+                gate.require_repo_prs_provider()
+
+    def test_linked_pr_workflow_exposes_only_existing_owner_cutover_phases(self):
+        flow = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
+        for phase in ("preflight", "enable", "verify", "rollback"):
+            name = phase + "-github-issue-prs"
+            self.assertIn(name, flow)
+            self.assertIn(name, cutover.NEXT_ROUTE_PHASES)
+        self.assertIn("*-github-issue-prs|", flow)
+        self.assertNotIn("pull_request:", flow)
 
     def test_scheduled_pilot_requires_exact_rollout_and_drop_is_independent(self):
         node_drop = cutover.schedule_drop("node")

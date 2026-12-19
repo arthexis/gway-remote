@@ -83,7 +83,8 @@ def _provider_relay_receipt(request_id, operation, phase, *, started, error=None
         pass
 
 
-def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
+def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False,
+              require_reviewed_repo_prs=False):
     """One message per process, no interactive shell or arbitrary Python calls."""
     protocol_started = time.monotonic_ns()
     require_account()
@@ -109,6 +110,10 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         validate_abb_relay_request(req)
         if op in (ABB_PROVIDER_READ_OPERATIONS | ABB_DEPLOYMENT_OPERATIONS) and trusted_relay is not True:
             raise PermissionError("ABB provider read requires trusted relay")
+    if require_reviewed_repo_prs and (trusted_relay is not True or host != "gway-001"
+                                      or op != "provider_read" or req.get("provider") != "repo"
+                                      or req.get("tool") != "prs"):
+        raise PermissionError("reviewed repo prs guard requires exact private read")
     rid = validate_request_id(req["request_id"])
     if op in ("submit", "result", "cancel", "submit_profile", "result_profile", "cancel_profile"):
         from .periodic_health_contract import slot_for
@@ -224,6 +229,13 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             _provider_relay_receipt(rid, operation, "received", started=protocol_started)
         registry_started = time.monotonic_ns()
         registrations = discover_installed_providers()
+        if require_reviewed_repo_prs:
+            from .mcp_https_read_contract import repo_prs_provider_compatible
+            # Check the exact registry snapshot passed to node dispatch. A
+            # manifest change between offer and delivery cannot select an
+            # unreviewed provider; SSH and unrelated reads are unaffected.
+            if not repo_prs_provider_compatible(registrations):
+                raise PermissionError("reviewed repo prs release unavailable")
         registry_ms = (time.monotonic_ns() - registry_started) // 1_000_000
         if host == RELAY_ONLY_NODE:
             # Only exact OCPP reads or fixed Drive discovery are admitted.
