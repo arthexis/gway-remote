@@ -221,3 +221,46 @@ SSH exits and permission/policy failures retain their existing rejection
 semantics. Never interpret either 503 or a lost SSH response as proof that a
 write did not run: reconcile canonical application receipts before proceeding.
 No automatic retries, failover, stale routing or additional authority.
+
+### SSH delivery evidence across Watchtower activation (#1114)
+
+On 2026-12-16 the gateway reported SSH exit 255 for relay request
+`f3822db2a15961c9b3240ab55f169fb4`; the node recorded both `received`
+and `returned`. The latter was emitted before serialization and stdout
+flush. Provider work completed, but the evidence does not establish whether
+the reply reached the local SSH client, or what caused its exit. Deployment
+run 49892440437 confirms gateway restart tasks; buffered workflow timestamps
+are not per-process termination evidence.
+
+For the three reviewed deadline routes, the gateway now emits
+`gway_provider_ssh` with the relay request ID, node, static operation,
+gateway PID and elapsed time. Join these records to the existing HTTP
+rejection/incident ID and the node's `gway_provider_relay` journal.
+
+- `ssh_start` precedes invocation; it is not proof of dispatch. If no
+  terminal gateway record exists, correlate the gateway PID with the unit
+  lifecycle and node receipts. Missing records alone prove nothing.
+- Node `returned` means the provider returned. `reply_flushed` confirms
+  local stdout flush, not reception at Watchtower. `reply_encode_failed`
+  and `reply_write_failed` identify failures at that boundary.
+- `ssh_reply_verified` means the zero-exit reply passed the existing
+  node/ID check. `ssh_exit` records the actual exit status and only fixed
+  reply-state and SSH-hint categories, never stdout, stderr or RPC data.
+- Exit 255 plus a complete, bounded, exact node/request-ID-matching result
+  or reviewed timeout envelope (without a contradictory denial hint) yields
+  HTTP 503 with `ssh_reply_exit` in the private incident log. The result is
+  **not** returned because SSH failed. Other exits, empty, malformed,
+  oversized, duplicate-key, mismatched or incomplete replies and
+  authentication/host-key hints remain fail-closed as before.
+- SSH hints (host key, authentication, connection setup/loss, unclassified)
+  are advisory only; remote stderr can imitate client diagnostics. Verify
+  genuine authentication/host-key denial or a process termination using
+  independent SSH/systemd evidence. Do not infer dispatch state from a hint.
+
+No change to enrollment, authorized operations, deadlines, SSH pinning, or
+retry policy. An uncertain write must be reconciled through its existing
+canonical application receipt, never blindly replayed. During a separately
+authorized ordinary rollout, capture bounded read-only probes before/during/
+after activation; correlate the safe IDs and gateway PID with the node flush
+and service lifecycle. Do not induce production failures or interpret a
+successful sample as reproduction of the historical exit.
