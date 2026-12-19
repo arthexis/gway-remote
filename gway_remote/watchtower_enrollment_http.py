@@ -206,10 +206,13 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                                 raise EnrollmentRejected("managed bootstrap profile mismatch")
                             from .bootstrap_remote_only import verify_host_proof
                             stage = "host_proof"
-                            verify_host_proof(provisioner.ledger, _session, device, public_key, data["signature"])
-                            # Fail closed until restricted transport and atomic admission
-                            # are integrated. Proof alone must never acknowledge completion.
+                            host_key = verify_host_proof(provisioner.ledger, _session, device, public_key, data["signature"])
+                            from .managed_satellite import prepare_transport
                             stage = "restricted_transport"
+                            prepare_transport(provisioner.ledger, _session, device, public_key, host_key,
+                                              profile=REMOTE_ONLY_PROFILE)
+                            # Transport alone does not grant execution eligibility.
+                            stage = "ledger_commit"
                             raise EnrollmentRejected("remote-only completion not yet enabled")
                         elif data["profile"] in MANAGED_PROFILES:
                             stage = "session_binding"
