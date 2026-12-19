@@ -47,25 +47,31 @@
     path: /usr/sbin/wayvnc-control.py
     follow: false
   register: exec_wayvnc_controller
+  when: not (gway_remote_core_only | default(false))
 
 - name: Remove managed WayVNC override when vendor controller is absent
   ansible.builtin.file:
     path: /etc/systemd/system/wayvnc-control.service.d/40-gway-runtime-acl.conf
     state: absent
   register: exec_wayvnc_removed_override
-  when: not (exec_wayvnc_controller.stat.exists | default(false))
+  when:
+    - not (gway_remote_core_only | default(false))
+    - not (exec_wayvnc_controller.stat.exists | default(false))
 
 - name: Inspect systemd reload requirement after removing vendor integration
   ansible.builtin.command:
     argv: [systemctl, show, wayvnc-control.service, --property=NeedDaemonReload, --value]
   register: exec_wayvnc_removal_reload
   changed_when: false
-  when: not (exec_wayvnc_controller.stat.exists | default(false))
+  when:
+    - not (gway_remote_core_only | default(false))
+    - not (exec_wayvnc_controller.stat.exists | default(false))
 
 - name: Reload systemd after removing absent vendor integration
   ansible.builtin.systemd:
     daemon_reload: true
   when:
+    - not (gway_remote_core_only | default(false))
     - not (exec_wayvnc_controller.stat.exists | default(false))
     - exec_wayvnc_removed_override.changed or (exec_wayvnc_removal_reload.stdout | trim == 'yes')
 
@@ -77,7 +83,9 @@
     - /usr/local/lib/gway-remote/wayvnc-control.py
     - /run/gway-wayvnc-controller-generation
     - /run/gway-wayvnc-controller-pending
-  when: not (exec_wayvnc_controller.stat.exists | default(false))
+  when:
+    - not (gway_remote_core_only | default(false))
+    - not (exec_wayvnc_controller.stat.exists | default(false))
 
 - name: Refuse unsafe WayVNC controller
   ansible.builtin.assert:
@@ -85,7 +93,9 @@
       - exec_wayvnc_controller.stat.isreg | default(false)
       - not (exec_wayvnc_controller.stat.islnk | default(false))
       - exec_wayvnc_controller.stat.uid == 0
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Install managed WayVNC launcher directory
   ansible.builtin.file:
@@ -94,7 +104,9 @@
     owner: root
     group: root
     mode: '0755'
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Install managed WayVNC launcher
   ansible.builtin.copy:
@@ -104,13 +116,17 @@
     mode: '0644'
     src: wayvnc-control.py
   register: exec_wayvnc_launcher
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Validate managed launcher against installed vendor source
   ansible.builtin.command:
     argv: [/usr/bin/python3, /usr/local/lib/gway-remote/wayvnc-control.py, --check]
   changed_when: false
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Create WayVNC controller drop-in directory
   ansible.builtin.file:
@@ -119,7 +135,9 @@
     owner: root
     group: root
     mode: '0755'
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Install package-independent WayVNC controller override
   ansible.builtin.copy:
@@ -132,26 +150,33 @@
       ExecStart=
       ExecStart=/usr/bin/python3 /usr/local/lib/gway-remote/wayvnc-control.py
   register: exec_wayvnc_override
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Inspect systemd reload requirement for managed WayVNC override
   ansible.builtin.command:
     argv: [systemctl, show, wayvnc-control.service, --property=NeedDaemonReload, --value]
   register: exec_wayvnc_install_reload
   changed_when: false
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Inspect effective WayVNC controller ExecStart
   ansible.builtin.command:
     argv: [systemctl, show, wayvnc-control.service, --property=ExecStart, --value]
   register: exec_wayvnc_effective_start
   changed_when: false
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Reload systemd for managed WayVNC override
   ansible.builtin.systemd:
     daemon_reload: true
   when:
+    - not (gway_remote_core_only | default(false))
     - exec_wayvnc_controller.stat.exists | default(false)
     - >-
       exec_wayvnc_override.changed or
@@ -168,20 +193,25 @@
     exec_wayvnc_verified_start.rc != 0 or
     'argv[]=/usr/bin/python3 /usr/local/lib/gway-remote/wayvnc-control.py ;' not in
     exec_wayvnc_verified_start.stdout
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Inspect effective WayVNC controller process
   ansible.builtin.command:
     argv: [systemctl, show, wayvnc-control.service, --property=MainPID, --value]
   register: exec_wayvnc_pid
   changed_when: false
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Inspect running controller command line
   ansible.builtin.slurp:
     src: "/proc/{{ exec_wayvnc_pid.stdout | trim }}/cmdline"
   register: exec_wayvnc_cmdline
   when:
+    - not (gway_remote_core_only | default(false))
     - exec_wayvnc_controller.stat.exists | default(false)
     - exec_wayvnc_pid.stdout | int > 0
 
@@ -189,14 +219,18 @@
   ansible.builtin.stat:
     path: /run/gway-wayvnc-controller-generation
   register: exec_wayvnc_generation
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Compute installed launcher checksum
   ansible.builtin.stat:
     path: /usr/local/lib/gway-remote/wayvnc-control.py
     checksum_algorithm: sha256
   register: exec_wayvnc_checksum
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Compute installed vendor controller checksum
   ansible.builtin.stat:
@@ -204,7 +238,9 @@
     checksum_algorithm: sha256
     follow: false
   register: exec_wayvnc_vendor_checksum
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Compute installed controller override checksum
   ansible.builtin.stat:
@@ -212,7 +248,9 @@
     checksum_algorithm: sha256
     follow: false
   register: exec_wayvnc_override_checksum
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Compute complete WayVNC controller generation
   ansible.builtin.set_fact:
@@ -220,20 +258,26 @@
       {{ ([exec_wayvnc_checksum.stat.checksum,
            exec_wayvnc_vendor_checksum.stat.checksum,
            exec_wayvnc_override_checksum.stat.checksum] | join(':')) | hash('sha256') }}
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Read controller generation receipt
   ansible.builtin.slurp:
     src: /run/gway-wayvnc-controller-generation
   register: exec_wayvnc_receipt
-  when: exec_wayvnc_generation.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_generation.stat.exists | default(false)
 
 - name: Inspect pending WayVNC activation
   ansible.builtin.stat:
     path: /run/gway-wayvnc-controller-pending
     follow: false
   register: exec_wayvnc_pending
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Determine whether WayVNC activation is required
   ansible.builtin.set_fact:
@@ -245,7 +289,9 @@
            (exec_wayvnc_cmdline.content | default('') | b64decode) or
            (exec_wayvnc_receipt.content | default('') | b64decode | trim) !=
            exec_wayvnc_desired_generation)) }}
-  when: exec_wayvnc_controller.stat.exists | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_controller.stat.exists | default(false)
 
 - name: Persist WayVNC activation intent before restart
   ansible.builtin.copy:
@@ -255,6 +301,7 @@
     group: root
     mode: '0600'
   when:
+    - not (gway_remote_core_only | default(false))
     - exec_wayvnc_controller.stat.exists | default(false)
     - exec_wayvnc_activation_required | bool
 
@@ -262,6 +309,7 @@
   ansible.builtin.command:
     argv: [systemctl, restart, wayvnc-control.service]
   when:
+    - not (gway_remote_core_only | default(false))
     - exec_wayvnc_controller.stat.exists | default(false)
     - exec_wayvnc_activation_required | bool
   register: exec_wayvnc_restart
@@ -270,7 +318,9 @@
   ansible.builtin.command:
     argv: [systemctl, is-active, wayvnc-control.service]
   changed_when: false
-  when: exec_wayvnc_restart.changed | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_restart.changed | default(false)
 
 - name: Inspect restarted WayVNC controller MainPID
   ansible.builtin.command:
@@ -278,13 +328,17 @@
   register: exec_wayvnc_restarted_pid
   changed_when: false
   failed_when: exec_wayvnc_restarted_pid.rc != 0 or (exec_wayvnc_restarted_pid.stdout | int <= 0)
-  when: exec_wayvnc_restart.changed | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_restart.changed | default(false)
 
 - name: Read restarted WayVNC controller command line
   ansible.builtin.slurp:
     src: "/proc/{{ exec_wayvnc_restarted_pid.stdout | trim }}/cmdline"
   register: exec_wayvnc_restarted_cmdline
-  when: exec_wayvnc_restart.changed | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_restart.changed | default(false)
 
 - name: Verify restarted WayVNC controller runs managed launcher
   ansible.builtin.assert:
@@ -293,7 +347,9 @@
         (exec_wayvnc_restarted_cmdline.content | b64decode).split('\x00')[:2] ==
         ['/usr/bin/python3', '/usr/local/lib/gway-remote/wayvnc-control.py']
     fail_msg: Restarted WayVNC controller is not running the managed launcher; activation remains pending.
-  when: exec_wayvnc_restart.changed | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_restart.changed | default(false)
 
 - name: Record successfully activated controller generation
   ansible.builtin.copy:
@@ -302,13 +358,17 @@
     owner: root
     group: root
     mode: '0600'
-  when: exec_wayvnc_restart.changed | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_restart.changed | default(false)
 
 - name: Clear completed WayVNC activation intent
   ansible.builtin.file:
     path: /run/gway-wayvnc-controller-pending
     state: absent
-  when: exec_wayvnc_restart.changed | default(false)
+  when:
+    - not (gway_remote_core_only | default(false))
+    - exec_wayvnc_restart.changed | default(false)
 
 - name: Refresh selected executor runtime after controller activation
   ansible.builtin.stat:
@@ -336,6 +396,7 @@
   ansible.builtin.command:
     argv: [setfacl, -m, "u:vnc:rx", "/run/user/{{ getent_passwd[gway_remote_exec_run_user][1] }}"]
   when:
+    - not (gway_remote_core_only | default(false))
     - exec_selected_runtime.stat.mode == '0770'
     - "'user:vnc:rwx' in (exec_runtime_acl.stdout_lines | default([]))"
 

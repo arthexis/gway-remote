@@ -1,0 +1,148 @@
+---
+# Deliberately not the full appliance role. The shared package, executor and
+# restricted relay tasks are the foundation of managed remote-only profiles.
+- name: Converge pinned remote-only management
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  become: true
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+    gway_remote_install_root: /opt/gway-remote
+    gway_remote_exec_user: gway-exec
+    gway_remote_exec_state_dir: /var/lib/gway-exec
+    gway_remote_runner_user: "{{ gway_remote_exec_run_user }}"
+    gway_remote_resolved_executor_user: "{{ gway_remote_exec_run_user }}"
+    gway_remote_core_only: true
+  tasks:
+    - name: Require intended supported host, reviewed revision and executor
+      ansible.builtin.assert:
+        that:
+          - ansible_hostname == bootstrap_node
+          - bootstrap_node is match('^gway-[0-9]{3}$')
+          - bootstrap_node != 'gway-001'
+          - ansible_os_family == 'Debian'
+          - ansible_architecture in ['aarch64', 'x86_64']
+          - ansible_service_mgr == 'systemd'
+          - bootstrap_revision is match('^[0-9a-f]{40}$')
+          - gway_remote_exec_run_user is match('^[a-z_][a-z0-9_-]*$')
+          - gway_remote_exec_run_user not in ['root', 'gway-exec', 'gway-relay']
+          - gway_exec_relay_public_key is match('^ssh-ed25519 [A-Za-z0-9+/=]+$')
+    - name: Verify exact reviewed source revision
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}/..", rev-parse, --verify, HEAD]
+      register: core_revision
+      changed_when: false
+      failed_when: core_revision.rc != 0 or core_revision.stdout != bootstrap_revision
+    - name: Verify clean reviewed source before install
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}/..", status, --porcelain, --untracked-files=all]
+      register: core_dirty
+      changed_when: false
+      failed_when: core_dirty.rc != 0 or core_dirty.stdout | trim != ''
+    - name: Verify persisted selection before any provisioning
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -B
+          - "{{ playbook_dir }}/../scripts/resolve-executor-user.py"
+          - --installer
+          - "{{ gway_remote_exec_run_user }}"
+          - --override
+          - "{{ gway_remote_exec_run_user }}"
+      register: core_selection
+      changed_when: false
+      failed_when: core_selection.rc != 0 or core_selection.stdout != gway_remote_exec_run_user
+    - name: Inspect existing root executor identity
+      ansible.builtin.stat:
+        path: /etc/gway-remote/executor-identity.json
+        follow: false
+      register: core_policy
+    - name: Require existing safe executor identity
+      ansible.builtin.assert:
+        that:
+          - core_policy.stat.exists
+          - core_policy.stat.isreg | default(false)
+          - not (core_policy.stat.islnk | default(false))
+          - core_policy.stat.uid == 0
+          - core_policy.stat.mode in ['0600', '0644']
+    - name: Make non-secret policy readable for the selected executor
+      ansible.builtin.file:
+        path: /etc/gway-remote/executor-identity.json
+        mode: '0644'
+        follow: false
+    - name: Converge dormant executor prerequisites
+      ansible.builtin.include_tasks: roles/gway_remote/tasks/node-exec-prepare.yml
+    - name: Prepare selected account before guarded package activation
+      ansible.builtin.include_tasks: roles/gway_remote/tasks/node-exec-selected-prerequisites.yml
+    - name: Require minimal runtime without desktop-specific ACL
+      ansible.builtin.assert:
+        that: exec_runtime_reconciled.stat.mode == '0700'
+    - name: Ensure root-controlled package root
+      ansible.builtin.file:
+        path: "{{ gway_remote_install_root }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+        follow: false
+    - name: Install exact package using existing guarded archive activation
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -B
+          - "{{ playbook_dir }}/../scripts/install-package-archive.py"
+          - --source
+          - "{{ playbook_dir }}/.."
+          - --root
+          - "{{ gway_remote_install_root }}"
+          - --guard-executor
+      register: core_package
+      changed_when: core_package.rc == 0 and ((core_package.stdout | from_json).changed | bool)
+    - name: Converge selected identity using canonical transition
+      ansible.builtin.include_tasks: roles/gway_remote/tasks/node-exec-select.yml
+    - name: Verify existing relay key before convergence
+      ansible.builtin.stat:
+        path: /var/lib/gway-relay/.ssh/authorized_keys
+        follow: false
+      register: core_relay_key
+    - name: Refuse unsafe existing relay key
+      ansible.builtin.assert:
+        that:
+          - not core_relay_key.stat.exists or (core_relay_key.stat.isreg and not core_relay_key.stat.islnk and core_relay_key.stat.uid == 0 and core_relay_key.stat.mode == '0644')
+    - name: Refuse silent relay key replacement
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - "import sys,pathlib; expected='restrict,no-agent-forwarding,no-port-forwarding,no-pty,no-user-rc,no-X11-forwarding '+sys.argv[1]; assert pathlib.Path('/var/lib/gway-relay/.ssh/authorized_keys').read_text().strip()==expected"
+          - "{{ gway_exec_relay_public_key }}"
+      changed_when: false
+      when: core_relay_key.stat.exists
+    - name: Converge existing restricted SSH relay
+      ansible.builtin.include_tasks: roles/gway_remote/tasks/node-exec-relay.yml
+    - name: Verify canonical relay policy
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, "{{ playbook_dir }}/../scripts/verify-exec-relay-policy.py"]
+      changed_when: false
+    - name: Verify effective SSH and sudo policy
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [/usr/sbin/sshd, -t]
+        - [/usr/sbin/visudo, -cf, /etc/sudoers.d/gway-exec-relay]
+      changed_when: false
+    - name: Verify installed receiver as selected unprivileged account
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/sudo
+          - -n
+          - -H
+          - -u
+          - "{{ gway_remote_exec_run_user }}"
+          - /usr/bin/env
+          - "PYTHONPATH={{ gway_remote_install_root }}"
+          - /usr/bin/python3
+          - -c
+          - "from gway_remote.node_exec_worker import require_account; require_account()"
+      changed_when: false
