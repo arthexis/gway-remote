@@ -1309,6 +1309,11 @@ def require_repo_prs_provider(runtime):
     # never from the workflow checkout or a Python search path supplied by a caller.
     if re.fullmatch(r"[0-9a-f]{40}", runtime) is None:
         raise ValueError("invalid linked-PR cutover runtime")
+    account = pwd.getpwuid(os.geteuid())
+    worker_user = run("/usr/bin/systemctl", "show", "-p", "User", "--value", WORKER).decode().strip()
+    if (os.geteuid() == 0 or account.pw_name != ROLE["node"]
+            or worker_user != account.pw_name or Path.home() != Path(account.pw_dir)):
+        raise PermissionError("linked-PR preflight identity does not match worker")
     target = "releases/" + runtime
     if os.readlink(STAGED) != target:
         raise RuntimeError("unexpected active release")
