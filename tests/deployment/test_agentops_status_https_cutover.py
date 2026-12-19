@@ -15,12 +15,25 @@ spec.loader.exec_module(cutover)
 
 
 class CutoverTests(unittest.TestCase):
-    def test_repo_prs_cutover_delegates_to_exact_active_runtime(self):
+    @patch.object(cutover.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="arthe", pw_dir="/home/arthe"))
+    @patch.object(cutover.os, "geteuid", return_value=1000)
+    @patch.object(cutover.Path, "home", return_value=Path("/home/arthe"))
+    def test_repo_prs_cutover_rejects_wrong_worker_identity(self, *_identity):
+        with patch.object(cutover, "run", return_value=b"root\n"), \
+                patch.object(cutover.os, "readlink") as link:
+            with self.assertRaises(PermissionError):
+                cutover.require_repo_prs_provider("a" * 40)
+            link.assert_not_called()
+
+    @patch.object(cutover.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="arthe", pw_dir="/home/arthe"))
+    @patch.object(cutover.os, "geteuid", return_value=1000)
+    @patch.object(cutover.Path, "home", return_value=Path("/home/arthe"))
+    def test_repo_prs_cutover_delegates_to_exact_active_runtime(self, *_identity):
         runtime = "a" * 40
         target = "releases/" + runtime
         proof = b"repo_prs_provider=reviewed\n"
         with (patch.object(cutover.os, "readlink", return_value=target) as link,
-              patch.object(cutover, "run", return_value=proof) as run):
+              patch.object(cutover, "run", side_effect=lambda *args, **kwargs: b"arthe\n" if args[0] == "/usr/bin/systemctl" else run.return_value, return_value=proof) as run):
             cutover.require_repo_prs_provider(runtime)
             args = run.call_args.args
             self.assertEqual(args[:4], ("/usr/bin/python3", "-B", "-I", "-c"))
@@ -44,9 +57,12 @@ class CutoverTests(unittest.TestCase):
                 cutover.require_repo_prs_provider(runtime)
             with self.assertRaises(ValueError):
                 cutover.require_repo_prs_provider("../unsafe")
-            run.assert_not_called()
+            self.assertTrue(all(c.args[0] == "/usr/bin/systemctl" for c in run.call_args_list))
 
-    def test_repo_prs_cutover_bootstraps_only_selected_release(self):
+    @patch.object(cutover.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="arthe", pw_dir="/home/arthe"))
+    @patch.object(cutover.os, "geteuid", return_value=1000)
+    @patch.object(cutover.Path, "home", return_value=Path("/home/arthe"))
+    def test_repo_prs_cutover_bootstraps_only_selected_release(self, *_identity):
         # Exercise the real isolated interpreter without any live provider:
         # an absent helper in the selected release must not import the checkout.
         runtime = "a" * 40
@@ -60,7 +76,8 @@ class CutoverTests(unittest.TestCase):
             helper.write_text("def require_repo_prs_provider():\n    return None\n")
             staged = prefix / "current"
             staged.symlink_to("releases/" + runtime)
-            with patch.object(cutover, "STAGED", staged):
+            real_run = cutover.run
+            with patch.object(cutover, "STAGED", staged), patch.object(cutover, "run", side_effect=lambda *args, **kwargs: b"arthe\n" if args[0] == "/usr/bin/systemctl" else real_run(*args, **kwargs)):
                 cutover.require_repo_prs_provider(runtime)
                 helper.unlink()
                 with self.assertRaises(cutover.subprocess.CalledProcessError):
