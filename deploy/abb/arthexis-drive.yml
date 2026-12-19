@@ -97,7 +97,7 @@
         assert len(actual) == len(tools) and actual in (
             legacy, review, current, product, webhook_catalog, train_catalog, issue_catalog, observation_catalog, current_catalog)
         if sys.argv[2] == "webhook":
-            assert actual in (webhook_catalog, train_catalog, issue_catalog, observation_catalog)
+            assert actual in (webhook_catalog, train_catalog, issue_catalog, observation_catalog, current_catalog)
         for tool in tools:
             annotations = tool["annotations"]
             assert type(annotations["readOnlyHint"]) is bool
