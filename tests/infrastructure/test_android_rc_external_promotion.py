@@ -231,3 +231,96 @@ class ExternalPromotionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"fast_review_requires_protected_main"):
                 preflight()
         self.ledger.record.assert_not_called()
+
+    def test_descendant_publication_recovers_existing_draft(self):
+        revision = "c"*40
+        self.state.update(accepted=self.approved, approved=self.approved,
+                          signed={"workflow_sha":self.plan["target_commit"]})
+        self.ledger.db.execute.return_value.fetchone.return_value = (820,)
+        version_cursor = self.ledger.db.execute.return_value
+        self.ledger.db.execute.side_effect = lambda sql, *args: version_cursor if "MAX(version)" in sql else []
+        self.rows.append(self.release())
+        external = Mock()
+        external.api.return_value = {"commit":{"sha":self.c.source_sha}}
+        repo = self.plan["destination"]
+        downloaded = self.apk
+
+        def api(path):
+            if path.startswith("compare/"):
+                old = path.split("/")[1].split("...")[0]
+                self.assertEqual(path, f"compare/{old}...{revision}?per_page=1")
+                return dict(status="ahead", base_commit={"sha":old},
+                            merge_base_commit={"sha":old}, ahead_by=37, behind_by=0)
+            if path.startswith("git/commits/"):
+                return {"tree":{"sha":"b"*40}}
+            if path == "branches/main":
+                return {"commit":{"sha":revision}}
+            raise AssertionError(path)
+
+        def gh(*args):
+            if args == ("api", f"repos/{repo}"):
+                return json.dumps({"full_name":repo,"id":p.SigningBackend.REPOSITORY_ID})
+            if args == ("api", f"repos/{repo}/git/matching-refs/tags/{self.tag}"):
+                return json.dumps([] if self.rows[0]["draft"] else [{"ref":"refs/tags/"+self.tag}])
+            if args == ("api", f"repos/{repo}/commits/{self.tag}"):
+                return json.dumps({"sha":self.plan["target_commit"]})
+            if args == ("api", f"repos/{repo}/releases/71"):
+                return json.dumps(self.rows[0])
+            if args == ("api", f"repos/{repo}/releases/latest"):
+                self.assertFalse(self.rows[0]["draft"])
+                return json.dumps(self.rows[0])
+            if args == ("api", f"repos/{repo}/releases/71", "-X", "PATCH",
+                        "-F", "draft=false", "-f", "make_latest=true"):
+                self.assertEqual(self.writes[-1], "draft-download")
+                self.assertEqual(self.state["approved"], self.approved)
+                self.rows[0] = self.release(draft=False)
+                self.writes.append("publish")
+                return json.dumps(self.rows[0])
+            if args[:2] == ("release","download"):
+                self.assertEqual(args[2], self.tag)
+                self.assertIn(repo, args)
+                (Path(args[args.index("--dir")+1])/"gway-remote.apk").write_bytes(self.apk)
+                self.writes.append("public-download")
+                return ""
+            raise AssertionError(args)  # Includes any attempt to create a release.
+
+        def download(argv, **kw):
+            self.assertEqual(argv, ["gh","api",f"repos/{repo}/releases/assets/72",
+                                    "-H","Accept: application/octet-stream"])
+            kw["stdout"].write(downloaded)
+            self.writes.append("draft-download")
+
+        self.gate.api.side_effect = api
+        self.gate.gh.side_effect = gh
+        with patch.object(p,"binding",return_value=self.plan) as binding, \
+                patch.object(p,"ExternalGate",return_value=external), \
+                patch.object(p,"repository_matches",return_value=True), \
+                patch("gway_remote.android_rc_contracts.protected_review_main"), \
+                patch("gway_remote.android_rc_contracts.premerge_review"), \
+                patch.object(p,"reviewed_source"), \
+                patch("gway_remote.android_rc_promotion.workflow_source",return_value="LEGACY_ANDROID_PUBLISHER_RETIRED"), \
+                patch.object(p,"_tree_path",return_value="b"*40), \
+                patch("gway_remote.android_rc_contracts.successful_run"), \
+                patch("gway_remote.android_rc_coordinator.local_artifact",return_value=Mock(apk_sha256=self.digest)), \
+                patch.object(p,"releases",side_effect=lambda gate, origin: list(self.rows) if origin == repo else []), \
+                patch.object(p,"verify_approval") as approval, \
+                patch("subprocess.run",side_effect=download):
+            downloaded = b"corrupt draft bytes"
+            with self.assertRaisesRegex(ValueError,"external_published_bytes_mismatch"):
+                self.publish(revision=revision)
+            self.assertTrue(self.rows[0]["draft"])
+            self.assertNotIn("published", self.state)
+            self.assertNotIn("publish", self.writes)
+            downloaded = self.apk
+            self.writes.clear()
+            result = self.publish(revision=revision)
+            self.assertEqual(result, {**self.approved,"release_id":71})
+            self.assertEqual(self.state["published"], result)
+            self.assertEqual(self.writes, ["draft-download","publish","public-download"])
+            binding.assert_called_with(self.ledger,self.c,repo,self.plan["publication_revision"])
+            approval.assert_called_with(self.approved,self.gate,61)
+            self.assertEqual(self.publish(revision=revision), result)
+            self.assertEqual(self.writes.count("publish"), 1)
+            self.rows.clear()
+            with self.assertRaisesRegex(ValueError,"publication_repair_requires_existing_release"):
+                self.publish(revision=revision)
