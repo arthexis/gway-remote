@@ -20,8 +20,7 @@ import subprocess
 import tempfile
 
 from .bootstrap_collector import SOURCES
-from .bootstrap_script import REMOTE_ONLY_PROFILE
-from .watchtower_enrollment_ledger import DEVICE
+from .bootstrap_script import REMOTE_ONLY_PROFILE, is_remote_only_device
 from .host_identity import validate_public_key
 from .watchtower_enrollment_ledger import EnrollmentRejected
 from .watchtower_exec_service import CONFIG
@@ -128,7 +127,7 @@ def prepare_transport(ledger, secret, device, public_key, host_key, *, config=CO
     explicit operator repair, not a silent host-key rotation.
     """
     if profile == REMOTE_ONLY_PROFILE:
-        allowed = isinstance(device, str) and DEVICE.fullmatch(device) and device != "gway-001"
+        allowed = is_remote_only_device(device)
         session_identity = ledger.remote_only_session_identity
     elif profile is None:
         allowed = device in SOURCES

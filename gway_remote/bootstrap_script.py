@@ -26,7 +26,7 @@ SATELLITE_PROFILES = (SATELLITE_PROFILE, SATELLITE_PROFILE_V2, SATELLITE_PROFILE
 COLLECTOR_CONTINUATIONS = (COLLECTOR_CONTINUATION, COLLECTOR_CONTINUATION_V2)
 MANAGED_SATELLITE_PROFILES = (SATELLITE_PROFILE_V2, SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, *COLLECTOR_CONTINUATIONS)
 
-# Keep the new profile reserved until its installer and completion are wired.
+# Keep satellite-specific consumers distinct from remote-only.
 MANAGED_PROFILES = MANAGED_SATELLITE_PROFILES
 SATELLITE_REMOTE = "d65a963865fb605e19a8777b5fd39225ebe8344c"
 SATELLITE_REMOTE_V2 = "bc3cd572fd3b21fca1bebf369387b47ef63a6d14"
@@ -36,6 +36,12 @@ SATELLITE_CSMS_V5 = "507da1da1601959590bcf02c7437c775617e698d"
 SATELLITE_REPORTS_V3 = "da178f27c4231d2fbc83b28bde104d707e13e9e9"
 SATELLITE_CSMS = "ed787d8908a3cb4c95e514aa974fecb3999dba4d"
 SATELLITE_REPORTS = "5bf43f8a15517a84cbf22c6f3d39bbfc0fc69152"
+
+
+def is_remote_only_device(device: str) -> bool:
+    # The canonical node installer supports numbered GWay appliances, not ABB
+    # or Watchtower gateways. General named-host enrollment remains unchanged.
+    return isinstance(device, str) and bool(re.fullmatch(r"gway-[0-9]{3,}", device)) and device != "gway-001"
 
 
 def remote_revision(profile: str) -> str:
@@ -102,7 +108,7 @@ checkout gway-remote {remote}
 
 def remote_only_install_script(device: str, relay_public_key: str) -> str:
     """Render only the local installer; central completion is a separate stage."""
-    if not re.fullmatch(r"gway-[0-9]+", device) or device == "gway-001":
+    if not is_remote_only_device(device):
         raise ValueError("unsupported remote-only device")
     if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+(?: [A-Za-z0-9_.@-]+)?", relay_public_key):
         raise ValueError("invalid relay public key")
@@ -123,6 +129,9 @@ git -C "$work/gway-remote" checkout -q --detach {revision}
 [ "$(git -C "$work/gway-remote" rev-parse HEAD)" = {revision} ] || exit 1
 cd "$work/gway-remote"
 sh scripts/provision-remote-only.sh {device} {revision} {shlex.quote(relay_public_key)}
+# Confirm that the active content-addressed package matches the reviewed Git archive.
+package_digest=$(git archive --format=tar HEAD -- gway_remote | sha256sum | cut -d ' ' -f 1)
+[ "$(readlink /opt/gway-remote/gway_remote)" = ".package-releases/$package_digest/gway_remote" ] || exit 1
 '''
 
 
@@ -144,12 +153,14 @@ def satellite_workspace_script(profile: str, device: str = 'gway-003') -> str:
 def render_bootstrap_script(secret: str, device: str, server_key: str,
                             *, repair_host_identity: bool = False,
                             profile: str | None = None,
-                            relay_public_key: str | None = None) -> bytes:
+                            relay_public_key: str | None = None,
+                            client_sha256: str | None = None) -> bytes:
     """Return the established stage-one shell bytes, without side effects."""
     remote_only = profile == REMOTE_ONLY_PROFILE
     if remote_only:
-        if repair_host_identity or relay_public_key is None:
-            raise ValueError("remote-only requires fresh profile and relay key")
+        if (repair_host_identity or relay_public_key is None or not isinstance(client_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", client_sha256)):
+            raise ValueError("remote-only requires fresh profile, relay key and pinned client")
         local_install = remote_only_install_script(device, relay_public_key)
     if not remote_only and profile is not None and (profile not in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS) or device not in ("gway-003", "gway-006")
                                 or (profile == SATELLITE_PROFILE and device != "gway-003")
@@ -200,6 +211,10 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
         dependencies = """export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 curl wireguard-tools""" + (' git ansible-core python3-venv openssh-server' if profile else '') + '\n'
+    client_check = ""
+    if remote_only:
+        client_check = f"""[ "$(sha256sum "$temp/client.py" | cut -d ' ' -f 1)" = "{client_sha256}" ] || exit 1
+"""
     source = f"""#!/bin/sh
 set -eu
 umask 077
@@ -247,11 +262,12 @@ cleanup() {{
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 curl -fsS --proto '=https' --max-redirs 0 'https://register.gelectriic.com/v1/bootstrap/{secret}/client.py' -o "$temp/client.py"
-printf '%s' '{secret}' > "$temp/session"
+{client_check}printf '%s' '{secret}' > "$temp/session"
 {stage_one}{profile_install}{collector_install}"""
     if remote_only:
         # Never acknowledge a managed profile through the legacy WireGuard ACK.
-        source += "echo 'remote-only signed completion not yet implemented' >&2\\nexit 1\\n"
+        source += (f'python3 "$temp/client.py" remote-only-complete --device {device} '
+                   f'--token-file "$temp/session" --revision {remote_revision(profile)}\\n')
     elif profile not in MANAGED_PROFILES:
         source += f"""pub="$(wg show gway public-key)"
 printf '{{"device":"%s","public_key":"%s"{ack_profile}}}' '{device}' "$pub" > "$temp/ack.json"

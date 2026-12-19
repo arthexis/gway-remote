@@ -5,6 +5,7 @@ client artifact stays in this package directory without importing it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -42,13 +43,15 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                 self.wfile.write(encoded)
 
         def _script(self, secret: str, device: str, server_key: str,
-                    *, repair_host_identity: bool = False, profile: str | None = None) -> bytes:
+                    *, repair_host_identity: bool = False, profile: str | None = None,
+                    client_sha256: str | None = None) -> bytes:
             """HTTPS-distributed stage-one script; never includes an invitation token."""
             # URL bearer characters are restricted by the route regexp.
             options = {}
             if profile == REMOTE_ONLY_PROFILE:
                 from .managed_satellite import relay_public_key
                 options["relay_public_key"] = relay_public_key()
+                options["client_sha256"] = client_sha256
             return render_bootstrap_script(secret, device, server_key,
                                            repair_host_identity=repair_host_identity, profile=profile,
                                            **options)
@@ -79,8 +82,15 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         # No replacement transaction is implemented yet: never present a regular
                         # enrollment script as a valid replacement operation.
                         raise EnrollmentRejected("replacement bootstrap not yet supported")
+                    options = {}
+                    if session.get("profile") == REMOTE_ONLY_PROFILE:
+                        client = Path(__file__).with_name("wireguard_satellite.py").read_bytes()
+                        if hashlib.sha256(client).hexdigest() != session["client_sha256"]:
+                            raise EnrollmentRejected("pinned bootstrap client unavailable")
+                        options["client_sha256"] = session["client_sha256"]
                     if bootstrap_match.group(2):
-                        data = Path(__file__).with_name("wireguard_satellite.py").read_bytes()
+                        data = (client if options else
+                                Path(__file__).with_name("wireguard_satellite.py").read_bytes())
                         self._send_artifact(data, "text/x-python; charset=utf-8")
                     else:
                         key = subprocess.run(
@@ -90,7 +100,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         self._send_artifact(
                             self._script(bootstrap_match.group(1), session["device"], key,
                                          repair_host_identity=session["repair_host_identity"],
-                                         profile=session.get("profile")),
+                                         profile=session.get("profile"), **options),
                             "text/x-shellscript; charset=utf-8",
                         )
                 except (EnrollmentRejected, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
@@ -183,6 +193,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
             )
             if completion and not read_only_stage and provisioner is not None:
                 stage = "request_validation"
+                reply = {"complete": True}
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
                     if not 0 < size <= 4096:
@@ -207,13 +218,22 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                             from .bootstrap_remote_only import verify_host_proof
                             stage = "host_proof"
                             host_key = verify_host_proof(provisioner.ledger, _session, device, public_key, data["signature"])
+                            stage = "runtime_receipt"
+                            provisioner.ledger.record_remote_only_runtime(_session, device, public_key, host_key)
                             from .managed_satellite import prepare_transport
                             stage = "restricted_transport"
                             prepare_transport(provisioner.ledger, _session, device, public_key, host_key,
                                               profile=REMOTE_ONLY_PROFILE)
                             stage = "ledger_commit"
-                            provisioner.ledger.complete_bootstrap(_session, device, public_key,
-                                                                  profile=REMOTE_ONLY_PROFILE, managed_host_key=host_key)
+                            if not provisioner.ledger.complete_bootstrap(_session, device, public_key,
+                                                                         profile=REMOTE_ONLY_PROFILE, managed_host_key=host_key):
+                                raise EnrollmentRejected("remote-only completion rejected")
+                            reply = {"complete": True, "profile": REMOTE_ONLY_PROFILE,
+                                     "installer_revision": session["installer_revision"],
+                                     "client_sha256": session["client_sha256"],
+                                     "wireguard_enrolled": True, "runtime_configured": True,
+                                     "transport_verified": True, "execution_eligibility": "eligible",
+                                     "execution_terminal": "unverified"}
                         elif data["profile"] in MANAGED_PROFILES:
                             stage = "session_binding"
                             if provisioner.ledger.bootstrap_session(_session).get("profile") != data["profile"]:
@@ -242,7 +262,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         "bootstrap completion rejected: stage=%s category=%s", stage, type(exc).__name__)
                     self._send(403, {"error": "enrollment_rejected"})
                 else:
-                    self._send(200, {"complete": True})
+                    self._send(200, reply)
                 return
             if self.path != "/v1/enroll":
                 self._send(404, {"error": "not_found"})

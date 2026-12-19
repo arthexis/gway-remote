@@ -664,7 +664,7 @@ def provision_collector(device, token, relay_checkout, revision):
 def complete_remote_only(device, token, revision):
     """Sign completion using the existing local identity, without Collector access."""
     import stat
-    if (os.geteuid() != 0 or not re.fullmatch(r"gway-[0-9]{3}", device)
+    if (os.geteuid() != 0 or not re.fullmatch(r"gway-[0-9]{3,}", device)
             or device == "gway-001" or _run("hostname", "-s") != device
             or not re.fullmatch(r"[0-9a-f]{40}", revision)):
         raise PermissionError("intended root console and reviewed revision required")
@@ -680,9 +680,11 @@ def complete_remote_only(device, token, revision):
     info = key.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
         raise PermissionError("existing private host key required")
+    import hashlib
+    client_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     namespace = "gway-remote-only-bootstrap-v1"
     profile = "remote-only-v1"
-    message = ("\n".join((namespace + "-complete", profile, revision,
+    message = ("\n".join((namespace + "-complete", profile, revision, client_sha256,
                          token, device, public)) + "\n").encode("ascii")
     signed = subprocess.run(
         ["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", namespace],
@@ -694,9 +696,14 @@ def complete_remote_only(device, token, revision):
                       data=body, headers={"Content-Type": "application/json"}, method="POST")
     with build_opener(NoRedirect()).open(request, timeout=60) as response:
         raw = response.read(1025)
-        if response.status != 200 or len(raw) > 1024 or json.loads(raw) != {"complete": True}:
+        expected = {"complete": True, "profile": profile, "installer_revision": revision,
+                    "client_sha256": client_sha256, "wireguard_enrolled": True,
+                    "runtime_configured": True, "transport_verified": True,
+                    "execution_eligibility": "eligible", "execution_terminal": "unverified"}
+        if response.status != 200 or len(raw) > 1024 or json.loads(raw) != expected:
             raise RuntimeError("managed bootstrap completion rejected")
-    print("Restricted management transport verified; execution eligibility admitted.")
+    print("WireGuard enrolled; local runtime configured; restricted management transport verified; "
+          "execution eligibility admitted; terminal execution not yet verified.")
 
 
 def complete_managed_bootstrap(device, token, profile, public):
