@@ -154,7 +154,7 @@ class ExternalPromotionTests(unittest.TestCase):
         for count, files in ((1, []), (37, [{"filename":"gway_remote/api.py"}]),
                              (5000, None)):
             with self.subTest(count=count), patch.dict(compare, ahead_by=count, files=files):
-                p.validate_draft_repair(self.gate, old, new)
+                p.validate_recovery_ancestry(self.gate, old, new)
         self.gate.api.assert_called_with(f"compare/{old}...{new}?per_page=1")
 
     def test_repair_rejects_unrelated_or_unverified_history(self):
@@ -168,9 +168,9 @@ class ExternalPromotionTests(unittest.TestCase):
                        {"behind_by":1}, {"behind_by":None}, {"behind_by":False}):
             with self.subTest(change=change), patch.dict(compare, change), \
                     self.assertRaisesRegex(ValueError,"publication_repair_not_admitted"):
-                p.validate_draft_repair(self.gate, old, new)
+                p.validate_recovery_ancestry(self.gate, old, new)
         with self.assertRaisesRegex(ValueError,"repair_revision_invalid"):
-            p.validate_draft_repair(self.gate, "main", new)
+            p.validate_recovery_ancestry(self.gate, "main", new)
 
     def test_descendant_preflight_keeps_original_approval_and_requires_owned_release(self):
         revision = "c"*40
