@@ -194,7 +194,7 @@ class ExternalPromotionTests(unittest.TestCase):
             raise AssertionError(path)
 
         self.gate.api.side_effect = api
-        with patch.object(p,"binding",return_value=self.plan) as binding, \
+        with patch.object(p,"binding",side_effect=lambda *args: dict(self.plan)) as binding, \
                 patch.object(p,"ExternalGate",return_value=external), \
                 patch.object(p,"repository_matches",return_value=True), \
                 patch("gway_remote.android_rc_contracts.protected_review_main") as protected, \
@@ -292,7 +292,7 @@ class ExternalPromotionTests(unittest.TestCase):
 
         self.gate.api.side_effect = api
         self.gate.gh.side_effect = gh
-        with patch.object(p,"binding",return_value=self.plan) as binding, \
+        with patch.object(p,"binding",side_effect=lambda *args: dict(self.plan)) as binding, \
                 patch.object(p,"ExternalGate",return_value=external), \
                 patch.object(p,"repository_matches",return_value=True), \
                 patch("gway_remote.android_rc_contracts.protected_review_main"), \
