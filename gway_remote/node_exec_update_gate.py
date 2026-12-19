@@ -105,33 +105,134 @@ def maintenance_scope_status(token, *, jobs, broker_state_dir=None):
             "uncovered": ["direct_installers", "external_local_work", "customer_activity"]}
 
 
+def _composition_binding(jobs, dispatch_root, background_root, broker_state_dir):
+    """Independently derive the selected executor's canonical owner scope.
+
+    This is local source integration only, not a new identity or permission.
+    Never use caller HOME, a caller-supplied account or another idle ledger
+    as evidence for the root-provisioned selected executor.
+    """
+    from . import node_exec_identity as identity
+    from .mcp_deployment_broker import STATE_DIR
+    user = identity.selected_user()
+    account = identity.validated_account(user)
+    identity.require_account(user)
+    uid = account.pw_uid
+    if (type(uid) is not int or uid<=0 or os.getuid()!=uid or os.geteuid()!=uid):
+        raise ValueError("exact selected executor owner required")
+    home = Path(account.pw_dir)
+    if (not home.is_absolute() or home.resolve(strict=True)!=home or Path.home()!=home
+            or not home.is_dir() or home.stat().st_uid!=uid):
+        raise ValueError("canonical selected executor home required")
+    state = home/".local/share/gway-agent-ops"
+    dispatch,background = state/"dispatch",state/"background"
+    ledger = identity.state_dir(user)/"jobs.sqlite3"
+    broker = Path(STATE_DIR)
+    if ((Path(dispatch_root),Path(background_root))!=(dispatch,background)
+            or Path(jobs.path)!=ledger
+            or (broker_state_dir is not None and Path(broker_state_dir)!=broker)):
+        raise ValueError("canonical selected owner state roots required")
+
+    def named(path,*,directory=False):
+        if not path.is_absolute() or path.resolve(strict=True)!=path:
+            raise ValueError("canonical maintenance resource path required")
+        info = path.lstat()
+        if (info.st_uid!=uid or info.st_mode&0o077
+                or (not stat.S_ISDIR(info.st_mode) if directory else
+                    not stat.S_ISREG(info.st_mode) or info.st_nlink!=1)):
+            raise ValueError("unsafe selected owner maintenance resource")
+        return {"path":str(path),"device":info.st_dev,"inode":info.st_ino}
+
+    # Exact original database identity, not a passing observation of a new
+    # database that happens to contain the same token. No transaction is
+    # retained across the owner context, only the existing durable gate.
+    expected = {"schema":1,"uid":uid,"canonical_roots":True,
+                "dispatch_root":named(dispatch,directory=True),
+                "background_root":named(background,directory=True),
+                "fixed_locks":[named(path) for path in
+                   (dispatch/"requests/submission.lock",background/"registry.lock",background/"worker.lock")]}
+    ledger_directory = named(ledger.parent,directory=True)
+    broker_directory = named(broker,directory=True)
+    directories = (expected["dispatch_root"],expected["background_root"],
+                   ledger_directory,broker_directory)
+    if len({(item["device"],item["inode"]) for item in directories}) != len(directories):
+        raise ValueError("selected maintenance roots share an inode")
+    return {"owner":expected,"user":user,"ledger":named(ledger),
+            "ledger_directory":ledger_directory,"broker_directory":broker_directory}
+
+
+def _verify_owner_proof(proof, expected):
+    required = ("dispatch_gate_held","known_writer_locks_held",
+                "dispatch_producer_locks_held","coordination_mailbox_writer_fenced",
+                "dispatch_records_terminal","dispatch_exit_evidence_verified",
+                "background_covered","cooperating_workspace_writers_covered",
+                "known_background_unit_cleanup_verified")
+    if (not all(proof.get(key) is True for key in required)
+            or proof.get("backup_admitted") is not False
+            or not callable(getattr(proof,"recheck",None))):
+        raise ValueError("owner dispatch boundary unavailable")
+    initial = proof.get("owner_identity")
+    current = proof.recheck()
+    count = current.get("held_lock_count") if type(current) is dict else None
+    if (type(count) is not int or count<3
+            or json.dumps(current,sort_keys=True)!=
+               json.dumps({**expected,"held_lock_count":count},sort_keys=True)
+            or json.dumps(initial,sort_keys=True)!=json.dumps(current,sort_keys=True)):
+        raise ValueError("canonical owner binding mismatch")
+    return current
+
+
+class _OwnerScope(dict):
+    def __init__(self, fields, recheck):
+        super().__init__(fields)
+        self._recheck = recheck
+
+    def recheck(self):
+        return self._recheck()
+
+
 @contextmanager
 def owner_scope_fixture(token, *, jobs, dispatch_root, background_root, broker_state_dir=None):
-    """Compose the candidate same-owner dispatch boundary with Remote's gate.
+    """Verify source composition under the already-owned executor gate.
 
-    Source-level integration only. A future authorized supervisor must verify
-    package provenance, owner/root identity, lock ordering and all other
-    writers. Never import from an operator-supplied checkout or execute work.
-    CSMS snapshot consistency is a data guarantee, not admission; do not
-    count it as customer quiescence. No production caller or new CLI exists.
+    Use the trusted selected executor identity and the owner's exact
+    canonical roots. Operator and root package locks, if incompatible, must
+    already be retained independently by their existing owners. This
+    fixture acquires neither and cannot grant backup admission. No
+    production caller or new CLI exists.
     """
-    result = maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)
-    if not result["remote_scope_ready"]:
+    binding = _composition_binding(jobs,dispatch_root,background_root,broker_state_dir)
+    if not maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)["remote_scope_ready"]:
         raise ValueError("managed Remote scope not ready")
+    if _composition_binding(jobs,dispatch_root,background_root,broker_state_dir)!=binding:
+        raise ValueError("managed Remote identity changed")
     owner = importlib.import_module("gway_agent_ops.maintenance_boundary")
-    with owner.held_owner_boundary(dispatch_root, background_root) as proof:
-        if not all(proof.get(key) is True for key in (
-                "dispatch_gate_held","known_writer_locks_held","dispatch_records_terminal",
-                "background_covered","cooperating_workspace_writers_covered",
-                "known_background_unit_cleanup_verified")):
-            raise ValueError("owner dispatch boundary unavailable")
-        if not maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)["remote_scope_ready"]:
-            raise ValueError("managed Remote scope changed")
-        yield {"remote_scope_ready":True,"owner_dispatch_scope_held":True,"owner_background_scope_held":True,
-               "known_background_unit_cleanup_verified":True,
-               "backup_admitted":False,"external_writer_exclusion_verified":False,
-               "uncovered":["direct_ansible","other_owner_locks","detached_writer_cleanup",
-                            "external_writers","customer_activity","active_schema_handoff"]}
+    with owner.held_owner_boundary(dispatch_root,background_root,
+                                   expected_uid=binding["owner"]["uid"]) as proof:
+        live = True
+        def recheck():
+            if not live:
+                raise ValueError("composed owner scope is no longer held")
+            if _composition_binding(jobs,dispatch_root,background_root,broker_state_dir)!=binding:
+                raise ValueError("managed Remote identity changed")
+            if not maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)["remote_scope_ready"]:
+                raise ValueError("managed Remote scope changed")
+            # Recheck both sides after the Remote observation; a passing
+            # ledger recheck may not conceal a replaced owner lock/root.
+            if _composition_binding(jobs,dispatch_root,background_root,broker_state_dir)!=binding:
+                raise ValueError("managed Remote identity changed")
+            return _verify_owner_proof(proof,binding["owner"])
+        try:
+            checked = recheck()
+            yield _OwnerScope({"remote_scope_ready":True,"owner_dispatch_scope_held":True,
+                   "owner_background_scope_held":True,"known_background_unit_cleanup_verified":True,
+                   "canonical_owner_identity_verified":True,"owner_identity":checked,
+                   "operator_deploy_lock_held":False,"root_package_lock_held":False,
+                   "backup_admitted":False,"external_writer_exclusion_verified":False,
+                   "uncovered":["direct_ansible","other_owner_locks","detached_writer_cleanup",
+                                "external_writers","customer_activity","active_schema_handoff"]},recheck)
+        finally:
+            live = False
 
 
 def capture_owner_schema_fixture(token, *, jobs, storage_root, destination,
@@ -144,8 +245,8 @@ def capture_owner_schema_fixture(token, *, jobs, storage_root, destination,
     """
     destination = Path(destination)
     parent = destination.parent.lstat()
-    if (not destination.is_absolute() or not stat.S_ISDIR(parent.st_mode)
-            or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
+    if (not destination.is_absolute() or destination.parent.resolve(strict=True)!=destination.parent
+            or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
         raise ValueError("private disposable staging required")
     if os.path.lexists(destination):
         raise FileExistsError("snapshot destination protected")
@@ -161,8 +262,6 @@ def capture_owner_schema_fixture(token, *, jobs, storage_root, destination,
                     "single_database_consistent","canonical_deploy_lock_held_during_capture",
                     "active_schema_rechecked","active_schema_handoff_verified")):
                 raise ValueError("owner schema capture proof unavailable")
-            if not maintenance_scope_status(token,jobs=jobs,broker_state_dir=broker_state_dir)["remote_scope_ready"]:
-                raise ValueError("managed Remote scope changed during capture")
             info=candidate.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid()
                     or info.st_nlink!=1 or info.st_mode&0o077
@@ -170,6 +269,12 @@ def capture_owner_schema_fixture(token, *, jobs, storage_root, destination,
                 raise ValueError("invalid staged owner snapshot")
             if any(os.path.lexists(str(destination)+suffix) for suffix in ("-wal","-shm","-journal")):
                 raise ValueError("unsafe snapshot destination sidecar")
+            # Never publish from a stale gate, owner root, or lock proof.
+            # Recheck the exact live composed witness immediately before link.
+            try:
+                scope.recheck()
+            except (OSError,ValueError,RuntimeError,sqlite3.Error) as exc:
+                raise ValueError("managed Remote/owner scope changed during capture") from exc
             os.link(candidate,destination,follow_symlinks=False)
             candidate.unlink()
             fd=os.open(destination.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)

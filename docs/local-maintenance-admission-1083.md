@@ -63,3 +63,46 @@ The #227 candidate now holds existing background registry, worker and task recor
 ## Explicit exclusion boundary
 
 The existing owner locks are advisory, not a system-wide mandatory write fence. A disposable regression demonstrates that raw writes outside participating entrypoints remain possible even while the Remote/owner scope is held. The adapter always reports external_writer_exclusion_verified=false and backup_admitted=false; never promote an empty process scan, PID absence, lock state, or a snapshot digest to proof of external exclusion. Owner SQLite WAL consistency and committed Git objects are scoped data guarantees, not a live filesystem exclusion. The approved Box #3 P1/P2 design requires enforced coverage only of conflicting work on selected protected resources and independently verified resource capture/restore contracts. Arbitrary unrelated writers may continue; absence of a global fence is not a blocking acceptance criterion. Unknown critical evidence for conflicting work, mutable files that cannot be captured stably, or unproved coupled restore invariants still defer the selected generation. No production runner or additional authority or permission is created. The composed schema fixture now stages privately and only publishes the disposable target after a fresh gate recheck; a failed recheck leaves no target. No production last-good receipt.
+
+
+## Canonical owner and lock-order composition (#226 P2.3)
+
+The source-only owner fixture now derives the executor account from the
+existing root-managed identity selection, checks its real and effective UID
+against the passwd account, and derives the exact ledger and AgentOps
+dispatch/background roots and broker directory. No caller-supplied UID,
+alternate HOME, unrelated idle ledger, symlink root or foreign/private
+substitute can supply evidence. AgentOps independently checks the same
+canonical passwd home and its own installed state constants. The proof
+binds actual root and lock device/inode identities and all original held
+owner descriptors, including the existing mailbox when present. The
+fixture rejects the older boolean-only owner proof. A live witness is
+only valid within its originating context; recheck the canonical identities,
+the exact already-owned Remote gate and the held owner descriptors again
+immediately before publishing a disposable candidate. Replaced roots or
+locks, released gates and expired context proofs defer rather than publishing.
+
+The ordering is outer-to-inner: the existing operator deployment lock
+(if relevant) is retained by its operator; the existing root package lock
+(if relevant) is retained by root **before** the executor gate. Remote's
+durable executor gate must already be owned without holding a ledger
+transaction across the owner context. AgentOps then takes its existing
+submission gate, known repository locks, autonomous producer locks and
+mailbox transaction, followed by background registry, worker and task
+record locks. Existing acquisitions are nonblocking. Only then may the
+source fixture take CSMS's existing schema handoff lock. Release in
+reverse order; the Remote token remains owned and only its owner can
+explicitly thaw. The owner fixture never claims either operator or root
+lock is held; it does not grant or impersonate either identity. No new
+reservation or lock namespace is introduced.
+
+CI pins the exact public AgentOps revision. The offline fixture uses
+disposable canonical directories and simulated identity *configuration*
+with the actual unprivileged test UID; real SQLite admission and file
+locks prove composition, failed rechecks and no publication on owner
+inode replacement. This is source integration, not an installed-node
+acceptance or a live backup runner. Actual per-node owner selection,
+installed provenance, root/operator supervision, and any other
+incompatible resource producer evidence require separately authorized
+operational acceptance. Arbitrary unrelated writers remain outside the
+contract; backup admission and production last-good remain false.

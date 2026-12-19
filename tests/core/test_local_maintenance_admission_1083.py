@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import json
 import fcntl
 import os
+import pwd
 import tempfile
 import threading
 import unittest
@@ -143,55 +144,187 @@ class MaintenanceAdmissionTests(unittest.TestCase):
                        ("a"*32,"fixture","boot","ns"))
         self.assertFalse(self.jobs.maintenance_gate_idle(token))
 
-    def test_owner_boundary_is_retained_and_never_admits_backup(self):
-        held = []
+    @contextmanager
+    def canonical_owner_fixture(self):
+        from gway_remote import node_exec_identity, mcp_deployment_broker
+        uid=os.getuid()
+        if uid==0:
+            self.skipTest("selected canonical executor must be unprivileged")
+        real=pwd.getpwuid(uid)
+        home=self.path.parent/"home"
+        state=home/".local/share/gway-agent-ops"
+        dispatch,background=state/"dispatch",state/"background"
+        broker=self.path.parent/"owner-broker"
+        for folder in (dispatch,background,broker,dispatch/"requests"):
+            folder.mkdir(mode=0o700,parents=True)
+        for lock in (dispatch/"requests/submission.lock",background/"registry.lock",background/"worker.lock"):
+            lock.touch(mode=0o600)
+        account=SimpleNamespace(pw_uid=uid,pw_name=real.pw_name,pw_dir=str(home))
+        def named(path):
+            info=path.stat()
+            return {"path":str(path),"device":info.st_dev,"inode":info.st_ino}
+        binding={"schema":1,"uid":uid,"canonical_roots":True,
+                 "dispatch_root":named(dispatch),"background_root":named(background),
+                 "fixed_locks":[named(dispatch/"requests/submission.lock"),named(background/"registry.lock"),
+                                named(background/"worker.lock")],"held_lock_count":3}
+        with patch.object(node_exec_identity,"selected_user",return_value=real.pw_name), patch.object(
+                node_exec_identity,"validated_account",return_value=account), patch.object(
+                node_exec_identity,"state_dir",return_value=self.path.parent), patch.object(
+                mcp_deployment_broker,"STATE_DIR",broker), patch.object(Path,"home",return_value=home):
+            yield dispatch,background,broker,binding
+
+    def synthetic_owner(self,dispatch,background,binding,held):
         @contextmanager
-        def owner(root, background_root):
+        def owner(root,background_root,*,expected_uid):
+            self.assertEqual((root,background_root,expected_uid),(dispatch,background,os.getuid()))
             held.append(root)
+            class Proof(dict):
+                def recheck(self):
+                    if not held:
+                        raise ValueError("fixture proof expired")
+                    return binding
             try:
-                yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
-                       "dispatch_records_terminal":True,"background_covered":True,
-                       "cooperating_workspace_writers_covered":True,
-                       "known_background_unit_cleanup_verified":True}
+                yield Proof({"dispatch_gate_held":True,"known_writer_locks_held":True,
+                       "dispatch_producer_locks_held":True,"coordination_mailbox_writer_fenced":True,
+                       "dispatch_records_terminal":True,"dispatch_exit_evidence_verified":True,
+                       "background_covered":True,"cooperating_workspace_writers_covered":True,
+                       "known_background_unit_cleanup_verified":True,
+                       "owner_identity":binding,"backup_admitted":False})
             finally:
                 held.clear()
-        with patch.object(gate,"maintenance_scope_status",return_value={"remote_scope_ready":True}), patch.object(
-                gate.importlib,"import_module",return_value=SimpleNamespace(held_owner_boundary=owner)):
-            with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=self.path.parent,background_root=self.path.parent/'background') as report:
-                self.assertEqual(held,[self.path.parent])
+        return owner
+
+    def test_owner_boundary_is_retained_and_never_admits_backup(self):
+        held=[]
+        token="b"*32
+        self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(token))
+        with self.canonical_owner_fixture() as (d,b,broker,binding), patch.object(
+                gate,"units_drained",return_value=True), patch.object(
+                gate,"legacy_dispatchers_drained",return_value=True), patch.object(
+                gate.importlib,"import_module",return_value=SimpleNamespace(
+                    held_owner_boundary=self.synthetic_owner(d,b,binding,held))):
+            with gate.owner_scope_fixture(token,jobs=self.jobs,dispatch_root=d,background_root=b,
+                                          broker_state_dir=broker) as report:
+                self.assertEqual(held,[d])
                 self.assertTrue(report["owner_dispatch_scope_held"])
                 self.assertTrue(report["owner_background_scope_held"])
+                self.assertTrue(report["canonical_owner_identity_verified"])
+                self.assertEqual(report.recheck(),binding)
                 self.assertFalse(report["backup_admitted"])
+                self.assertFalse(report["operator_deploy_lock_held"])
+                self.assertFalse(report["root_package_lock_held"])
                 self.assertIn("customer_activity",report["uncovered"])
             self.assertEqual(held,[])
+            with self.assertRaisesRegex(ValueError,"no longer held"):
+                report.recheck()
+            self.assertTrue(self.jobs.maintenance_gate_idle(token))
 
     def test_owner_scope_change_defers_and_releases_fixture_context(self):
-        held = []
-        @contextmanager
-        def owner(root, background_root):
-            held.append(root)
-            try:
-                yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
-                       "dispatch_records_terminal":True,"background_covered":True,
-                       "cooperating_workspace_writers_covered":True,
-                       "known_background_unit_cleanup_verified":True}
-            finally:
-                held.clear()
-        with patch.object(gate,"maintenance_scope_status",side_effect=[
+        held=[]
+        self.assertTrue(self.jobs.try_freeze_idle_for_maintenance("b"*32))
+        with self.canonical_owner_fixture() as (d,b,broker,binding), patch.object(
+                gate,"maintenance_scope_status",side_effect=[
                 {"remote_scope_ready":True},{"remote_scope_ready":False}]), patch.object(
-                gate.importlib,"import_module",return_value=SimpleNamespace(held_owner_boundary=owner)):
-            with self.assertRaises(ValueError):
-                with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=self.path.parent,background_root=self.path.parent/'background'):
+                gate.importlib,"import_module",return_value=SimpleNamespace(
+                    held_owner_boundary=self.synthetic_owner(d,b,binding,held))):
+            with self.assertRaisesRegex(ValueError,"managed Remote scope changed"):
+                with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=d,
+                                              background_root=b,broker_state_dir=broker):
                     self.fail("scope changed")
         self.assertEqual(held,[])
+
+    def test_wrong_owner_roots_or_ledger_fail_before_scope_observation(self):
+        from gway_remote import node_exec_identity
+        with self.canonical_owner_fixture() as (d,b,broker,binding), patch.object(
+                gate,"maintenance_scope_status") as status, patch.object(
+                gate.importlib,"import_module") as imported:
+            wrong=self.path.parent/"alternate"
+            wrong.mkdir(mode=0o700)
+            alternate_jobs=Jobs(wrong/"jobs.sqlite3",max_active=1)
+            for jobs,dispatch,background,broker_dir in (
+                    (self.jobs,wrong,b,broker),(self.jobs,d,wrong,broker),
+                    (alternate_jobs,d,b,broker),(self.jobs,d,b,wrong)):
+                with self.subTest(dispatch=dispatch,background=background,broker=broker_dir), self.assertRaisesRegex(
+                        ValueError,"canonical selected owner state roots"):
+                    with gate.owner_scope_fixture("b"*32,jobs=jobs,dispatch_root=dispatch,
+                                                  background_root=background,broker_state_dir=broker_dir):
+                        self.fail("alternate owner scope admitted")
+            with patch.object(Path,"home",return_value=wrong), self.assertRaisesRegex(
+                    ValueError,"canonical selected executor home"):
+                with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=d,background_root=b,
+                                              broker_state_dir=broker):
+                    self.fail("alternate HOME admitted")
+            account=SimpleNamespace(pw_uid=binding["uid"]+1,pw_dir=str(Path.home()))
+            with patch.object(node_exec_identity,"validated_account",return_value=account), self.assertRaisesRegex(
+                    ValueError,"exact selected executor owner"):
+                with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=d,background_root=b,
+                                              broker_state_dir=broker):
+                    self.fail("wrong UID admitted")
+            status.assert_not_called()
+            imported.assert_not_called()
+
+    def test_owner_binding_rejects_stale_inode_or_noncanonical_fixture_proof(self):
+        self.assertTrue(self.jobs.try_freeze_idle_for_maintenance("b"*32))
+        with self.canonical_owner_fixture() as (d,b,broker,binding), patch.object(
+                gate,"units_drained",return_value=True), patch.object(gate,"legacy_dispatchers_drained",return_value=True):
+            for wrong in ({**binding,"canonical_roots":False},
+                          {**binding,"uid":binding["uid"]+1},
+                          {**binding,"dispatch_root":{**binding["dispatch_root"],"inode":0}},
+                          {**binding,"fixed_locks":[{**binding["fixed_locks"][0],"inode":0},*binding["fixed_locks"][1:]]}):
+                held=[]
+                with self.subTest(wrong=wrong), patch.object(gate.importlib,"import_module",
+                        return_value=SimpleNamespace(held_owner_boundary=self.synthetic_owner(d,b,wrong,held))):
+                    with self.assertRaisesRegex(ValueError,"canonical owner binding mismatch"):
+                        with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=d,
+                                                      background_root=b,broker_state_dir=broker):
+                            self.fail("stale owner binding admitted")
+                    self.assertEqual(held,[])
+            @contextmanager
+            def legacy(*args,**kwargs):
+                yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
+                       "dispatch_producer_locks_held":True,"coordination_mailbox_writer_fenced":True,
+                       "dispatch_records_terminal":True,"dispatch_exit_evidence_verified":True,
+                       "background_covered":True,"cooperating_workspace_writers_covered":True,
+                       "known_background_unit_cleanup_verified":True,"backup_admitted":False}
+            with patch.object(gate.importlib,"import_module",return_value=SimpleNamespace(held_owner_boundary=legacy)):
+                with self.assertRaisesRegex(ValueError,"owner dispatch boundary unavailable"):
+                    with gate.owner_scope_fixture("b"*32,jobs=self.jobs,dispatch_root=d,
+                                                  background_root=b,broker_state_dir=broker):
+                        self.fail("legacy boolean proof admitted")
+
+    def test_scope_recheck_rejects_replaced_ledger_without_observing_it(self):
+        held=[]
+        token="b"*32
+        self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(token))
+        with self.canonical_owner_fixture() as (d,b,broker,binding), patch.object(
+                gate,"units_drained",return_value=True), patch.object(
+                gate,"legacy_dispatchers_drained",return_value=True), patch.object(
+                gate.importlib,"import_module",return_value=SimpleNamespace(
+                    held_owner_boundary=self.synthetic_owner(d,b,binding,held))):
+            with gate.owner_scope_fixture(token,jobs=self.jobs,dispatch_root=d,background_root=b,
+                                          broker_state_dir=broker) as scope:
+                original=self.path.with_suffix(".original")
+                self.path.rename(original)
+                self.path.write_bytes(b"not the accepted ledger")
+                self.path.chmod(0o600)
+                with patch.object(gate,"maintenance_scope_status") as status, self.assertRaisesRegex(
+                        ValueError,"managed Remote identity changed"):
+                    scope.recheck()
+                status.assert_not_called()
+                self.path.unlink()
+                original.rename(self.path)
+            self.assertTrue(self.jobs.maintenance_gate_idle(token))
 
     def test_owner_snapshot_not_published_after_gate_changes(self):
         parent=self.path.parent/"private-stage"
         parent.mkdir(mode=0o700)
         destination=parent/"evidence.db"
+        class Scope(dict):
+            def recheck(self):
+                raise ValueError("fixture gate changed")
         @contextmanager
         def scope(*args,**kwargs):
-            yield {"remote_scope_ready":True,"backup_admitted":False}
+            yield Scope({"remote_scope_ready":True,"backup_admitted":False})
         def snapshot(storage,path):
             path.write_bytes(b"fixture")
             path.chmod(0o600)
@@ -199,8 +332,7 @@ class MaintenanceAdmissionTests(unittest.TestCase):
                     "canonical_deploy_lock_held_during_capture":True,
                     "active_schema_rechecked":True,"active_schema_handoff_verified":True}
         with patch.object(gate,"owner_scope_fixture",side_effect=scope), patch.object(
-                gate.importlib,"import_module",return_value=SimpleNamespace(snapshot_active_evidence=snapshot)), patch.object(
-                gate,"maintenance_scope_status",return_value={"remote_scope_ready":False}):
+                gate.importlib,"import_module",return_value=SimpleNamespace(snapshot_active_evidence=snapshot)):
             with self.assertRaisesRegex(ValueError,"scope changed during capture"):
                 gate.capture_owner_schema_fixture("b"*32,jobs=self.jobs,storage_root=self.path.parent,
                     destination=destination,dispatch_root=self.path.parent,background_root=parent)
@@ -208,21 +340,15 @@ class MaintenanceAdmissionTests(unittest.TestCase):
         self.assertEqual(list(parent.iterdir()),[])
 
     def test_cooperating_gate_cannot_prove_arbitrary_file_writer_exclusion(self):
-        state=self.path.parent/"broker"
-        state.mkdir(mode=0o700)
         token="b"*32
         self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(token))
-        @contextmanager
-        def owner(root,background_root):
-            yield {"dispatch_gate_held":True,"known_writer_locks_held":True,
-                   "dispatch_records_terminal":True,"background_covered":True,
-                   "cooperating_workspace_writers_covered":True,
-                   "known_background_unit_cleanup_verified":True}
-        with patch.object(gate,"units_drained",return_value=True), patch.object(
+        with self.canonical_owner_fixture() as (d,b,broker,binding), patch.object(
+                gate,"units_drained",return_value=True), patch.object(
                 gate,"legacy_dispatchers_drained",return_value=True), patch.object(
-                gate.importlib,"import_module",return_value=SimpleNamespace(held_owner_boundary=owner)):
-            with gate.owner_scope_fixture(token,jobs=self.jobs,dispatch_root=self.path.parent,
-                    background_root=self.path.parent,broker_state_dir=state) as proof:
+                gate.importlib,"import_module",return_value=SimpleNamespace(
+                    held_owner_boundary=self.synthetic_owner(d,b,binding,[]))):
+            with gate.owner_scope_fixture(token,jobs=self.jobs,dispatch_root=d,
+                                          background_root=b,broker_state_dir=broker) as proof:
                 raw=self.path.parent/"uncooperative-fixture"
                 raw.write_bytes(b"raw write outside advisory locks")
                 self.assertTrue(raw.exists())
