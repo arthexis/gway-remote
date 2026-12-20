@@ -1,0 +1,53 @@
+name: Deploy inactive GWay Box timer runtime to gway-001
+run-name: GWay Box timer runtime ${{ inputs.revision }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Current GWay Box main merge SHA
+        required: true
+        type: string
+      pull_request:
+        description: Merged GWay Box PR with successful exact-head offline CI
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: gway-001-appliance
+  cancel-in-progress: false
+jobs:
+  admission:
+    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify merged GWay Box source and exact-head offline CI
+        env:
+          BOX_TARGET_SHA: ${{ inputs.revision }}
+          BOX_PULL_REQUEST: ${{ inputs.pull_request }}
+        run: python3 -B scripts/deploy-gway-box-timer.py --verify-only
+  deploy:
+    needs: admission
+    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.ref == 'refs/heads/main' && needs.admission.result == 'success'
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install exact reviewed timer code with existing operator lock
+        shell: bash
+        env:
+          BOX_TARGET_SHA: ${{ inputs.revision }}
+          BOX_PULL_REQUEST: ${{ inputs.pull_request }}
+        run: |
+          set -euo pipefail
+          source scripts/operator-deploy-lock.sh
+          operator_deploy_lock_acquire
+          python3 -B scripts/deploy-gway-box-timer.py --install
