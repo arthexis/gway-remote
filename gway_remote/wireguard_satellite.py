@@ -222,7 +222,7 @@ def read_executor_policy(path=EXECUTOR_POLICY):
     parent_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
         except FileNotFoundError:
             return None
         try:
@@ -436,6 +436,20 @@ def bootstrap(device, server_key, token, *, config=Path("/etc/wireguard/gway.con
     if _run("wg", "show", "gway", "public-key") != public:
         raise ValueError("active gway interface identity mismatch")
     return {"device": device, "configured": True, "reused": False}
+
+
+def legacy_executor_needed(selected, device):
+    """Preserve legacy/rollback state and the 001-only isolated reader."""
+    import pwd
+    if selected == "gway-exec" or device == "gway-001":
+        return True
+    try:
+        pwd.getpwnam("gway-exec")
+    except KeyError:
+        if os.path.lexists("/var/lib/gway-exec"):
+            raise PermissionError("legacy storage without its account requires review")
+        return False
+    return True
 
 
 def prepare_dormant_executor(*, run=subprocess.run,
@@ -784,7 +798,12 @@ def main(argv=None):
             if not args.repair_host_identity:
                 stage = "executor"
                 persist_executor_user(selected)
-                result.update(prepare_dormant_executor())
+                if legacy_executor_needed(selected, args.device):
+                    result.update(prepare_dormant_executor())
+                else:
+                    # Ordinary Ansible prepares the selected operator manager
+                    # and private ledger. Enrollment itself grants no execution.
+                    result.update(executor_prepared=False, execution_enabled=False)
             print(json.dumps(result))
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         category = _bootstrap_failure_category(locals().get("stage", "invitation"), exc)

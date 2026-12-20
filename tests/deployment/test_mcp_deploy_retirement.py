@@ -140,7 +140,7 @@ class LegacyDeployRetirementTests(unittest.TestCase):
 
     def test_executor_selected_before_private_receipts(self):
         text = role_source(MAIN)
-        self.assertLess(text.index("node-exec-select.yml"), text.index("node-mcp-deploy.yml"))
+        self.assertLess(text.index("node-exec-converge.yml"), text.index("node-mcp-deploy.yml"))
 
 
 if __name__ == "__main__":

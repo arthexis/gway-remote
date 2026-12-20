@@ -1,0 +1,60 @@
+---
+# No identity transition, policy rewrite, relay rewrite/reload or ledger fencing.
+- name: Verify selected executor identity still matches protected policy
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -B
+      - "{{ playbook_dir }}/../scripts/resolve-executor-user.py"
+      - --root
+      - "{{ gway_remote_install_root }}"
+      - --ordinary-verify
+      - "{{ gway_remote_exec_run_user }}"
+  changed_when: false
+
+- name: Verify selected executor can import the installed worker
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/sudo
+      - -n
+      - -H
+      - -u
+      - "{{ gway_remote_exec_run_user }}"
+      - /usr/bin/env
+      - "PYTHONPATH={{ gway_remote_install_root }}"
+      - /usr/bin/python3
+      - -c
+      - "from gway_remote.node_exec_worker import require_account; require_account()"
+  changed_when: false
+
+- name: Inspect existing isolated file reader sudoers
+  ansible.builtin.stat:
+    path: /etc/sudoers.d/gway-mcp-file-reader
+    follow: false
+  register: exec_file_reader_old
+  when:
+    - (ansible_hostname | default('')) == 'gway-001'
+    - gway_remote_exec_run_user != (gway_remote_exec_user | default('gway-exec'))
+
+- name: Reject unsafe pre-existing file reader policy
+  ansible.builtin.assert:
+    that:
+      - not (exec_file_reader_old.stat.islnk | default(false))
+      - not (exec_file_reader_old.stat.exists | default(false)) or (exec_file_reader_old.stat.isreg and exec_file_reader_old.stat.pw_name == 'root' and exec_file_reader_old.stat.mode == '0440')
+  when:
+    - (ansible_hostname | default('')) == 'gway-001'
+    - gway_remote_exec_run_user != (gway_remote_exec_user | default('gway-exec'))
+
+- name: Permit only the isolated file reader as gway-exec
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/gway-mcp-file-reader
+    owner: root
+    group: root
+    mode: '0440'
+    validate: /usr/sbin/visudo -cf %s
+    content: |
+      {{ gway_remote_exec_run_user }} ALL=(gway-exec) NOPASSWD: /usr/bin/env PYTHONPATH=/opt/gway-remote /usr/bin/python3 -m gway_remote.node_file_reader
+  when:
+    - (ansible_hostname | default('')) == 'gway-001'
+    - gway_remote_exec_run_user != (gway_remote_exec_user | default('gway-exec'))
+

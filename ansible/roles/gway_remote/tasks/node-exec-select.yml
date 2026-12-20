@@ -1,4 +1,5 @@
 ---
+# Explicit ABB migration path only; ordinary receiver provisioning uses node-exec-converge.yml.
 # #367: identity is node-local Ansible policy, never a field in MCP request.
 # Existing locked account remains provisioned for rollback and other nodes.
 - name: Converge selected executor prerequisites

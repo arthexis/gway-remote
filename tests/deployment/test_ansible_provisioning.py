@@ -83,7 +83,8 @@ class ProvisioningTests(unittest.TestCase):
         guarded = next(t for t in tasks if t.get("ansible.builtin.include_tasks") == "appliance-auxiliary.yml")
         self.assertEqual(guarded["when"], "not (gway_remote_minimal_bootstrap | default(false) | bool)")
         core = [t.get("ansible.builtin.include_tasks") for t in tasks if t is not guarded]
-        self.assertIn("node-exec-select.yml", core)
+        self.assertIn("node-exec-converge.yml", core)
+        self.assertNotIn("node-exec-select.yml", core)
         self.assertIn("node-exec-relay.yml", core)
         self.assertIn("node-mcp-deploy.yml", core)
 

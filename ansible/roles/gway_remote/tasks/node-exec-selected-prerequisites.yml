@@ -3,6 +3,7 @@
 - name: Validate the explicit executor identity override
   ansible.builtin.assert:
     that:
+      - (gway_remote_exec_user | default('gway-exec')) == 'gway-exec'
       - gway_remote_exec_run_user is string
       - gway_remote_exec_run_user | length > 0
       - gway_remote_exec_run_user != 'root'

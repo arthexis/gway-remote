@@ -38,7 +38,7 @@ class ProvisionedIdentityAnsibleTests(unittest.TestCase):
         self.assertLess(role.index("Resolve node-local executor identity before provisioning"),
                         role.index("node-exec-prepare.yml"))
         self.assertLess(role.index("gway_remote_resolved_executor_user"),
-                        role.index("node-exec-select.yml"))
+                        role.index("node-exec-converge.yml"))
         self.assertNotIn("Select gway-001 executor from canonical inventory", role)
         self.assertNotIn("gway_remote_exec_run_user: \"{{ (lookup('file'", role)
 

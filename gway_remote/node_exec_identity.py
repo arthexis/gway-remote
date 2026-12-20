@@ -129,3 +129,26 @@ def require_account(user=None):
         raise PermissionError("executor identity mismatch")
     if os.geteuid() != pwd.getpwnam(chosen).pw_uid:
         raise PermissionError("executor effective user mismatch")
+
+
+def read_identity_transition(path, *, expected_uid=0):
+    """Read a protected transition journal without acquiring or changing fences."""
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd) as stream:
+        info=os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=expected_uid or info.st_mode&0o077 or info.st_size>4096:
+            raise PermissionError("unsafe identity transition journal")
+        data=json.load(stream)
+    if (type(data) is not dict or set(data)!={"previous","target","token","phase","selected"}
+            or data["phase"] not in ("pending","complete","rolled_back")
+            or not isinstance(data["token"],str) or not re.fullmatch("[0-9a-f]{32}",data["token"])
+            or data["selected"] not in (data["previous"],data["target"])
+            or data["previous"]==data["target"]):
+        raise ValueError("invalid identity transition journal")
+    for user in (data["previous"],data["target"]):
+        validated_account(user)
+    return data
+

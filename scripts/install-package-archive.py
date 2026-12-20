@@ -25,6 +25,7 @@ import sys
 # The installer is executed from the reviewed source checkout, including under -I.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gway_remote import release_artifacts as artifacts
+from gway_remote.node_exec_identity import required_selected_user
 
 
 PACKAGE = "gway_remote"
@@ -518,12 +519,15 @@ def main():
     parser.add_argument("--source", type=Path)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--guard-executor", action="store_true")
+    parser.add_argument("--expected-executor", help="require the already selected provisioning identity")
     parser.add_argument("--maintenance-transition", action="store_true",
                         help="explicitly authorize an incompatible package transition")
     parser.add_argument("--recover-executor", metavar="EXPECTED_RELATIVE_RELEASE")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("root is required for package installation")
+    if args.expected_executor is not None and not args.guard_executor:
+        parser.error("--expected-executor requires --guard-executor")
     # Ordinary root installer and a future maintenance supervisor share the
     # same inode. No new freeze on compatible package updates.
     with package_installation_lock(args.root):
@@ -548,7 +552,11 @@ def main():
         else:
             if args.source is None:
                 parser.error("--source required for installation")
+            if args.expected_executor is not None and required_selected_user(policy) != args.expected_executor:
+                raise PermissionError("protected policy differs from preflight selection")
             gate = ExecutorGate(args.root) if guarded else None
+            if args.expected_executor is not None and gate.user != args.expected_executor:
+                raise PermissionError("guarded executor differs from preflight selection")
             print(json.dumps(install(args.source, args.root, gate=gate,
                                      maintenance_transition=args.maintenance_transition), sort_keys=True))
 

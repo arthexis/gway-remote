@@ -43,7 +43,7 @@ class AnsibleProfilesTests(unittest.TestCase):
         required = [
             "Resolve node-local executor identity before provisioning",
             "Bind persistent executor selection for existing guarded installer",
-            "Converge dormant executor prerequisites on managed nodes only",
+            "Verify any existing restricted relay already matches the selected executor",
             "Verify runner user exists",
             "Install root-controlled executor concurrency policy",
             "Install canonical deployment policy inventory",
@@ -51,9 +51,8 @@ class AnsibleProfilesTests(unittest.TestCase):
             "Install committed application package from one local archive",
             "Load gway-001 AgentOps repository policy from canonical inventory",
             "Stage explicitly approved MCP provider registrations",
-            "Select node-local executor identity",
+            "Verify node-local executor identity without migration",
             "Provision private deployment state using selected executor identity",
-            "Verify installed package imports as unprivileged executor",
             "Prepare restricted execution SSH bridge on enrolled nodes when opted in",
             "Install system-wide executable",
             "Verify read-only status JSON as runner user",
@@ -130,7 +129,7 @@ class AnsibleProfilesTests(unittest.TestCase):
         # fact gathering, package installation, service or network operation.
         probes = {
             "core": "Verify runner user exists",
-            "receiver": "Select node-local executor identity",
+            "receiver": "Verify node-local executor identity without migration",
             "controller": "Load gway-001 AgentOps repository policy from canonical inventory",
             "provider": "Stage explicitly approved MCP provider registrations",
             "relay": "Prepare restricted execution SSH bridge on enrolled nodes when opted in",

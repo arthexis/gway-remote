@@ -11,13 +11,12 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import stat
 import subprocess
 import tempfile
 
-from gway_remote.node_exec_identity import selected_user, validated_account
+from gway_remote.node_exec_identity import read_identity_transition, selected_user, validated_account
 
 JOURNAL = ".executor-identity-transition.json"
 LOCK = ".package-install.lock"
@@ -66,24 +65,7 @@ class Transition:
         finally: os.close(fd)
 
     def read(self):
-        try:
-            fd=os.open(self.path,os.O_RDONLY|os.O_NOFOLLOW)
-        except FileNotFoundError:
-            return None
-        with os.fdopen(fd) as stream:
-            info=os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid!=self.expected_uid or info.st_mode&0o077 or info.st_size>4096:
-                raise PermissionError("unsafe identity transition journal")
-            data=json.load(stream)
-        if (type(data) is not dict or set(data)!={"previous","target","token","phase","selected"}
-                or data["phase"] not in ("pending","complete","rolled_back")
-                or not isinstance(data["token"],str) or not re.fullmatch("[0-9a-f]{32}",data["token"])
-                or data["selected"] not in (data["previous"],data["target"])
-                or data["previous"]==data["target"]):
-            raise ValueError("invalid identity transition journal")
-        for user in (data["previous"],data["target"]):
-            validated_account(user)
-        return data
+        return read_identity_transition(self.path, expected_uid=self.expected_uid)
 
     def write(self,record,*,initial=False):
         if initial:
