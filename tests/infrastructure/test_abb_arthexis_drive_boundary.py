@@ -10,7 +10,7 @@ from gway_remote.mcp_source_registry import SourceRegistration
 from gway_remote.node_exec_contract import (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_PRODUCT_SCOPES, ABB_ARTHEXIS_WEBHOOK_SCOPES, ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_DEPENDENCY_SCOPES, abb_drive_allowed, abb_drive_registration,
     abb_provider_catalog_allowed, validate_abb_relay_request)
 from gway_remote.node_exec_protocol import serve_one
-from gway_remote.node_exec_contract import ABB_ARTHEXIS_CURRENT_SCOPES, ABB_ARTHEXIS_OBSERVATION_SCOPES, ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES, ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG, ABB_ARTHEXIS_OBSERVATION_CATALOG, ABB_ARTHEXIS_TRAIN_SETUP_SCOPES
+from gway_remote.node_exec_contract import ABB_ARTHEXIS_CURRENT_SCOPES, ABB_ARTHEXIS_OBSERVATION_SCOPES, ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES, ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG, ABB_ARTHEXIS_OBSERVATION_CATALOG, ABB_ARTHEXIS_TRAIN_SETUP_SCOPES, ABB_ARTHEXIS_TRAIN_SETUP_CATALOG, ABB_ARTHEXIS_BROWSER_AUTH_SCOPES
 
 NODE = "ocpp-abb-1"
 REV = "b"*40
@@ -146,11 +146,11 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
              "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False,
                              "idempotentHint": True, "openWorldHint": False}}
             for name, scope in ABB_ARTHEXIS_CURRENT_SCOPES.items()]
-        self.assertEqual(len(full["tools"]), 37)
+        self.assertEqual(len(full["tools"]), 38)
         self.assertTrue(abb_provider_catalog_allowed(full))
         tools, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [full]}})
-        self.assertEqual(len(tools), 37)
-        for name, scope in {**ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES, **ABB_ARTHEXIS_OBSERVATION_SCOPES, **ABB_ARTHEXIS_TRAIN_SETUP_SCOPES}.items():
+        self.assertEqual(len(tools), 38)
+        for name, scope in {**ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES, **ABB_ARTHEXIS_OBSERVATION_SCOPES, **ABB_ARTHEXIS_TRAIN_SETUP_SCOPES, **ABB_ARTHEXIS_BROWSER_AUTH_SCOPES}.items():
             route = "ocpp_abb_1_arthexis__" + name
             self.assertEqual(routes[route][3], scope)
             self.assertEqual(abb_drive_allowed("arthexis", name, "read"), scope == "read")
@@ -165,7 +165,7 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
                 tool["annotations"][key] = not original
                 self.assertFalse(abb_provider_catalog_allowed(full))
                 tool["annotations"][key] = original
-        self.assertFalse(abb_provider_catalog_allowed({**full, "tools": full["tools"][:-1]}))
+        self.assertFalse(abb_provider_catalog_allowed({**full, "tools": full["tools"][1:]}))
         self.assertFalse(abb_provider_catalog_allowed({**full, "tools": full["tools"] + [full["tools"][-1]]}))
         self.assertFalse(abb_drive_allowed("arthexis", "arthexis_drive_release_train_dispatch", "execute"))
         self.assertFalse(abb_drive_allowed("arthexis", "arthexis_drive_issue_delete", "execute"))
@@ -174,6 +174,43 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
         previous = {**full, "tools": [t for t in full["tools"] if t["name"] in ABB_ARTHEXIS_OBSERVATION_CATALOG]}
         self.assertEqual(len(previous["tools"]), 33)
         self.assertTrue(abb_provider_catalog_allowed(previous))
+        prior = {**full, "tools": [t for t in full["tools"] if t["name"] in ABB_ARTHEXIS_TRAIN_SETUP_CATALOG]}
+        self.assertEqual(len(prior["tools"]), 37)
+        self.assertTrue(abb_provider_catalog_allowed(prior))
+
+    def test_browser_pairing_only_existing_execute_authority(self):
+        import copy
+        full = catalog()
+        full["tools"] = [
+            {"name": name, "inputSchema": {"type": "object"},
+             "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False,
+                             "idempotentHint": True, "openWorldHint": False}}
+            for name, scope in ABB_ARTHEXIS_CURRENT_SCOPES.items()]
+        name = "arthexis_browser_authenticate"
+        args = {"challenge_id": "fixture"}
+        self.assertTrue(abb_provider_catalog_allowed(full))
+        _, routes = catalog_from_nodes((), {NODE: {"node": NODE, "providers": [full]}})
+        route = "ocpp_abb_1_arthexis__" + name
+        self.assertEqual(routes[route][3], "execute")
+        bound, legacy = Mock(return_value={"approved": True}), Mock()
+        with self.assertRaises(PermissionError):
+            route_provider_call(routes, route, args, authorized_scope="read", invoke=legacy,
+                                verified_principal="a"*24, invoke_principal=bound)
+        bound.assert_not_called()
+        self.assertEqual(route_provider_call(routes, route, args, authorized_scope="execute",
+            invoke=legacy, verified_principal="a"*24, invoke_principal=bound), {"approved": True})
+        legacy.assert_not_called()
+        with self.assertRaises(PermissionError):
+            validate_abb_relay_request({"operation": "provider_owner_read", "provider": "arthexis",
+                                        "tool": name, "arguments": args})
+        validate_abb_relay_request({"operation": "provider_owner_execute", "provider": "arthexis",
+                                    "tool": name, "arguments": args})
+        self.assertFalse(abb_drive_allowed("arthexis", "arthexis_browser_enroll", "execute"))
+        tool = next(t for t in full["tools"] if t["name"] == name)
+        for key in tool["annotations"]:
+            bad = copy.deepcopy(full)
+            next(t for t in bad["tools"] if t["name"] == name)["annotations"].pop(key)
+            self.assertFalse(abb_provider_catalog_allowed(bad))
 
     def test_relay_denies_unlisted_and_legacy(self):
         args = {"provider": "arthexis", "tool": "arthexis_drive_prepare", "arguments": {}}
