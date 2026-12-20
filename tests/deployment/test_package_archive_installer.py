@@ -154,8 +154,12 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertTrue(self.install()["changed"])
         self.assertEqual(manifest.read_bytes(), original)
         self.assertFalse(self.install()["changed"])
-        (package / "__pycache__").mkdir()
-        (package / "__pycache__/__main__.cpython-311.pyc").write_bytes(b"protected cache")
+        cache = package / "__pycache__"
+        cache.mkdir(mode=0o755)
+        cache.chmod(0o755)  # fixture must not depend on the runner umask
+        bytecode = cache / "__main__.cpython-311.pyc"
+        bytecode.write_bytes(b"protected cache")
+        bytecode.chmod(0o644)
         self.assertFalse(self.install()["changed"])
         main = package / "__main__.py"
         main.write_text("changed = True\n")
