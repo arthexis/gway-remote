@@ -27,17 +27,16 @@ if [ -z "$ansible_version" ] ||
   exit 1
 fi
 # All operator deployment paths share the existing stage/deploy lock.
-# Retain fd 9 through Ansible and final receipt publication. Do not acquire
-# the executor admission gate here: compatible updates remain compatible.
-state_dir="$HOME/.local/state/gway-remote"
-if [ -L "$HOME/.local/state" ] || [ -L "$state_dir" ] || [ -L "$state_dir/deploy.lock" ]; then
-  echo "Unsafe GWay Remote deployment state path" >&2
-  exit 2
+# The managed 001 parent retains it through restart/verification/rollback;
+# standalone invocations open the same inode themselves.
+. "$ROOT/scripts/operator-deploy-lock.sh"
+if [ "${GWAY_REMOTE_DEPLOY_LOCK_INHERITED:-0}" = "1" ]; then
+  operator_deploy_lock_open inherited
+else
+  operator_deploy_lock_open
 fi
-(umask 077; mkdir -p "$state_dir")
-(umask 077; : >> "$state_dir/deploy.lock")
-exec 9<>"$state_dir/deploy.lock"
 flock -n 9 || { echo "GWay Remote deployment/prune already running" >&2; exit 3; }
+operator_deploy_lock_validate
 
 # Opt-in immutable staging only: do not change the installed zipapp or Mobile API.
 if [ "${1:-}" = "--stage-release" ]; then
@@ -64,6 +63,12 @@ if [ "${GWAY_REMOTE_SKIP_MCP:-0}" != "1" ] &&
    [ -f /etc/gway-mcp-gateway/link.env ] &&
    [ -f /etc/systemd/system/gway-mcp-link.service ] &&
    systemctl is-enabled --quiet gway-mcp-link.service; then
+  # The Watchtower supervisor must release and reacquire its own lock.
+  # A managed 001 parent cannot hand its retained descriptor to that path.
+  if [ "${GWAY_REMOTE_DEPLOY_LOCK_INHERITED:-0}" = "1" ]; then
+    echo "Watchtower transaction requires its standalone operator lock" >&2
+    exit 3
+  fi
   revision=$(git -C "$ROOT" rev-parse --verify HEAD)
   git -C "$ROOT" diff --quiet "$revision" -- scripts/watchtower-mcp-transaction.sh || exit 3
   . "$ROOT/scripts/watchtower-mcp-transaction.sh"

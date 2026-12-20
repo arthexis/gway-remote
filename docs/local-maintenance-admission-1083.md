@@ -106,3 +106,39 @@ installed provenance, root/operator supervision, and any other
 incompatible resource producer evidence require separately authorized
 operational acceptance. Arbitrary unrelated writers remain outside the
 contract; backup admission and production last-good remain false.
+
+## Operational-readiness corrections (P1.1/P1.2)
+
+The managed gway-001 backend wrapper now obtains the original operator
+deployment/prune lock **before** token lookup, transactional backup or
+effects. The parent shell retains fd 9 through the actual installer,
+authenticated Mobile API verification, receipt/rollback, installed CLI
+health and isolated MCP convergence. The nested installer receives that
+descriptor; it independently verifies the named canonical inode, UID,
+mode and link count and flocks the same open description, not an
+environment-only assertion. Direct/stage-only deployments still acquire
+the same lock. A busy lock rejects the outer operation before any
+restart, backup write or rollback; genuine post-effect failures still
+rollback while held. Watchtower's existing supervised transfer retains
+its distinct release/reacquire lifecycle; the 001 wrapper will not enter
+that handoff. No new operator or executor lock namespace is introduced.
+
+The exact offline fixture pins merged CSMS #418 at
+`3792887cd3461a1842a5ccf6f2309f77908739e6` and the accepted AgentOps #227
+parent `1d62a6ce0be4bddb894de94578ac20151ef39712`. The CSMS owner now
+returns canonical_schema_handoff_verified=true but explicitly
+active_schema_handoff_verified=false and
+noncooperating_cutover_excluded=false. Remote requires that narrower
+proof, standalone verification and consistent owner receipt; it does
+not infer exclusion of direct/noncooperating cutover. The disposable
+adapter checks the actual private capture database and .capture.json
+against the owner reconciliation API, then publishes the receipt intent
+first and file last without clobbering either target, under the existing
+CSMS-style private destination-directory flock. Recheck the held Remote
+and owner scopes immediately before publication; a stale observation,
+collision, or uncertain owner capture cannot publish an accepted pair.
+A failure before database publication removes only this operation's own
+unpublished intent; a failure after database publication preserves the
+pair and reports explicit uncertain publication. This is source-only
+fixture evidence, not production capture, restore, permission or
+admission; Box's live runner stays disabled.

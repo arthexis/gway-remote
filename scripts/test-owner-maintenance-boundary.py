@@ -157,6 +157,30 @@ def main():
                     broker_state_dir=broker)
             assert result["canonical_schema_handoff_capture_verified"]
             assert result["owner_schema_snapshot"]["single_database_consistent"]
+            assert result["owner_schema_snapshot"]["canonical_schema_handoff_verified"]
+            assert not result["owner_schema_snapshot"]["active_schema_handoff_verified"]
+            assert not result["owner_schema_snapshot"]["noncooperating_cutover_excluded"]
+            assert result["owner_capture_receipt_preserved"]
+            published = stage/"evidence.db"
+            receipt = stage/"evidence.db.capture.json"
+            capture = json.loads(receipt.read_text())
+            assert capture["sha256"] == result["owner_schema_snapshot"]["sha256"]
+            assert capture["bytes"] == published.stat().st_size
+            assert csms_backup.reconcile_snapshot(published)["standalone_database_verified"]
+            # Existing receipt or sidecar is never overwritten or removed.
+            for suffix in (".capture.json", "-wal"):
+                conflict = stage/("conflict.db" + suffix)
+                conflict.write_bytes(b"existing evidence")
+                try:
+                    gate.capture_owner_schema_fixture(token,jobs=jobs,storage_root=storage,
+                        destination=stage/"conflict.db",dispatch_root=dispatch,background_root=tasks,
+                        broker_state_dir=broker)
+                    raise AssertionError("protected capture collision admitted")
+                except FileExistsError:
+                    pass
+                assert conflict.read_bytes() == b"existing evidence"
+                assert not (stage/"conflict.db").exists()
+                conflict.unlink()
             assert not result["backup_admitted"] and not result["production_last_good"]
             assert (stage/"evidence.db").is_file()
             assert jobs.maintenance_gate_idle(token)
@@ -182,6 +206,7 @@ def main():
                     except ValueError as exc:
                         assert "scope changed during capture" in str(exc)
                 assert not (stage/"rejected.db").exists()
+                assert not (stage/"rejected.db.capture.json").exists()
             finally:
                 if parked.exists():
                     original.unlink()

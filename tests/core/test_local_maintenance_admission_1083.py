@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 from types import SimpleNamespace
 import json
+import hashlib
 import fcntl
 import os
 import pwd
@@ -315,29 +316,108 @@ class MaintenanceAdmissionTests(unittest.TestCase):
                 original.rename(self.path)
             self.assertTrue(self.jobs.maintenance_gate_idle(token))
 
-    def test_owner_snapshot_not_published_after_gate_changes(self):
-        parent=self.path.parent/"private-stage"
+    @contextmanager
+    def capture_fixture(self, *, fail_recheck=None, proof_update=None, owner_failure=False):
+        parent = self.path.parent / "private-stage"
         parent.mkdir(mode=0o700)
-        destination=parent/"evidence.db"
+        dst = parent / "evidence.db"
+        proof = {"bytes": 7, "sha256": hashlib.sha256(b"fixture").hexdigest(),
+                 "schema_version": 1, "open_or_uncertain_transactions": 0,
+                 "single_database_consistent": True, "standalone_database_verified": True,
+                 "canonical_deploy_lock_held_during_capture": True,
+                 "active_schema_rechecked": True, "canonical_schema_handoff_verified": True,
+                 "active_schema_handoff_verified": False, "noncooperating_cutover_excluded": False,
+                 "schema_handoff_authority": "canonical_owner_deploy_lock",
+                 "writer_admission_frozen": False, "backup_admitted": False}
+        proof.update(proof_update or {})
         class Scope(dict):
+            count = 0
             def recheck(self):
-                raise ValueError("fixture gate changed")
+                self.count += 1
+                if self.count == fail_recheck:
+                    raise ValueError("fixture gate changed")
         @contextmanager
-        def scope(*args,**kwargs):
-            yield Scope({"remote_scope_ready":True,"backup_admitted":False})
-        def snapshot(storage,path):
+        def scope(*args, **kwargs):
+            yield Scope({"remote_scope_ready": True, "backup_admitted": False})
+        def snapshot(storage, path):
             path.write_bytes(b"fixture")
             path.chmod(0o600)
-            return {"bytes":7,"single_database_consistent":True,
-                    "canonical_deploy_lock_held_during_capture":True,
-                    "active_schema_rechecked":True,"active_schema_handoff_verified":True}
-        with patch.object(gate,"owner_scope_fixture",side_effect=scope), patch.object(
-                gate.importlib,"import_module",return_value=SimpleNamespace(snapshot_active_evidence=snapshot)):
-            with self.assertRaisesRegex(ValueError,"scope changed during capture"):
-                gate.capture_owner_schema_fixture("b"*32,jobs=self.jobs,storage_root=self.path.parent,
-                    destination=destination,dispatch_root=self.path.parent,background_root=parent)
-        self.assertFalse(destination.exists())
-        self.assertEqual(list(parent.iterdir()),[])
+            receipt = gate._capture_receipt(path)
+            receipt.write_text(json.dumps({"version": 1, "bytes": 7, "sha256": proof["sha256"]}))
+            receipt.chmod(0o600)
+            if owner_failure:
+                raise OSError("owner publication uncertain")
+            return proof
+        def reconcile(path, *, expected_sha256):
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), expected_sha256)
+            self.assertTrue(gate._capture_receipt(path).is_file())
+            return proof
+        with patch.object(gate, "owner_scope_fixture", side_effect=scope), patch.object(
+                gate.importlib, "import_module", return_value=SimpleNamespace(
+                    snapshot_active_evidence=snapshot, reconcile_snapshot=reconcile)):
+            yield dst
+
+    def invoke_capture(self, dst):
+        return gate.capture_owner_schema_fixture("b"*32, jobs=self.jobs, storage_root=self.path.parent,
+                      destination=dst, dispatch_root=self.path.parent, background_root=dst.parent)
+
+    def test_owner_snapshot_not_published_after_gate_changes(self):
+        for recheck in (1, 2):
+            with self.subTest(recheck=recheck):
+                with self.capture_fixture(fail_recheck=recheck) as dst:
+                    with self.assertRaisesRegex(ValueError, "scope changed during capture"):
+                        self.invoke_capture(dst)
+                    self.assertEqual(list(dst.parent.iterdir()), [])
+                    dst.parent.rmdir()
+
+    def test_owner_snapshot_publishes_verified_pair(self):
+        with self.capture_fixture() as dst:
+            result = self.invoke_capture(dst)
+            self.assertTrue(result["owner_capture_receipt_preserved"])
+            self.assertFalse(result["backup_admitted"])
+            receipt = gate._capture_receipt(dst)
+            self.assertEqual(dst.read_bytes(), b"fixture")
+            self.assertEqual(json.loads(receipt.read_text())["bytes"], 7)
+            self.assertEqual(dst.stat().st_nlink, 1)
+            self.assertEqual(receipt.stat().st_nlink, 1)
+
+    def test_owner_snapshot_rejects_broad_proof_and_uncertain_capture(self):
+        with self.capture_fixture(proof_update={"active_schema_handoff_verified": True}) as dst:
+            with self.assertRaisesRegex(ValueError, "canonical schema capture proof unavailable"):
+                self.invoke_capture(dst)
+            self.assertEqual(list(dst.parent.iterdir()), [])
+            dst.parent.rmdir()
+        with self.capture_fixture(owner_failure=True) as dst:
+            with self.assertRaisesRegex(OSError, "owner publication uncertain"):
+                self.invoke_capture(dst)
+            self.assertEqual(list(dst.parent.iterdir()), [])
+
+    def test_owner_snapshot_no_clobber_existing_receipt_or_sidecar(self):
+        with self.capture_fixture() as dst:
+            for suffix in (".capture.json", "-wal", "-shm", "-journal", ""):
+                conflict = Path(str(dst) + suffix)
+                conflict.write_bytes(b"protected")
+                with self.assertRaises(FileExistsError):
+                    self.invoke_capture(dst)
+                self.assertEqual(conflict.read_bytes(), b"protected")
+                self.assertEqual(list(dst.parent.iterdir()), [conflict])
+                conflict.unlink()
+
+    def test_owner_snapshot_post_publish_error_preserves_pair(self):
+        with self.capture_fixture() as dst:
+            real_sync = os.fsync
+            sync_count = 0
+            def fault(fd):
+                nonlocal sync_count
+                sync_count += 1
+                if sync_count == 2:
+                    raise OSError("fixture durability failure")
+                return real_sync(fd)
+            with patch.object(gate.os, "fsync", side_effect=fault):
+                with self.assertRaises(gate.OwnerFixturePublicationUncertain):
+                    self.invoke_capture(dst)
+            self.assertEqual(dst.read_bytes(), b"fixture")
+            self.assertTrue(gate._capture_receipt(dst).is_file())
 
     def test_cooperating_gate_cannot_prove_arbitrary_file_writer_exclusion(self):
         token="b"*32
