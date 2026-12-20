@@ -5,8 +5,6 @@ import subprocess
 import tempfile
 import unittest
 
-import yaml
-
 
 ROOT = Path(__file__).resolve().parents[2]
 ECR = "public.ecr.aws/docker/library/debian:"
@@ -20,6 +18,9 @@ IMAGES = (
 class SSHCIRegistryFallbackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # PyYAML is installed for deployment tests, not test discovery.
+        import yaml
+
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         cls.step = next(
             step["run"] for step in workflow["jobs"]["ssh-config"]["steps"]
