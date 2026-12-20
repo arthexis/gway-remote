@@ -42,7 +42,8 @@ class RemoteImmutableStageContract(unittest.TestCase):
         self.assertIn("operator_deploy_lock_acquire", wrapper)
         self.assertIn("ansible/playbooks/stage-release.yml", wrapper)
         self.assertIn('ansible-playbook "$ROOT/ansible/playbook.yml"', wrapper)
-        self.assertIn("deployed-commit", wrapper)
+        self.assertIn('deploy_helper record "$revision"', wrapper)
+        self.assertIn("deployed-commit", (ROOT / "gway_remote/deploy_entrypoint.py").read_text())
         result = subprocess.run(["sh", "-n", str(ROOT / "deploy.sh")],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

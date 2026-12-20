@@ -47,3 +47,15 @@ The hosted execution summary runs after all deployment jobs, including failed or
 skipped jobs. It reports the target SHA, selected mode, baseline evidence and
 individual job outcomes without accessing either production host. A baseline
 not evaluated by the planner is reported as not-checked.
+
+## Operator entrypoint
+
+`deploy.sh` delegates argument validation, Ansible version checks, ordinary
+profile selection, installed-byte and CLI/worker verification, and atomic hint
+publication to `gway_remote/deploy_entrypoint.py`. It retains the existing
+shell-owned descriptor 9, mode dispatch, Ansible orchestration and supervised
+Watchtower handoff. Preview and stage-only modes cannot enter the ordinary
+Watchtower path. The worker import is isolated from the checkout and depends
+on an explicit protected executor identity. The local deployed-commit hint
+is not a protected controller receipt or a guarantee of authenticated service
+health; managed deployment still verifies and records those independently.

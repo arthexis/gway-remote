@@ -17,6 +17,11 @@ def fixture_checkout(home):
     scripts = checkout / "scripts"
     scripts.mkdir(parents=True)
     shutil.copyfile(ROOT / "deploy.sh", checkout / "deploy.sh")
+    package = checkout / "gway_remote"
+    package.mkdir()
+    for name in ("__init__.py", "deploy_entrypoint.py", "controller_release.py",
+                 "node_exec_identity.py"):
+        shutil.copyfile(ROOT / "gway_remote" / name, package / name)
     shutil.copyfile(ROOT / "scripts/deploy-backend-local.sh", scripts / "deploy-backend-local.sh")
     text = (ROOT / "scripts/operator-deploy-lock.sh").read_text()
     text = text.replace("operator_home=$(/usr/bin/python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')",
