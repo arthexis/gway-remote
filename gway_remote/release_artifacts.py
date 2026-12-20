@@ -15,9 +15,11 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
+import zlib
 
 PACKAGE = "gway_remote"
 ENTRYPOINT = b"from gway_remote.__main__ import main\nmain()\n"
@@ -141,7 +143,7 @@ def package_files(package, *, uid=0):
     return files
 
 
-def installed_files(root, *, uid=0, legacy=False):
+def _installed_source(root, *, uid=0, legacy=False):
     """Use only the managed package pointer and verified source manifest.
 
     The explicit maintenance-only legacy path has no commit evidence; it can
@@ -161,6 +163,7 @@ def installed_files(root, *, uid=0, legacy=False):
     try:
         raw = protected_file(metadata, uid)
     except FileNotFoundError:
+        raw = None
         if not legacy:
             raise ValueError("missing receiver source manifest") from None
     else:
@@ -171,7 +174,11 @@ def installed_files(root, *, uid=0, legacy=False):
             raise ValueError("receiver source manifest mismatch")
     if os.readlink(link) != relative:
         raise ValueError("installed package pointer changed during build")
-    return files
+    return files, raw
+
+
+def installed_files(root, *, uid=0, legacy=False):
+    return _installed_source(root, uid=uid, legacy=legacy)[0]
 
 
 def verify_zipapp(data, files):
@@ -223,6 +230,131 @@ def build_zipapp(output, files):
         os.replace(candidate, output)
 
 
+STAGE_ARCHIVE = "gway-remote.pyz"
+STAGE_REVISION = "REVISION"
+STAGE_DIGEST = "CLI_SHA256"
+
+
+def _stage_paths(root, revision, uid, *, create=False):
+    """Resolve only the protected canonical release hierarchy, never a link."""
+    root = Path(root)
+    if not root.is_absolute() or not SHA.fullmatch(revision):
+        raise ValueError("invalid CLI stage root or revision")
+    for parent in root.parents:
+        if parent.is_symlink():
+            raise ValueError("CLI stage ancestors must not be symlinks")
+    protected_directory(root.parent, uid)
+    releases = root / "releases"
+    for path in (root, releases):
+        if create and not os.path.lexists(path):
+            # Both callers use the existing operator deployment lock. A
+            # concurrent root creator is still checked before use.
+            try:
+                path.mkdir(mode=0o755)
+            except FileExistsError:
+                pass
+            else:
+                protected_directory(path, uid)
+                path.chmod(0o755)
+        protected_directory(path, uid)
+    return releases, releases / revision
+
+
+def _read_stage(stage, revision, files, metadata, uid, *, require_complete):
+    protected_directory(stage, uid)
+    names = {path.name for path in stage.iterdir()}
+    required = {STAGE_ARCHIVE, STAGE_REVISION}
+    complete = required | {SOURCE_MANIFEST, STAGE_DIGEST}
+    legacy = (required, required | {SOURCE_MANIFEST})
+    if names != complete and (require_complete or names not in legacy):
+        raise ValueError("unexpected or incomplete staged CLI files")
+    if protected_file(stage / STAGE_REVISION, uid) != (revision + "\n").encode():
+        raise ValueError("staged CLI revision mismatch")
+    if SOURCE_MANIFEST in names and protected_file(stage / SOURCE_MANIFEST, uid) != metadata:
+        raise ValueError("staged source manifest mismatch")
+    data = protected_file(stage / STAGE_ARCHIVE, uid)
+    if (STAGE_DIGEST in names and
+            protected_file(stage / STAGE_DIGEST, uid) != (sha256(data) + "\n").encode()):
+        raise ValueError("staged CLI digest mismatch")
+    if not (stage / STAGE_ARCHIVE).stat().st_mode & 0o111:
+        raise ValueError("staged CLI is not executable")
+    verify_zipapp(data, files)
+    return data
+
+
+def _probe_stage(stage):
+    subprocess.run([sys.executable, "-I", "-B", str(stage / STAGE_ARCHIVE), "--help"],
+                   check=True, cwd="/", stdout=subprocess.DEVNULL, timeout=60)
+
+
+def stage_cli(source, revision, root, *, uid=0):
+    """Publish or revalidate only the immutable CLI stage. Never activate it."""
+    if not SHA.fullmatch(revision):
+        raise ValueError("An exact 40-character reviewed commit SHA is required")
+    revision, archive = committed_archive(source, revision)
+    files = archive_files(archive)
+    metadata = manifest_bytes(revision, files, archive_digest=sha256(archive))
+    releases, target = _stage_paths(root, revision, uid, create=True)
+    if os.path.lexists(target):
+        # Revalidate older stages without rewriting their content. A stage
+        # without a complete manifest and artifact digest cannot be reused
+        # by ordinary installation.
+        _read_stage(target, revision, files, metadata, uid, require_complete=False)
+        _probe_stage(target)
+        _read_stage(target, revision, files, metadata, uid, require_complete=False)
+        return False
+    with tempfile.TemporaryDirectory(prefix=".staging-", dir=releases) as temp:
+        candidate = Path(temp) / "release"
+        candidate.mkdir(mode=0o755)
+        build_zipapp(candidate / STAGE_ARCHIVE, files)
+        digest = sha256((candidate / STAGE_ARCHIVE).read_bytes())
+        for name, payload in ((STAGE_REVISION, (revision + "\n").encode()),
+                              (SOURCE_MANIFEST, metadata),
+                              (STAGE_DIGEST, (digest + "\n").encode())):
+            path = candidate / name
+            path.write_bytes(payload)
+            path.chmod(0o644)
+        _read_stage(candidate, revision, files, metadata, uid, require_complete=True)
+        _probe_stage(candidate)
+        _read_stage(candidate, revision, files, metadata, uid, require_complete=True)
+        # Private candidate becomes visible only when complete. Never replace
+        # an existing stage; the operator lock serializes normal publication.
+        candidate.chmod(0o755)
+        if os.path.lexists(target):
+            raise ValueError("CLI stage appeared during publication")
+        candidate.rename(target)
+    return True
+
+
+def build_installed_cli(root, output, *, uid=0, legacy=False):
+    """Reuse exact protected preparation opportunistically; never activate it.
+
+    The installed receiver remains the authority. Missing, old or damaged
+    stages cannot prevent a fresh build from the verified receiver source.
+    The maintenance-only legacy repair never consults staged artifacts.
+    """
+    files, metadata = _installed_source(root, uid=uid, legacy=legacy)
+    if metadata is not None and not legacy:
+        revision = json.loads(metadata)["revision"]
+        try:
+            _, target = _stage_paths(root, revision, uid)
+            data = _read_stage(target, revision, files, metadata, uid, require_complete=True)
+        except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error):
+            # Do not repair, delete, execute or publish any unverified stage.
+            pass
+        else:
+            output = Path(output)
+            with tempfile.TemporaryDirectory(prefix=".cli-", dir=output.parent) as temp:
+                candidate = Path(temp) / "cli.pyz"
+                candidate.write_bytes(data)
+                verify_zipapp(candidate.read_bytes(), files)
+                candidate.chmod(0o755)
+                candidate.replace(output)
+            return "staged"
+    build_zipapp(output, files)
+    return "built"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -237,8 +369,17 @@ def main():
         cli.add_argument("--root", type=Path, required=True)
         cli.add_argument("--output", type=Path, required=True)
         cli.add_argument("--legacy-installed", action="store_true")
+    stage = sub.add_parser("stage-cli")
+    stage.add_argument("--source", type=Path, required=True)
+    stage.add_argument("--revision", required=True)
+    stage.add_argument("--root", type=Path, required=True)
     args = parser.parse_args()
-    if args.command in ("build-cli", "verify-cli"):
+    if args.command == "stage-cli":
+        if os.geteuid() != 0 or args.root != Path("/opt/gway-remote"):
+            parser.error("stage-cli requires root and the canonical installation root")
+        changed = stage_cli(args.source, args.revision, args.root)
+        print(json.dumps({"changed": changed, "revision": args.revision}))
+    elif args.command in ("build-cli", "verify-cli"):
         revision, archive = committed_archive(args.source, args.revision)
         files = archive_files(archive)
         metadata = manifest_bytes(revision, files, archive_digest=sha256(archive))
@@ -254,10 +395,11 @@ def main():
                 if protected_file(args.manifest, os.geteuid()) != metadata:
                     raise ValueError("staged source manifest mismatch")
     else:
-        files = installed_files(args.root, legacy=args.legacy_installed)
         if args.command == "build-installed-cli":
-            build_zipapp(args.output, files)
+            origin = build_installed_cli(args.root, args.output, legacy=args.legacy_installed)
+            print("CLI artifact: " + origin)
         else:
+            files = installed_files(args.root, legacy=args.legacy_installed)
             try:
                 verify_zipapp(protected_file(args.output, 0), files)
             except (OSError, ValueError, zipfile.BadZipFile):

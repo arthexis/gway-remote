@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 
 from gway_remote import release_artifacts as artifacts
 
@@ -94,6 +95,112 @@ class ArtifactContractTests(unittest.TestCase):
                         bundle.writestr(name, payload)
                 with self.assertRaisesRegex(ValueError, "executable envelope"):
                     artifacts.verify_zipapp(stream.getvalue(), files)
+
+    def receiver_fixture(self):
+        root = self.root / "opt"
+        root.mkdir()
+        revision, archive = artifacts.committed_archive(self.repo)
+        files = artifacts.archive_files(archive)
+        digest = artifacts.sha256(archive)
+        release = root / ".package-releases" / digest
+        for name, payload in files.items():
+            dest = release / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(payload)
+        (release / artifacts.SOURCE_MANIFEST).write_bytes(
+            artifacts.manifest_bytes(revision, files, archive_digest=digest))
+        (root / "gway_remote").symlink_to(f".package-releases/{digest}/gway_remote")
+        return root, release
+
+    def test_stage_only_is_idempotent_and_preserves_live_receiver(self):
+        root, release = self.receiver_fixture()
+        live = root / "gway_remote"
+        pointer, manifest = os.readlink(live), (release / artifacts.SOURCE_MANIFEST).read_bytes()
+        self.assertTrue(artifacts.stage_cli(self.repo, self.revision, root, uid=os.getuid()))
+        stage = root / "releases" / self.revision
+        self.assertEqual({p.name for p in stage.iterdir()},
+                         {artifacts.STAGE_ARCHIVE, artifacts.STAGE_REVISION, artifacts.SOURCE_MANIFEST,
+                          artifacts.STAGE_DIGEST})
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in stage.iterdir()}
+        self.assertFalse(artifacts.stage_cli(self.repo, self.revision, root, uid=os.getuid()))
+        self.assertEqual(before, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in stage.iterdir()})
+        self.assertEqual(os.readlink(live), pointer)
+        self.assertEqual((release / artifacts.SOURCE_MANIFEST).read_bytes(), manifest)
+        self.assertFalse((root / "current").exists())
+        self.assertFalse((root / "previous").exists())
+
+    def test_failed_probe_does_not_publish_stage(self):
+        root = self.root / "opt"
+        with patch.object(artifacts, "_probe_stage", side_effect=subprocess.CalledProcessError(1, "probe")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                artifacts.stage_cli(self.repo, self.revision, root, uid=os.getuid())
+        self.assertEqual(list((root / "releases").iterdir()), [])
+        self.assertFalse((root / "gway_remote").exists())
+
+    def test_probe_mutation_cannot_publish_candidate(self):
+        root = self.root / "opt"
+        def mutate(stage):
+            (stage / artifacts.STAGE_ARCHIVE).write_bytes(b"changed")
+        with patch.object(artifacts, "_probe_stage", side_effect=mutate):
+            with self.assertRaisesRegex(ValueError, "staged CLI digest mismatch"):
+                artifacts.stage_cli(self.repo, self.revision, root, uid=os.getuid())
+        self.assertEqual(list((root / "releases").iterdir()), [])
+
+    def test_existing_drift_is_not_replaced_or_used_for_cli_install(self):
+        root, _ = self.receiver_fixture()
+        uid = os.getuid()
+        self.assertTrue(artifacts.stage_cli(self.repo, self.revision, root, uid=uid))
+        stage = root / "releases" / self.revision
+        out = self.root / "out.pyz"
+        self.assertEqual(artifacts.build_installed_cli(root, out, uid=uid), "staged")
+        original = out.read_bytes()
+        self.assertEqual(original, (stage / artifacts.STAGE_ARCHIVE).read_bytes())
+        # Manifest-valid older source is not enough after ZIP data drift.
+        with zipfile.ZipFile(stage / artifacts.STAGE_ARCHIVE, "a") as bundle:
+            bundle.comment = b"modified metadata"
+        changed = (stage / artifacts.STAGE_ARCHIVE).read_bytes()
+        # The source bytes still validate, but the staged executable's
+        # original digest no longer matches. Refuse to reuse or rewrite it.
+        _, archive = artifacts.committed_archive(self.repo)
+        artifacts.verify_zipapp(changed, artifacts.archive_files(archive))
+        with self.assertRaisesRegex(ValueError, "staged CLI digest mismatch"):
+            artifacts.stage_cli(self.repo, self.revision, root, uid=uid)
+        self.assertEqual(artifacts.build_installed_cli(root, out, uid=uid), "built")
+        self.assertEqual(out.read_bytes(), original)
+        self.assertEqual((stage / artifacts.STAGE_ARCHIVE).read_bytes(), changed)
+
+    def test_legacy_unmanifested_stage_revalidated_but_never_reused(self):
+        root, _ = self.receiver_fixture()
+        uid = os.getuid()
+        self.assertTrue(artifacts.stage_cli(self.repo, self.revision, root, uid=uid))
+        stage = root / "releases" / self.revision
+        (stage / artifacts.STAGE_DIGEST).unlink()
+        out = self.root / "out.pyz"
+        self.assertFalse(artifacts.stage_cli(self.repo, self.revision, root, uid=uid))
+        self.assertEqual(artifacts.build_installed_cli(root, out, uid=uid), "built")
+        (stage / artifacts.SOURCE_MANIFEST).unlink()
+        self.assertFalse(artifacts.stage_cli(self.repo, self.revision, root, uid=uid))
+        self.assertFalse((stage / artifacts.SOURCE_MANIFEST).exists())
+        self.assertFalse((stage / artifacts.STAGE_DIGEST).exists())
+        self.assertEqual(artifacts.build_installed_cli(root, out, uid=uid), "built")
+        # An explicit maintenance repair must not consult the stage.
+        with patch.object(artifacts, "_stage_paths",
+                          side_effect=AssertionError("repair consulted stage")):
+            self.assertEqual(artifacts.build_installed_cli(root, out, uid=uid, legacy=True), "built")
+
+    def test_symlinked_stage_parent_and_wrong_revision_are_refused(self):
+        root = self.root / "opt"
+        root.mkdir()
+        outside = self.root / "outside"
+        outside.mkdir()
+        (root / "releases").symlink_to(outside)
+        with self.assertRaises(ValueError):
+            artifacts.stage_cli(self.repo, self.revision, root, uid=os.getuid())
+        self.assertEqual(list(outside.iterdir()), [])
+        (root / "releases").unlink()
+        with self.assertRaises(ValueError):
+            artifacts.stage_cli(self.repo, "HEAD", root, uid=os.getuid())
+        self.assertFalse((root / "releases").exists())
 
     def test_committed_cache_and_symlinks_are_rejected(self):
         (self.pkg / "bad.pyc").write_bytes(b"cache")

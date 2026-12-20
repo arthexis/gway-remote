@@ -113,7 +113,8 @@ class ControllerArchiveTests(unittest.TestCase):
         # Substitute the fixture UID in its private copy, not in production.
         helper = (REPO / "gway_remote/release_artifacts.py").read_text()
         (scripts / "release-artifacts.py").write_text(helper.replace(
-            "installed_files(args.root, legacy=", "installed_files(args.root, uid=os.getuid(), legacy="))
+            "build_installed_cli(args.root, args.output, legacy=",
+            "build_installed_cli(args.root, args.output, uid=os.getuid(), legacy="))
         env = {**os.environ, "GWAY_INSTALL_FEED_ALIAS": "0"}
         subprocess.run(["sh", str(script)], env=env, check=True, capture_output=True)
         self.executable = destination / "gway-remote"
