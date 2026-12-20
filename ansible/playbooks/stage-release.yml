@@ -62,7 +62,8 @@
         that:
           - not item.stat.exists or
             ((item.stat.isdir | default(false)) and
-             not (item.stat.islnk | default(false)))
+             not (item.stat.islnk | default(false)) and
+             item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth)
       loop: "{{ remote_stage_parents.results }}"
 
     - name: Prepare root-owned immutable release directory
@@ -87,7 +88,9 @@
         that:
           - not remote_stage_existing.stat.exists or
             ((remote_stage_existing.stat.isdir | default(false)) and
-             not (remote_stage_existing.stat.islnk | default(false)))
+             not (remote_stage_existing.stat.islnk | default(false)) and
+             remote_stage_existing.stat.uid == 0 and
+             not remote_stage_existing.stat.wgrp and not remote_stage_existing.stat.woth)
 
     - name: Create a private unpublished stage directory
       become: true
@@ -101,42 +104,23 @@
     - name: Build and verify new release
       when: not remote_stage_existing.stat.exists
       block:
-        - name: Copy versioned package to unpublished staging area
-          become: true
-          ansible.builtin.copy:
-            src: "{{ remote_stage_source }}/gway_remote/"
-            dest: "{{ remote_stage_temp.path }}/package/gway_remote/"
-            owner: root
-            group: root
-            mode: preserve
-
-        - name: Write zipapp entrypoint
-          become: true
-          ansible.builtin.copy:
-            dest: "{{ remote_stage_temp.path }}/package/__main__.py"
-            content: "from gway_remote.__main__ import main\nmain()\n"
-            owner: root
-            group: root
-            mode: '0644'
-
-        - name: Build release-local Python zipapp
+        - name: Build release-local Python zipapp from the exact commit
           become: true
           ansible.builtin.command:
             argv:
               - /usr/bin/python3
-              - -m
-              - zipapp
-              - "{{ remote_stage_temp.path }}/package"
-              - -p
-              - /usr/bin/env python3
-              - -o
+              - -I
+              - -B
+              - "{{ remote_stage_source }}/gway_remote/release_artifacts.py"
+              - build-cli
+              - --source
+              - "{{ remote_stage_source }}"
+              - --revision
+              - "{{ remote_stage_commit.stdout }}"
+              - --output
               - "{{ remote_stage_temp.path }}/gway-remote.pyz"
-
-        - name: Mark zipapp executable
-          become: true
-          ansible.builtin.file:
-            path: "{{ remote_stage_temp.path }}/gway-remote.pyz"
-            mode: '0755'
+              - --manifest
+              - "{{ remote_stage_temp.path }}/SOURCE.json"
 
         - name: Record staged revision
           become: true
@@ -152,12 +136,6 @@
           ansible.builtin.command:
             argv: [/usr/bin/python3, "{{ remote_stage_temp.path }}/gway-remote.pyz", --help]
           changed_when: false
-
-        - name: Remove release-local build tree after zipapp validation
-          become: true
-          ansible.builtin.file:
-            path: "{{ remote_stage_temp.path }}/package"
-            state: absent
 
         - name: Publish immutable stage without activating it
           become: true
@@ -182,21 +160,23 @@
       ansible.builtin.assert:
         that: (remote_stage_manifest.content | b64decode | trim) == remote_stage_commit.stdout
 
-    - name: Verify immutable zipapp structure and CLI help
+    - name: Verify immutable zipapp against exact committed source
       become: true
       ansible.builtin.command:
         argv:
           - /usr/bin/python3
-          - -c
-          - |
-            import pathlib, sys, zipfile
-            path = pathlib.Path(sys.argv[1])
-            assert path.is_file() and not path.is_symlink()
-            assert zipfile.is_zipfile(path)
-            with zipfile.ZipFile(path) as archive:
-                assert '__main__.py' in archive.namelist()
-                assert 'gway_remote/__main__.py' in archive.namelist()
+          - -I
+          - -B
+          - "{{ remote_stage_source }}/gway_remote/release_artifacts.py"
+          - verify-cli
+          - --source
+          - "{{ remote_stage_source }}"
+          - --revision
+          - "{{ remote_stage_commit.stdout }}"
+          - --output
           - "{{ remote_stage_target }}/gway-remote.pyz"
+          - --manifest
+          - "{{ remote_stage_target }}/SOURCE.json"
       changed_when: false
 
     - name: Verify staged zipapp command

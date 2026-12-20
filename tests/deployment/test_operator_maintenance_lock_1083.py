@@ -20,7 +20,7 @@ def fixture_checkout(home):
     package = checkout / "gway_remote"
     package.mkdir()
     for name in ("__init__.py", "deploy_entrypoint.py", "controller_release.py",
-                 "node_exec_identity.py"):
+                 "node_exec_identity.py", "release_artifacts.py"):
         shutil.copyfile(ROOT / "gway_remote" / name, package / name)
     shutil.copyfile(ROOT / "scripts/deploy-backend-local.sh", scripts / "deploy-backend-local.sh")
     text = (ROOT / "scripts/operator-deploy-lock.sh").read_text()

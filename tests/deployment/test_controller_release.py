@@ -109,6 +109,11 @@ class ControllerArchiveTests(unittest.TestCase):
         script = scripts / "install-cli.sh"
         source = (REPO / "scripts/install-cli.sh").read_text()
         script.write_text(source.replace("/usr/local/bin", str(destination)))
+        # The production helper accepts only a protected root-owned tree.
+        # Substitute the fixture UID in its private copy, not in production.
+        helper = (REPO / "gway_remote/release_artifacts.py").read_text()
+        (scripts / "release-artifacts.py").write_text(helper.replace(
+            "installed_files(args.root, legacy=", "installed_files(args.root, uid=os.getuid(), legacy="))
         env = {**os.environ, "GWAY_INSTALL_FEED_ALIAS": "0"}
         subprocess.run(["sh", str(script)], env=env, check=True, capture_output=True)
         self.executable = destination / "gway-remote"
