@@ -100,7 +100,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install 'pytest>=8,<10' 'ansible-core>=2.16,<2.19'
       - name: Syntax check isolated fixture
-        run: ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/test-mcp-provider-lifecycle.yml
+        run: ansible-playbook --syntax-check -i 'localhost,' tests/deployment/fixtures/test-mcp-provider-lifecycle.yml
       - name: Test install, update, rollback and changed=0
         run: python -m pytest tests/deployment/test_mcp_provider_lifecycle_ansible.py -v
       - name: Exercise MCP rollback health probes
@@ -152,7 +152,7 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-periodic-execution-health.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-node-routing.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-supervisor.yml
-          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/validate-mcp-source-provision.yml
+          ansible-playbook --syntax-check -i 'localhost,' tests/deployment/fixtures/validate-mcp-source-provision.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/mcp-external-monitor.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
@@ -197,7 +197,7 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-node-routing.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-supervisor.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp.yml
-          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/validate-mcp-source-provision.yml
+          ansible-playbook --syntax-check -i 'localhost,' tests/deployment/fixtures/validate-mcp-source-provision.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
           ansible-playbook --syntax-check -i 'gway-004,' ansible/migrate-executor-004.yml
           ansible-playbook --syntax-check -i 'wireguard_hub,' ansible/playbooks/adopt-wireguard-peer.yml

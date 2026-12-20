@@ -7,9 +7,13 @@ After the protected PR `CI` check passes and a change is merged to `main`, the e
 1. the existing automatic `gway-001` backend deployment;
 2. a separate `Deploy Watchtower MCP` job using the **same** existing gway-001 self-hosted GitHub runner, even if the 001 deployment job fails.
 
-The second job SSHes as the already configured `arthe` operator on 001 to the existing `gelectriic.com` SSH alias (Watchtower's `ubuntu` operator), using **BatchMode** and **StrictHostKeyChecking=yes**. No additional runner, SSH key, OAuth token or GitHub workflow secret is introduced.
+The historical fallback job SSHes as the already configured `arthe` operator on 001 to the existing `gelectriic.com` SSH alias (Watchtower's `ubuntu` operator), using **BatchMode** and **StrictHostKeyChecking=yes**. No additional runner, SSH key, OAuth token or GitHub workflow secret is introduced.
 
-On Watchtower, the approved `scripts/watchtower-auto-deploy.sh` wrapper runs from SSH stdin. It:
+The ordinary workflow now runs on the dedicated Watchtower runner (see
+[backend deployment order](operations/backend-deployment.md)). The retained
+legacy SSH fallback sends the reviewed operator lock helper followed by
+`scripts/watchtower-auto-deploy.sh` through stdin; both routes use the same
+lock validation. The wrapper:
 
 - accepts exactly one full lower-case hexadecimal commit SHA and checks it against the current `main` revision;
 - requires an already provisioned/enabled Watchtower OAuth link and gateway, a non-root `ubuntu` operator, and already functioning unattended Ansible sudo;

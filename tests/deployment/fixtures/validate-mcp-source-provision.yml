@@ -6,4 +6,4 @@
   gather_facts: false
   tasks:
     - name: Parse registration-only policy provisioning
-      ansible.builtin.import_tasks: ../roles/gway_remote/tasks/mcp-source-provision.yml
+      ansible.builtin.import_tasks: ../../../ansible/roles/gway_remote/tasks/mcp-source-provision.yml

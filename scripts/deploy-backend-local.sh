@@ -8,9 +8,7 @@ test -f deploy.sh
 # Admission precedes any rollback preparation, token read or service effect.
 # The shell retains fd 9 through the final isolated MCP convergence.
 . scripts/operator-deploy-lock.sh
-operator_deploy_lock_open
-flock -n 9 || { echo "GWay Remote deployment/prune already running" >&2; exit 3; }
-operator_deploy_lock_validate
+operator_deploy_lock_acquire
 # Watchtower has its own supervised lock handoff, not the retained 001 path.
 if [ "${GWAY_REMOTE_SKIP_MCP:-0}" != "1" ] &&
    [ -f /etc/gway-mcp-gateway/link.env ] &&

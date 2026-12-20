@@ -10,7 +10,7 @@ if [[ "${GWAY_WATCHTOWER_LOCAL:-false}" == "true" ]]; then
 fi
 # Never forward a GH token, OAuth bearer, arbitrary shell command,
 # unreviewed path, or user-supplied target to Watchtower.
-ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
+cat scripts/operator-deploy-lock.sh scripts/watchtower-auto-deploy.sh | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
   -o ConnectTimeout=8 -o ServerAliveInterval=20 \
   -o ServerAliveCountMax=2 gelectriic.com \
-  "sh -s -- $TARGET_SHA" < scripts/watchtower-auto-deploy.sh
+  "sh -s -- $TARGET_SHA"

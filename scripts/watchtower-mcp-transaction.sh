@@ -3,17 +3,13 @@
 # A child process cannot close that descriptor for the waiting controller.
 watchtower_mcp_transaction() {
   [ "$#" -eq 2 ] && [ "$(git -C "$1" rev-parse --verify HEAD)" = "$2" ] || exit 3
-  flock -n 9 || { echo "Watchtower deployment lock required" >&2; exit 3; }
+  operator_deploy_lock_acquire inherited
+  held_inode=$(operator_deploy_lock_inode)
   operator=$(id -un)
-  operator_home=$(/usr/bin/python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')
-  if [ "$HOME" != "$operator_home" ]; then
-    echo "Deployment HOME differs from configured operator home" >&2
-    exit 2
-  fi
   # The installed root helpers and playbooks must come from the pinned tree.
   git -C "$1" diff --quiet "$2" -- scripts/stage-mcp-runtime.py \
     scripts/mcp-deployment-receipt.py ansible/playbooks/watchtower-mcp-supervisor.yml \
-    deploy/mcp-bearer/gway-mcp-boot-reconciliation.service deploy.sh scripts/watchtower-mcp-transaction.sh || exit 3
+    deploy/mcp-bearer/gway-mcp-boot-reconciliation.service deploy.sh scripts/watchtower-mcp-transaction.sh scripts/operator-deploy-lock.sh || exit 3
   if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
      [ -L /opt/gway-mcp/.runtime-transition.json ]; then
     echo "Pending Watchtower recovery under deployment lock" >&2
@@ -33,8 +29,8 @@ watchtower_mcp_transaction() {
     /usr/bin/python3 -I /usr/local/libexec/gway-mcp-recovery-stager \
     --supervised-deploy --source "$1" --revision "$2"
   # Preserve ordinary deployment serialization for subsequent convergence.
-  exec 9<>"$HOME/.local/state/gway-remote/deploy.lock"
-  flock -n 9 || { echo "GWay Remote deployment/prune already running" >&2; exit 3; }
+  operator_deploy_lock_acquire existing
+  [ "$(operator_deploy_lock_inode)" = "$held_inode" ] || { echo "Deployment lock replaced during supervisor handoff" >&2; exit 3; }
   if [ "$(git -C "$1" rev-parse --verify HEAD)" != "$2" ] ||
      [ "$(readlink /opt/gway-mcp/current)" != "releases/$2" ]; then
     echo "Watchtower revision changed during supervisor handoff" >&2
