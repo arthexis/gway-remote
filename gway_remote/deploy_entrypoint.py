@@ -137,12 +137,15 @@ def ordinary_profile(arguments):
             or not WATCHTOWER_LINK.is_file() or not WATCHTOWER_UNIT.is_file()):
         return "local"
     try:
-        enabled = subprocess.run(["systemctl", "is-enabled", "--quiet", "gway-mcp-link.service"],
-                                 check=False, timeout=30).returncode == 0
+        result = subprocess.run(["systemctl", "is-enabled", "gway-mcp-link.service"],
+                                check=False, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         raise DeploymentError("Cannot determine existing Watchtower service state", 3) from None
-    if not enabled:
+    state = result.stdout.strip()
+    if result.returncode != 0 and state in ("disabled", "masked", "masked-runtime"):
         return "local"
+    if result.returncode != 0 or state not in ("enabled", "enabled-runtime"):
+        raise DeploymentError("Cannot determine existing Watchtower service state", 3)
     if arguments:
         raise DeploymentError(
             "Watchtower activation requires a no-argument deployment; "

@@ -33,7 +33,7 @@ class DeploymentModeTests(unittest.TestCase):
         self.events = self.home / "events"
         for name, content in {
             "ansible-playbook": '#!/bin/sh\nif [ "$1" = --version ]; then echo "ansible [core 2.19.0]"; exit 0; fi\nprintf "%s\\n" "$@" >> "$EVENTS"\n',
-            "systemctl": '#!/bin/sh\necho systemctl >> "$EVENTS"; exit 0\n',
+            "systemctl": '#!/bin/sh\necho systemctl >> "$EVENTS"; echo enabled; exit 0\n',
         }.items():
             path = self.home / "bin" / name
             path.write_text(content)
@@ -114,6 +114,14 @@ class DeploymentModeTests(unittest.TestCase):
         result = self.invoke("-e", "gway_remote_minimal_bootstrap=true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((state / "deployed-commit").read_text(), "explicit-old\n")
+
+    def test_unavailable_systemctl_state_cannot_dispatch_local_install(self):
+        (self.home / "bin/systemctl").write_text(
+            '#!/bin/sh\nexit 1\n')
+        result = self.invoke()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("Cannot determine existing Watchtower service state", result.stderr)
+        self.assertFalse(self.events.exists())
 
     def test_stage_and_explicit_local_bootstrap_stay_separate(self):
         result = self.invoke("--stage-release")

@@ -73,13 +73,22 @@ class DeploymentPreflightTests(unittest.TestCase):
             unit.touch()
             with patch.object(entry, "WATCHTOWER_ROOT", root), patch.object(entry, "PACKAGE_ROOT", root), \
                     patch.object(entry, "WATCHTOWER_LINK", link), patch.object(entry, "WATCHTOWER_UNIT", unit), \
-                    patch.object(entry.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+                    patch.object(entry.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="enabled\n")) as run:
                 self.assertEqual(entry.ordinary_profile([]), "watchtower")
                 with self.assertRaises(entry.DeploymentError):
                     entry.ordinary_profile(["-v"])
                 with patch.dict(os.environ, {"GWAY_REMOTE_DEPLOY_LOCK_INHERITED": "1"}):
                     with self.assertRaises(entry.DeploymentError):
                         entry.ordinary_profile([])
+                for state in ("disabled", "masked", "masked-runtime"):
+                    run.return_value = subprocess.CompletedProcess([], 1, stdout=state + "\n")
+                    self.assertEqual(entry.ordinary_profile([]), "local")
+                for code, state in ((1, ""), (1, "not-found"), (0, "static"),
+                                    (0, ""), (1, "enabled"), (0, "disabled")):
+                    with self.subTest(code=code, state=state):
+                        run.return_value = subprocess.CompletedProcess([], code, stdout=state)
+                        with self.assertRaisesRegex(entry.DeploymentError, "Cannot determine"):
+                            entry.ordinary_profile([])
                 run.side_effect = subprocess.TimeoutExpired("systemctl", 30)
                 with self.assertRaisesRegex(entry.DeploymentError, "Cannot determine"):
                     entry.ordinary_profile([])

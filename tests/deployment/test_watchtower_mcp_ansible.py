@@ -25,7 +25,7 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
         self.assertIn("--supervised-deploy", handoff)
         self.assertIn("ansible/playbook.yml", text)
         self.assertIn("/etc/gway-mcp-gateway/link.env", helper)
-        self.assertIn('["systemctl", "is-enabled", "--quiet", "gway-mcp-link.service"]', helper)
+        self.assertIn('["systemctl", "is-enabled", "gway-mcp-link.service"]', helper)
         self.assertIn("GWAY_REMOTE_SKIP_MCP", helper)
         self.assertIn("operator_deploy_lock_acquire", text)
         self.assertLess(text.index("watchtower_mcp_transaction "), text.index('deploy_helper can-skip "$revision"'))
