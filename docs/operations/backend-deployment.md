@@ -23,7 +23,9 @@ The workflow-level concurrency group serializes main-push releases.
 Keep production changes serial unless mixed-version compatibility is proven;
 there is no operator override that bypasses this guard.
 
-Both the operator wrapper and the main-push installer source the same
+All operator paths validate the same effective-account deployment lock and
+revalidate the original inode after supervisor handoff. Both the operator
+wrapper and the main-push installer source the same
 Watchtower MCP transaction function in the shell holding descriptor 9.
 It prepares the supervisor under the ordinary lock, closes that descriptor
 while systemd owns the transaction, then reacquires the lock. The remaining

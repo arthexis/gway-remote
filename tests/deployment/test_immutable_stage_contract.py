@@ -39,7 +39,7 @@ class RemoteImmutableStageContract(unittest.TestCase):
     def test_staging_is_explicit_and_default_deploy_is_preserved(self):
         wrapper = (ROOT / "deploy.sh").read_text()
         self.assertIn("--stage-release", wrapper)
-        self.assertIn("flock -n 9", wrapper)
+        self.assertIn("operator_deploy_lock_acquire", wrapper)
         self.assertIn("ansible/playbooks/stage-release.yml", wrapper)
         self.assertIn('ansible-playbook "$ROOT/ansible/playbook.yml"', wrapper)
         self.assertIn("deployed-commit", wrapper)

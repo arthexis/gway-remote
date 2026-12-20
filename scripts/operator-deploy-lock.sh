@@ -1,7 +1,12 @@
-# Sourced by both managed 001 and standalone deploy.sh. fd 9 is the
+# Shared by managed 001, standalone deploy.sh and Watchtower. fd 9 is the
 # existing operator deploy/prune lock; no executor freeze or new lock.
 operator_deploy_lock_open() {
-  state_dir="$HOME/.local/state/gway-remote"
+  operator_home=$(/usr/bin/python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)') || return 2
+  if [ "${HOME:-}" != "$operator_home" ]; then
+    echo "Deployment HOME differs from configured operator home" >&2
+    return 2
+  fi
+  state_dir="$operator_home/.local/state/gway-remote"
   if [ -L "$HOME/.local" ] || [ -L "$HOME/.local/state" ] ||
      [ -L "$state_dir" ] || [ -L "$state_dir/deploy.lock" ]; then
     echo "Unsafe GWay Remote deployment state path" >&2
@@ -11,13 +16,16 @@ operator_deploy_lock_open() {
     # Never reopen the lock in the nested installer. The caller must
     # have passed the actual open descriptor, verified below.
     :
+  elif [ "${1:-}" = "existing" ]; then
+    [ -f "$state_dir/deploy.lock" ] || { echo "Deployment lock disappeared" >&2; return 2; }
+    exec 9<>"$state_dir/deploy.lock"
   else
-    (umask 077; mkdir -p "$state_dir")
+    (umask 077; mkdir -p "$state_dir") || return 2
     if [ -e "$state_dir/deploy.lock" ] && [ ! -f "$state_dir/deploy.lock" ]; then
       echo "Unsafe GWay Remote deployment lock" >&2
       return 2
     fi
-    (umask 077; : >> "$state_dir/deploy.lock")
+    (umask 077; : >> "$state_dir/deploy.lock") || return 2
     exec 9<>"$state_dir/deploy.lock"
   fi
   operator_deploy_lock_validate
@@ -50,4 +58,15 @@ except (OSError, ValueError):
     print("Unsafe or missing GWay Remote deployment lock descriptor", file=sys.stderr)
     sys.exit(2)
 PY
+}
+
+# Open, acquire nonblocking and revalidate the actual descriptor on every path.
+operator_deploy_lock_acquire() {
+  operator_deploy_lock_open "${1:-}" || return $?
+  flock -n 9 || { echo "GWay Remote deployment/prune already running" >&2; return 3; }
+  operator_deploy_lock_validate
+}
+
+operator_deploy_lock_inode() {
+  stat -Lc '%d:%i' /proc/self/fd/9
 }

@@ -26,7 +26,7 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
         self.assertIn("/etc/gway-mcp-gateway/link.env", text)
         self.assertIn("systemctl is-enabled --quiet gway-mcp-link.service", text)
         self.assertIn("GWAY_REMOTE_SKIP_MCP", text)
-        self.assertIn("flock -n 9", text)
+        self.assertIn("operator_deploy_lock_acquire", text)
         self.assertLess(text.index("watchtower_mcp_transaction "), text.index("# This marker is only a hint"))
         outcome = subprocess.run(["sh", "-n", str(WRAPPER)], text=True, capture_output=True)
         self.assertEqual(outcome.returncode, 0, outcome.stderr)

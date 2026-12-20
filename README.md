@@ -196,8 +196,15 @@ sudo -v
 
 Do not install the `ansible` metapackage on Jammy: it can replace the distro
 `ansible-core` package with Ansible 2.10, which cannot parse this role. Run
-`deploy.sh` as the ordinary operator after the `sudo -v` credential check; the
+deploy.sh as the ordinary operator after the sudo credential check; the
 playbook retains its existing non-root invocation and privilege escalation.
+The wrapper accepts the documented staging, local preview/list modes and
+explicit provisioning variables (JSON object or a single key=value). It
+rejects inventory/connection and partial-task overrides; use a separately
+reviewed direct Ansible invocation for advanced provisioning. Preview modes
+never start Watchtower's supervised activation. An ordinary no-argument
+deployment verifies the committed installed CLI and receiver bytes before
+certifying a same-revision deployment; this is not a mobile/API health receipt.
 
 From the repository checkout, with a trusted inventory containing a
 `gway_remote` host group and a configured SSH connection:

@@ -43,14 +43,15 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         install = (ROOT / "scripts/deploy-backend-watchtower.sh").read_text()
         self.assertIn("scripts/watchtower-auto-deploy.sh", install)
         self.assertIn('"sh -s -- $TARGET_SHA"', install)
+        self.assertIn("cat scripts/operator-deploy-lock.sh scripts/watchtower-auto-deploy.sh | ssh", install)
 
     def test_remote_executes_only_fixed_existing_ansible(self):
         script = SCRIPT.read_text()
         self.assertEqual(subprocess.run(["sh", "-n", str(SCRIPT)], capture_output=True).returncode, 0)
         self.assertIn('[ "$(id -un)" = ubuntu ]', script)
         self.assertIn("sudo -n true", script)
-        self.assertIn("flock -n 9", script)
-        self.assertIn('state="$HOME/.local/state/gway-remote"', script)
+        self.assertIn("operator_deploy_lock_acquire", script)
+        self.assertIn('state="$state_dir"', script)
         self.assertIn("git clone --quiet --depth 1 --single-branch --branch main", script)
         self.assertIn('observed=$(git -C "$tmp/source" rev-parse --verify HEAD)', script)
         self.assertIn('[ "$observed" = "$sha" ]', script)
@@ -78,7 +79,8 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         # are replaced in this disposable shell, including passwd lookup.
         handoff = (ROOT / "scripts/watchtower-mcp-transaction.sh").read_text()
         handoff = handoff.replace("/opt/gway-mcp/", "$HOME/runtime/")
-        handoff = handoff.replace("/usr/bin/python3 -c", "fixture_home -c")
+        helper = (ROOT / "scripts/operator-deploy-lock.sh").read_text()
+        helper = helper.replace("operator_home=$(/usr/bin/python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')", "operator_home=$HOME")
         shell = r"""
 set -eu
 fixture_home() { echo "$HOME"; }
@@ -102,11 +104,13 @@ sudo() {
     echo transaction
     if [ "$MODE" = failed ]; then exit 42; fi
     if [ "$MODE" = interrupted ]; then touch "$HOME/runtime/.runtime-transition.json"; fi
+    if [ "$MODE" = replaced ]; then mv "$lock" "$lock.old"; (umask 077; : > "$lock"); fi
     if [ "$MODE" != wrong ]; then ln -s "releases/$SHA" "$HOME/runtime/current"; fi
 }
 lock="$HOME/.local/state/gway-remote/deploy.lock"
-exec 9<>"$lock"
-flock -n 9
+(umask 077; : > "$lock")
+""" + helper + r"""
+operator_deploy_lock_acquire
 """ + handoff + r"""
 watchtower_mcp_transaction "$HOME/source" "$SHA"
 check_locked
@@ -117,6 +121,7 @@ echo continued
             ("failed", 42, ["prepare", "transaction"]),
             ("wrong", 3, ["prepare", "transaction"]),
             ("interrupted", 3, ["prepare", "transaction"]),
+            ("replaced", 3, ["prepare", "transaction"]),
             ("success", 0, ["prepare", "transaction", "continued"]),
         ]:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:

@@ -26,16 +26,13 @@ command -v ansible-playbook >/dev/null
 command -v git >/dev/null
 command -v flock >/dev/null
 
-state="$HOME/.local/state/gway-remote"
-[ ! -L "$HOME/.local" ] && [ ! -L "$HOME/.local/state" ] && [ ! -L "$state" ] || {
-  echo "Unsafe deployment state path" >&2; exit 2;
-}
-mkdir -p "$state"
-[ ! -L "$state/deploy.lock" ] || { echo "Unsafe deployment lock" >&2; exit 2; }
-: >> "$state/deploy.lock"
-exec 9<>"$state/deploy.lock"
-# Share the same lock used by the existing operator deploy.sh.
-flock -n 9 || { echo "Watchtower deployment already running" >&2; exit 3; }
+# Dedicated runner sources the reviewed sibling helper; the legacy pinned
+# SSH stdin wrapper includes the same functions before this script.
+if ! command -v operator_deploy_lock_acquire >/dev/null 2>&1; then
+  . "$(dirname -- "$0")/operator-deploy-lock.sh"
+fi
+operator_deploy_lock_acquire
+state="$state_dir"
 
 tmp=$(mktemp -d "$state/watchtower-auto.XXXXXXXX")
 # One identity per deployment attempt, including repeated deployments of a SHA.

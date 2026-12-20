@@ -56,7 +56,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertIn("--property=KillMode=control-group", deploy)
         self.assertIn("--property=RuntimeMaxSec=900s", deploy)
         self.assertIn("--supervised-deploy", deploy)
-        self.assertGreater(deploy.index('exec 9<>"$HOME/.local/state/gway-remote/deploy.lock"', start), start)
+        self.assertGreater(deploy.index("operator_deploy_lock_acquire existing", start), start)
 
     def test_phase_reconciliation_reuses_rollback_and_finish(self):
         self.prefix.mkdir()
