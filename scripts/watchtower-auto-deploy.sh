@@ -1,7 +1,7 @@
 #!/bin/sh
 # D1: Execute ONLY the existing Watchtower MCP Ansible play from a reviewed
-# main revision. Intended as stdin to the already trusted gway-001 -> Watchtower
-# operator SSH connection. Never edits an operator's existing Git checkout.
+# main revision on the dedicated Watchtower runner. Never edits an operator's
+# existing Git checkout.
 set -eu
 umask 077
 
@@ -26,11 +26,8 @@ command -v ansible-playbook >/dev/null
 command -v git >/dev/null
 command -v flock >/dev/null
 
-# Dedicated runner sources the reviewed sibling helper; the legacy pinned
-# SSH stdin wrapper includes the same functions before this script.
-if ! command -v operator_deploy_lock_acquire >/dev/null 2>&1; then
-  . "$(dirname -- "$0")/operator-deploy-lock.sh"
-fi
+# Load the reviewed sibling helper from this runner's pinned checkout.
+. "$(dirname -- "$0")/operator-deploy-lock.sh"
 operator_deploy_lock_acquire
 state="$state_dir"
 
