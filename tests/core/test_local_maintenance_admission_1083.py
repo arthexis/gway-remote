@@ -403,6 +403,21 @@ class MaintenanceAdmissionTests(unittest.TestCase):
                 self.assertEqual(list(dst.parent.iterdir()), [conflict])
                 conflict.unlink()
 
+    def test_owner_receipt_change_before_database_publish_fails_closed(self):
+        with self.capture_fixture() as dst:
+            real_sync = os.fsync
+            first = True
+            def change_receipt(fd):
+                nonlocal first
+                if first:
+                    first = False
+                    gate._capture_receipt(dst).write_text("{}")
+                return real_sync(fd)
+            with patch.object(gate.os, "fsync", side_effect=change_receipt):
+                with self.assertRaisesRegex(ValueError, "verified owner receipt changed"):
+                    self.invoke_capture(dst)
+            self.assertEqual(list(dst.parent.iterdir()), [])
+
     def test_owner_snapshot_post_publish_error_preserves_pair(self):
         with self.capture_fixture() as dst:
             real_sync = os.fsync

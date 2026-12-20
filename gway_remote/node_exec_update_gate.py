@@ -329,6 +329,7 @@ def capture_owner_schema_fixture(token, *, jobs, storage_root, destination,
             background_root=background_root, broker_state_dir=broker_state_dir) as scope:
         owner = importlib.import_module("ocpp_csms.evidence.backup")
         fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        database_linked = False
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             def check_parent():
@@ -372,7 +373,18 @@ def capture_owner_schema_fixture(token, *, jobs, storage_root, destination,
                     _recheck_scope(scope)
                     check_parent()
                     _require_unused_capture(fd, destination, receipt=False)
-                    if (not _same_inode(receipt_info, _name_info(fd, final_receipt.name))
+                    # Linking/unlinking the receipt changes ctime, so
+                    # compare its remaining identity and bounded content
+                    # again before the database becomes visible.
+                    named_receipt = _staged_identity(final_receipt)
+                    rfd = os.open(final_receipt.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                    with os.fdopen(rfd, "rb") as stream:
+                        if (_artifact_identity(os.fstat(stream.fileno())) != _artifact_identity(named_receipt)
+                                or named_receipt.st_size > 4096
+                                or json.loads(stream.read(4097)) != {
+                                    "version": 1, "sha256": proof["sha256"], "bytes": proof["bytes"]}):
+                            raise ValueError("verified owner receipt changed")
+                    if (not _same_inode(receipt_info, named_receipt)
                             or _artifact_identity(_staged_identity(candidate)) != identities[0]):
                         raise ValueError("verified owner capture changed")
                     os.link(candidate, destination.name, dst_dir_fd=fd, follow_symlinks=False)
@@ -395,6 +407,14 @@ def capture_owner_schema_fixture(token, *, jobs, storage_root, destination,
                     "owner_capture_receipt_preserved": True,
                     "external_writer_exclusion_verified": False,
                     "backup_admitted": False, "production_last_good": False}
+        except OwnerFixturePublicationUncertain:
+            raise
+        except (OSError, ValueError, RuntimeError) as exc:
+            if database_linked:
+                # Even failure in disposable staging teardown follows a
+                # visible pair; report uncertainty instead of no capture.
+                raise OwnerFixturePublicationUncertain("disposable capture publication uncertain") from exc
+            raise
         finally:
             os.close(fd)
 
