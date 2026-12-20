@@ -13,7 +13,7 @@ from unittest.mock import patch
 import zipfile
 
 from gway_remote.controller_release import (
-    controller_evidence, record_verified_deployment, verified_noop, verify_source_package,
+    controller_evidence, installed_package_matches, record_verified_deployment, verified_noop, verify_source_package,
 )
 from gway_remote.mobile_deployments import overview
 
@@ -160,6 +160,15 @@ class ControllerArchiveTests(unittest.TestCase):
         self.assertEqual(self.receipt.read_bytes(), previous)
         self.assertEqual(len(self.commands), 2)
         self.assertFalse(list(self.root.glob(".controller-deployment-*")))
+
+    def test_installed_artifacts_without_mobile_receipt_and_receiver_drift(self):
+        self.assertTrue(installed_package_matches(REPO, self.revision, **self.kw))
+        self.assertFalse(verified_noop(REPO, self.revision, **self.kw))
+        self.write_receipt()
+        receiver = self.root / "gway_remote" / "__main__.py"
+        receiver.write_bytes(receiver.read_bytes() + b"\n# drift\n")
+        self.assertFalse(installed_package_matches(REPO, self.revision, **self.kw))
+        self.assertFalse(verified_noop(REPO, self.revision, **self.kw))
 
     def test_tampered_or_rolled_back_zipapp_does_not_skip(self):
         self.write_receipt()

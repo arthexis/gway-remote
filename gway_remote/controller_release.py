@@ -21,7 +21,7 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 MAX_ARCHIVE = 64 * 1024 * 1024
 
 
-def _read_protected(path, limit, *, uid=0):
+def _read_protected(path, limit, *, uid=0, allow_empty=False):
     path = Path(path)
     parent = path.parent.lstat()
     if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != uid or parent.st_mode & 0o022:
@@ -29,7 +29,7 @@ def _read_protected(path, limit, *, uid=0):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid
-                or info.st_mode & 0o022 or not 0 < info.st_size <= limit):
+                or info.st_mode & 0o022 or not (0 if allow_empty else 1) <= info.st_size <= limit):
             raise ValueError("unsafe evidence file")
         data = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
@@ -103,6 +103,11 @@ def verify_source_package(source, revision, executable_digest, *, root=ROOT,
     link = root / "gway_remote"
     if not link.is_symlink() or os.readlink(link) != f".package-releases/{expected}/gway_remote":
         raise ValueError("controller package revision mismatch")
+    package = root / ".package-releases" / expected
+    for directory in (package.parent, package, package / "gway_remote"):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
+            raise ValueError("unsafe installed package directory")
     installed = _read_protected(executable, MAX_ARCHIVE, uid=uid)
     if hashlib.sha256(installed).hexdigest() != executable_digest:
         raise ValueError("controller executable digest mismatch")
@@ -119,8 +124,20 @@ def verify_source_package(source, revision, executable_digest, *, root=ROOT,
                     raise ValueError("unexpected controller package member")
                 expected_files.add(member.name)
                 stream = committed.extractfile(member)
-                if stream is None or built.read(member.name) != stream.read():
+                if stream is None:
+                    raise ValueError("missing committed package payload")
+                payload = stream.read()
+                if built.read(member.name) != payload:
                     raise ValueError("controller executable source mismatch")
+                target = package / member.name
+                for directory in target.parents:
+                    if directory == package:
+                        break
+                    info = directory.lstat()
+                    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
+                        raise ValueError("unsafe installed package directory")
+                if _read_protected(target, MAX_ARCHIVE, uid=uid, allow_empty=True) != payload:
+                    raise ValueError("installed receiver source mismatch")
             if not expected_files or "gway_remote/__main__.py" not in expected_files:
                 raise ValueError("incomplete controller source archive")
             for entry in built.infolist():
@@ -131,6 +148,23 @@ def verify_source_package(source, revision, executable_digest, *, root=ROOT,
                 if not (entry.filename.startswith("gway_remote/")
                         and "/__pycache__/" in entry.filename and entry.filename.endswith(".pyc")):
                     raise ValueError("unexpected executable package member")
+            # Do not let an uncommitted module in the live receiver shadow a
+            # committed import. Generated caches remain a separate packaging
+            # policy (the installer may copy pre-existing root-owned caches).
+            for directory, dirs, files in os.walk(package / "gway_remote", followlinks=False):
+                folder = Path(directory)
+                for name in dirs:
+                    entry = (folder / name).lstat()
+                    if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != uid or entry.st_mode & 0o022:
+                        raise ValueError("unsafe installed package directory")
+                for name in files:
+                    file = folder / name
+                    relative = file.relative_to(package).as_posix()
+                    if relative in expected_files:
+                        continue
+                    if folder.name != "__pycache__" or file.suffix != ".pyc":
+                        raise ValueError("unexpected installed receiver module")
+                    _read_protected(file, MAX_ARCHIVE, uid=uid)
             if built.read("__main__.py") != b"from gway_remote.__main__ import main\nmain()\n":
                 raise ValueError("unexpected controller entrypoint")
 
@@ -143,6 +177,16 @@ def verified_noop(source, revision, *, root=ROOT, executable=EXECUTABLE, uid=0):
                                   running_digest=digest, uid=uid)
         if row["installed_sha"] != revision:
             return False
+        verify_source_package(source, revision, digest, root=root, executable=executable, uid=uid)
+        return True
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError):
+        return False
+
+
+def installed_package_matches(source, revision, *, root=ROOT, executable=EXECUTABLE, uid=0):
+    """Verify installed bytes against a committed release, not service health."""
+    try:
+        digest = hashlib.sha256(_read_protected(executable, MAX_ARCHIVE, uid=uid)).hexdigest()
         verify_source_package(source, revision, digest, root=root, executable=executable, uid=uid)
         return True
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError):

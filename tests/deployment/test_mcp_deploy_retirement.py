@@ -9,6 +9,12 @@ SELECT = Path("ansible/roles/gway_remote/tasks/node-exec-select.yml")
 
 
 class LegacyDeployRetirementTests(unittest.TestCase):
+    def test_retired_source_artifacts_are_absent_but_cleanup_stays(self):
+        for path in ("scripts/gway-remote-deploy", "scripts/gway-remote-deploy-receipt.py",
+                     "deploy/systemd/gway-remote-deploy.service"):
+            self.assertFalse(Path(path).exists(), path)
+        self.assertIn("state: absent", ROLE.read_text())
+
     def test_retirement_is_idempotent_and_does_not_grant_privilege(self):
         text = ROLE.read_text()
         self.assertIn("ansible.builtin.service_facts:", text)

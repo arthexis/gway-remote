@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from tests.deployment.test_operator_maintenance_lock_1083 import fixture_checkout
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,6 +14,7 @@ SCRIPT = ROOT / "deploy.sh"
 class DeployAnsibleVersionTests(unittest.TestCase):
     def _run(self, version, *arguments):
         with tempfile.TemporaryDirectory() as td:
+            checkout = fixture_checkout(Path(td))
             bindir = Path(td) / "bin"
             bindir.mkdir()
             shim = bindir / "ansible-playbook"
@@ -25,8 +27,8 @@ class DeployAnsibleVersionTests(unittest.TestCase):
                 "exit 0\n"
             )
             shim.chmod(stat.S_IRWXU)
-            environment = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
-            return subprocess.run(["sh", str(SCRIPT), *arguments], cwd=ROOT,
+            environment = {**os.environ, "HOME": td, "PATH": f"{bindir}:{os.environ['PATH']}"}
+            return subprocess.run(["sh", str(checkout / "deploy.sh"), *arguments], cwd=checkout,
                                   env=environment, text=True, capture_output=True)
 
     def test_rejects_ansible_core_older_than_minimum(self):

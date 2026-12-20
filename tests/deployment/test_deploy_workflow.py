@@ -13,7 +13,6 @@ class DeploymentWorkflowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = DEPLOY.read_text()
         cls.local = (ROOT / "scripts/deploy-backend-local.sh").read_text()
-        cls.legacy = LEGACY.read_text()
 
     def test_deploy_runs_on_main_and_never_repeats_pr_suite(self):
         for required in (
@@ -70,7 +69,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
             self.assertIn('releases/$PUSH_BEFORE', guard)
             self.assertIn('releases/$GITHUB_SHA', guard)
         remote = (ROOT / "scripts/watchtower-auto-deploy.sh").read_text()
-        self.assertLess(remote.index("flock -n 9"), remote.index("Watchtower baseline changed after admission"))
+        self.assertLess(remote.index("operator_deploy_lock_acquire\n"), remote.index("Watchtower baseline changed after admission"))
         self.assertLess(remote.index("Watchtower baseline changed after admission"), remote.index('watchtower_mcp_transaction "$tmp/source" "$sha"'))
 
     def test_joint_acceptance_checks_watchtower_again(self):
@@ -111,8 +110,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertNotIn("systemctl enable", self.local)
 
     def test_one_automatic_deployer(self):
-        self.assertNotIn('  push:', self.legacy)
-        self.assertIn('if: ${{ false }}', self.legacy)
+        self.assertFalse(LEGACY.exists())
         self.assertIn('group: gway-001-appliance-report', self.workflow)
 
 

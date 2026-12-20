@@ -1,6 +1,7 @@
 """Test actual shell admission with only disposable executables and state."""
 import fcntl
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -10,12 +11,27 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def fixture_checkout(home):
+    """Relocate canonical home only in copies of the reviewed entry points."""
+    checkout = home / "checkout"
+    scripts = checkout / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copyfile(ROOT / "deploy.sh", checkout / "deploy.sh")
+    shutil.copyfile(ROOT / "scripts/deploy-backend-local.sh", scripts / "deploy-backend-local.sh")
+    text = (ROOT / "scripts/operator-deploy-lock.sh").read_text()
+    text = text.replace("operator_home=$(/usr/bin/python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')",
+                        "operator_home=$HOME")
+    (scripts / "operator-deploy-lock.sh").write_text(text)
+    return checkout
+
+
 class OperatorDeploymentAdmissionTests(unittest.TestCase):
     def test_all_paths_block_on_existing_operator_lock(self):
         if os.geteuid() == 0:
             self.skipTest("operator entrypoint requires non-root")
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
+            checkout = fixture_checkout(home)
             bin_dir = home / "bin"
             bin_dir.mkdir()
             state = home / ".local/state/gway-remote"
@@ -33,7 +49,7 @@ class OperatorDeploymentAdmissionTests(unittest.TestCase):
                 fcntl.flock(stream,fcntl.LOCK_EX | fcntl.LOCK_NB)
                 for args in ([], ["--stage-release"], ["--check"]):
                     with self.subTest(args=args):
-                        p = subprocess.run(["sh",str(ROOT/"deploy.sh"),*args],
+                        p = subprocess.run(["sh",str(checkout/"deploy.sh"),*args],
                             env=env,capture_output=True,text=True,timeout=10)
                         self.assertEqual(p.returncode,3,p.stderr)
                         self.assertIn("already running",p.stderr)
@@ -46,6 +62,7 @@ class OperatorDeploymentAdmissionTests(unittest.TestCase):
             self.skipTest("operator entrypoint requires non-root")
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
+            checkout = fixture_checkout(home)
             bin_dir = home / "bin"
             bin_dir.mkdir()
             state = home / ".local/state/gway-remote"
@@ -61,7 +78,7 @@ class OperatorDeploymentAdmissionTests(unittest.TestCase):
                    "EFFECTS_MARKER": str(marker)}
             with lock.open("r+") as stream:
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                result = subprocess.run(["bash", "scripts/deploy-backend-local.sh"], cwd=ROOT,
+                result = subprocess.run(["bash", "scripts/deploy-backend-local.sh"], cwd=checkout,
                         env=env, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 3, result.stderr)
                 self.assertIn("already running", result.stderr)
@@ -72,6 +89,7 @@ class OperatorDeploymentAdmissionTests(unittest.TestCase):
             self.skipTest("operator entrypoint requires non-root")
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
+            checkout = fixture_checkout(home)
             state = home / ".local/state/gway-remote"
             state.mkdir(parents=True, mode=0o700)
             lock = state / "deploy.lock"
@@ -98,7 +116,7 @@ class OperatorDeploymentAdmissionTests(unittest.TestCase):
                         result = subprocess.run([sys.executable, "-c",
                             "import os,sys; os.dup2(int(sys.argv[1]),9,inheritable=True); "
                             "os.execv('/bin/sh',['sh',sys.argv[2],'--stage-release'])",
-                            str(high_fd), str(ROOT/"deploy.sh")],
+                            str(high_fd), str(checkout/"deploy.sh")],
                             env=env, pass_fds=(high_fd,), capture_output=True, text=True, timeout=10)
                     finally:
                         os.close(high_fd)
@@ -175,6 +193,7 @@ with patch.object(pathlib.Path, "is_socket", return_value=True), patch.object(su
         for failed in ("0", "1"):
             with self.subTest(failed=failed), tempfile.TemporaryDirectory() as temp:
                 home = Path(temp)
+                checkout = fixture_checkout(home)
                 bin_dir = home / "bin"
                 bin_dir.mkdir()
                 python = bin_dir / "python3"
@@ -187,7 +206,7 @@ with patch.object(pathlib.Path, "is_socket", return_value=True), patch.object(su
                 env = {**os.environ, "HOME": str(home), "PATH": str(bin_dir)+":"+os.environ["PATH"],
                        "PYTHONPATH": str(ROOT), "GITHUB_SHA": "a"*40, "FIXTURE_FAIL": failed,
                        "GWAY_REMOTE_SKIP_MCP": "1"}
-                result = subprocess.run(["bash", "scripts/deploy-backend-local.sh"], cwd=ROOT,
+                result = subprocess.run(["bash", "scripts/deploy-backend-local.sh"], cwd=checkout,
                         env=env, capture_output=True, text=True, timeout=20)
                 events = (home/"events").read_text().splitlines()
                 self.assertIn("install", events)
