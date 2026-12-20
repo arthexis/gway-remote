@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from tests.helpers.ansible_task_source import role_source
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -124,7 +125,7 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertTrue(exc.exception.__suppress_context__)
 
     def test_bound_executor_prerequisites_precede_guard_without_cutover(self):
-        tasks = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
         prep = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
         self.assertLess(tasks.index("Prepare already selected executor before guarded package activation"),
                         tasks.index("Install committed application package"))
@@ -203,7 +204,7 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertFalse(self.install()["changed"])
 
     def test_deploy_checks_real_executor_import_not_only_cli_status(self):
-        tasks = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
         start = tasks.index("- name: Verify installed package imports as unprivileged executor")
         task = tasks[start:].split("- name: Copy CLI installer", 1)[0]
         self.assertIn("gway_remote_exec_run_user", task)
@@ -243,7 +244,7 @@ class ArchiveInstallerTests(unittest.TestCase):
 
     def test_dormant_executor_installs_account_scoped_polkit_deny(self):
         tasks = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-prepare.yml").read_text()
-        main = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        main = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
         self.assertIn("include_tasks: node-exec-prepare.yml", main)
         self.assertIn("gway-[0-9]+", main)
         self.assertIn("/etc/polkit-1/rules.d/00-gway-exec-deny.rules", tasks)
@@ -691,7 +692,7 @@ class ArchiveInstallerTests(unittest.TestCase):
             self.install()
 
     def test_role_uses_one_archive_install_and_preserves_cli_gate(self):
-        tasks = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
         self.assertIn("scripts/install-package-archive.py", tasks)
         self.assertIn("changed_when: gway_remote_source.rc == 0 and ((gway_remote_source.stdout | from_json).changed | bool)", tasks)
         self.assertNotIn('src: "{{ playbook_dir }}/../gway_remote/"', tasks)

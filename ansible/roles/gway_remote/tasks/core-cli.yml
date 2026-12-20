@@ -1,0 +1,50 @@
+---
+- name: Copy shared CLI artifact builder
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../gway_remote/release_artifacts.py"
+    dest: "{{ gway_remote_install_root }}/scripts/release-artifacts.py"
+    owner: root
+    group: root
+    mode: "0644"
+  register: gway_remote_artifacts
+
+- name: Copy CLI installer
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../scripts/install-cli.sh"
+    dest: "{{ gway_remote_install_root }}/scripts/install-cli.sh"
+    owner: root
+    group: root
+    mode: "0755"
+  register: gway_remote_installer
+
+- name: Install opt-in Agent Ops seed workspace configurator
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../scripts/configure-agent-seed-workspace.sh"
+    dest: "{{ gway_remote_install_root }}/scripts/configure-agent-seed-workspace.sh"
+    owner: root
+    group: root
+    mode: "0755"
+  # Installation only: never run this script or restart the Mobile API service.
+
+- name: Compare installed executable with verified receiver source
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -B
+      - "{{ gway_remote_install_root }}/scripts/release-artifacts.py"
+      - compare-installed-cli
+      - --root
+      - "{{ gway_remote_install_root }}"
+      - --output
+      - /usr/local/bin/gway-remote
+  changed_when: false
+  register: gway_remote_cli_comparison
+
+- name: Install system-wide executable
+  ansible.builtin.command:
+    cmd: "sh {{ gway_remote_install_root }}/scripts/install-cli.sh"
+  when: >-
+    gway_remote_source.changed or gway_remote_installer.changed or gway_remote_artifacts.changed or
+    not gway_remote_cli.stat.exists or gway_remote_cli_comparison.stdout != "current" or
+    (gway_remote_force_cli_repair | default(false) | bool)

@@ -1,6 +1,7 @@
 """The completed #615/#620 one-off recipe must not re-enter ordinary deployment."""
 from pathlib import Path
 import unittest
+from tests.helpers.ansible_task_source import role_source
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -18,8 +19,8 @@ class MigrationRetirementTests(unittest.TestCase):
                      "scripts/resolve-executor-user.py",
                      "gway_remote/wireguard_satellite.py"):
             with self.subTest(path=path):
-                self.assertNotIn("gway_executor_migration_approval",
-                                 (ROOT / path).read_text())
+                source = role_source(ROOT / path) if path.endswith("/tasks/main.yml") else (ROOT / path).read_text()
+                self.assertNotIn("gway_executor_migration_approval", source)
 
 
 

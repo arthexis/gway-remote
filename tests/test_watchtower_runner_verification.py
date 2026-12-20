@@ -2,13 +2,14 @@
 
 from pathlib import Path
 import unittest
+from tests.helpers.ansible_task_source import role_source
 
 ROLE_TASKS = Path(__file__).resolve().parents[1] / "ansible/roles/gway_remote/tasks/main.yml"
 
 
 class RunnerVerificationTests(unittest.TestCase):
     def test_checks_use_sudo_without_ansible_unprivileged_become(self):
-        text = ROLE_TASKS.read_text()
+        text = role_source(ROLE_TASKS) + "\n" + ROLE_TASKS.with_name("appliance-auxiliary.yml").read_text()
         for task_name in (
             "Verify read-only status JSON as runner user",
             "Verify API snapshot path is readable by appliance runner",
@@ -23,7 +24,7 @@ class RunnerVerificationTests(unittest.TestCase):
             self.assertIn("changed_when: false", section)
 
     def test_status_contract_and_snapshot_protection_remain(self):
-        text = ROLE_TASKS.read_text()
+        text = role_source(ROLE_TASKS) + "\n" + ROLE_TASKS.with_name("appliance-auxiliary.yml").read_text()
         self.assertIn("gway-remote/status/v1", text)
         self.assertIn("- --json", text)
         self.assertIn('os.access(path, os.R_OK | os.X_OK)', text)

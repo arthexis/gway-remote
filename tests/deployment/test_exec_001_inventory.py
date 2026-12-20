@@ -5,6 +5,7 @@ operator may not force an upgrade migration through an inventory hostvar.
 """
 from pathlib import Path
 import unittest
+from tests.helpers.ansible_task_source import role_source
 from unittest.mock import patch
 
 from gway_remote import deploy_entrypoint
@@ -31,7 +32,7 @@ class ProvisionedIdentityAnsibleTests(unittest.TestCase):
         self.assertIn("gway_remote_executor_override: \"\"", DEFAULTS.read_text())
 
     def test_persisted_policy_precedes_mutation_and_inventory_pilot_is_not_authority(self):
-        role = MAIN.read_text()
+        role = role_source(MAIN)
         self.assertIn("scripts/resolve-executor-user.py", role)
         self.assertIn("gway_remote_resolved_executor_user", role)
         self.assertLess(role.index("Resolve node-local executor identity before provisioning"),
@@ -62,7 +63,7 @@ class ProvisionedIdentityAnsibleTests(unittest.TestCase):
         self.assertIn("gway_remote_exec_run_user != (gway_remote_exec_user | default('gway-exec'))", section)
 
     def test_no_appliance_watch_or_new_ssh_transport(self):
-        role = MAIN.read_text()
+        role = role_source(MAIN)
         self.assertNotIn("- name: Enable periodic GWay Remote appliance watch", role)
         self.assertNotIn("- name: Install appliance watch systemd units", role)
         self.assertIn("node-exec-relay.yml", role)

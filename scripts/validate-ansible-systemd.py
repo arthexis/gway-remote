@@ -10,7 +10,22 @@ from jinja2 import Environment, StrictUndefined
 
 ROOT = Path(__file__).resolve().parents[1]
 role = ROOT / "ansible/roles/gway_remote/tasks"
-tasks = yaml.safe_load((role / "main.yml").read_text())
+
+
+def static_tasks(path):
+    for task in yaml.safe_load(path.read_text()):
+        if "ansible.builtin.import_tasks" in task:
+            # The phase imports are fixed siblings and unconditional; retain
+            # the same checks on relocated tasks rather than only main.yml.
+            assert set(task) == {"name", "ansible.builtin.import_tasks"}
+            imported = task["ansible.builtin.import_tasks"]
+            assert re.fullmatch(r"[a-z0-9-]+\.yml", imported)
+            yield from static_tasks(role / imported)
+        else:
+            yield task
+
+
+tasks = list(static_tasks(role / "main.yml"))
 auxiliary = next(t for t in tasks if t.get("ansible.builtin.include_tasks") == "appliance-auxiliary.yml")
 assert auxiliary.get("when") == "not (gway_remote_minimal_bootstrap | default(false) | bool)"
 tasks += yaml.safe_load((role / "appliance-auxiliary.yml").read_text())

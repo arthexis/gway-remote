@@ -1,0 +1,42 @@
+---
+- name: Verify runner user exists
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ gway_remote_runner_user }}"
+  register: gway_remote_runner_passwd
+
+- name: Inspect existing CLI
+  ansible.builtin.stat:
+    path: /usr/local/bin/gway-remote
+  register: gway_remote_cli
+
+- name: Create installation directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ gway_remote_install_root }}"
+    - "{{ gway_remote_install_root }}/scripts"
+
+- name: Create runtime deployment policy directory
+  ansible.builtin.file:
+    path: /etc/gway-remote
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Prepare managed receiver concurrency policy
+  ansible.builtin.import_tasks: receiver-policy.yml
+
+- name: Install canonical deployment policy inventory
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/inventory/deployment.yml"
+    dest: /etc/gway-remote/deployment.yml
+    owner: root
+    group: root
+    mode: "0644"
+  register: gway_remote_inventory

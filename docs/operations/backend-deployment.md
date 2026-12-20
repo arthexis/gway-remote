@@ -74,3 +74,7 @@ Watchtower path. The worker import is isolated from the checkout and depends
 on an explicit protected executor identity. The local deployed-commit hint
 is not a protected controller receipt or a guarantee of authenticated service
 health; managed deployment still verifies and records those independently.
+
+The [Ansible deployment profiles](../ansible-deployment-profiles.md) describe
+the common CLI, managed receiver, controller, Watchtower and ABB entrypoints
+and their preflight, activation and verification boundaries.

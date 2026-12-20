@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
+from tests.helpers.ansible_task_source import role_source
 
 ROOT = Path(__file__).resolve().parents[2]
 STAGE = ROOT / "ansible/playbooks/stage-release.yml"
@@ -47,7 +48,7 @@ class RemoteImmutableStageContract(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_existing_cli_and_api_provisioning_unchanged(self):
-        source = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        source = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
         self.assertIn("scripts/install-cli.sh", source)
         self.assertIn("/usr/local/bin/gway-remote", source)
         self.assertNotIn("stage-release.yml", source)
