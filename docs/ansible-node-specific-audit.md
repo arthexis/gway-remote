@@ -10,9 +10,10 @@ that need separate, safety-reviewed migration before they can be generalized:
 
 - `ansible/inventory/deployment.yml` declares actual fleet members and their
   distinct permissions. These names are inventory data, not reusable role defaults.
-- `gway_remote/tasks/main.yml` reads controller policy from the canonical
-  inventory, installs controller-specific webOS retry units, and scopes a
-  separate satellite behavior. `node-exec-select.yml` protects the current
+- `gway_remote/tasks/main.yml` composes core and receiver phases. It reads
+  controller policy from the canonical inventory through `controller-policy.yml`;
+  `appliance-auxiliary.yml` retains controller-specific webOS retry units and
+  existing satellite behavior. `node-exec-select.yml` protects the current
   operator file-reader cutover. Replacing these checks needs explicit per-node
   policy and compatibility tests to preserve deployed behavior.
 - `playbooks/adopt-wireguard-peer.yml` embeds an existing managed-peer marker;

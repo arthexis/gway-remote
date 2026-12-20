@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from tests.helpers.ansible_task_source import role_source
 from pathlib import Path
 from unittest.mock import patch
 
@@ -27,8 +28,8 @@ class FederatedRelayAnsibleTests(unittest.TestCase):
         self.assertIn("gway_exec_relay_public_key is defined", data)
 
     def test_relay_opt_in_supports_enrolled_nodes(self):
-        self.assertIn("is match('^gway-[0-9]+$')", MAIN.read_text())
-        self.assertIn("gway_exec_transport_prepare | default(false) | bool", MAIN.read_text())
+        self.assertIn("is match('^gway-[0-9]+$')", role_source(MAIN))
+        self.assertIn("gway_exec_transport_prepare | default(false) | bool", role_source(MAIN))
 
     @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
     def test_relay_preflight_accepts_managed_nodes_and_rejects_invalid_inputs(self):

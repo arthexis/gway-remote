@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, Mock
 import unittest
+from tests.helpers.ansible_task_source import role_source
 
 from gway_remote import wireguard_satellite as bootstrap
 
@@ -161,7 +162,7 @@ class ProvisioningIdentityTests(unittest.TestCase):
     def test_negative_scope_and_transport_not_modified_by_selector(self):
         from pathlib import Path
         root = Path(__file__).resolve().parents[2]
-        role = (root / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        role = role_source(root / "ansible/roles/gway_remote/tasks/main.yml")
         stage = (root / "gway_remote/bootstrap_script.py").read_text()
         self.assertIn("scripts/resolve-executor-user.py", role)
         self.assertIn('"$@"', stage)

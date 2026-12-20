@@ -149,8 +149,12 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-supervisor.yml
           ansible-playbook --syntax-check -i 'localhost,' tests/deployment/fixtures/validate-mcp-source-provision.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/gway001-mcp-runtime.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/abb-relay.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/mcp-external-monitor.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
+      - name: Exercise isolated deployment profile guards
+        run: python -m pytest tests/deployment/test_ansible_profiles_1125.py -v
       - name: Validate isolated satellite staging plan
         run: python -m pytest tests/deployment/test_satellite_profile.py -v
       - name: Observe deployment E2E in disposable inventory (no deployment)
@@ -191,6 +195,8 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-node-routing.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-supervisor.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/gway001-mcp-runtime.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/abb-relay.yml
           ansible-playbook --syntax-check -i 'localhost,' tests/deployment/fixtures/validate-mcp-source-provision.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
           ansible-playbook --syntax-check -i 'wireguard_hub,' ansible/playbooks/adopt-wireguard-peer.yml
@@ -201,6 +207,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tests/deployment -p test_exec_cutover_ansible_isolated.py -v
           python3 -m unittest discover -s tests/deployment -p test_exec_001_inventory.py -v
+          python3 -m unittest discover -s tests/deployment -p test_ansible_profiles_1125.py -v
           python3 -m unittest discover -s tests/deployment -p test_watchtower_routing_ansible_isolated.py -v
 
   ssh-config:

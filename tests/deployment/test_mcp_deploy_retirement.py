@@ -1,6 +1,7 @@
 """Static contract for removing only the obsolete dedicated deployment privilege path."""
 from pathlib import Path
 import unittest
+from tests.helpers.ansible_task_source import role_source
 
 ROLE = Path("ansible/roles/gway_remote/tasks/node-mcp-deploy.yml")
 MAIN = Path("ansible/roles/gway_remote/tasks/main.yml")
@@ -119,7 +120,7 @@ class LegacyDeployRetirementTests(unittest.TestCase):
 
     def test_private_receipts_and_worker_share_selected_identity(self):
         role = ROLE.read_text()
-        main = MAIN.read_text()
+        main = role_source(MAIN)
         self.assertIn('key: "{{ gway_remote_exec_run_user }}"', role)
         self.assertIn('owner: "{{ gway_remote_exec_run_user }}"', role)
         self.assertIn('group: "{{ getent_passwd[gway_remote_exec_run_user][2] }}"', role)
@@ -131,14 +132,14 @@ class LegacyDeployRetirementTests(unittest.TestCase):
         self.assertNotIn("state: started", role)
 
     def test_runner_paths_use_passwd_home_not_name_concatenation(self):
-        main = MAIN.read_text()
+        main = role_source(MAIN)
         self.assertIn("register: gway_remote_runner_passwd", main)
         auxiliary = MAIN.with_name("appliance-auxiliary.yml").read_text()
         self.assertIn("gway_remote_runner_passwd.ansible_facts.getent_passwd[gway_remote_runner_user][4]", auxiliary)
         self.assertNotIn("/home/{{ gway_remote_runner_user }}", main + auxiliary)
 
     def test_executor_selected_before_private_receipts(self):
-        text = MAIN.read_text()
+        text = role_source(MAIN)
         self.assertLess(text.index("node-exec-select.yml"), text.index("node-mcp-deploy.yml"))
 
 
