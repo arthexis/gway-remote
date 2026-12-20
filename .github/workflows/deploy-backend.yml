@@ -163,7 +163,6 @@ jobs:
           fi
       - run: bash scripts/deploy-backend-watchtower.sh
         env:
-          GWAY_WATCHTOWER_LOCAL: 'true'
           GWAY_DEPLOY_PARALLEL: ${{ needs.plan.outputs.parallel }}
           PUSH_BEFORE: ${{ github.event.before }}
 
@@ -201,7 +200,6 @@ jobs:
           fi
       - run: bash scripts/deploy-backend-watchtower.sh
         env:
-          GWAY_WATCHTOWER_LOCAL: 'true'
           GWAY_DEPLOY_PARALLEL: ${{ needs.plan.outputs.parallel }}
           PUSH_BEFORE: ${{ github.event.before }}
 

@@ -53,7 +53,9 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("parallel == 'false'", sequential)
         self.assertIn("needs.plan.result == 'success'", sequential)
         for job in (parallel, sequential):
-            self.assertIn("GWAY_WATCHTOWER_LOCAL: 'true'", job)
+            self.assertIn("bash scripts/deploy-backend-watchtower.sh", job)
+            self.assertIn("GWAY_DEPLOY_PARALLEL:", job)
+            self.assertNotIn("GWAY_WATCHTOWER_LOCAL", job)
         verify = jobs["verify"]
         for name in ("deploy-local", "deploy-watchtower-parallel", "deploy-watchtower-sequential"):
             self.assertIn(name, verify.split("    if:", 1)[0])

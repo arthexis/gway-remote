@@ -27,23 +27,47 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         self.assertNotIn("workflow_dispatch:", workflow)
         self.assertNotIn("secrets.", workflow)
 
-    def test_hard_pinned_known_host_and_fixed_reviewed_script(self):
-        for phase in ("watchtower", "verify"):
-            script = (ROOT / f"scripts/deploy-backend-{phase}.sh").read_text()
-            self.assertIn("BatchMode=yes", script)
-            self.assertIn("StrictHostKeyChecking=yes", script)
-            self.assertIn("gelectriic.com", script)
-            self.assertNotIn("StrictHostKeyChecking=no", script)
-            self.assertNotIn("UserKnownHostsFile=/dev/null", script)
-            self.assertNotIn("GH_TOKEN", script)
+    def test_hard_pinned_known_host_is_preserved_for_joint_verification(self):
+        verify = (ROOT / "scripts/deploy-backend-verify.sh").read_text()
+        for required in ("BatchMode=yes", "StrictHostKeyChecking=yes", "gelectriic.com"):
+            self.assertIn(required, verify)
+        for forbidden in ("StrictHostKeyChecking=no", "UserKnownHostsFile=/dev/null", "GH_TOKEN"):
+            self.assertNotIn(forbidden, verify)
         baseline = (ROOT / "scripts/deploy-backend-base.sh").read_text()
         self.assertNotIn("ssh ", baseline)
         self.assertIn("gway-mcp-gateway.service", baseline)
         self.assertIn("gway-remote-mcp.service", baseline)
-        install = (ROOT / "scripts/deploy-backend-watchtower.sh").read_text()
-        self.assertIn("scripts/watchtower-auto-deploy.sh", install)
-        self.assertIn('"sh -s -- $TARGET_SHA"', install)
-        self.assertIn("cat scripts/operator-deploy-lock.sh scripts/watchtower-auto-deploy.sh | ssh", install)
+
+    def test_watchtower_wrapper_always_invokes_local_sibling_installer(self):
+        # Hermetic facade: the real installer is never executed, and any
+        # attempted SSH would fail the test instead of contacting a host.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrapper = root / "deploy-backend-watchtower.sh"
+            wrapper.write_bytes((ROOT / "scripts/deploy-backend-watchtower.sh").read_bytes())
+            installer = root / "watchtower-auto-deploy.sh"
+            installer.write_text(
+                '#!/bin/sh\n[ "$#" = 1 ] || exit 90\n'
+                'printf "%s|%s|%s\\n" "$1" "$GWAY_DEPLOY_PARALLEL" "$PUSH_BEFORE"\n'
+                'exit 37\n')
+            ssh = root / "ssh"
+            ssh.write_text("#!/bin/sh\necho unexpected-ssh >&2\nexit 91\n")
+            ssh.chmod(0o700)
+            for old_flag in (None, "false", "true"):
+                env = {"PATH": f"{root}:/usr/bin:/bin", "GITHUB_SHA": "a" * 40,
+                       "GWAY_DEPLOY_PARALLEL": "true", "PUSH_BEFORE": "b" * 40}
+                if old_flag is not None:
+                    env["GWAY_WATCHTOWER_LOCAL"] = old_flag
+                result = subprocess.run(["bash", str(wrapper)], cwd="/", env=env,
+                                        capture_output=True, text=True, timeout=3)
+                self.assertEqual(result.returncode, 37, result.stderr)
+                self.assertEqual(result.stdout.strip(), f"{'a' * 40}|true|{'b' * 40}")
+                self.assertNotIn("unexpected-ssh", result.stderr)
+            env.pop("GITHUB_SHA")
+            result = subprocess.run(["bash", str(wrapper)], cwd="/", env=env,
+                                    capture_output=True, text=True, timeout=3)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
 
     def test_remote_executes_only_fixed_existing_ansible(self):
         script = SCRIPT.read_text()
