@@ -89,9 +89,19 @@ class OperatorDeploymentAdmissionTests(unittest.TestCase):
             with lock.open("r+") as held, other.open("r+") as forged:
                 fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 for stream, expected in ((forged, 2), (held, 0)):
-                    result = subprocess.run(["sh", "-c", 'exec 9<&"$1"; exec sh "$2" --stage-release',
-                        "fixture", str(stream.fileno()), str(ROOT/"deploy.sh")],
-                        env=env, pass_fds=(stream.fileno(),), capture_output=True, text=True, timeout=10)
+                    # CI may already have many descriptors open. Dash's
+                    # redirection syntax is limited to low fd numbers; use
+                    # an actual dup2 in a fixture subprocess, as the
+                    # managed path itself always passes fixed fd 9.
+                    high_fd = fcntl.fcntl(stream.fileno(), fcntl.F_DUPFD_CLOEXEC, 32)
+                    try:
+                        result = subprocess.run([sys.executable, "-c",
+                            "import os,sys; os.dup2(int(sys.argv[1]),9,inheritable=True); "
+                            "os.execv('/bin/sh',['sh',sys.argv[2],'--stage-release'])",
+                            str(high_fd), str(ROOT/"deploy.sh")],
+                            env=env, pass_fds=(high_fd,), capture_output=True, text=True, timeout=10)
+                    finally:
+                        os.close(high_fd)
                     self.assertEqual(result.returncode, expected, result.stderr)
                     self.assertEqual(marker.exists(), expected == 0)
                 with lock.open("r+") as another, self.assertRaises(BlockingIOError):
