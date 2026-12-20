@@ -352,6 +352,42 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual((release / "gway_remote").stat().st_mode & 0o777, 0o755)
         self.assertFalse((self.prefix / "previous").exists())
 
+    def test_privileged_stager_leaves_operator_checkout_unchanged(self):
+        # Run a fresh isolated interpreter, not STAGE.stage in the test
+        # process (which may already have imported the shared helper).
+        scripts = self.source / "scripts"
+        scripts.mkdir()
+        stager = scripts / "stage-mcp-runtime.py"
+        stager.write_bytes((ROOT / "scripts/stage-mcp-runtime.py").read_bytes())
+        helper = self.source / "gway_remote/release_artifacts.py"
+        helper.write_bytes((ROOT / "gway_remote/release_artifacts.py").read_bytes())
+        subprocess.run(["git", "-C", str(self.source), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "-qm", "stager"], check=True)
+        sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"],
+                                      text=True).strip()
+        for _ in range(2):
+            subprocess.run(["/usr/bin/python3", "-I", str(stager), "--source", str(self.source),
+                            "--revision", sha, "--prefix", str(self.prefix), "--stage-only"],
+                           check=True, capture_output=True, text=True)
+            self.assertEqual(subprocess.check_output(
+                ["git", "-C", str(self.source), "status", "--porcelain", "--untracked-files=all"]), b"")
+            self.assertFalse(list(self.source.rglob("__pycache__")))
+            self.assertFalse(list(self.source.rglob("*.pyc")))
+            self.assertFalse((self.prefix / "current").exists())
+            self.assertEqual(json.loads((self.prefix / "releases" / sha / "manifest.json").read_text())["revision"], sha)
+
+    def test_supervisor_phase_only_emits_fixed_scoped_markers(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        output = StringIO()
+        with redirect_stdout(output), patch.dict(os.environ, {"GWAY_MCP_TRANSACTION_ATTEMPT": "a" * 32}):
+            STAGE.supervisor_phase("cleanup")
+            STAGE.supervisor_phase("private fixture output")
+        with redirect_stdout(output), patch.dict(os.environ, {"GWAY_MCP_TRANSACTION_ATTEMPT": "invalid"}):
+            STAGE.supervisor_phase("complete")
+        self.assertEqual(output.getvalue(), "gway_mcp_transaction " + "a" * 32 + " cleanup\n")
+
     def guarded_switch(self, old, revision):
         token="a"*32
         # Real files and journal; simulate only the private gateway helper.

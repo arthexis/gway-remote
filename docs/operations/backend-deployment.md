@@ -33,6 +33,15 @@ Watchtower playbooks run only after the selected revision matches and the
 journal is clear. Pending preparations require recovery before another
 push can proceed. The push path no longer requests automatic supersession.
 
+MCP staging imports its artifact helper without writing bytecode: the
+supervisor's detached checkout belongs to the operator, while staging runs
+as root. A failed supervised transaction reports only allowlisted phase
+markers scoped to that attempt from the systemd journal, never raw Ansible
+output or exception text. A last phase of `cleanup` means Ansible returned
+successfully but checkout cleanup or the subsequent phase did not complete;
+verify the current revision and recovery journal before retrying. The phase
+markers are diagnostic, not a successful deployment receipt.
+
 ## Deployment authority and retries
 
 GitHub Actions is the exclusive production deployment authority. Manual deployments

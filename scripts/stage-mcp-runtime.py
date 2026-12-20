@@ -650,14 +650,24 @@ def recovery_receipt(token, result):
                        check=True, timeout=25)
 
 
+def supervisor_phase(phase):
+    """Emit only fixed, per-attempt progress markers to the supervisor journal."""
+    attempt = os.environ.get("GWAY_MCP_TRANSACTION_ATTEMPT", "")
+    if TOKEN.fullmatch(attempt) and phase in (
+            "configuration", "admission", "checkout", "ansible", "cleanup", "postcheck", "complete"):
+        print(f"gway_mcp_transaction {attempt} {phase}", flush=True)
+
+
 def supervised_deploy(source, revision, lock_path, owner_uid):
     """Run a pinned local Ansible transaction independent of the SSH caller."""
+    supervisor_phase("admission")
     if os.geteuid() != owner_uid or owner_uid == 0 or not SHA.fullmatch(revision):
         raise PermissionError("supervised deployment requires the configured operator and exact revision")
     with existing_deployment_lock(lock_path, owner_uid) as deploy_fd:
         journal = WATCHTOWER_ROOT / JOURNAL
         if os.path.lexists(journal):
             raise RuntimeError("unfinished Watchtower transaction requires recovery")
+        supervisor_phase("checkout")
         with tempfile.TemporaryDirectory(prefix="gway-mcp-transaction-") as temp:
             checkout = Path(temp) / "source"
             subprocess.run(["git", "clone", "--no-local", "--no-checkout", "--",
@@ -666,11 +676,15 @@ def supervised_deploy(source, revision, lock_path, owner_uid):
             actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
             if actual != revision:
                 raise RuntimeError("supervised checkout revision mismatch")
+            supervisor_phase("ansible")
             subprocess.run(["ansible-playbook", str(checkout / "ansible/playbooks/watchtower-mcp.yml"),
                             "-i", "localhost,", "-c", "local", "-e", "mcp_supervised=true"],
                            cwd=checkout, check=True, pass_fds=(deploy_fd,))
+            supervisor_phase("cleanup")
+        supervisor_phase("postcheck")
         if os.path.lexists(journal):
             raise RuntimeError("Ansible returned with unfinished Watchtower transaction")
+        supervisor_phase("complete")
 
 
 def reconcile_abandoned_preparation(prefix, unit_root):
@@ -1126,7 +1140,15 @@ def stage(source, revision, prefix, *, stage_only=False):
     # remains standalone and can reconcile without a checkout or imports.
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from gway_remote import release_artifacts as artifacts
+    # Watchtower's checkout belongs to the unprivileged supervisor, but
+    # Ansible runs this import as root. Never leave root-owned bytecode in
+    # that checkout (Python -I alone does not disable bytecode writes).
+    prior_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        from gway_remote import release_artifacts as artifacts
+    finally:
+        sys.dont_write_bytecode = prior_bytecode
     roots = ("gway_remote", "deploy/mcp-bearer")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("An exact 40-character reviewed commit SHA is required")
@@ -1231,6 +1253,7 @@ def main():
                     or args.stage_only or args.local_converge or args.token or args.previous
                     or args.verified or args.helper_revision or args.maintenance_transition):
                 parser.error("standalone supervised deployment requires exact revision")
+            supervisor_phase("configuration")
             lock, uid = configured_deployment_lock(Path("/etc/gway-remote/watchtower-recovery.json"))
             supervised_deploy(args.source, args.revision, lock, uid)
             return
