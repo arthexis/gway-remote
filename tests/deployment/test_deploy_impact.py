@@ -33,6 +33,11 @@ class PushImpactTests(unittest.TestCase):
         self.assertEqual(classify_paths(sorted(reviewed)), "skip")
         self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_http.py"})), "deploy")
 
+    def test_inactive_box_timer_recipe_does_not_redeploy_backend(self):
+        reviewed = deploy_impact.GWAY_BOX_TIMER_DELIVERY_PATHS | POLICY_PATHS
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"ansible/inventory/deployment.yml"})), "deploy")
+
     def test_agentops_status_readiness_workflow_does_not_redeploy(self):
         reviewed = deploy_impact._AGENTOPS_HTTPS_CUTOVER_PATHS | POLICY_PATHS
         self.assertIn("tests/core/test_task_status_cutover.py", reviewed)
