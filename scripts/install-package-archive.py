@@ -9,38 +9,28 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import ast
-import hashlib
 import fcntl
 import pwd
 import re
 import secrets
 import time
-import io
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import stat
 import subprocess
-import tarfile
 import tempfile
+import sys
+
+# The installer is executed from the reviewed source checkout, including under -I.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from gway_remote import release_artifacts as artifacts
 
 
 PACKAGE = "gway_remote"
 RELEASES = ".package-releases"
 LEGACY = ".gway_remote.legacy-before-archive"
 GATE_JOURNAL = ".executor-update.json"
-
-
-def _archive(source: Path) -> bytes:
-    # A committed tree is authoritative; Python caches and ignored files do
-    # not enter the package. No dependency on an external tar implementation.
-    # Archiving a Git *tree* (HEAD:gway_remote) stamps the tar with the
-    # current wall clock, making the digest change on repeated deployments.
-    # Use the exact commit instead for reproducible archive timestamps.
-    return subprocess.run(
-        ["git", "-C", str(source), "archive", "--format=tar", "HEAD", "--", PACKAGE],
-        check=True, capture_output=True, timeout=30,
-    ).stdout
 
 
 def _validate_root(root: Path, expected_uid=0):
@@ -53,47 +43,37 @@ def _validate_root(root: Path, expected_uid=0):
         raise PermissionError("installation root must be root-owned, not writable by other users")
 
 
-def _unpack(archive: bytes, package_dir: Path):
-    paths = set()
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as bundle:
-        for member in bundle:
-            archive_path = PurePosixPath(member.name)
-            # A commit archive includes its gway_remote/ directory. Strip
-            # only that fixed prefix; reject unexpected or unsafe members.
-            if archive_path.parts == (PACKAGE,) and member.isdir():
-                continue
-            if (archive_path.is_absolute() or len(archive_path.parts) < 2
-                    or archive_path.parts[0] != PACKAGE):
-                raise ValueError("unsafe archive path")
-            path = PurePosixPath(*archive_path.parts[1:])
-            if (path.is_absolute() or any(part in ("", ".", "..")
-                                          for part in path.parts)):
-                raise ValueError("unsafe archive path")
-            # Exclude unusual entries (symlinks, device files, hardlinks)
-            # rather than following them.
-            dest = package_dir.joinpath(*path.parts)
-            if member.isdir():
-                dest.mkdir(mode=0o755, parents=True, exist_ok=True)
-                continue
-            if not member.isfile() or str(path) in paths:
-                raise ValueError("unsafe archive member")
-            paths.add(str(path))
-            dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-            source = bundle.extractfile(member)
-            if source is None:
-                raise ValueError("archive file missing payload")
-            with dest.open("xb") as output:
-                while chunk := source.read(65536):
-                    output.write(chunk)
-            dest.chmod(0o644)
-
+def _unpack(files, package_dir: Path):
     for required in ("__init__.py", "__main__.py", "node_exec_worker.py"):
-        if required not in paths:
+        if PACKAGE + "/" + required not in files:
             raise ValueError("incomplete GWay package: " + required)
-    # Fail before switching the live path if packaging introduced broken syntax.
-    for name in paths:
+    for name, payload in files.items():
         if name.endswith(".py"):
-            ast.parse((package_dir / name).read_text(encoding="utf-8"), filename=name)
+            ast.parse(payload.decode("utf-8"), filename=name)
+        dest = package_dir / name.removeprefix(PACKAGE + "/")
+        dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        with dest.open("xb") as output:
+            output.write(payload)
+        dest.chmod(0o644)
+
+
+def verify_release_source(target, files, metadata, expected_uid):
+    if artifacts.package_files(target / PACKAGE, uid=expected_uid) != files:
+        raise ValueError("existing immutable receiver differs from committed source")
+    marker = target / artifacts.SOURCE_MANIFEST
+    if os.path.lexists(marker):
+        if artifacts.protected_file(marker, expected_uid) != metadata:
+            raise ValueError("immutable receiver source manifest mismatch")
+        return False
+    # Backfill metadata only after exact source verification. No original
+    # package file or pointer is modified. Publish atomically under the
+    # existing package installation lock.
+    with tempfile.TemporaryDirectory(prefix=".metadata-", dir=target) as temp:
+        pending = Path(temp) / artifacts.SOURCE_MANIFEST
+        pending.write_bytes(metadata)
+        pending.chmod(0o644)
+        os.link(pending, marker)
+    return True
 
 
 class ExecutorGate:
@@ -359,8 +339,10 @@ def live_package_epoch(package):
 def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None,
             maintenance_transition=False):
     _validate_root(root, expected_uid=expected_uid)
-    archive = _archive(source)
-    digest = hashlib.sha256(archive).hexdigest()
+    revision, archive = artifacts.committed_archive(source)
+    digest = artifacts.sha256(archive)
+    files = artifacts.archive_files(archive)
+    metadata = artifacts.manifest_bytes(revision, files, archive_digest=digest)
     releases = root / RELEASES
     if releases.is_symlink():
         raise ValueError("release directory must not be a symlink")
@@ -396,8 +378,7 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
     if current.is_symlink() and os.readlink(current) == relative:
         target = releases / digest
         repaired = ensure_traversable_release(target) or root_repaired
-        if not (root / relative / "__main__.py").is_file():
-            raise ValueError("live release is missing its package")
+        repaired = verify_release_source(target, files, metadata, expected_uid) or repaired
         if gate is not None:
             if gate.journal.exists() or gate.journal.is_symlink():
                 raise RuntimeError("unfinished executor package transaction; explicit recovery required")
@@ -420,14 +401,14 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
             stage = Path(temp)
             package_dir = stage / PACKAGE
             package_dir.mkdir(mode=0o755)
-            _unpack(archive, package_dir)
+            _unpack(files, package_dir)
+            verify_release_source(stage, files, metadata, expected_uid)
             # Validate while private; publish traversable only once complete.
             package_dir.chmod(0o755)
             stage.chmod(0o755)
             os.rename(stage, target)
     ensure_traversable_release(target)
-    if not (target / PACKAGE / "__main__.py").is_file():
-        raise ValueError("existing release is incomplete")
+    verify_release_source(target, files, metadata, expected_uid)
 
     if before_activate is not None:
         before_activate()  # test seam: no live path may change on a stage failure

@@ -1,7 +1,6 @@
 """Verified mobile-controller deployment evidence; never infer from a checkout."""
 from datetime import datetime, timezone
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +11,8 @@ import tarfile
 import tempfile
 import uuid
 import zipfile
+
+from gway_remote import release_artifacts as artifacts
 
 EXECUTABLE = Path("/usr/local/bin/gway-remote")
 ROOT = Path("/opt/gway-remote")
@@ -94,8 +95,9 @@ def verify_source_package(source, revision, executable_digest, *, root=ROOT,
         return subprocess.check_output(["git", "-C", str(source), *args], timeout=30)
     if git("rev-parse", "--verify", "HEAD").decode().strip() != revision:
         raise ValueError("controller source revision mismatch")
-    archive = git("archive", "--format=tar", revision, "--", "gway_remote")
-    expected = hashlib.sha256(archive).hexdigest()
+    _, archive = artifacts.committed_archive(source, revision)
+    expected = artifacts.sha256(archive)
+    expected_files = artifacts.archive_files(archive)
     root = Path(root)
     info = root.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
@@ -111,62 +113,13 @@ def verify_source_package(source, revision, executable_digest, *, root=ROOT,
     installed = _read_protected(executable, MAX_ARCHIVE, uid=uid)
     if hashlib.sha256(installed).hexdigest() != executable_digest:
         raise ValueError("controller executable digest mismatch")
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as committed:
-        with zipfile.ZipFile(io.BytesIO(installed)) as built:
-            names = built.namelist()
-            if len(names) != len(set(names)):
-                raise ValueError("duplicate controller archive entries")
-            expected_files = set()
-            for member in committed:
-                if member.isdir():
-                    continue
-                if not member.isfile() or not member.name.startswith("gway_remote/"):
-                    raise ValueError("unexpected controller package member")
-                expected_files.add(member.name)
-                stream = committed.extractfile(member)
-                if stream is None:
-                    raise ValueError("missing committed package payload")
-                payload = stream.read()
-                if built.read(member.name) != payload:
-                    raise ValueError("controller executable source mismatch")
-                target = package / member.name
-                for directory in target.parents:
-                    if directory == package:
-                        break
-                    info = directory.lstat()
-                    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
-                        raise ValueError("unsafe installed package directory")
-                if _read_protected(target, MAX_ARCHIVE, uid=uid, allow_empty=True) != payload:
-                    raise ValueError("installed receiver source mismatch")
-            if not expected_files or "gway_remote/__main__.py" not in expected_files:
-                raise ValueError("incomplete controller source archive")
-            for entry in built.infolist():
-                if entry.is_dir() or entry.filename in expected_files or entry.filename == "__main__.py":
-                    continue
-                # The installer can copy generated Python caches; do not let
-                # an unexpected source module silently become verified evidence.
-                if not (entry.filename.startswith("gway_remote/")
-                        and "/__pycache__/" in entry.filename and entry.filename.endswith(".pyc")):
-                    raise ValueError("unexpected executable package member")
-            # Do not let an uncommitted module in the live receiver shadow a
-            # committed import. Generated caches remain a separate packaging
-            # policy (the installer may copy pre-existing root-owned caches).
-            for directory, dirs, files in os.walk(package / "gway_remote", followlinks=False):
-                folder = Path(directory)
-                for name in dirs:
-                    entry = (folder / name).lstat()
-                    if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != uid or entry.st_mode & 0o022:
-                        raise ValueError("unsafe installed package directory")
-                for name in files:
-                    file = folder / name
-                    relative = file.relative_to(package).as_posix()
-                    if relative in expected_files:
-                        continue
-                    if folder.name != "__pycache__" or file.suffix != ".pyc":
-                        raise ValueError("unexpected installed receiver module")
-                    _read_protected(file, MAX_ARCHIVE, uid=uid)
-            if built.read("__main__.py") != b"from gway_remote.__main__ import main\nmain()\n":
-                raise ValueError("unexpected controller entrypoint")
+    artifacts.verify_zipapp(installed, expected_files)
+    if artifacts.package_files(package / "gway_remote", uid=uid) != expected_files:
+        raise ValueError("installed receiver source mismatch")
+    metadata = package / artifacts.SOURCE_MANIFEST
+    if os.path.lexists(metadata) and artifacts.protected_file(metadata, uid) != artifacts.manifest_bytes(
+            revision, expected_files, archive_digest=expected):
+        raise ValueError("installed receiver source manifest mismatch")
 
 
 def verified_noop(source, revision, *, root=ROOT, executable=EXECUTABLE, uid=0):

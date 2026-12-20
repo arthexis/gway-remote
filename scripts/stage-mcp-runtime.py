@@ -9,13 +9,11 @@ import pwd
 import fcntl
 import stat
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
-import tarfile
 import tempfile
 
 LAUNCHER = '''import importlib
@@ -1124,16 +1122,16 @@ def local_converge(prefix, revision):
 
 
 def stage(source, revision, prefix, *, stage_only=False):
+    # Only staging needs checkout code. The installed recovery supervisor
+    # remains standalone and can reconcile without a checkout or imports.
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from gway_remote import release_artifacts as artifacts
+    roots = ("gway_remote", "deploy/mcp-bearer")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("An exact 40-character reviewed commit SHA is required")
-    actual = subprocess.check_output(
-        ["git", "-C", str(source), "rev-parse", "--verify", revision + "^{commit}"], text=True
-    ).strip()
-    if actual != revision:
-        raise ValueError("Revision is not the exact commit")
-    archive = subprocess.check_output(
-        ["git", "-C", str(source), "archive", revision, "gway_remote", "deploy/mcp-bearer"]
-    )
+    revision, archive = artifacts.committed_archive(source, revision, roots=roots)
+    files = artifacts.archive_files(archive, roots=roots)
     prefix = Path(prefix)
     releases = prefix / "releases"
     for directory in (prefix.absolute(), *prefix.absolute().parents, releases):
@@ -1151,30 +1149,19 @@ def stage(source, revision, prefix, *, stage_only=False):
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=releases) as temp:
         candidate = Path(temp) / "runtime"
         candidate.mkdir(mode=0o755)
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            for member in tar:
-                path = Path(member.name)
-                if path.is_absolute() or ".." in path.parts:
-                    raise ValueError("Unsafe archive path")
-                if member.isdir():
-                    continue
-                if not member.isfile():
-                    raise ValueError("Runtime archive must contain regular files only")
-                target = candidate / path
-                target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-                for directory in target.parents:
-                    directory.chmod(0o755)
-                    if directory == candidate:
-                        break
-                target.write_bytes(tar.extractfile(member).read())
-                target.chmod(0o644)
+        for name, payload in files.items():
+            target = candidate / name
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+            for directory in target.parents:
+                directory.chmod(0o755)
+                if directory == candidate:
+                    break
+            target.write_bytes(payload)
+            target.chmod(0o644)
         (candidate / "run.py").write_text(LAUNCHER)
         (candidate / "run.py").chmod(0o644)
-        manifest = {"revision": revision, "sha256": {
-            str(path.relative_to(candidate)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(candidate.rglob("*")) if path.is_file()
-        }}
-        (candidate / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
+        (candidate / "manifest.json").write_bytes(artifacts.manifest_bytes(
+            revision, {**files, "run.py": (candidate / "run.py").read_bytes()}))
         (candidate / "manifest.json").chmod(0o644)
         subprocess.run(["/usr/bin/python3", "-I", str(candidate / "run.py"), "--check"], check=True)
         if release.is_symlink():
@@ -1182,13 +1169,16 @@ def stage(source, revision, prefix, *, stage_only=False):
         if release.exists():
             expected = {str(p.relative_to(candidate)): p.read_bytes()
                         for p in candidate.rglob("*") if p.is_file()}
-            observed = {str(p.relative_to(release)): p.read_bytes()
-                        for p in release.rglob("*") if p.is_file()}
             paths = [release, *release.rglob("*")]
-            unsafe = any(p.is_symlink() or p.stat().st_uid != os.geteuid()
-                         or (p.stat().st_mode & 0o777) != (0o755 if p.is_dir() else 0o644)
+            unsafe = any(not (stat.S_ISDIR(p.lstat().st_mode) or stat.S_ISREG(p.lstat().st_mode))
+                         or p.lstat().st_uid != os.geteuid()
+                         or (p.lstat().st_mode & 0o777) != (0o755 if p.is_dir() else 0o644)
                          for p in paths)
-            if expected != observed or unsafe:
+            if unsafe:
+                raise ValueError("Existing immutable release differs; refusing replacement")
+            observed = {str(p.relative_to(release)): artifacts.protected_file(p, os.geteuid())
+                        for p in paths if p.is_file()}
+            if expected != observed:
                 raise ValueError("Existing immutable release differs; refusing replacement")
         else:
             candidate.rename(release)

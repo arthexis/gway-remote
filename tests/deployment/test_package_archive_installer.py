@@ -145,6 +145,41 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertFalse(self.install()["changed"])
         self.assertEqual(self.install()["sha256"], initial["sha256"])
 
+    def test_existing_release_drift_rejected_and_legacy_manifest_backfilled(self):
+        installed = self.install()
+        package = self.root / ".package-releases" / installed["sha256"] / "gway_remote"
+        manifest = package.parent / "SOURCE.json"
+        original = manifest.read_bytes()
+        manifest.unlink()
+        self.assertTrue(self.install()["changed"])
+        self.assertEqual(manifest.read_bytes(), original)
+        self.assertFalse(self.install()["changed"])
+        (package / "__pycache__").mkdir()
+        (package / "__pycache__/__main__.cpython-311.pyc").write_bytes(b"protected cache")
+        self.assertFalse(self.install()["changed"])
+        main = package / "__main__.py"
+        main.write_text("changed = True\n")
+        with self.assertRaisesRegex(ValueError, "differs from committed source"):
+            self.install()
+        self.assertEqual(main.read_text(), "changed = True\n")
+        self.assertEqual(os.readlink(self.root / "gway_remote"),
+                         f".package-releases/{installed['sha256']}/gway_remote")
+
+    def test_existing_inactive_release_drift_refuses_pointer_switch(self):
+        old = self.install()
+        original = self.repo / "gway_remote/__main__.py"
+        original.write_text("answer = 2\n")
+        self.commit()
+        new = self.install()
+        old_file = self.root / ".package-releases" / old["sha256"] / "gway_remote/__main__.py"
+        old_file.write_text("unreviewed = True\n")
+        subprocess.run(["git", "-C", str(self.repo), "checkout", "--detach", "HEAD^"],
+                       check=True, capture_output=True)
+        with self.assertRaisesRegex(ValueError, "differs from committed source"):
+            self.install()
+        self.assertEqual(os.readlink(self.root / "gway_remote"),
+                         f".package-releases/{new['sha256']}/gway_remote")
+
     def test_new_release_is_world_traversable_without_write_permissions(self):
         installed = self.install()
         target = self.root / ".package-releases" / installed["sha256"]

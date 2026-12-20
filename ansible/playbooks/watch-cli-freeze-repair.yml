@@ -104,17 +104,15 @@
       ansible.builtin.command:
         argv:
           - /usr/bin/python3
-          - -c
-          - |
-            import pathlib, zipfile
-            root = pathlib.Path('/opt/gway-remote/gway_remote')
-            with zipfile.ZipFile('/usr/local/bin/gway-remote') as z:
-                files = {str(p.relative_to(root)) for p in root.rglob('*.py')}
-                archived = {n.removeprefix('gway_remote/') for n in z.namelist()
-                            if n.startswith('gway_remote/') and n.endswith('.py')}
-                print('current' if files == archived and all(
-                    z.read('gway_remote/' + n) == (root / n).read_bytes()
-                    for n in files) else 'stale')
+          - -I
+          - -B
+          - "{{ playbook_dir }}/../../gway_remote/release_artifacts.py"
+          - compare-installed-cli
+          - --root
+          - /opt/gway-remote
+          - --output
+          - /usr/local/bin/gway-remote
+          - --legacy-installed
       register: cli_package
       changed_when: false
     - name: Stop only existing active watch timer during CLI repair
@@ -174,6 +172,13 @@
       register: verified_watch_policy
       changed_when: false
       failed_when: verified_watch_policy.rc != 0 or (verified_watch_policy.stdout | from_json).remote_managed_repositories != []
+    - name: Converge shared CLI artifact builder
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../gway_remote/release_artifacts.py"
+        dest: /opt/gway-remote/scripts/release-artifacts.py
+        owner: root
+        group: root
+        mode: '0644'
     - name: Converge repository-owned CLI installer with archive support
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../scripts/install-cli.sh"
@@ -193,10 +198,18 @@
       when: cli_package.stdout == 'stale'
     - name: Refresh only stale CLI from installed receiver package
       ansible.builtin.command:
-        argv: [/bin/sh, /opt/gway-remote/scripts/install-cli.sh]
+        argv: [/bin/sh, /opt/gway-remote/scripts/install-cli.sh, --legacy-installed]
       environment:
         GWAY_INSTALL_FEED_ALIAS: '0'
       when: cli_package.stdout == 'stale'
+    - name: Verify exact repaired CLI source before restoring watch timer
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, /opt/gway-remote/scripts/release-artifacts.py,
+               compare-installed-cli, --root, /opt/gway-remote, --output,
+               /usr/local/bin/gway-remote, --legacy-installed]
+      register: repaired_cli_package
+      changed_when: false
+      failed_when: repaired_cli_package.rc != 0 or repaired_cli_package.stdout != 'current'
     - name: Verify repaired archive uses corrected read-only probe
       ansible.builtin.command:
         argv:
