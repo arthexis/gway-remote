@@ -16,6 +16,7 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
     def test_standard_deploy_calls_separate_mcp_ansible_when_enabled(self):
         text = WRAPPER.read_text()
         supervisor = (ROOT / "scripts/stage-mcp-runtime.py").read_text()
+        helper = (ROOT / "gway_remote/deploy_entrypoint.py").read_text()
         handoff = (ROOT / "scripts/watchtower-mcp-transaction.sh").read_text()
         self.assertIn('. "$ROOT/scripts/watchtower-mcp-transaction.sh"', text)
         self.assertIn("ansible/playbooks/watchtower-mcp-supervisor.yml", handoff)
@@ -23,11 +24,11 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
         self.assertIn("ansible/playbooks/watchtower-mcp.yml", supervisor)
         self.assertIn("--supervised-deploy", handoff)
         self.assertIn("ansible/playbook.yml", text)
-        self.assertIn("/etc/gway-mcp-gateway/link.env", text)
-        self.assertIn("systemctl is-enabled --quiet gway-mcp-link.service", text)
-        self.assertIn("GWAY_REMOTE_SKIP_MCP", text)
+        self.assertIn("/etc/gway-mcp-gateway/link.env", helper)
+        self.assertIn('["systemctl", "is-enabled", "gway-mcp-link.service"]', helper)
+        self.assertIn("GWAY_REMOTE_SKIP_MCP", helper)
         self.assertIn("operator_deploy_lock_acquire", text)
-        self.assertLess(text.index("watchtower_mcp_transaction "), text.index("# This marker is only a hint"))
+        self.assertLess(text.index("watchtower_mcp_transaction "), text.index('deploy_helper can-skip "$revision"'))
         outcome = subprocess.run(["sh", "-n", str(WRAPPER)], text=True, capture_output=True)
         self.assertEqual(outcome.returncode, 0, outcome.stderr)
 
@@ -67,7 +68,8 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
 
     def test_never_starts_new_watchtower_on_bootstrap(self):
         text = WRAPPER.read_text()
-        self.assertIn("[ -f /etc/gway-mcp-gateway/link.env ]", text)
+        helper = (ROOT / "gway_remote/deploy_entrypoint.py").read_text()
+        self.assertIn("not WATCHTOWER_LINK.is_file() or not WATCHTOWER_UNIT.is_file()", helper)
         self.assertNotIn("stage.sh", text)
         # Existing caller-specific Watchtower deployment is opt-in by state;
         # no first-time token issuance or Nginx route activation.

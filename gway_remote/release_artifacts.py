@@ -21,6 +21,7 @@ import zipfile
 
 PACKAGE = "gway_remote"
 ENTRYPOINT = b"from gway_remote.__main__ import main\nmain()\n"
+SHEBANG = b"#!/usr/bin/env python3\n"
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 MAX_FILE = 64 * 1024 * 1024
@@ -175,10 +176,14 @@ def installed_files(root, *, uid=0, legacy=False):
 
 def verify_zipapp(data, files):
     expected = {**files, "__main__.py": ENTRYPOINT}
+    if not data.startswith(SHEBANG + b"PK\x03\x04"):
+        raise ValueError("unexpected CLI executable envelope")
     if PACKAGE + "/__main__.py" not in files or PACKAGE + "/__init__.py" not in files:
         raise ValueError("incomplete CLI package")
     directories = {str(p) for name in expected for p in PurePosixPath(name).parents if str(p) != "."}
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if min((entry.header_offset for entry in archive.infolist()), default=-1) != len(SHEBANG):
+            raise ValueError("unexpected CLI archive prefix")
         seen, observed = set(), set()
         for entry in archive.infolist():
             name = _safe_path(entry.filename.rstrip("/") if entry.is_dir() else entry.filename)
@@ -191,6 +196,7 @@ def verify_zipapp(data, files):
                     raise ValueError("unexpected CLI directory: " + name)
             else:
                 if (kind not in (0, stat.S_IFREG) or name not in expected
+                        or entry.file_size != len(expected[name])
                         or archive.read(entry) != expected[name]):
                     raise ValueError("CLI archive source mismatch: " + name)
                 observed.add(name)
@@ -205,7 +211,7 @@ def build_zipapp(output, files):
     with tempfile.TemporaryDirectory(prefix=".cli-", dir=output.parent) as temp:
         candidate = Path(temp) / "cli.pyz"
         with candidate.open("wb") as stream:
-            stream.write(b"#!/usr/bin/env python3\n")
+            stream.write(SHEBANG)
             with zipfile.ZipFile(stream, "w") as bundle:
                 for name, data in sorted({**files, "__main__.py": ENTRYPOINT}.items()):
                     entry = zipfile.ZipInfo(name)

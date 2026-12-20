@@ -113,7 +113,8 @@ class LegacyDeployRetirementTests(unittest.TestCase):
         # Document the acceptance gap, not a fictitious rollback guarantee.
         deploy = Path("deploy.sh").read_text()
         self.assertIn('ansible-playbook "$ROOT/ansible/playbook.yml"', deploy)
-        self.assertIn('mv -f "$tmp" "$marker"', deploy)
+        self.assertIn('deploy_helper record "$revision"', deploy)
+        self.assertIn("os.replace(name, marker)", Path("gway_remote/deploy_entrypoint.py").read_text())
         self.assertNotIn("rollback-release.yml", deploy)
 
     def test_private_receipts_and_worker_share_selected_identity(self):

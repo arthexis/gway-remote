@@ -5,6 +5,9 @@ operator may not force an upgrade migration through an inventory hostvar.
 """
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+
+from gway_remote import deploy_entrypoint
 
 ROOT = Path(__file__).resolve().parents[2]
 MAIN = ROOT / "ansible/roles/gway_remote/tasks/main.yml"
@@ -16,7 +19,13 @@ DEPLOY = ROOT / "deploy.sh"
 class ProvisionedIdentityAnsibleTests(unittest.TestCase):
     def test_runner_is_real_nonroot_deploy_invoker(self):
         deploy = DEPLOY.read_text()
-        self.assertIn('if [ "$(id -u)" -eq 0 ]', deploy)
+        self.assertIn('deploy_helper preflight "$@"', deploy)
+        with patch.object(deploy_entrypoint.os, "getuid", return_value=0), \
+                patch.object(deploy_entrypoint.shutil, "which") as which:
+            with self.assertRaises(deploy_entrypoint.DeploymentError) as caught:
+                deploy_entrypoint.preflight([])
+            self.assertEqual(caught.exception.code, 1)
+            which.assert_not_called()
         self.assertIn('-e "gway_remote_runner_user=$(id -un)"', deploy)
         self.assertIn("gway_remote_runner_user: \"\"", DEFAULTS.read_text())
         self.assertIn("gway_remote_executor_override: \"\"", DEFAULTS.read_text())
@@ -57,7 +66,9 @@ class ProvisionedIdentityAnsibleTests(unittest.TestCase):
         self.assertNotIn("- name: Enable periodic GWay Remote appliance watch", role)
         self.assertNotIn("- name: Install appliance watch systemd units", role)
         self.assertIn("node-exec-relay.yml", role)
-        self.assertIn("verify_node_worker_import; then", DEPLOY.read_text())
+        self.assertIn('deploy_helper can-skip "$revision"', DEPLOY.read_text())
+        helper = (ROOT / "gway_remote/deploy_entrypoint.py").read_text()
+        self.assertIn("and verify_node_worker_import()", helper)
 
 
 if __name__ == "__main__":

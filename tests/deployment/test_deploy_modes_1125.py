@@ -20,11 +20,12 @@ class DeploymentModeTests(unittest.TestCase):
         self.checkout = fixture_checkout(self.home)
         self.script = self.checkout / "deploy.sh"
         # Make Watchtower appear provisioned without reading installation state.
-        self.script.write_text(self.script.read_text()
+        self.helper = self.checkout / "gway_remote/deploy_entrypoint.py"
+        self.helper.write_text(self.helper.read_text()
                                .replace("/etc/gway-mcp-gateway/", str(self.home) + "/gateway/")
                                .replace("/etc/systemd/system/", str(self.home) + "/systemd/")
-                               .replace("/opt/gway-mcp/", str(self.home) + "/mcp/")
-                               .replace("/opt/gway-remote/", str(self.home) + "/remote/"))
+                               .replace('Path("/opt/gway-mcp")', f'Path("{self.home}/mcp")')
+                               .replace('Path("/opt/gway-remote")', f'Path("{self.home}/remote")'))
         for path in ("gateway", "systemd", "mcp", "remote", "bin"):
             (self.home / path).mkdir()
         (self.home / "gateway/link.env").touch()
@@ -32,7 +33,7 @@ class DeploymentModeTests(unittest.TestCase):
         self.events = self.home / "events"
         for name, content in {
             "ansible-playbook": '#!/bin/sh\nif [ "$1" = --version ]; then echo "ansible [core 2.19.0]"; exit 0; fi\nprintf "%s\\n" "$@" >> "$EVENTS"\n',
-            "systemctl": '#!/bin/sh\necho systemctl >> "$EVENTS"; exit 0\n',
+            "systemctl": '#!/bin/sh\necho systemctl >> "$EVENTS"; echo enabled; exit 0\n',
         }.items():
             path = self.home / "bin" / name
             path.write_text(content)
@@ -77,12 +78,11 @@ class DeploymentModeTests(unittest.TestCase):
     def test_matching_marker_cannot_skip_with_mismatched_installed_bytes(self):
         # Replace only the fixed source verifier with controlled evidence in
         # this shell fixture (real committed bytes tested in controller suite).
-        source = self.script.read_text()
-        start = source.index("verify_installed_source() {")
-        end = source.index("\n}\n", start) + 3
-        source = source[:start] + ('verify_installed_source() { [ -f "$HOME/exact" ]; }\n') + source[end:]
+        source = self.helper.read_text()
+        source = source.replace("return installed_package_matches(ROOT, revision)",
+                                'return (Path(os.environ["HOME"]) / "exact").is_file()')
         source = source.replace("/usr/local/bin/gway-remote", str(self.home / "bin/gway-remote"))
-        self.script.write_text(source)
+        self.helper.write_text(source)
         self.env["GWAY_REMOTE_SKIP_MCP"] = "1"
         for name, body in {
             "git": '#!/bin/sh\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n',
@@ -103,6 +103,24 @@ class DeploymentModeTests(unittest.TestCase):
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("skipped Ansible", result.stdout)
+        self.assertFalse(self.events.exists())
+        # An ordinary installation with newly verified bytes may publish a
+        # hint; an explicit role invocation must not overwrite it.
+        (state / "deployed-commit").write_text("old\n")
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((state / "deployed-commit").read_text(), "a" * 40 + "\n")
+        (state / "deployed-commit").write_text("explicit-old\n")
+        result = self.invoke("-e", "gway_remote_minimal_bootstrap=true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((state / "deployed-commit").read_text(), "explicit-old\n")
+
+    def test_unavailable_systemctl_state_cannot_dispatch_local_install(self):
+        (self.home / "bin/systemctl").write_text(
+            '#!/bin/sh\nexit 1\n')
+        result = self.invoke()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("Cannot determine existing Watchtower service state", result.stderr)
         self.assertFalse(self.events.exists())
 
     def test_stage_and_explicit_local_bootstrap_stay_separate(self):

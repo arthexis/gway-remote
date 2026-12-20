@@ -1,5 +1,6 @@
 """Cross-artifact immutable source contract, no host changes."""
 import hashlib
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -73,11 +74,26 @@ class ArtifactContractTests(unittest.TestCase):
         out = self.root / "drift.pyz"
         for bad in ("gway_remote/__main__.py", "__main__.py"):
             with self.subTest(bad=bad):
-                with zipfile.ZipFile(out, "w") as bundle:
-                    for name, payload in {**files, "__main__.py": artifacts.ENTRYPOINT}.items():
-                        bundle.writestr(name, b"unreviewed" if name == bad else payload)
+                with out.open("wb") as stream:
+                    stream.write(artifacts.SHEBANG)
+                    with zipfile.ZipFile(stream, "w") as bundle:
+                        for name, payload in {**files, "__main__.py": artifacts.ENTRYPOINT}.items():
+                            bundle.writestr(name, b"unreviewed" if name == bad else payload)
                 with self.assertRaises(ValueError):
                     artifacts.verify_zipapp(out.read_bytes(), files)
+
+    def test_valid_zip_members_cannot_certify_a_foreign_executable(self):
+        _, archive = artifacts.committed_archive(self.repo)
+        files = artifacts.archive_files(archive)
+        for prefix in (b"", b"#!/bin/sh\nexit 0\n", artifacts.SHEBANG + b"unreviewed\n"):
+            with self.subTest(prefix=prefix):
+                stream = io.BytesIO()
+                stream.write(prefix)
+                with zipfile.ZipFile(stream, "w") as bundle:
+                    for name, payload in {**files, "__main__.py": artifacts.ENTRYPOINT}.items():
+                        bundle.writestr(name, payload)
+                with self.assertRaisesRegex(ValueError, "executable envelope"):
+                    artifacts.verify_zipapp(stream.getvalue(), files)
 
     def test_committed_cache_and_symlinks_are_rejected(self):
         (self.pkg / "bad.pyc").write_bytes(b"cache")
