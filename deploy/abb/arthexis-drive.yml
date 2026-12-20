@@ -93,15 +93,19 @@
             "arthexis_drive_release_train_inspect": False,
             "arthexis_drive_release_train_binding_preview": True,
         }
-        current_catalog = {**observation_catalog, **train_setup}
+        train_setup_catalog = {**observation_catalog, **train_setup}
+        browser_auth = {"arthexis_browser_authenticate": False}
+        current_catalog = {**train_setup_catalog, **browser_auth}
         assert len(actual) == len(tools) and actual in (
-            legacy, review, current, product, webhook_catalog, train_catalog, issue_catalog, observation_catalog, current_catalog)
+            legacy, review, current, product, webhook_catalog, train_catalog, issue_catalog,
+            observation_catalog, train_setup_catalog, current_catalog)
         if sys.argv[2] == "webhook":
-            assert actual in (webhook_catalog, train_catalog, issue_catalog, observation_catalog, current_catalog)
+            assert actual in (webhook_catalog, train_catalog, issue_catalog, observation_catalog,
+                              train_setup_catalog, current_catalog)
         for tool in tools:
             annotations = tool["annotations"]
             assert type(annotations["readOnlyHint"]) is bool
-            strict = {**webhook, **release_train, **issue_drive, **observation, **train_setup}
+            strict = {**webhook, **release_train, **issue_drive, **observation, **train_setup, **browser_auth}
             if tool["name"] in strict:
                 assert annotations["readOnlyHint"] is strict[tool["name"]]
                 assert annotations.get("destructiveHint") is False
