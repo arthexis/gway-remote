@@ -1,0 +1,121 @@
+name: Reconcile satellite receiver runtime profile
+run-name: Satellite runtime profile ${{ inputs.phase }} ${{ inputs.node }} ${{ inputs.reviewed_revision }}
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Read-only node plan, apply reviewed receiver upgrade, or independent gateway opt-in
+        type: choice
+        options: [node-plan, node-apply, gateway-apply]
+        required: true
+        default: node-plan
+      node:
+        description: Explicitly approved satellite
+        type: choice
+        options: [gway-005, gway-002]
+        required: true
+      reviewed_revision:
+        description: Exact reviewed GWay Remote main revision
+        type: string
+        required: true
+      plan_run_id:
+        description: Successful exact node-plan run ID (node-apply only)
+        type: string
+        required: false
+        default: ''
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gway-001-appliance-report
+  cancel-in-progress: false
+
+jobs:
+  admission:
+    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require selected satellite, current main and exact prior plan
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+          NODE: ${{ inputs.node }}
+          REVISION: ${{ inputs.reviewed_revision }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "$NODE" in gway-002|gway-005) ;; *) exit 2 ;; esac
+          case "$PHASE" in node-plan|node-apply|gateway-apply) ;; *) exit 2 ;; esac
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$REVISION" == "$GITHUB_SHA" ]]
+          [[ "$(gh api repos/arthexis/gway-remote/branches/main --jq .commit.sha)" == "$REVISION" ]]
+          if [[ "$PHASE" == node-apply ]]; then
+            [[ "$PLAN_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+            workflow_id="$(gh api repos/arthexis/gway-remote/actions/workflows/satellite-runtime-profile.yml --jq .id)"
+            title="Satellite runtime profile node-plan $NODE $REVISION"
+            gh api "repos/arthexis/gway-remote/actions/runs/$PLAN_RUN_ID" |
+              jq -e --arg id "$workflow_id" --arg revision "$REVISION" --arg title "$title" '
+                (.workflow_id | tostring) == $id and .head_sha == $revision
+                and .head_branch == "main" and .event == "workflow_dispatch"
+                and .actor.login == "arthexis" and .status == "completed"
+                and .conclusion == "success" and .display_title == $title
+              ' >/dev/null
+          else
+            test -z "$PLAN_RUN_ID"
+          fi
+  satellite:
+    needs: admission
+    if: needs.admission.result == 'success' && (inputs.phase == 'node-plan' || inputs.phase == 'node-apply')
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Use only existing pinned owner maintenance transport
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+          NODE: ${{ inputs.node }}
+          REVISION: ${{ inputs.reviewed_revision }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(hostname -s)" == gway-001 && "$(git rev-parse HEAD)" == "$REVISION" ]]
+          [[ "$(gh api repos/arthexis/gway-remote/branches/main --jq .commit.sha)" == "$REVISION" ]]
+          case "$NODE" in gway-002|gway-005) ;; *) exit 2 ;; esac
+          case "$PHASE" in node-plan|node-apply) ;; *) exit 2 ;; esac
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          # Existing owner SSH configuration and pins only. No new keys, TOFU,
+          # forwarding, shell parameters chosen by the requester or relay bypass.
+          env -u GH_TOKEN ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UpdateHostKeys=no -o ClearAllForwardings=yes -o ForwardAgent=no \
+            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
+            -o ConnectTimeout=10 "$NODE" \
+            "sudo -n /bin/bash -s -- '$PHASE' '$NODE' '$REVISION'" \
+            < scripts/satellite-runtime-profile-root.sh
+  gateway:
+    needs: admission
+    if: needs.admission.result == 'success' && inputs.phase == 'gateway-apply'
+    runs-on: [self-hosted, Linux, watchtower]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify actual node profile via pinned protocol then enable only standard
+        shell: bash
+        env:
+          NODE: ${{ inputs.node }}
+          REVISION: ${{ inputs.reviewed_revision }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$REVISION" ]]
+          [[ "$(gh api repos/arthexis/gway-remote/branches/main --jq .commit.sha)" == "$REVISION" ]]
+          case "$NODE" in gway-002|gway-005) ;; *) exit 2 ;; esac
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          env -u GH_TOKEN sudo -n /bin/bash scripts/satellite-runtime-profile-root.sh gateway-apply "$NODE" "$REVISION"
