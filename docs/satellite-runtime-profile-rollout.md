@@ -9,9 +9,9 @@ added; existing entries for other nodes and scopes remain unchanged.
 
 The workflow is manually dispatched by the repository owner on reviewed
 current main. Its fixed satellite operation uses only the independently
-authorized, already provisioned pinned owner SSH route from the existing
+authorized pinned receiver-only SSH route from the existing
 gway-001 deployment runner. Missing owner route, host pin, sudo permission,
-or a host mismatch is a hard stop. No credentials or pins are created,
+or a host mismatch is a hard stop. No new keypair or unrestricted authorization is created,
 no SSH host discovery or TOFU is performed, and the restricted MCP relay
 is not repurposed. Do not invoke the root maintenance operation from
 inside a node_exec transient unit: that unit would be in the installer's
@@ -24,6 +24,28 @@ gate-aware content-addressed installer with an explicit maintenance
 transition. Its journal, ledger, drain, rollback and recovery contract is
 unchanged. No ordinary appliance deployment grants, new services or
 charging/Reports/SSH/network restarts are introduced.
+
+## Restricted SSH authorization
+
+For the two approved targets only, the owner may bind the existing
+gway-001 public key (verify its fingerprint out of band) to the existing
+`arthe` SSH account. Stage the exact reviewed `satellite-receiver-ssh-dispatch.py`,
+`satellite-runtime-profile-root.sh` and `provision-satellite-receiver-ssh.py`
+as root-owned files in `/var/lib/gway-receiver-ssh-stage` (mode 0700).
+Verify their contents against reviewed main before invoking the provisioning
+helper as root on the specific target with node, public key blob and verified
+SHA256 fingerprint. No private key is copied. Existing authorized keys are
+preserved; a duplicate or differently scoped binding fails closed.
+
+The new key entry requires source 10.90.0.1 and OpenSSH `restrict`,
+with a fixed root-owned dispatcher. The dispatcher checks the actual
+source/destination, target hostname and exact command syntax, discards
+stdin and environment, and invokes the reviewed root wrapper using the
+existing sudo permission. It cannot request gateway-apply, a shell,
+arbitrary parameters, forwarding or PTY. The workflow independently
+requires a denied general command (exit 126) before plan/apply.
+No SSH service restart, new sudoers rule or additional keypair is needed.
+Do not use this binding for any other purpose.
 
 ## Sequence
 
@@ -75,3 +97,4 @@ The profile policy file is root-owned, trusted and atomically replaced
 under a root-owned writer lock; existing policy entries and file mode
 are preserved. Do not concurrently hand-edit the policy while using the
 operator action. No restart is needed for policy reads.
+
