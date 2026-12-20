@@ -63,6 +63,18 @@ class ProvisioningTests(unittest.TestCase):
         self.assertIn("validate: \"/usr/sbin/visudo -cf %s\"", tasks)
         self.assertIn("gway_remote_runner_user", tasks)
         self.assertIn('mode: "0440"', tasks)
+        import yaml
+        import shlex
+        task = next(t for t in yaml.safe_load(tasks)
+                    if t.get("name") == "Install fixed-purpose public sound helper")
+        copy = task["ansible.builtin.copy"]
+        self.assertEqual(copy["dest"], "/usr/local/sbin/gway-promote-sound")
+        self.assertEqual((copy["owner"], copy["group"], copy["mode"]),
+                         ("root", "root", "0755"))
+        argv = shlex.split(copy["validate"])
+        self.assertEqual(argv[:2], ["/usr/bin/python3", "-c"])
+        self.assertIn("ast.parse", argv[2])
+        self.assertEqual(argv[-1], "%s")
 
     def test_remote_only_skips_auxiliary_tasks_not_core_executor(self):
         import yaml
