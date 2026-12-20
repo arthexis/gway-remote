@@ -116,8 +116,16 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertNotIn("appliance_lock(", text)
         self.assertNotIn("appliance_lock(", shell)
         self.assertNotIn("appliance.lock", workflow)
-        # deploy.lock in the optional stage/Watchtower paths is distinct.
-        self.assertIn('"$state_dir/deploy.lock"', shell)
+        # The same deploy/prune lock now covers the complete managed
+        # backend transaction, but is still not the appliance lock.
+        helper = (ROOT / "scripts/operator-deploy-lock.sh").read_text()
+        self.assertIn('"$state_dir/deploy.lock"', helper)
+        self.assertIn('scripts/operator-deploy-lock.sh', shell)
+        self.assertIn('scripts/operator-deploy-lock.sh', workflow)
+        self.assertIn('operator_deploy_lock_open inherited', shell)
+        self.assertIn('flock -n 9', shell)
+        self.assertLess(workflow.index('flock -n 9'), workflow.index('deploy(token=local_api_token()'))
+        self.assertNotIn("appliance.lock", helper)
 
     def test_watchtower_autodeploy_lock_is_separate_from_appliance(self):
         text = WATCHTOWER_SH.read_text(encoding="utf-8")
@@ -170,3 +178,4 @@ class InterleavingContractP2Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

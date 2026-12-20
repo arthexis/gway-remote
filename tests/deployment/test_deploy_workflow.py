@@ -103,7 +103,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         # while skipping the Mobile API restart.
         self.assertIn("def install():", self.local)
         self.assertIn('env["GWAY_REMOTE_DEPLOY_NOOP_FILE"] = str(marker)', self.local)
-        self.assertIn('subprocess.run(["sh", "deploy.sh"], check=True, env=env)', self.local)
+        self.assertIn('subprocess.run(["sh", "deploy.sh"], check=True, env=env, pass_fds=(9,))', self.local)
         self.assertIn('return not (marker.is_file() and marker.read_text().strip() == "skipped")',
                       self.local)
         self.assertIn('deploy(token=local_api_token(), install=install, revision=os.environ.get("GITHUB_SHA"),', self.local)

@@ -7,6 +7,7 @@ content-addressed release is verified before a single symlink pointer switch.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import ast
 import hashlib
 import fcntl
@@ -495,6 +496,42 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
     return {"changed": True, "sha256": digest}
 
 
+@contextmanager
+def package_installation_lock(root, *, expected_uid=0, existing_only=False):
+    """Hold the existing package install lock for its full effect lifetime.
+
+    Ordinary installation may create the canonical lock. A future authorized
+    maintenance supervisor must use existing_only, and acquire this lock
+    before the existing executor ledger gate, without changing permissions.
+    This helper is not a backup entrypoint or node-wide admission authority.
+    """
+    _validate_root(root, expected_uid)
+    if os.geteuid() != expected_uid:
+        raise PermissionError("package lock owner identity required")
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = None
+    try:
+        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        if not existing_only:
+            flags |= os.O_CREAT
+        fd = os.open(".package-install.lock", flags, 0o600, dir_fd=directory)
+        def validate():
+            info = os.fstat(fd)
+            named = os.stat(".package-install.lock", dir_fd=directory, follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid
+                    or info.st_mode & 0o077 or info.st_nlink != 1
+                    or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)):
+                raise PermissionError("unsafe package transaction lock")
+        validate()
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        validate()
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(directory)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path)
@@ -506,15 +543,9 @@ def main():
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("root is required for package installation")
-    _validate_root(args.root)
-    # Serialize root package transitions, including direct installer calls.
-    fd = os.open(args.root / ".package-install.lock",
-                 os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
-            raise PermissionError("unsafe package transaction lock")
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # Ordinary root installer and a future maintenance supervisor share the
+    # same inode. No new freeze on compatible package updates.
+    with package_installation_lock(args.root):
         identity_journal = args.root / ".executor-identity-transition.json"
         if os.path.lexists(identity_journal):
             fd_identity = os.open(identity_journal,os.O_RDONLY|os.O_NOFOLLOW)
@@ -539,8 +570,6 @@ def main():
             gate = ExecutorGate(args.root) if guarded else None
             print(json.dumps(install(args.source, args.root, gate=gate,
                                      maintenance_transition=args.maintenance_transition), sort_keys=True))
-    finally:
-        os.close(fd)
 
 
 if __name__ == "__main__":
