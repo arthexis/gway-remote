@@ -11,9 +11,12 @@ GWay Remote owns appliance-wide deployment orchestration and incident routing.
 - `systemctl status gway-remote-watch.timer`
 - `journalctl -u gway-remote-watch.service -n 100 --no-pager`
 
-The GWay Remote Ansible installer enables `gway-remote-watch.timer` (15-minute
-interval). The timer invokes the installed `/usr/local/bin/gway-remote` zipapp,
-running as the appliance user `arthe`, not root.
+Ordinary GWay Remote Ansible deployment no longer installs, enables, or restarts
+`gway-remote-watch.timer`. Existing installations may still have a legacy timer:
+read-only reconciliation remains supported. Confirm node policy and its effective
+ExecStart before retiring existing units; do not infer absence from an inactive
+service. The timer historically invokes the installed `/usr/local/bin/gway-remote`
+zipapp as `arthe`, not root.
 
 The service sets `ANSIBLE_LOCAL_TEMP=/tmp` so inventory parsing can create
 scratch files in its private temporary directory while `ProtectHome=read-only`
