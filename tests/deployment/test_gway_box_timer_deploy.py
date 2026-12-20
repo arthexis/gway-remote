@@ -1,6 +1,13 @@
 """Hermetic release gate checks; never dispatch, install or contact GitHub."""
 import copy
 import importlib.util
+import contextlib
+import io
+import json
+import os
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 import unittest
 
@@ -93,3 +100,124 @@ class BoxDeployTests(unittest.TestCase):
             self.assertIn(fragment, workflow)
         for forbidden in ("pull_request_target:", "  push:", "secrets.", "node_exec", "--config"):
             self.assertNotIn(forbidden, workflow)
+
+class RecoveryRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.checkout = self.root / "source"
+        self.installed = self.root / "installed"
+        self.make_sources(self.checkout)
+        for relative in box.FILES:
+            target = self.installed / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((self.checkout / relative).read_bytes())
+            target.chmod(0o644)
+
+    def make_sources(self, checkout):
+        for relative in (*box.FILES, box.RECOVERY_PLAYBOOK):
+            source = checkout / relative
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text("fixture " + relative)
+        (checkout / "scripts/check-timer-install-target.py").write_text(
+            "RECOVERY_RUNTIME_FILES = " + repr(box.FILES) + "\n")
+
+    def verify(self):
+        return box.check_installed(self.checkout, target_root=self.installed,
+                                   uid=os.getuid(), gid=os.getgid())
+
+    def test_exact_recovery_closure_and_all_file_receipt(self):
+        self.assertEqual(len(box.FILES), 30)
+        self.assertIn("scripts/recovery-installed.py", box.FILES)
+        self.assertIn("scripts/recovery-coordinator.py", box.FILES)
+        self.assertIn("scripts/recovery-opportunity.py", box.FILES)
+        box.check_reviewed_closure(self.checkout)
+        result = self.verify()
+        self.assertEqual(result["verified_files"], 30)
+        self.assertRegex(result["manifest_sha256"], r"^[a-f0-9]{64}$")
+        self.assertEqual(result, self.verify())
+        relative = "scripts/recovery-installed.py"
+        for root in (self.checkout, self.installed):
+            (root / relative).write_text("new exact content")
+        self.assertNotEqual(self.verify()["manifest_sha256"], result["manifest_sha256"])
+
+    def test_closure_extension_removal_and_nonliteral_rejected(self):
+        checker = self.checkout / "scripts/check-timer-install-target.py"
+        for declaration in (repr(box.FILES + ("etc/private.json",)),
+                            repr(box.FILES[:-1]), "tuple([])"):
+            checker.write_text("RECOVERY_RUNTIME_FILES = " + declaration + "\n")
+            with self.assertRaises(ValueError):
+                box.check_reviewed_closure(self.checkout)
+        checker.write_text("RECOVERY_RUNTIME_FILES = " + repr(box.FILES) + "\n")
+        (self.checkout / box.RECOVERY_PLAYBOOK).unlink()
+        with self.assertRaises(FileNotFoundError):
+            box.check_reviewed_closure(self.checkout)
+
+    def test_missing_changed_symlink_hardlink_or_permissions_fail(self):
+        relative = "scripts/recovery-coordinator.py"
+        target = self.installed / relative
+        source = self.checkout / relative
+        target.write_text("different")
+        with self.assertRaises(ValueError):
+            self.verify()
+        target.write_bytes(source.read_bytes())
+        target.chmod(0o664)
+        with self.assertRaises(ValueError):
+            self.verify()
+        target.chmod(0o644)
+        with self.assertRaises(ValueError):
+            box.check_installed(self.checkout, target_root=self.installed,
+                                uid=os.getuid()+1, gid=os.getgid())
+        target.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.verify()
+        target.symlink_to(source)
+        with self.assertRaises(ValueError):
+            self.verify()
+        target.unlink()
+        os.link(source, target)
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_installer_uses_fixed_recovery_playbook_and_emits_timing_receipt(self):
+        operations = []
+        rev, sha, tree = "1"*40, "2"*40, "3"*40
+        evidence = {"head": sha, "tree": tree, "run_id": 123}
+        def run(args, **kwargs):
+            operations.append(args)
+            if args[:2] == ["git", "clone"]:
+                self.make_sources(Path(args[-1]))
+            else:
+                self.assertEqual(args[:5], ["/usr/bin/sudo", "-n", "/usr/bin/ansible-playbook",
+                                           "-i", "localhost,"])
+                self.assertEqual(Path(args[5]).relative_to(kwargs["cwd"]).as_posix(), box.RECOVERY_PLAYBOOK)
+                self.assertEqual(args[6:], ["--extra-vars", '{"box_timer_install":true}'])
+        def git(args, **kwargs):
+            commands = args[3:]
+            return {("rev-parse","HEAD"):rev, ("rev-parse","HEAD^{tree}"):tree,
+                    ("status","--porcelain","--untracked-files=all"):"",
+                    ("remote","get-url","origin"):box.ORIGIN}[tuple(commands)]
+        out = io.StringIO()
+        with patch.object(box.os, "geteuid", return_value=1000), \
+             patch.object(box.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="arthe",pw_dir=str(self.root))), \
+             patch.object(box.socket, "gethostname", return_value="gway-001"), \
+             patch.object(box, "require_operator_lock"), \
+             patch.object(box, "api", return_value={"commit":{"sha":rev}}), \
+             patch.object(box, "verify_release", return_value=evidence) as gate, \
+             patch.object(box.subprocess, "run", side_effect=run), \
+             patch.object(box.subprocess, "check_output", side_effect=git), \
+             patch.object(box, "check_installed", return_value={"verified_files":30,"manifest_sha256":"a"*64}), \
+             patch.dict(box.os.environ, {"GITHUB_REPOSITORY":"arthexis/gway-remote",
+                   "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"arthexis","GITHUB_SHA":rev}), \
+             contextlib.redirect_stdout(out):
+            box.install(rev, 74)
+        self.assertEqual(gate.call_count, 2)
+        self.assertEqual(len(operations), 2)
+        result = json.loads(out.getvalue().split(" ", 1)[1])
+        self.assertEqual(result["verified_files"], 30)
+        self.assertFalse(result["activation"])
+        self.assertEqual(result["revision"], rev)
+        self.assertEqual(set(result["timings"]), {"initial_admission_seconds","checkout_and_closure_seconds",
+             "final_admission_seconds","ansible_seconds","verification_seconds","total_seconds"})
+        self.assertTrue(all(v >= 0 for v in result["timings"].values()))
