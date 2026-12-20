@@ -19,15 +19,29 @@ watchtower_mcp_transaction() {
     -e "mcp_operator=$operator"
   # The supervisor owns the same lock. Never hold our descriptor while
   # waiting for it; the local transaction rechecks the journal after locking.
+  attempt=$(/usr/bin/python3 -I -c 'import uuid; print(uuid.uuid4().hex)')
   exec 9>&-
-  sudo -n /usr/bin/systemd-run --unit=gway-mcp-transaction --wait --collect \
+  if sudo -n /usr/bin/systemd-run --unit=gway-mcp-transaction --wait --collect \
+    --setenv="GWAY_MCP_TRANSACTION_ATTEMPT=$attempt" \
     --uid="$operator" --working-directory=/ \
     --property=Type=exec --property=RuntimeMaxSec=900s \
     --property=TimeoutStopSec=30s --property=KillMode=control-group \
     --property=OnFailure=gway-mcp-boot-reconciliation.service \
     --property="ExecStopPost=+/usr/bin/systemctl start --no-block gway-mcp-boot-reconciliation.service" \
     /usr/bin/python3 -I /usr/local/libexec/gway-mcp-recovery-stager \
-    --supervised-deploy --source "$1" --revision "$2"
+    --supervised-deploy --source "$1" --revision "$2"; then
+    :
+  else
+    transaction_rc=$?
+    # The child journal can contain private Ansible diagnostics. Export only
+    # exact phase markers for this attempt, never raw text or exceptions.
+    pattern="^gway_mcp_transaction $attempt (configuration|admission|checkout|ansible|cleanup|postcheck|complete)$"
+    sudo -n /usr/bin/journalctl --unit=gway-mcp-transaction.service --no-pager \
+      --since '20 min ago' --output=cat --grep="$pattern" -n 8 2>/dev/null | \
+      grep -E "$pattern" >&2 || :
+    echo "Watchtower supervised transaction failed (exit $transaction_rc); reconcile before retry" >&2
+    return "$transaction_rc"
+  fi
   # Preserve ordinary deployment serialization for subsequent convergence.
   operator_deploy_lock_acquire existing
   [ "$(operator_deploy_lock_inode)" = "$held_inode" ] || { echo "Deployment lock replaced during supervisor handoff" >&2; exit 3; }

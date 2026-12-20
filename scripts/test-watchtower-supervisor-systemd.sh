@@ -10,6 +10,8 @@ cleanup() {
     sudo systemctl stop "$worker.service" "$recovery" 2>/dev/null || true
     sudo rm -f "/run/systemd/system/$recovery"
     sudo systemctl daemon-reload
+    # Privileged stage-only fixture is intentionally root-owned.
+    sudo rm -rf -- "$root/privileged-stage"
     rm -rf "$root"
 }
 trap cleanup EXIT
@@ -148,7 +150,15 @@ stager="$PWD/scripts/stage-mcp-runtime.py"
 # Any attempt to run a mutable checkout or the newer revision fails.
 source_root="$root/repo"
 git init -q "$source_root"
-mkdir -p "$source_root/ansible/playbooks"
+mkdir -p "$source_root/ansible/playbooks" "$source_root/scripts" \
+    "$source_root/gway_remote" "$source_root/deploy/mcp-bearer"
+cp "$stager" "$source_root/scripts/stage-mcp-runtime.py"
+cp "$PWD/gway_remote/release_artifacts.py" "$source_root/gway_remote/"
+touch "$source_root/gway_remote/__init__.py"
+for module in mcp_http mcp_bearer_gateway mcp_link_http periodic_execution_health agentops_coordination agentops_status_channel; do
+    printf '# isolated fixture\n' > "$source_root/gway_remote/$module.py"
+done
+printf '[Service]\n' > "$source_root/deploy/mcp-bearer/fixture.service"
 play="$source_root/ansible/playbooks/watchtower-mcp.yml"
 cat > "$play" <<'YML'
 - hosts: localhost
@@ -168,6 +178,19 @@ cat > "$play" <<'YML'
         argv: [git, -C, "{{ playbook_dir }}", rev-parse, HEAD]
       register: pinned
       changed_when: false
+    - name: Stage from the operator checkout as root (no activation)
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ playbook_dir }}/../../scripts/stage-mcp-runtime.py",
+               --source, "{{ playbook_dir }}/../..", --revision, "{{ pinned.stdout }}",
+               --prefix, "{{ lookup('env', 'FIXTURE_DIR') }}/privileged-stage", --stage-only]
+      changed_when: false
+    - name: Confirm the operator-owned checkout is still unchanged
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}", status, --porcelain, --untracked-files=all]
+      register: checkout_status
+      changed_when: false
+      failed_when: checkout_status.stdout != ""
     - name: Record the observed commit inside the disposable fixture
       ansible.builtin.copy:
         content: "{{ pinned.stdout }}"
@@ -199,6 +222,8 @@ sudo systemd-run --unit="$name-handoff" --wait --collect --uid="$(id -un)" \
     exit 1
 }
 test "$(cat "$root/observed")" = "$revision"
+test -f "$root/privileged-stage/releases/$revision/manifest.json"
+test ! -e "$root/privileged-stage/current"
 flock -n "$root/deploy.lock" true
 echo "Verified pinned Ansible playbook and competing lock exclusion under systemd."
 sudo tee "/run/systemd/system/$recovery" >/dev/null <<EOF

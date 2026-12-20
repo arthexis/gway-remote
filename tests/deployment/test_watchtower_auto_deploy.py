@@ -95,14 +95,24 @@ check_locked() {
     if flock -n "$lock" true; then exit 81; fi
 }
 sudo() {
-    [ "$1" = -n ] && [ "$2" = /usr/bin/systemd-run ] || exit 82
+    [ "$1" = -n ] || exit 82
+    if [ "$2" = /usr/bin/journalctl ]; then
+        [ "$MODE" = failed ] || exit 82
+        printf '%s\n' "gway_mcp_transaction $attempt ansible" \
+            "gway_mcp_transaction $attempt cleanup" \
+            "gway_mcp_transaction $attempt cleanup private fixture" \
+            "gway_mcp_transaction 00000000000000000000000000000000 complete" \
+            "private fixture output"
+        return 0
+    fi
+    [ "$2" = /usr/bin/systemd-run ] || exit 82
     case "$*" in
         *"--supervised-deploy --source $HOME/source --revision $SHA") ;;
         *) exit 83 ;;
     esac
     flock -n "$lock" true || exit 84
     echo transaction
-    if [ "$MODE" = failed ]; then exit 42; fi
+    if [ "$MODE" = failed ]; then return 42; fi
     if [ "$MODE" = interrupted ]; then touch "$HOME/runtime/.runtime-transition.json"; fi
     if [ "$MODE" = replaced ]; then mv "$lock" "$lock.old"; (umask 077; : > "$lock"); fi
     if [ "$MODE" != wrong ]; then ln -s "releases/$SHA" "$HOME/runtime/current"; fi
@@ -143,6 +153,12 @@ echo prepare
                                         "MODE": mode, "PATH": tmp + ":/usr/bin:/bin"})
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), output)
+                if mode == "failed":
+                    self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} ansible")
+                    self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} cleanup")
+                    self.assertIn("failed (exit 42)", result.stderr)
+                    self.assertNotIn("private fixture", result.stderr)
+                    self.assertNotIn("00000000000000000000000000000000", result.stderr)
 
     def test_invalid_revisions_fail_without_probing_watchtower(self):
         for args in ([], ["abc"], ["g" * 40], ["a" * 39], ["a" * 41], ["a" * 40, "extra"]):
