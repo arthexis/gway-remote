@@ -88,14 +88,20 @@ jobs:
           case "$NODE" in gway-002|gway-005) ;; *) exit 2 ;; esac
           case "$PHASE" in node-plan|node-apply) ;; *) exit 2 ;; esac
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
-          # Existing owner SSH configuration and pins only. No new keys, TOFU,
-          # forwarding, shell parameters chosen by the requester or relay bypass.
-          env -u GH_TOKEN ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o UpdateHostKeys=no -o ClearAllForwardings=yes -o ForwardAgent=no \
-            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
-            -o ConnectTimeout=10 "$NODE" \
-            "sudo -n /bin/bash -s -- '$PHASE' '$NODE' '$REVISION'" \
-            < scripts/satellite-runtime-profile-root.sh
+          # Existing owner key and pinned transport; the satellite forced command
+          # must reject general shell requests before any maintenance runs.
+          ssh_args=(-T -o BatchMode=yes -o StrictHostKeyChecking=yes
+            -o UpdateHostKeys=no -o ClearAllForwardings=yes -o ForwardAgent=no
+            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
+            -o ConnectTimeout=10 "$NODE")
+          set +e
+          denied=$(env -u GH_TOKEN ssh "${ssh_args[@]}" true </dev/null 2>&1)
+          rc=$?
+          set -e
+          [[ "$rc" == 126 && "$denied" == *GWAY_RECEIVER_COMMAND_DENIED* ]] || {
+            echo 'Receiver-only authorization not verified' >&2; exit 2;
+          }
+          env -u GH_TOKEN ssh "${ssh_args[@]}" "gway-receiver-profile $PHASE $NODE $REVISION" </dev/null
   gateway:
     needs: admission
     if: needs.admission.result == 'success' && inputs.phase == 'gateway-apply'
@@ -119,3 +125,4 @@ jobs:
           case "$NODE" in gway-002|gway-005) ;; *) exit 2 ;; esac
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
           env -u GH_TOKEN sudo -n /bin/bash scripts/satellite-runtime-profile-root.sh gateway-apply "$NODE" "$REVISION"
+
