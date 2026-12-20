@@ -22,12 +22,10 @@ class RemoteImmutableStageContract(unittest.TestCase):
         source = STAGE.read_text()
         self.assertIn("/opt/gway-remote", source)
         self.assertIn('releases/{{ remote_stage_commit.stdout }}', source)
-        self.assertIn("ansible.builtin.tempfile", source)
-        self.assertIn("ansible.builtin.copy", source)
-        self.assertIn("ansible.builtin.slurp", source)
-        self.assertIn("zipapp", source)
-        self.assertIn("REVISION", source)
-        self.assertIn("mv, -T, --", source)
+        self.assertIn("stage-cli", source)
+        self.assertIn("release_artifacts.py", source)
+        self.assertIn("remote_stage_result.stdout | from_json", source)
+        self.assertIn("NOT ACTIVATED", source)
         for forbidden in (
             "/usr/local/bin/gway-remote", "state: restarted",
             "systemd_service", "daemon_reload", "systemctl",

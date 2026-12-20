@@ -136,3 +136,15 @@ inputs. Committed bytecode and unsafe archive entries are rejected.
 
 Run the hermetic archive, controller, CLI-pointer and MCP stage tests before
 reviewing deployment changes. CI is not operational acceptance.
+
+## Canonical CLI stage and optional reuse (#1125 P2.3)
+
+Stage-only remains an explicitly supported operator mode, not a deployment
+prerequisite or independent activation authority. The stage helper validates
+the candidate privately, records the exact zipapp digest, probes it before
+publication, and revalidates existing stages without rewriting them. Tests assert idempotence, rejection
+of drift and symlinks, preservation of the receiver link, no stage publication
+on failed probe, and refusal to reuse legacy/unverified stage bytes. Ordinary
+CLI installation may reuse a matching protected stage only after the installed
+receiver manifest is verified; otherwise it builds from the receiver. No
+independent service, lock, deployment receipt or activation pointer is added.
