@@ -27,16 +27,27 @@ PUBLIC = (Path("/usr/local/bin/sound"), Path("/usr/local/bin/sound.sh"))
 SHA = re.compile(r"[0-9a-f]{40}$")
 
 
+def managed_releases():
+    """Return the canonical managed release directory, not a redirected tree."""
+    releases = release_root().resolve(strict=True) / "releases"
+    if not releases.is_dir() or releases.is_symlink():
+        raise ValueError("Unexpected managed releases directory")
+    return releases
+
+
 def validated_source(sha):
     if not SHA.fullmatch(sha):
         raise ValueError("Invalid pinned SHA")
-    root = release_root()
-    release = root / "releases" / sha[:12]
-    current = root / "current"
-    if not current.is_symlink() or current.resolve(strict=True) != release.resolve(strict=True):
+    releases = managed_releases()
+    release = releases / sha[:12]
+    current = releases.parent / "current"
+    if (not current.is_symlink() or current.resolve(strict=True) != release
+            or release.resolve(strict=True) != release):
         raise ValueError("Active release does not match pinned SHA")
     source = release / "scripts/gway/sound.sh"
-    if source.is_symlink() or not source.is_file() or not (source.stat().st_mode & 0o111):
+    if (source.is_symlink() or not source.is_file()
+            or source.resolve(strict=True) != source
+            or not (source.stat().st_mode & 0o111)):
         raise ValueError("Pinned sound player unavailable")
     return source
 
@@ -57,17 +68,36 @@ def atomic_link(source, destination):
 
 def expected_existing_target(target):
     if target.is_symlink():
-        # A prior promotion may only point to a versioned LCD Sound script.
-        source = target.resolve(strict=True)
-        root = release_root().resolve(strict=True) / "releases"
-        if (source.parent.name != "gway" or source.name != "sound.sh"
-                or source.parent.parent.name != "scripts"
-                or source.parent.parent.parent.parent != root
-                or not re.fullmatch(r"[0-9a-f]{12}", source.parent.parent.parent.name)):
+        # Inspect the link itself before resolving it. A prior, managed release
+        # can have been pruned, but a foreign or malformed link is never ours.
+        root = managed_releases()
+        source = target.readlink()
+        if not source.is_absolute():
+            raise ValueError("Unexpected public sound target")
+        relative = None
+        for prefix in (root, release_root() / "releases"):
+            try:
+                relative = source.relative_to(prefix)
+                break
+            except ValueError:
+                continue
+        if (relative is None or len(relative.parts) != 4
+                or not re.fullmatch(r"[0-9a-f]{12}", relative.parts[0])
+                or relative.parts[1:] != ("scripts", "gway", "sound.sh")):
+            raise ValueError("Unexpected public sound target")
+        previous_release = root / relative.parts[0]
+        try:
+            previous_release.lstat()
+        except FileNotFoundError:
+            # Only an absent whole release is a recognized pruned predecessor.
+            # No need to recreate it or dereference the dangling link.
+            return
+        if (previous_release.is_symlink() or not previous_release.is_dir()
+                or source.resolve(strict=True) != root / relative
+                or not source.is_file()):
             raise ValueError("Unexpected public sound target")
     elif not target.is_file():
         raise ValueError("Public sound target must exist")
-
 
 
 def main(argv):
