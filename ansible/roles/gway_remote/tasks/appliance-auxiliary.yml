@@ -6,6 +6,8 @@
     owner: root
     group: root
     mode: "0755"
+    validate: >-
+      /usr/bin/python3 -c 'import ast, pathlib, sys; ast.parse(pathlib.Path(sys.argv[1]).read_bytes())' %s
 
 - name: Restrict public sound helper sudo to appliance runner
   ansible.builtin.copy:
