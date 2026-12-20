@@ -110,3 +110,86 @@ class PublicSoundTests(unittest.TestCase):
                     helper.operate("promote:" + sha)
             self.assertEqual(target.resolve(), foreign)
 
+    def test_helper_repairs_pruned_managed_predecessor(self):
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sha = "a" * 40
+            source = root / "releases" / sha[:12] / "scripts/gway/sound.sh"
+            source.parent.mkdir(parents=True)
+            source.write_text("#!/bin/sh\\necho --motif\\n")
+            source.chmod(0o755)
+            (root / "current").symlink_to(source.parent.parent.parent)
+            previous = root / "releases" / ("b" * 12) / "scripts/gway/sound.sh"
+            target = root / "system" / "sound.sh"
+            target.parent.mkdir()
+            target.symlink_to(previous)
+            aliases = (root / "sound", root / "sound.sh")
+            for alias in aliases:
+                alias.symlink_to(target)
+                self.assertFalse(alias.exists())
+            with patch.object(helper, "ROOT", root), patch.object(helper, "TARGET", target), patch.object(helper, "PUBLIC", aliases):
+                for _ in range(2):
+                    helper.operate("promote:" + sha)
+                    for alias in aliases:
+                        self.assertEqual(alias.readlink(), target)
+                        self.assertEqual(alias.resolve(strict=True), source)
+                        self.assertEqual(alias.read_bytes(), source.read_bytes())
+            self.assertFalse(previous.parent.parent.parent.exists())
+
+    def test_helper_rejects_unmanaged_or_incomplete_predecessors(self):
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sha = "a" * 40
+            source = root / "releases" / sha[:12] / "scripts/gway/sound.sh"
+            source.parent.mkdir(parents=True)
+            source.write_text("#!/bin/sh\\necho --motif\\n")
+            source.chmod(0o755)
+            (root / "current").symlink_to(source.parent.parent.parent)
+            target = root / "system" / "sound.sh"
+            target.parent.mkdir()
+            aliases = (root / "sound", root / "sound.sh")
+            for alias in aliases:
+                alias.symlink_to(target)
+            incomplete = root / "releases" / ("b" * 12)
+            incomplete.mkdir()
+            redirected = root / "releases" / ("c" * 12)
+            redirected.symlink_to(root / "absent-foreign-release")
+            invalid_targets = (
+                root / "foreign" / ("d" * 12) / "scripts/gway/sound.sh",
+                root / "releases/not-a-sha/scripts/gway/sound.sh",
+                root / "releases" / ("d" * 12) / "scripts/gway/other.sh",
+                root / "releases" / ("d" * 12) / "../" / ("e" * 12) / "scripts/gway/sound.sh",
+                Path("../releases") / ("d" * 12) / "scripts/gway/sound.sh",
+                incomplete / "scripts/gway/sound.sh",
+                redirected / "scripts/gway/sound.sh",
+            )
+            with patch.object(helper, "ROOT", root), patch.object(helper, "TARGET", target), patch.object(helper, "PUBLIC", aliases):
+                for existing_link in invalid_targets:
+                    with self.subTest(link=existing_link):
+                        target.symlink_to(existing_link)
+                        with self.assertRaises((ValueError, FileNotFoundError)):
+                            helper.operate("promote:" + sha)
+                        self.assertEqual(target.readlink(), existing_link)
+                        for alias in aliases:
+                            self.assertEqual(alias.readlink(), target)
+                        target.unlink()
+
+    def test_helper_rejects_redirected_pinned_release(self):
+        helper = load_helper()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sha = "a" * 40
+            foreign = root / "foreign"
+            player = foreign / "scripts/gway/sound.sh"
+            player.parent.mkdir(parents=True)
+            player.write_text("#!/bin/sh\\necho --motif\\n")
+            player.chmod(0o755)
+            release = root / "releases" / sha[:12]
+            release.parent.mkdir()
+            release.symlink_to(foreign)
+            (root / "current").symlink_to(release)
+            with patch.object(helper, "ROOT", root):
+                with self.assertRaisesRegex(ValueError, "Active release"):
+                    helper.validated_source(sha)
