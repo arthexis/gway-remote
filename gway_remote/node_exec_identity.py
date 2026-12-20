@@ -60,6 +60,38 @@ def selected_user(path=IDENTITY_CONFIG, *, hostname=None):
     return user
 
 
+def required_selected_user(path=IDENTITY_CONFIG):
+    """Read explicit protected policy for deployment verification, no fallback.
+
+    Missing policy must force provisioning instead of certifying a legacy
+    receiver. Runtime selected_user retains its existing compatibility behavior.
+    """
+    config = Path(path)
+    directory = os.open(config.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError("unsafe executor identity directory")
+        fd = os.open(config.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise PermissionError("unsafe executor identity policy")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                raw = stream.read(1025)
+            if len(raw) > 1024:
+                raise ValueError("oversized executor identity policy")
+            payload = json.loads(raw)
+            if type(payload) is not dict or set(payload) != {"user"}:
+                raise ValueError("invalid executor identity policy")
+            return validated_account(payload["user"]).pw_name
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
 def state_dir(user):
     if user == DEFAULT_USER:
         return DEFAULT_STATE_DIR
