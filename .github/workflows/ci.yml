@@ -156,7 +156,6 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/mcp-external-monitor.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
-          ansible-playbook --syntax-check -i 'gway-004,' ansible/migrate-executor-004.yml
       - name: Validate isolated satellite staging plan
         run: python -m pytest tests/deployment/test_satellite_profile.py -v
       - name: Observe deployment E2E in disposable inventory (no deployment)
@@ -199,7 +198,6 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/validate-mcp-source-provision.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
-          ansible-playbook --syntax-check -i 'gway-004,' ansible/migrate-executor-004.yml
           ansible-playbook --syntax-check -i 'wireguard_hub,' ansible/playbooks/adopt-wireguard-peer.yml
           ansible-playbook --syntax-check -i 'watchtower,' ansible/playbooks/watchtower-enrollment.yml
           ansible-playbook --syntax-check -i 'watchtower,' ansible/playbooks/watchtower-enrollment-production.yml

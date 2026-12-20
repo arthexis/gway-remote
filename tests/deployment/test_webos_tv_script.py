@@ -136,20 +136,40 @@ class WebOSDeployScriptTests(unittest.TestCase):
     def test_on_demand_contract_disables_automatic_triggers(self):
         root = SOURCE.parents[1]
         service = (root / "deploy/systemd/gway-webos-auto-deploy.service").read_text()
-        timer = (root / "deploy/systemd/gway-webos-auto-deploy.timer").read_text()
+        assert not (root / "deploy/systemd/gway-webos-auto-deploy.timer").exists()
         workflow = (root / ".github/workflows/webos-tv-deploy.yml").read_text()
         tasks = (root / "ansible/roles/gway_remote/tasks/appliance-auxiliary.yml").read_text()
         assert "User={{ gway_remote_runner_user }}" in service
         assert "ExecStart={{ gway_remote_install_root }}/scripts/deploy-webos-tv.sh" in service
-        assert "OnCalendar=*-*-* *:0/5:00" in timer
+        assert "OnCalendar=" not in tasks
         assert "gway-webos-auto-deploy.timer" in tasks
         assert "ansible_hostname | default('')) == 'gway-001'" in tasks
         assert "workflow_dispatch:" in workflow
         assert "workflow_run:" not in workflow
         assert "schedule:" not in workflow
-        task = tasks.split("- name: Disable the legacy gway-001 webOS retry timer", 1)[1].split("\n- name:", 1)[0]
-        assert "state: stopped" in task
-        assert "enabled: false" in task
+        import yaml
+        parsed = yaml.safe_load(tasks)
+        retirement = next(t for t in parsed if t["name"] ==
+                          "Retire repository-owned gway-001 webOS retry timer")
+        assert "gway_webos_timer.stat.exists | default(false)" in retirement["when"]
+        guard, query, effective, stop, remove, reload = retirement["block"]
+        rules = guard["ansible.builtin.assert"]["that"]
+        assert "gway_webos_timer.stat.isreg | default(false)" in rules
+        assert "gway_webos_timer.stat.uid == 0" in rules
+        assert "gway_webos_timer.stat.mode == '0644'" in rules
+        assert any("stat.checksum" in rule for rule in rules)
+        assert query["changed_when"] is False
+        assert query["check_mode"] is False
+        assert "'DropInPaths=' in gway_webos_timer_unit.stdout_lines" in effective["ansible.builtin.assert"]["that"]
+        assert stop["ansible.builtin.systemd"] == {
+            "name": "gway-webos-auto-deploy.timer", "state": "stopped", "enabled": False}
+        assert remove["ansible.builtin.file"] == {
+            "path": "/etc/systemd/system/gway-webos-auto-deploy.timer", "state": "absent"}
+        assert reload["ansible.builtin.systemd"]["daemon_reload"] is True
+        installed = [t["ansible.builtin.template"]["dest"] for t in parsed
+                     if "ansible.builtin.template" in t]
+        assert "/etc/systemd/system/gway-webos-auto-deploy.service" in installed
+        assert "/etc/systemd/system/gway-webos-auto-deploy.timer" not in installed
 
     def test_missing_or_failed_exact_sha_ci_never_runs_any_deployment(self):
         tmp_path = self.temp_path
