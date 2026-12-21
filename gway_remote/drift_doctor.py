@@ -36,6 +36,8 @@ _ROLE_PHASES = frozenset((
     "receiver-preflight.yml", "core-prepare.yml", "receiver-policy.yml",
     "core-package.yml", "receiver-preactivation.yml", "controller-policy.yml",
     "provider-policy.yml", "receiver-activate.yml", "core-cli.yml", "core-verify.yml",
+    "controller-agentops-policy.yml", "auxiliary-sound.yml", "auxiliary-github-health.yml",
+    "auxiliary-runner-watchdog.yml", "auxiliary-webos.yml",
 ))
 _ORIGINS = ("https://github.com/arthexis/gway-remote",
             "https://github.com/arthexis/gway-remote.git",
