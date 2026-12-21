@@ -971,7 +971,13 @@ class Handler(BaseHTTPRequestHandler):
                         reason = reason or selected.get("stage") or "outcome_unknown"
                 self._audit_execution(name, args, "returned", selected)
                 result = {"content":[{"type":"text","text":json.dumps(selected,separators=(",",":"))}]}
-                if reason:
+                progress = None
+                if name == "node_exec_diagnostic" and type(selected) is dict:
+                    from .watchtower_exec_failure_receipts import reconciliation
+                    progress = reconciliation(selected.get("ledger_state"))
+                if progress:
+                    result["_meta"] = {"gway/reconciliation": progress}
+                elif reason:
                     result["_meta"] = {"gway/recovery": guidance(reason)}
             except (PermissionError, ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
                 if principal is not None:

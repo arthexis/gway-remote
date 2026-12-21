@@ -508,10 +508,30 @@ class RequestLedger:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT state FROM requests WHERE request_id=?",
                              (request_id,)).fetchone()
+            # A result poll can win the race with the submit acknowledgement.
+            # Neither a delayed ack nor a transport error may demote its proof.
+            if row and (row["state"] == "dispatched" or row["state"] in TERMINAL_STATES):
+                return
             if row is None or row["state"] != "dispatching":
                 raise ValueError("invalid dispatch transition")
             db.execute("UPDATE requests SET state=?, updated_at=? WHERE request_id=?",
                        ("dispatched" if confirmed else "uncertain", _now(), request_id))
+
+    def reconcile_active(self, request_id, *, profile=None):
+        """A bound worker result proves delivery even if the submit reply was lost."""
+        validate_request_id(request_id)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT state,profile FROM requests LEFT JOIN request_runtime_profile "
+                "USING(request_id) WHERE request_id=?", (request_id,)).fetchone()
+            if row is None or row["profile"] != profile or row["state"] == "reserved":
+                raise ValueError("unbound worker observation")
+            if row["state"] in ("dispatching", "uncertain"):
+                db.execute("UPDATE requests SET state='dispatched',updated_at=? WHERE request_id=?",
+                           (_now(), request_id))
+                return "dispatched"
+            return row["state"]
 
     def record_result_state(self, request_id, state, *, profile=None):
         """Persist terminal node result; uncertain jobs may be reconciled."""
@@ -892,6 +912,10 @@ class DormantRelay:
             payload.update(operation="result_profile", **profile_wire_fields(binding))
         try:
             data = self.transport.invoke(payload)
+            if (type(data) is not dict or data.get("node") != row["node"]
+                    or data.get("request_id") != request_id
+                    or data.get("status") not in (*TERMINAL_STATES, "queued", "running")):
+                raise ValueError("unverified result receipt")
             if binding and not self._profile_reply(data, row, binding):
                 raise ValueError("unverified runtime profile receipt")
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -900,6 +924,16 @@ class DormantRelay:
             return {"node": row["node"], "request_id": request_id,
                     "status": row["state"], "result_available": False,
                     "reason": "node_result_unavailable"}
+        if data["status"] in ("queued", "running"):
+            if row["state"] in ("dispatching", "uncertain"):
+                state = self.ledger.reconcile_active(
+                    request_id, profile=binding["profile"] if binding else None)
+            else:
+                state = row["state"]
+            if state in TERMINAL_STATES:
+                return {"node": row["node"], "request_id": request_id,
+                        "status": state, "result_available": False,
+                        "reason": "node_result_unavailable"}
         if data.get("status") in TERMINAL_STATES:
             self.ledger.record_result_state(request_id, data["status"], **({"profile":binding["profile"]} if binding else {}))
         return data

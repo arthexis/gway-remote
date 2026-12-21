@@ -103,6 +103,18 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
                     self.assertEqual(json.loads(own["content"][0]["text"]),
                                      {"request_id": rid, "status": "failure",
                                       "stage": "pinned_transport"})
+                    from datetime import datetime, timedelta, timezone
+                    ledger = executor.ledger
+                    ledger.reserve(**args, principal=BearerVerifier(registry.path).execution_principal(owner),
+                                   host_key_sha256="f"*64, expires_at=(
+                                       datetime.now(timezone.utc)+timedelta(minutes=1)).isoformat())
+                    ledger.claim_dispatch(rid)
+                    ledger.record_result_state(rid, "succeeded")
+                    updated = call(owner, "node_exec_diagnostic", query)
+                    self.assertEqual(updated["_meta"]["gway/reconciliation"]["phase"], "terminal")
+                    self.assertNotIn("gway/recovery", updated["_meta"])
+                    self.assertNotIn("gway/reconciliation",
+                                     call(other, "node_exec_diagnostic", query).get("_meta", {}))
                     self.assertEqual(executor.exec.call_count, 1)
                 finally:
                     gateway.shutdown()
