@@ -94,3 +94,21 @@ class FailureReceipts:
                 return result
         except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
             return unknown
+
+
+def reconciliation(state):
+    """Derive advice only from the owner-filtered ledger, never a stale failure."""
+    if state == "reserved":
+        phase, action = "not_dispatched", "observe_reservation"
+    elif state in ("dispatching", "uncertain"):
+        phase, action = "delivery_unconfirmed", "node_result"
+    elif state == "dispatched":
+        phase, action = "delivery_confirmed", "node_result"
+    elif state == "unknown":
+        phase, action = "terminal_unknown", "review_evidence"
+    elif state in ("succeeded", "failed", "timed_out", "cancelled"):
+        phase, action = "terminal", "node_result"
+    else:
+        return None
+    return {"phase": phase, "ledger_state": state, "recommended_action": action,
+            "retryable": False}

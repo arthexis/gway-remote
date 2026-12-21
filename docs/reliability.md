@@ -63,3 +63,24 @@ OAuth challenge and deployment codes remain available. Null dispatched means
 delivery is unresolved. Never replay on that basis. Use node_exec_diagnostic
 for the original request ID or node_deploy_status for the original deployment.
 Scope denials concern the current call only. No automatic retries are performed.
+
+## Recover an interrupted execution (#1146 P1.2)
+
+Keep the original request ID. Call node_exec_diagnostic with the same owner.
+Its receipt stays local and read-only. When the ledger has a matching owner,
+result._meta["gway/reconciliation"] describes the current state. A historical
+failure stage can outlive a successful result. Prefer the ledger state.
+
+| Phase | Interpretation and next step |
+| --- | --- |
+| not_dispatched | Reserved at observation time. The original call may still claim it. Observe the same ID. |
+| delivery_unconfirmed | Dispatch started or its reply was lost. Use node_result with the same ID. |
+| delivery_confirmed | Worker acknowledged delivery. Poll node_result for completion. |
+| terminal | Use node_result for retained output. The ledger preserves status if the worker cannot supply output. |
+| terminal_unknown | The worker could not prove the final outcome. Review external evidence before any further action. |
+
+An absent diagnostic is inconclusive. Do not generate a replacement ID.
+Reconciliation happens on a result read and never submits or cancels work.
+A verified queued or running receipt repairs an interrupted dispatch claim.
+Stale acknowledgements cannot undo it. No background polling or output cache
+is added.
