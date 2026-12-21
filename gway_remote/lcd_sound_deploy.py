@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 from .mcp_installed_providers import discover_installed_providers
-from .public_sound import promote
+from .public_sound import PLAYER, promote
 
 
 def _provider(root):
@@ -79,8 +79,6 @@ def converge(source, sha, env):
         raise ValueError("Expected a pinned LCD Sound SHA")
     home = Path.home()
     root = home / ".local/share/gway-lcd-sound"
-    # The provider recognizes an ancestor holding its flock. Keep it through
-    # public player promotion and read-back as well as the nested Ansible phases.
     owner_lock = runpy.run_path(str(source / "scripts/deployment_lock.py"))["owner_lock"]
     with owner_lock(home):
         provisioned = _provider(root) is not None
@@ -98,5 +96,14 @@ def converge(source, sha, env):
         after = _renderer(env)
         if (before is None) != (after is None) or (changing and before and before == after):
             raise RuntimeError("LCD renderer did not follow release activation")
-        checksum = promote(sha)
+    # The root helper takes its own exclusive flock and validates current
+    # under that lock. Never wait for it while holding the owner's lock.
+    checksum = promote(sha)
+    with owner_lock(home):
+        release = root / "releases" / sha[:12]
+        if ((root / "current").resolve(strict=True) != release
+                or PLAYER.resolve(strict=True) != release / "scripts/gway/sound.sh"
+                or _provider(root) != ((sha, sha) if provisioned else None)
+                or _renderer(env) != after):
+            raise RuntimeError("LCD Sound deployment changed during public sound promotion")
         print(f"Public sound player: sha256={checksum} release={sha}")
