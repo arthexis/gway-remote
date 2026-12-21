@@ -1,5 +1,5 @@
-name: Deploy inactive GWay Box timer runtime to gway-001
-run-name: GWay Box timer runtime ${{ inputs.revision }}
+name: Deploy inactive GWay Box recovery runtime to gway-001
+run-name: GWay Box recovery runtime ${{ inputs.revision }}
 on:
   workflow_dispatch:
     inputs:
@@ -41,7 +41,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Install exact reviewed timer code with existing operator lock
+      - name: Install and verify exact recovery runtime with existing operator lock
         shell: bash
         env:
           BOX_TARGET_SHA: ${{ inputs.revision }}

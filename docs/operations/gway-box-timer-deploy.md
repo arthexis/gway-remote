@@ -1,26 +1,36 @@
-# GWay Box inactive timer runtime delivery
+# GWay Box inactive recovery runtime delivery
 
-The dedicated `gway-box-timer-deploy.yml` workflow is owner-dispatched on
-GWay Remote main only and targets the existing `gway-001` runner. It is not
-part of `appliance-deploy` or `all`, does not add a node/provider permission,
-and does not trigger backend or Watchtower deployment when merged alone.
-The existing owner deployment lock is required before acquisition/install.
+The dedicated `gway-box-timer-deploy.yml` workflow retains its existing
+identity and owner-dispatch path. It targets the existing gway-001 runner,
+never the backend or Watchtower. The existing operator deployment lock,
+host/account identity, current Remote main and exact Box release checks
+remain mandatory.
 
-Inputs are the exact current `arthexis/gway-box` main merge SHA and its merged
-same-repository PR number. Hosted admission and node-side revalidation
-require the merge tree to equal its second-parent tested head tree, and the
-latest exact-head offline workflow and all twelve jobs to succeed. No old,
-pending, fork, branch or arbitrary SHA/path/command can use this recipe.
-Public evidence reads require no repository secrets; unavailable evidence
-fails closed. The node clones only the fixed public repository, verifies its
-tree and current-main evidence, then invokes only the Box-owned
-`packaging/ansible/install-timer-runtime.yml` with the existing installation
-owner's Ansible escalation. No new sudo grant is introduced. The result is
-checked against the exact five installed runtime sources, not merely Git HEAD.
+Supply the exact current GWay Box main merge SHA and its merged
+same-repository PR number. Hosted and node-side admission require the
+merge tree to equal the tested head tree and all twelve exact-head offline
+jobs to succeed. The node clones only the fixed public repository. Before
+any install it checks that the Box-owned recovery closure declaration is
+exactly the 30 independently reviewed fixed paths; any expansion or drift
+requires source review. It then invokes only the fixed
+`packaging/ansible/install-recovery-runtime.yml` with the existing Ansible
+authority, no new privileges or configurable paths.
 
-This workflow deploys **timer-only code and schema**, not an enabled timer,
-private selections or policy, legacy timer migration, backup runner, media
-write, reboot or P2/P5 acceptance. Configuration is the separately reviewed
-Box-owned `install-timer.yml` operation with a protected owner-selected
-policy and inactive unit verification. Do not pass private policy data through
-workflow inputs. A successful runtime receipt is not a scheduled backup.
+After installation all 30 files must match the checked-out reviewed source
+byte-for-byte, with canonical paths, root:root ownership, mode 0644, a
+single hard link and stable regular-file identity. A successful
+`BOX_RECOVERY_RUNTIME_INSTALLED` receipt records the exact Box revision,
+CI run, file count, canonical manifest SHA-256 and monotonic elapsed
+seconds for initial admission, checkout/closure validation, final
+admission, Ansible, installed verification and the entire installer.
+Workflow job/step durations are separately measured by GitHub Actions;
+the installer duration excludes runner queue, checkout of Remote and
+operator-lock acquisition.
+
+This workflow stages **inactive recovery runtime only**. It neither
+installs nor enables timer/service units, configures a private policy or
+provider, migrates the legacy timer, mounts or writes a card, starts a
+backup, restarts services, nor claims operational acceptance. Box's
+preflight and inactive-unit checks remain in force. The original owner
+policy, provider, capacity/enrollment/independent prior and separately
+authorized activation are still prerequisites.
