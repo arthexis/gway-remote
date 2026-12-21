@@ -1,0 +1,22 @@
+---
+- name: Restore the exact original proxy snippet
+  become: true
+  ansible.builtin.copy:
+    content: "{{ watchtower_route_original.content | b64decode }}"
+    dest: "{{ watchtower_route_snippet }}"
+    owner: root
+    group: root
+    mode: '0644'
+  no_log: true
+
+- name: Validate restored Nginx configuration
+  become: true
+  ansible.builtin.command:
+    argv: [nginx, -t]
+  changed_when: false
+
+- name: Reload the restored existing gateway
+  become: true
+  ansible.builtin.systemd:
+    name: nginx.service
+    state: reloaded

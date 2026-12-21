@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import unittest
 
+from tests.helpers.ansible_task_source import watchtower_source
+
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "deploy.sh"
 PLAYBOOK = ROOT / "ansible/playbooks/watchtower-mcp.yml"
@@ -33,7 +35,7 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
         self.assertEqual(outcome.returncode, 0, outcome.stderr)
 
     def test_mcp_ansible_scoped_to_isolated_runtime_and_oauth_service(self):
-        text = PLAYBOOK.read_text()
+        text = watchtower_source(PLAYBOOK)
         for required in (
             "stage-mcp-runtime.py", "/opt/gway-mcp/current/run.py",
             "gway-mcp-link.service", "mcp_sha.stdout",
@@ -56,7 +58,7 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
     def test_protected_inventory_verification_uses_task_local_become(self):
         # Do not chmod the auth directory or add the operator to a group
         # that also exposes the Watchtower bearer credential registry.
-        text = PLAYBOOK.read_text()
+        text = watchtower_source(PLAYBOOK)
         verification = text.split(
             "- name: Verify dynamic inventory can read registered hosts", 1
         )[1].split("- name: Validate Ansible export", 1)[0]
@@ -73,7 +75,7 @@ class WatchtowerMCPDeployContract(unittest.TestCase):
         self.assertNotIn("stage.sh", text)
         # Existing caller-specific Watchtower deployment is opt-in by state;
         # no first-time token issuance or Nginx route activation.
-        yml = PLAYBOOK.read_text()
+        yml = watchtower_source(PLAYBOOK)
         self.assertIn("Refuse first-time deployment", yml)
         self.assertIn("mcp_prerequisites.results[0].stat.isreg", yml)
         self.assertIn("mcp_prerequisites.results[2].stat.islnk", yml)

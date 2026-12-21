@@ -39,6 +39,12 @@ _ROLE_PHASES = frozenset((
     "controller-agentops-policy.yml", "auxiliary-sound.yml", "auxiliary-github-health.yml",
     "auxiliary-runner-watchdog.yml", "auxiliary-webos.yml",
 ))
+_WATCHTOWER_PHASES = frozenset("tasks/watchtower/" + name for name in (
+    "mcp-preflight.yml", "mcp-unit-snapshot.yml", "mcp-activate.yml",
+    "mcp-inventory.yml", "mcp-units.yml", "mcp-gateway-http.yml",
+    "mcp-oauth-http.yml", "mcp-restore.yml", "mcp-rollback-http.yml",
+    "mcp-rollback-receipt.yml", "mcp-finish.yml",
+))
 _ORIGINS = ("https://github.com/arthexis/gway-remote",
             "https://github.com/arthexis/gway-remote.git",
             "git@github.com:arthexis/gway-remote.git")
@@ -165,7 +171,7 @@ def _bounded_command_output(argv, *, maximum, env, timeout=5):
                 proc.wait(timeout=2)
 
 
-def _expanded_role_source(main, read_phase):
+def _expanded_role_source(main, read_phase, *, phases=_ROLE_PHASES):
     """Scan the bounded, fixed profile imports without parsing or running YAML."""
     seen = set()
 
@@ -175,9 +181,9 @@ def _expanded_role_source(main, read_phase):
             match = re.fullmatch(r"\s*ansible\.builtin\.import_tasks:\s*(.*?)\s*", line)
             if match:
                 name = match.group(1)
-                if name not in _ROLE_PHASES:
+                if name not in phases:
                     raise ValueError("unreviewed_role_phase")
-            elif re.fullmatch(r"\s*ansible\.builtin\.include_tasks:\s*appliance-auxiliary\.yml\s*", line):
+            elif phases == _ROLE_PHASES and re.fullmatch(r"\s*ansible\.builtin\.include_tasks:\s*appliance-auxiliary\.yml\s*", line):
                 # Health units were separated from main earlier. Scan the
                 # fixed auxiliary recipe, not arbitrary dynamic includes.
                 name = "appliance-auxiliary.yml"
@@ -231,6 +237,10 @@ def _git_source(checkout, *, run=subprocess.run):
             files[0], lambda name: get(
                 "show", "HEAD:ansible/roles/gway_remote/tasks/" + name,
                 maximum=_MAX_SOURCE).decode("utf-8"))
+        files[2] = _expanded_role_source(
+            files[2], lambda name: get(
+                "show", "HEAD:ansible/playbooks/" + name,
+                maximum=_MAX_SOURCE).decode("utf-8"), phases=_WATCHTOWER_PHASES)
         rule_scan = _retired_rules(files)
         return {"state": "local_checkout", "revision": sha,
                 "inventory_digest": hashlib.sha256(inventory).hexdigest(),

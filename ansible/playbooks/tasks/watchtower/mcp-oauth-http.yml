@@ -1,0 +1,22 @@
+---
+- name: Confirm OAuth service health on loopback
+  ansible.builtin.uri:
+    url: http://127.0.0.1:19012/.well-known/oauth-authorization-server
+    method: GET
+    follow_redirects: none
+    use_proxy: false
+    status_code: 200
+    return_content: true
+    timeout: 8
+  register: mcp_discovery
+  retries: 5
+  delay: 1
+  until: mcp_discovery.status == 200
+  changed_when: false
+
+- name: Verify expected issuer and PKCE metadata
+  ansible.builtin.assert:
+    that:
+      - mcp_discovery.json.issuer == 'https://remote.arthexis.com'
+      - mcp_discovery.json.authorization_response_iss_parameter_supported | bool
+      - "'S256' in mcp_discovery.json.code_challenge_methods_supported"

@@ -20,7 +20,7 @@
       - -i
       - /etc/gway-remote/deployment.yml
       - --host
-      - gway-004
+      - "{{ gway_remote_inspection_hosts | first }}"
   changed_when: false
   register: gway_remote_inspection_inventory
 

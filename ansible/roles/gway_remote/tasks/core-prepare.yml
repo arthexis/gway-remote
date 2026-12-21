@@ -1,4 +1,22 @@
 ---
+# The deploy wrapper passes a transient inventory. Resolve only the two
+# profile selectors here. Executor identity stays in node-local policy.
+- name: Resolve appliance profiles from the committed deployment inventory
+  vars:
+    profiles: "{{ (lookup('file', playbook_dir ~ '/inventory/deployment.yml') | from_yaml).all.children }}"
+  ansible.builtin.set_fact:
+    gway_remote_controller_hosts: "{{ profiles.controller.hosts.keys() | list }}"
+    gway_remote_inspection_hosts: "{{ profiles.quality.hosts.keys() | list }}"
+
+# An inventory edit or a higher-precedence variable must not transfer these
+# exceptions. Changing the admitted set requires an explicit policy review.
+- name: Require the approved controller and inspection profiles before writes
+  ansible.builtin.assert:
+    that:
+      - gway_remote_controller_hosts == ['gway-001']
+      - gway_remote_inspection_hosts == ['gway-004']
+    fail_msg: Unexpected controller or inspection membership in deployment policy.
+
 - name: Verify runner user exists
   ansible.builtin.getent:
     database: passwd

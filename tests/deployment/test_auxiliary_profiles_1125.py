@@ -7,11 +7,11 @@ import subprocess
 import tempfile
 import unittest
 
-from tests.helpers.ansible_task_source import role_source
+from tests.helpers.ansible_task_source import profile_binding, role_source
 
 ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "ansible/roles/gway_remote/tasks"
-CONTROLLER = "(ansible_hostname | default('')) == 'gway-001'"
+CONTROLLER = "(ansible_hostname | default('')) in gway_remote_controller_hosts"
 NOT_MINIMAL = "not (gway_remote_minimal_bootstrap | default(false) | bool)"
 VENDOR_PRESENT = "exec_wayvnc_controller.stat.exists | default(false)"
 
@@ -128,7 +128,7 @@ class AuxiliaryProfilesTests(unittest.TestCase):
             }
             if optin:
                 variables["gway_mcp_sources"] = []
-            tasks = []
+            tasks = profile_binding(ROLE)
             for label, guards in probes.items():
                 marker = f"P33:{case}:{label}"
                 tasks.append({"name": "Probe component guard", "ansible.builtin.debug": {"msg": marker},
@@ -138,6 +138,9 @@ class AuxiliaryProfilesTests(unittest.TestCase):
             plays.append({"hosts": "localhost", "connection": "local", "gather_facts": False,
                           "become": False, "vars": variables, "tasks": tasks})
         with tempfile.TemporaryDirectory() as directory:
+            inventory = Path(directory) / "inventory"
+            inventory.mkdir()
+            shutil.copyfile(ROOT / "ansible/inventory/deployment.yml", inventory / "deployment.yml")
             path = Path(directory) / "guards.yml"
             path.write_text(yaml.safe_dump(plays))
             result = subprocess.run(

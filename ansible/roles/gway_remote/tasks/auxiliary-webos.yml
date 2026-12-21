@@ -7,7 +7,7 @@
     owner: root
     group: root
     mode: "0755"
-  when: (ansible_hostname | default('')) == 'gway-001'
+  when: (ansible_hostname | default('')) in gway_remote_controller_hosts
 
 - name: Install gway-001 on-demand webOS service
   ansible.builtin.template:
@@ -17,13 +17,13 @@
     group: root
     mode: "0644"
   register: gway_webos_service
-  when: (ansible_hostname | default('')) == 'gway-001'
+  when: (ansible_hostname | default('')) in gway_remote_controller_hosts
 
 - name: Reload systemd when webOS service changes
   ansible.builtin.systemd:
     daemon_reload: true
   when:
-    - (ansible_hostname | default('')) == 'gway-001'
+    - (ansible_hostname | default('')) in gway_remote_controller_hosts
     - gway_webos_service.changed | default(false)
 
 # Only retire the exact timer installed by earlier releases. Never remove
@@ -34,11 +34,11 @@
     follow: false
     checksum_algorithm: sha256
   register: gway_webos_timer
-  when: (ansible_hostname | default('')) == 'gway-001'
+  when: (ansible_hostname | default('')) in gway_remote_controller_hosts
 
 - name: Retire repository-owned gway-001 webOS retry timer
   when:
-    - (ansible_hostname | default('')) == 'gway-001'
+    - (ansible_hostname | default('')) in gway_remote_controller_hosts
     - gway_webos_timer.stat.exists | default(false)
   block:
     - name: Require exact previously shipped timer file

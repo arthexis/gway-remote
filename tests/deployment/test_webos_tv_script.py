@@ -145,7 +145,7 @@ class WebOSDeployScriptTests(unittest.TestCase):
         assert "ExecStart={{ gway_remote_install_root }}/scripts/deploy-webos-tv.sh" in service
         assert "OnCalendar=" not in tasks
         assert "gway-webos-auto-deploy.timer" in tasks
-        assert "ansible_hostname | default('')) == 'gway-001'" in tasks
+        assert "ansible_hostname | default('')) in gway_remote_controller_hosts" in tasks
         assert "workflow_dispatch:" in workflow
         assert "workflow_run:" not in workflow
         assert "schedule:" not in workflow
