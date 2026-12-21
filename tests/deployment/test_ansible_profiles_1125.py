@@ -7,13 +7,13 @@ import subprocess
 import tempfile
 import unittest
 
-from tests.helpers.ansible_task_source import role_source
+from tests.helpers.ansible_task_source import profile_binding, role_source, watchtower_source
 
 
 ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / "ansible/roles/gway_remote/tasks"
 MANAGED = "(ansible_hostname | default('')) is match('^gway-[0-9]+$')"
-CONTROLLER = "(ansible_hostname | default('')) == 'gway-001'"
+CONTROLLER = "(ansible_hostname | default('')) in gway_remote_controller_hosts"
 MINIMAL = "not (gway_remote_minimal_bootstrap | default(false) | bool)"
 RELAY = "gway_exec_transport_prepare | default(false) | bool"
 
@@ -98,7 +98,7 @@ class AnsibleProfilesTests(unittest.TestCase):
         abb = self.yaml.safe_load((ROOT / "ansible/abb-relay.yml").read_text())[0]
         self.assertIn("ansible_hostname == 'ocpp-abb-1'", abb["tasks"][0]["ansible.builtin.assert"]["that"])
         self.assertIn("gway_abb_relay_authorize | default(false) | bool", abb["tasks"][0]["ansible.builtin.assert"]["that"])
-        watchtower = self.yaml.safe_load((ROOT / "ansible/playbooks/watchtower-mcp.yml").read_text())[0]
+        watchtower = self.yaml.safe_load(watchtower_source(ROOT / "ansible/playbooks/watchtower-mcp.yml"))[0]
         names = [t["name"] for t in watchtower["tasks"]]
         self.assertLess(names.index("Refuse first-time deployment or unexpected paths"),
                         names.index("Stage and activate only the dedicated MCP runtime"))
@@ -109,6 +109,73 @@ class AnsibleProfilesTests(unittest.TestCase):
         controller = self.yaml.safe_load((ROOT / "ansible/playbooks/gway001-mcp-runtime.yml").read_text())[0]
         self.assertIn("lookup('pipe', 'hostname -s') == 'gway-001'",
                       controller["tasks"][0]["ansible.builtin.assert"]["that"])
+
+    def test_inventory_retains_exact_appliance_admission_boundaries(self):
+        groups = self.yaml.safe_load((ROOT / "ansible/inventory/deployment.yml").read_text())["all"]["children"]
+        self.assertEqual(set(groups["controller"]["hosts"]), {"gway-001"})
+        self.assertEqual(set(groups["quality"]["hosts"]), {"gway-004"})
+        hosts = {host: policy for group in groups.values() for host, policy in group["hosts"].items()}
+        self.assertTrue({"gway-003", "gway-006"}.isdisjoint(hosts))
+        self.assertEqual({h for h, policy in hosts.items() if policy.get("remote_inspection_allowed")},
+                         {"gway-004"})
+        self.assertEqual({h for h, policy in hosts.items() if policy.get("gway_agent_allowed_repos")},
+                         {"gway-001"})
+        for name in ("gway-002", "gway-004", "gway-005", "ocpp-abb-1"):
+            self.assertEqual(hosts[name]["remote_managed_repositories"], [])
+        self.assertEqual(hosts["ocpp-abb-1"]["abb_deployment_repositories"], ["arthexis", "ocpp-reports"])
+        self.assertEqual(self.by_name["Verify packaged inspection inventory"]["ansible.builtin.command"]["argv"][-1],
+                         "{{ gway_remote_inspection_hosts | first }}")
+
+    def test_watchtower_keeps_independent_probes_and_compensation(self):
+        def tasks(name):
+            path = ROOT / f"ansible/playbooks/watchtower-{name}.yml"
+            return self.yaml.safe_load(watchtower_source(path))[0]["tasks"]
+
+        mcp = tasks("mcp")
+        runtime = mcp[-2]
+        for section in ("block", "rescue"):
+            probes = [t["ansible.builtin.uri"] for t in runtime[section] if "ansible.builtin.uri" in t]
+            self.assertEqual([p["status_code"] for p in probes], [405, 200])
+            self.assertTrue(all(p["follow_redirects"] == "none" and not p["use_proxy"] for p in probes))
+        self.assertIn("--verified", mcp[-1]["ansible.builtin.command"]["argv"])
+        classification = next(t["ansible.builtin.set_fact"]["mcp_rollback_result"]
+                              for t in runtime["rescue"] if "ansible.builtin.set_fact" in t)
+        for gate in ("mcp_rollback_gateway_check", "mcp_rollback_oauth_check", "issuer", "S256"):
+            self.assertIn(gate, classification)
+        feed, pdf = (tasks(name)[-1] for name in ("mobile-feed-route", "odoo-pdf-route"))
+        self.assertEqual(feed["rescue"][:-1], pdf["rescue"][:-1])
+        for route in (feed, pdf):
+            self.assertFalse(route["block"][0]["ansible.builtin.blockinfile"]["create"])
+            self.assertEqual(route["block"][2]["when"], "watchtower_route_change.changed")
+            self.assertIn("ansible.builtin.fail", route["rescue"][-1])
+        self.assertEqual([t["ansible.builtin.uri"]["status_code"] for t in feed["block"][3:]], [401, 401])
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
+    def test_watchtower_imports_parse_without_executing_remote_tasks(self):
+        for name in ("mcp", "mobile-feed-route", "odoo-pdf-route"):
+            path = ROOT / f"ansible/playbooks/watchtower-{name}.yml"
+            result = subprocess.run(["ansible-playbook", "-i", "localhost,", str(path), "--list-tasks"],
+                                    capture_output=True, text=True, cwd=ROOT, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Resolve reviewed repository commit" if name == "mcp" else
+                          "Read existing GWay Remote snippet for exact rollback", result.stdout)
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
+    def test_inventory_cannot_silently_reassign_controller_or_inspection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            inventory = Path(directory) / "inventory/deployment.yml"
+            inventory.parent.mkdir()
+            path = Path(directory) / "probe.yml"
+            path.write_text(self.yaml.safe_dump([dict(hosts="localhost", connection="local",
+                                                      gather_facts=False, tasks=profile_binding(ROLE))]))
+            for group, host in (("controller", "gway-002"), ("quality", "gway-005")):
+                policy = self.yaml.safe_load((ROOT / "ansible/inventory/deployment.yml").read_text())
+                policy["all"]["children"][group]["hosts"][host] = {}
+                inventory.write_text(self.yaml.safe_dump(policy))
+                result = subprocess.run(["ansible-playbook", "-i", "localhost,", str(path)],
+                                        capture_output=True, text=True, cwd=directory, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unexpected controller or inspection membership", result.stdout)
 
     @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
     def test_real_ansible_static_imports_preserve_task_order_without_activation(self):
@@ -125,7 +192,7 @@ class AnsibleProfilesTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
     def test_profile_guards_with_real_ansible_on_disposable_debug_tasks(self):
         # Use the guards taken from the reviewed task graph, never the effects.
-        # The fixture contains only local debug tasks; there is no become,
+        # The fixture only reads inventory and evaluates local guards; there is no become,
         # fact gathering, package installation, service or network operation.
         probes = {
             "core": "Verify runner user exists",
@@ -140,6 +207,8 @@ class AnsibleProfilesTests(unittest.TestCase):
             "receiver": ({"ansible_hostname": "gway-002"}, {"core", "receiver", "aux"}),
             "minimal": ({"ansible_hostname": "gway-003", "gway_remote_minimal_bootstrap": True,
                          "gway_exec_transport_prepare": True}, {"core", "receiver", "relay"}),
+            "quality": ({"ansible_hostname": "gway-004"}, {"core", "receiver", "aux"}),
+            "unlisted": ({"ansible_hostname": "gway-006"}, {"core", "receiver", "aux"}),
             "generic": ({"ansible_hostname": "devbox", "gway_remote_minimal_bootstrap": True},
                         {"core"}),
             "explicit_provider": ({"ansible_hostname": "gway-005", "gway_remote_minimal_bootstrap": True,
@@ -152,7 +221,8 @@ class AnsibleProfilesTests(unittest.TestCase):
         plays = []
         expected = set()
         for case, (variables, selected) in matrix.items():
-            tasks = []
+            # Run only the real read-only inventory binding and assertions.
+            tasks = profile_binding(ROLE)
             for label, name in probes.items():
                 marker = f"P31:{case}:{label}"
                 task = {"name": "Evaluate profile guard", "ansible.builtin.debug": {"msg": marker}}
@@ -164,6 +234,9 @@ class AnsibleProfilesTests(unittest.TestCase):
             plays.append({"hosts": "localhost", "connection": "local", "gather_facts": False,
                           "become": False, "vars": variables, "tasks": tasks})
         with tempfile.TemporaryDirectory() as directory:
+            inventory = Path(directory) / "inventory"
+            inventory.mkdir()
+            shutil.copyfile(ROOT / "ansible/inventory/deployment.yml", inventory / "deployment.yml")
             path = Path(directory) / "profile-probe.yml"
             path.write_text(self.yaml.safe_dump(plays))
             result = subprocess.run(

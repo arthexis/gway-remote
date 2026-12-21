@@ -1,0 +1,30 @@
+---
+- name: Require an existing, non-symlink GWay Remote gateway snippet
+  become: true
+  ansible.builtin.stat:
+    path: "{{ watchtower_route_snippet }}"
+    follow: false
+  register: watchtower_route_snippet_stat
+
+- name: Refuse first-time HTTPS provisioning or unrelated snippet
+  ansible.builtin.assert:
+    that:
+      - watchtower_route_snippet_stat.stat.isreg | default(false)
+      - not (watchtower_route_snippet_stat.stat.islnk | default(false))
+      - watchtower_route_snippet_stat.stat.pw_name == 'root'
+    fail_msg: Existing root-owned GWay Remote HTTPS snippet is required.
+
+- name: Read existing GWay Remote snippet for exact rollback
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ watchtower_route_snippet }}"
+  register: watchtower_route_original
+  no_log: true
+
+- name: Require expected existing mobile API routes
+  ansible.builtin.assert:
+    that:
+      - "'location = /api/v1/execute {' in (watchtower_route_original.content | b64decode)"
+      - "'proxy_pass http://10.90.0.2:8765/api/v1/execute;' in (watchtower_route_original.content | b64decode)"
+      - "'location = /api/v1/health {' in (watchtower_route_original.content | b64decode)"
+    fail_msg: The HTTPS snippet does not match an already-provisioned GWay Remote gateway.

@@ -1,0 +1,93 @@
+---
+- name: Resolve reviewed repository commit
+  ansible.builtin.command:
+    argv: [git, -C, "{{ mcp_source }}", rev-parse, --verify, HEAD]
+  changed_when: false
+  register: mcp_sha
+
+- name: Require a full pinned revision
+  ansible.builtin.assert:
+    that: mcp_sha.stdout is match('^[0-9a-f]{40}$')
+
+- name: Require existing isolated link configuration and installed service
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - /etc/gway-mcp-gateway/link.env
+    - /etc/systemd/system/gway-mcp-link.service
+    - /opt/gway-mcp/current
+    - /etc/systemd/system/gway-mcp-gateway.service
+  register: mcp_prerequisites
+
+- name: Refuse first-time deployment or unexpected paths
+  ansible.builtin.assert:
+    that:
+      - mcp_prerequisites.results[0].stat.isreg | default(false)
+      - not (mcp_prerequisites.results[0].stat.islnk | default(false))
+      - mcp_prerequisites.results[1].stat.isreg | default(false)
+      - not (mcp_prerequisites.results[1].stat.islnk | default(false))
+      - mcp_prerequisites.results[2].stat.islnk | default(false)
+      - mcp_prerequisites.results[3].stat.isreg | default(false)
+      - not (mcp_prerequisites.results[3].stat.islnk | default(false))
+    fail_msg: Watchtower MCP requires prior explicit credential/service provisioning.
+
+- name: Read existing release pointer
+  become: true
+  ansible.builtin.command:
+    argv: [readlink, /opt/gway-mcp/current]
+  changed_when: false
+  register: mcp_original_target
+
+- name: Reject unexpected current pointer
+  ansible.builtin.assert:
+    that: mcp_original_target.stdout is match('^releases/[0-9a-f]{40}$')
+
+- name: Inspect any unfinished runtime transition before convergence
+  become: true
+  ansible.builtin.stat:
+    path: /opt/gway-mcp/.runtime-transition.json
+    follow: false
+  register: mcp_pending_transition
+
+- name: Stage reviewed superseding release without activating it
+  become: true
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, "{{ mcp_source }}/scripts/stage-mcp-runtime.py",
+           --source, "{{ mcp_source }}", --revision, "{{ mcp_sha.stdout }}", --stage-only]
+  changed_when: false
+  when:
+    - mcp_supersede_untouched_preparation | default(false) | bool
+    - mcp_pending_transition.stat.exists | default(false)
+    - not (mcp_pending_transition.stat.islnk | default(false))
+
+- name: Preserve only an untouched preparation before superseding it
+  become: true
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, "{{ mcp_source }}/scripts/stage-mcp-runtime.py",
+           --operation, supersede-prepared, --revision, "{{ mcp_sha.stdout }}"]
+  when:
+    - mcp_supersede_untouched_preparation | default(false) | bool
+    - mcp_pending_transition.stat.exists | default(false)
+    - not (mcp_pending_transition.stat.islnk | default(false))
+
+- name: Recheck unfinished runtime transition after guarded recovery
+  become: true
+  ansible.builtin.stat:
+    path: /opt/gway-mcp/.runtime-transition.json
+    follow: false
+  register: mcp_pending_transition
+
+- name: Refuse new activation while recovery is required
+  ansible.builtin.assert:
+    that:
+      - not (mcp_pending_transition.stat.exists | default(false))
+      - not (mcp_pending_transition.stat.islnk | default(false))
+    fail_msg: Unfinished Watchtower runtime transition; use explicit journal recovery.
+
+- name: Verify original isolated runtime before convergence
+  become: true
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, /opt/gway-mcp/current/run.py, --check]
+  changed_when: false

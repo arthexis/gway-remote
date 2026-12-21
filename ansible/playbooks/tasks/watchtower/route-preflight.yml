@@ -1,0 +1,19 @@
+---
+- name: Verify existing TLS vhost includes the reviewed snippet
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ watchtower_route_vhost }}"
+  register: watchtower_route_site
+  no_log: true
+
+- name: Reject unexpected TLS vhost arrangement
+  ansible.builtin.assert:
+    that:
+      - "'include /etc/nginx/snippets/gway-remote-locations.conf;' in (watchtower_route_site.content | b64decode)"
+    fail_msg: The existing HTTPS vhost must explicitly include the GWay Remote snippet.
+
+- name: Verify Nginx is healthy before any edit
+  become: true
+  ansible.builtin.command:
+    argv: [nginx, -t]
+  changed_when: false

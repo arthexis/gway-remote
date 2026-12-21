@@ -1,6 +1,6 @@
 ---
 - name: Install and check the 001 alert-only runner watchdog
-  when: (ansible_hostname | default('')) == 'gway-001'
+  when: (ansible_hostname | default('')) in gway_remote_controller_hosts
   block:
     - name: Install watchdog units
       ansible.builtin.template:

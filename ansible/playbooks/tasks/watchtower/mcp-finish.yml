@@ -1,0 +1,16 @@
+---
+- name: Finalize verified runtime transition
+  become: true
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+      - --operation
+      - finish
+      - --revision
+      - "{{ mcp_sha.stdout }}"
+      - --token
+      - "{{ mcp_correlation.stdout }}"
+      - --verified
+  changed_when: true

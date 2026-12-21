@@ -424,6 +424,15 @@ class DriftDoctorTests(unittest.TestCase):
         role = root / "ansible/roles/gway_remote/tasks"
         sources = [(root / name).read_text() for name in d._SOURCE_FILES]
         sources[0] = d._expanded_role_source(sources[0], lambda name: (role / name).read_text())
+        watchtower = sources[2]
+        self.assertTrue(d._missing_required_rules(sources))
+        sources[2] = d._expanded_role_source(
+            watchtower, lambda name: (root / "ansible/playbooks" / name).read_text(),
+            phases=d._WATCHTOWER_PHASES)
+        with self.assertRaises(ValueError):
+            d._expanded_role_source(
+                "  ansible.builtin.import_tasks: tasks/watchtower/../other.yml",
+                lambda name: self.fail(name), phases=d._WATCHTOWER_PHASES)
         self.assertEqual(d._missing_required_rules(sources), [])
         self.assertEqual(d._retired_rules(sources), {"matches": [], "ambiguous": False})
 

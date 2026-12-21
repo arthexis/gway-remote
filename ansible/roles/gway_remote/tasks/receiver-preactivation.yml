@@ -26,7 +26,7 @@
     # isolated file reader. Clean operator receivers do not need this account.
     - name: Converge dormant executor prerequisites only where needed
       ansible.builtin.include_tasks: node-exec-prepare.yml
-      when: gway_remote_executor_plan.legacy_required | bool or ansible_hostname == 'gway-001'
+      when: gway_remote_executor_plan.legacy_required | bool or ansible_hostname in gway_remote_controller_hosts
 
     - name: Install shared executor command guide
       ansible.builtin.include_tasks: node-exec-guide.yml

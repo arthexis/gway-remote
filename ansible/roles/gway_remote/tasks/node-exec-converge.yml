@@ -33,7 +33,7 @@
     follow: false
   register: exec_file_reader_old
   when:
-    - (ansible_hostname | default('')) == 'gway-001'
+    - (ansible_hostname | default('')) in gway_remote_controller_hosts
     - gway_remote_exec_run_user != (gway_remote_exec_user | default('gway-exec'))
 
 - name: Reject unsafe pre-existing file reader policy
@@ -42,7 +42,7 @@
       - not (exec_file_reader_old.stat.islnk | default(false))
       - not (exec_file_reader_old.stat.exists | default(false)) or (exec_file_reader_old.stat.isreg and exec_file_reader_old.stat.pw_name == 'root' and exec_file_reader_old.stat.mode == '0440')
   when:
-    - (ansible_hostname | default('')) == 'gway-001'
+    - (ansible_hostname | default('')) in gway_remote_controller_hosts
     - gway_remote_exec_run_user != (gway_remote_exec_user | default('gway-exec'))
 
 - name: Permit only the isolated file reader as gway-exec
@@ -55,6 +55,6 @@
     content: |
       {{ gway_remote_exec_run_user }} ALL=(gway-exec) NOPASSWD: /usr/bin/env PYTHONPATH=/opt/gway-remote /usr/bin/python3 -m gway_remote.node_file_reader
   when:
-    - (ansible_hostname | default('')) == 'gway-001'
+    - (ansible_hostname | default('')) in gway_remote_controller_hosts
     - gway_remote_exec_run_user != (gway_remote_exec_user | default('gway-exec'))
 

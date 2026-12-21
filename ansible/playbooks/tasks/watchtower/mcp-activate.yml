@@ -1,0 +1,22 @@
+---
+- name: Activate only the journal-bound candidate
+  become: true
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+      - --operation
+      - activate
+      - --revision
+      - "{{ mcp_sha.stdout }}"
+      - --token
+      - "{{ mcp_correlation.stdout }}"
+  changed_when: true
+  register: mcp_staging
+
+- name: Verify staged runtime before service restart
+  become: true
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, /opt/gway-mcp/current/run.py, --check]
+  changed_when: false
