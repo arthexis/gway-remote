@@ -820,6 +820,11 @@ class Handler(BaseHTTPRequestHandler):
                 # Classification counts are not caller admission. Report only verified
                 # capability booleans, without revealing the credential or principal.
                 selected["caller_admission"] = {"read": has_read, "execute": has_exec}
+                if has_exec and self.server.execution is not None:
+                    from .reliability_report import owner_baseline
+                    baseline = owner_baseline(self.server.registry, token, self.server.execution)
+                    if baseline is not None:
+                        selected["reliability_14d"] = baseline
                 result = {"content": [{"type": "text",
                                       "text": json.dumps(selected, separators=(",", ":"))}]}
                 if version == "2026-07-28":
@@ -892,12 +897,13 @@ class Handler(BaseHTTPRequestHandler):
         if payload["method"] == "tools/call" and payload.get("params", {}).get("name") in EXEC_TOOL_NAMES:
             params = payload.get("params", {})
             args = params.get("arguments", {})
+            from .execution_health import guidance
             if not has_exec:
                 denied = {
                     "content": [{"type": "text",
                                  "text": "Execution requires gway:execute authorization."}],
                     "isError": True,
-                    "_meta": {"mcp/www_authenticate": [AUTH_CHALLENGE]}
+                    "_meta": {"mcp/www_authenticate": [AUTH_CHALLENGE], "gway/recovery": guidance("auth_scope")}
                 }
                 if version == "2026-07-28":
                     denied = {"resultType": "complete", **denied}
@@ -944,6 +950,7 @@ class Handler(BaseHTTPRequestHandler):
                     selected = self.server.execution.cancel(principal=principal, **args)
                 else:
                     raise ValueError("invalid tool arguments")
+                reason = None
                 if (name == "node_exec" and type(selected) is dict
                         and type(args) is dict
                         and selected.get("request_id") == args.get("request_id")
@@ -951,12 +958,21 @@ class Handler(BaseHTTPRequestHandler):
                         and selected.get("status") == "uncertain"
                         and selected.get("failure_stage") in (
                             "ssh_transport", "worker_readiness")):
+                    reason = selected["failure_stage"]
                     failures.record(args["request_id"], principal,
                                           selected["failure_stage"], "failure")
                     selected = {key: value for key, value in selected.items()
                                 if key != "failure_stage"}
+                if name in {"node_exec", "node_result", "node_exec_diagnostic"} and type(selected) is dict:
+                    if selected.get("reason") in ("capacity_or_admission", "dispatch_deadline_exhausted"):
+                        reason = selected["reason"]
+                    elif selected.get("status") in ("uncertain", "unknown") or (
+                            name == "node_exec_diagnostic" and selected.get("status") in ("failure", "blocked")):
+                        reason = reason or selected.get("stage") or "outcome_unknown"
                 self._audit_execution(name, args, "returned", selected)
                 result = {"content":[{"type":"text","text":json.dumps(selected,separators=(",",":"))}]}
+                if reason:
+                    result["_meta"] = {"gway/recovery": guidance(reason)}
             except (PermissionError, ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
                 if principal is not None:
                     self._audit_execution(name, args, "rejected")
@@ -974,6 +990,9 @@ class Handler(BaseHTTPRequestHandler):
                         "error": "Deployment request rejected", "code": code})}], "isError": True}
                 else:
                     result = {"content":[{"type":"text","text":"Execution request rejected"}],"isError":True}
+                reason = exc.stage if isinstance(exc, ExecutionStageError) else (
+                    "deployment_unavailable" if name in {"node_deploy", "node_deploy_status"} else "outcome_unknown")
+                result["_meta"] = {"gway/recovery": guidance(reason)}
             if version == "2026-07-28":
                 result = {"resultType":"complete", **result}
             body = json.dumps({"jsonrpc":"2.0","id":payload.get("id"),"result":result},
@@ -989,6 +1008,7 @@ class Handler(BaseHTTPRequestHandler):
         if payload["method"] == "tools/call" and payload.get("params", {}).get("name") in {"node_list", "node_capabilities", "node_file_download", "node_exec_preview", "node_deploy_preview", "node_deploy_discovery", "workspace_inspect"}:
             # The enrollment ledger lives on Watchtower. Never pass these tools
             # to gway-001, and never grant the gateway access to the root DB.
+            started = time.monotonic()
             arguments = payload["params"].get("arguments", {})
             try:
                 if self.server.bridge_transport is not None:
@@ -1010,8 +1030,12 @@ class Handler(BaseHTTPRequestHandler):
                                 and str(exc) in BridgeReadUnavailable.CODES and str(exc).startswith("deployment_")):
                             raise BridgeReadUnavailable(str(exc)) from None
                         raise
+                if (payload["params"]["name"] == "node_capabilities" and type(selected) is dict
+                        and type(selected.get("readiness")) is dict):
+                    selected["readiness"]["authorization"] = "execute_scope" if has_exec else "read_only"
                 result = {"content": [{"type": "text", "text": json.dumps(selected, separators=(",", ":"))}]}
             except (OSError, ValueError, PermissionError, KeyError, TypeError, json.JSONDecodeError) as exc:
+                from .execution_health import guidance
                 # Do not return exception messages: they can contain paths or credentials.
                 # WorkspaceUnavailable is a trusted local error with a fixed code.
                 from .mcp_workspace_inspect import WorkspaceUnavailable
@@ -1024,6 +1048,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"content": [{"type": "text", "text": json.dumps({
                     "error": "Node inventory or deployment preview unavailable",
                     "code": code}, separators=(",", ":"))}], "isError": True}
+                result["_meta"] = {"gway/recovery": guidance(
+                    "deployment_unavailable" if code.startswith("deployment_") else "inventory_unavailable")}
+            if payload["params"]["name"] in {"node_capabilities", "node_list"}:
+                from .execution_health import observe_diagnostic
+                observe_diagnostic(time.monotonic() - started)
             if version == "2026-07-28":
                 result = {"resultType": "complete", **result}
             body = json.dumps({"jsonrpc": "2.0", "id": payload.get("id"), "result": result},

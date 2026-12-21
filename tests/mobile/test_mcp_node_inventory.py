@@ -185,6 +185,8 @@ class GatewayNodeInventoryTests(unittest.TestCase):
                 self.assertEqual(one["operational_metadata"]["status"], "owner-declared" if metadata else "unclassified")
                 self.assertFalse(one["execute_available"])
                 self.assertFalse(two["execute_available"])
+                self.assertEqual(two["readiness"]["status"], "ineligible")
+                self.assertIn(two["readiness"]["authorization"], {"execute_scope", "read_only"})
 
     def test_capability_and_unknown_node_fail_closed(self):
         status, response = self.rpc("tools/call",
