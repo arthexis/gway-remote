@@ -1,12 +1,25 @@
 """LCD deployment task allowlist and non-destructive command sequencing."""
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
-from gway_remote.__main__ import validate, run, user_systemd_env
+from gway_remote.__main__ import deploy_lcd_sound, validate, run, user_systemd_env
 
 
 class LcdDeployTests(unittest.TestCase):
     SHA = "a" * 40
+
+    def test_lcd_full_suite_timeout_stops_before_install(self):
+        failure = subprocess.TimeoutExpired("pytest", 600)
+        with patch("gway_remote.__main__.subprocess.check_output", return_value=self.SHA), \
+             patch("gway_remote.__main__.subprocess.run", side_effect=[None, None, failure]) as run_step:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                deploy_lcd_sound(self.SHA)
+        self.assertEqual(run_step.call_count, 3)
+        self.assertEqual(run_step.call_args.args[0], [sys.executable, "-m", "pytest", "-q", "tests/"])
+        self.assertTrue(run_step.call_args.kwargs["check"])
+        self.assertEqual(run_step.call_args.kwargs["timeout"], 600)
 
     def test_runner_uses_persistent_user_bus(self):
         with patch("gway_remote.__main__.os.getuid", return_value=1000), \

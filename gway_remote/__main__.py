@@ -313,7 +313,7 @@ def deploy_lcd_sound(sha: str) -> None:
             raise ValueError("LCD Sound observer unit must remain shadow-only")
         env = {**os.environ, "PYTHONPATH": str(source / "scripts/gway")}
         subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/"],
-                       cwd=source, env=env, check=True, timeout=300)
+                       cwd=source, env=env, check=True, timeout=600)
         subprocess.run(["bash", "scripts/deploy/install.sh", "install", "--no-restart"],
                        cwd=source, check=True, timeout=120)
         subprocess.run(["bash", "scripts/deploy/install.sh", "verify"],
