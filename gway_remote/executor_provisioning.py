@@ -9,10 +9,12 @@ import stat
 
 from gway_remote.node_exec_identity import DEFAULT_USER, read_identity_transition
 from gway_remote.wireguard_satellite import (
-    EXECUTOR_POLICY, persist_executor_user, read_executor_policy, select_executor_user,
+    EXECUTOR_POLICY, persist_executor_user, read_executor_policy,
+    require_unbound_executor_selection, select_executor_user,
 )
 
 LEGACY_STATE = Path("/var/lib/gway-exec")
+OPERATOR_STATE_PARENT = Path("/var/lib")
 RELAY_SSH = Path("/etc/ssh/sshd_config.d/40-gway-exec-relay.conf")
 RELAY_SUDO = Path("/etc/sudoers.d/gway-exec-relay")
 JOURNAL = ".executor-identity-transition.json"
@@ -58,11 +60,8 @@ def _legacy_evidence():
 def _verify_unbound(root, selected):
     # A missing policy on a previously installed receiver is not proof of a
     # fresh install. Never infer another operator or inherit an orphan ledger.
-    if selected != DEFAULT_USER and (
-        _legacy_evidence() or os.path.lexists(root / "gway_remote")
-        or os.path.lexists(root / ".executor-update.json")
-    ):
-        raise PermissionError("unbound existing receiver requires explicit identity review")
+    require_unbound_executor_selection(selected, root=root, legacy=_legacy_evidence(),
+                                       operator_state_parent=OPERATOR_STATE_PARENT)
 
 
 def _read_policy():

@@ -68,13 +68,19 @@ class ProvisioningIdentityTests(unittest.TestCase):
             relay = root / "relay"
             with patch.object(bootstrap, "read_executor_policy", return_value=None):
                 self.assertEqual(bootstrap.resolve_executor_user("alice", policy=policy,
-                                                                 legacy_state=legacy, legacy_relay=relay), "alice")
+                                                                 legacy_state=legacy, legacy_relay=relay,
+                                                                 legacy_sudo=root / "sudo", install_root=root,
+                                                                 operator_state_parent=root), "alice")
                 legacy.mkdir()
                 self.assertEqual(bootstrap.resolve_executor_user("bob", policy=policy,
-                                                                 legacy_state=legacy, legacy_relay=relay), "gway-exec")
+                                                                 legacy_state=legacy, legacy_relay=relay,
+                                                                 legacy_sudo=root / "sudo", install_root=root,
+                                                                 operator_state_parent=root), "gway-exec")
             with patch.object(bootstrap, "read_executor_policy", return_value="alice"):
                 self.assertEqual(bootstrap.resolve_executor_user("bob", policy=policy,
-                                                                 legacy_state=legacy, legacy_relay=relay), "alice")
+                                                                 legacy_state=legacy, legacy_relay=relay,
+                                                                 legacy_sudo=root / "sudo", install_root=root,
+                                                                 operator_state_parent=root), "alice")
 
     def test_bootstrap_persists_identity_only_after_enrollment(self):
         events = []

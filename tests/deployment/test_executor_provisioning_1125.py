@@ -31,6 +31,7 @@ class OrdinaryProvisioningTests(unittest.TestCase):
         self.policy = self.root / "executor-identity.json"
         for name, value in (
             ("EXECUTOR_POLICY", self.policy), ("LEGACY_STATE", self.root / "legacy"),
+            ("OPERATOR_STATE_PARENT", self.root),
             ("RELAY_SSH", self.root / "relay-ssh"), ("RELAY_SUDO", self.root / "relay-sudo"),
         ):
             self.enterContext(patch.object(p, name, value))
@@ -93,6 +94,33 @@ class OrdinaryProvisioningTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             p.plan(self.root, "alice", "")
 
+    def test_orphaned_operator_ledger_prevents_binding_any_identity(self):
+        storage = self.root / "gway-remote-exec-bob"
+        storage.mkdir()
+        receipt = storage / "jobs.sqlite3"
+        receipt.write_bytes(b"historical receipts")
+        for legacy in (False, True):
+            if legacy:
+                p.LEGACY_STATE.mkdir()
+            with self.assertRaises(PermissionError):
+                p.plan(self.root, "alice", "")
+        with patch.object(bootstrap, "read_executor_policy", return_value=None):
+            with self.assertRaises(PermissionError):
+                bootstrap.resolve_executor_user(
+                    "alice", policy=self.policy, legacy_state=p.LEGACY_STATE,
+                    legacy_relay=p.RELAY_SSH, legacy_sudo=p.RELAY_SUDO,
+                    install_root=self.root, operator_state_parent=self.root,
+                )
+        self.assertEqual(receipt.read_bytes(), b"historical receipts")
+        self.write.assert_not_called()
+
+    def test_new_legacy_evidence_invalidates_unbound_operator_plan(self):
+        selection = p.plan(self.root, "alice", "")
+        p.LEGACY_STATE.mkdir()
+        with self.assertRaises(PermissionError):
+            p.bind(self.root, selection)
+        self.write.assert_not_called()
+
     def test_disappearing_or_concurrently_created_policy_fails_closed(self):
         self.current = "alice"
         selection = p.plan(self.root, "alice", "")
@@ -151,6 +179,9 @@ class OrdinaryProvisioningTests(unittest.TestCase):
             self.assertTrue(bootstrap.legacy_executor_needed("alice", "gway-001"))
             self.assertTrue(bootstrap.legacy_executor_needed("gway-exec", "gway-002"))
         self.assertTrue(bootstrap.legacy_executor_needed("alice", "gway-005"))
+        with patch("pwd.getpwnam", side_effect=KeyError), patch("os.path.lexists", return_value=True):
+            with self.assertRaises(PermissionError):
+                bootstrap.legacy_executor_needed("alice", "gway-001")
 
 
 class OrdinaryTaskContractTests(unittest.TestCase):
