@@ -29,16 +29,36 @@ ALLOWED_METHODS = frozenset({"server/discover", "initialize", "notifications/ini
 ALLOWED_TOOLS = frozenset({"mcp_source_status",
     "node_list", "node_capabilities", "node_file_download", "node_exec_preview",
     "node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status",
-    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic", "node_metadata_set"})
+    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
 
-EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set"})
+EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
 from .watchtower_exec_failure_receipts import FailureReceipts, ExecutionStageError, REQUEST_ID
 EXEC_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:execute"]}]}
 READ_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:read"]}]}
 
 from .node_metadata_mcp import METADATA_TOOL, call_owner_metadata
 
+from .mcp_node_inspect import MAX_NODES, SECTIONS, inspect_nodes
+
+
+def _visible_guidance(result):
+    """Mirror only fixed public guidance. Keep the original receipt at index zero."""
+    for key in ("gway/reconciliation", "gway/recovery"):
+        meta = result.get("_meta", {})
+        if key in meta:
+            result["content"].append({"type": "text", "text": json.dumps(
+                {key: meta[key]}, separators=(",", ":"))})
+
+
 EXEC_TOOLS = (
+    {"name": "node_inspect", "_meta": EXEC_SECURITY,
+     "description": "Run bounded diagnostics on up to three eligible nodes. Select sections or omit for all. Pending requests can be read with node_result.",
+     "inputSchema": {"type": "object", "properties": {
+         "nodes": {"type": "array", "minItems": 1, "maxItems": MAX_NODES,
+                   "uniqueItems": True, "items": {"type": "string"}},
+         "sections": {"type": "array", "minItems": 1, "maxItems": len(SECTIONS),
+                      "uniqueItems": True, "items": {"type": "string", "enum": list(SECTIONS)}}},
+         "required": ["nodes"], "additionalProperties": False}},
     METADATA_TOOL,
     {"name": "node_exec_diagnostic", "_meta": EXEC_SECURITY,
      "description": "Read owned ledger state and bounded failure evidence; never executes.",
@@ -907,6 +927,7 @@ class Handler(BaseHTTPRequestHandler):
                     "isError": True,
                     "_meta": {"mcp/www_authenticate": [AUTH_CHALLENGE], "gway/recovery": guidance("auth_scope")}
                 }
+                _visible_guidance(denied)
                 if version == "2026-07-28":
                     denied = {"resultType": "complete", **denied}
                 body = json.dumps({"jsonrpc": "2.0", "id": payload.get("id"),
@@ -929,7 +950,15 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 principal = self.server.registry.execution_principal(token)
                 self._audit_execution(name, args, "received")
-                if name == "node_exec_diagnostic":
+                if name == "node_inspect":
+                    def execute_inspection(arguments):
+                        if self.server.bridge_transport is not None:
+                            return self._bridge_node_tool("node_exec", arguments, token)
+                        return self.server.execution.exec(principal=principal, **arguments)
+
+                    selected = inspect_nodes(args, ledger=self.server.execution.ledger,
+                                             principal=principal, execute=execute_inspection)
+                elif name == "node_exec_diagnostic":
                     if set(args) != {"request_id"}:
                         raise ValueError("invalid diagnostic arguments")
                     selected = failures.inspect(args["request_id"], principal)
@@ -1000,6 +1029,7 @@ class Handler(BaseHTTPRequestHandler):
                 reason = exc.stage if isinstance(exc, ExecutionStageError) else (
                     "deployment_unavailable" if name in {"node_deploy", "node_deploy_status"} else "outcome_unknown")
                 result["_meta"] = {"gway/recovery": guidance(reason)}
+            _visible_guidance(result)
             if version == "2026-07-28":
                 result = {"resultType":"complete", **result}
             body = json.dumps({"jsonrpc":"2.0","id":payload.get("id"),"result":result},
@@ -1057,6 +1087,7 @@ class Handler(BaseHTTPRequestHandler):
                     "code": code}, separators=(",", ":"))}], "isError": True}
                 result["_meta"] = {"gway/recovery": guidance(
                     "deployment_unavailable" if code.startswith("deployment_") else "inventory_unavailable")}
+            _visible_guidance(result)
             if payload["params"]["name"] in {"node_capabilities", "node_list"}:
                 from .execution_health import observe_diagnostic
                 observe_diagnostic(time.monotonic() - started)
