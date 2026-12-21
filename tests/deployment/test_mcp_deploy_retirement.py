@@ -36,7 +36,7 @@ class LegacyDeployRetirementTests(unittest.TestCase):
         self.assertNotIn("gway-001", defaults)
         selection = SELECT.read_text()
         self.assertIn("include_tasks: node-exec-selected-prerequisites.yml", selection)
-        select = SELECT.with_name("node-exec-selected-prerequisites.yml").read_text() + selection
+        select = role_source(SELECT.with_name("node-exec-selected-prerequisites.yml")) + selection
         self.assertIn("gway_remote_exec_run_user == gway_remote_resolved_executor_user", select)
         self.assertIn("gway_remote_exec_run_user != 'root'", select)
         self.assertIn("gway_remote_exec_run_user != 'root'", select)
@@ -134,7 +134,7 @@ class LegacyDeployRetirementTests(unittest.TestCase):
     def test_runner_paths_use_passwd_home_not_name_concatenation(self):
         main = role_source(MAIN)
         self.assertIn("register: gway_remote_runner_passwd", main)
-        auxiliary = MAIN.with_name("appliance-auxiliary.yml").read_text()
+        auxiliary = role_source(MAIN.with_name("appliance-auxiliary.yml"))
         self.assertIn("gway_remote_runner_passwd.ansible_facts.getent_passwd[gway_remote_runner_user][4]", auxiliary)
         self.assertNotIn("/home/{{ gway_remote_runner_user }}", main + auxiliary)
 

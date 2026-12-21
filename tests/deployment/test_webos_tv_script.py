@@ -138,7 +138,9 @@ class WebOSDeployScriptTests(unittest.TestCase):
         service = (root / "deploy/systemd/gway-webos-auto-deploy.service").read_text()
         assert not (root / "deploy/systemd/gway-webos-auto-deploy.timer").exists()
         workflow = (root / ".github/workflows/webos-tv-deploy.yml").read_text()
-        tasks = (root / "ansible/roles/gway_remote/tasks/appliance-auxiliary.yml").read_text()
+        composition = (root / "ansible/roles/gway_remote/tasks/appliance-auxiliary.yml").read_text()
+        assert "ansible.builtin.import_tasks: auxiliary-webos.yml" in composition
+        tasks = (root / "ansible/roles/gway_remote/tasks/auxiliary-webos.yml").read_text()
         assert "User={{ gway_remote_runner_user }}" in service
         assert "ExecStart={{ gway_remote_install_root }}/scripts/deploy-webos-tv.sh" in service
         assert "OnCalendar=" not in tasks

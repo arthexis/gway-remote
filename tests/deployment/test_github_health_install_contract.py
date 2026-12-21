@@ -1,5 +1,6 @@
 """Static contract checks for appliance health timer installation."""
 from pathlib import Path
+from tests.helpers.ansible_task_source import role_source
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,7 +15,7 @@ class GithubHealthInstallContractTests(unittest.TestCase):
         self.assertIn("EnvironmentFile=/home/{{ gway_remote_runner_user }}/.config/gway-remote/github-health.env", service)
 
     def test_installer_checks_private_token_and_runner_readability(self):
-        tasks = (ROOT / "ansible/roles/gway_remote/tasks/appliance-auxiliary.yml").read_text()
+        tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/appliance-auxiliary.yml")
         self.assertIn("github_health_token_config.stat.pw_name == gway_remote_runner_user", tasks)
         self.assertIn("github_health_token_config.stat.mode == '0600'", tasks)
         self.assertIn("github_health_token_config.stat.isreg | default(false)", tasks)

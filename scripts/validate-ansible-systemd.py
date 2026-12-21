@@ -28,7 +28,7 @@ def static_tasks(path):
 tasks = list(static_tasks(role / "main.yml"))
 auxiliary = next(t for t in tasks if t.get("ansible.builtin.include_tasks") == "appliance-auxiliary.yml")
 assert auxiliary.get("when") == "not (gway_remote_minimal_bootstrap | default(false) | bool)"
-tasks += yaml.safe_load((role / "appliance-auxiliary.yml").read_text())
+tasks += list(static_tasks(role / "appliance-auxiliary.yml"))
 units = ["gway-remote-health.service", "gway-remote-health.timer"]
 install = next(t for t in tasks if t.get("name") == "Install GitHub Health collector systemd units")
 assert "ansible.builtin.template" in install, "Systemd Jinja units must use ansible.builtin.template"

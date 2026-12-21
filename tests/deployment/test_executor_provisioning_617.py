@@ -129,7 +129,7 @@ class ProvisioningIdentityTests(unittest.TestCase):
         tasks = root / "ansible/roles/gway_remote/tasks"
         selection = (tasks / "node-exec-select.yml").read_text()
         self.assertIn("include_tasks: node-exec-selected-prerequisites.yml", selection)
-        yml = (tasks / "node-exec-selected-prerequisites.yml").read_text() + selection
+        yml = role_source(tasks / "node-exec-selected-prerequisites.yml") + selection
         self.assertIn('loginctl, enable-linger, "{{ gway_remote_exec_run_user }}"', yml)
         self.assertIn('name: "user@{{ getent_passwd[gway_remote_exec_run_user][1] }}.service"', yml)
         self.assertIn("exec_selected_runtime.stat.mode in ['0700', '0750', '0770']", yml)
@@ -145,7 +145,7 @@ class ProvisioningIdentityTests(unittest.TestCase):
 
     def test_wayvnc_acl_reconciliation_preserves_worker_security(self):
         root = Path(__file__).resolve().parents[2]
-        yml = (root / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        yml = role_source(root / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml")
         launcher = (root / "ansible/roles/gway_remote/files/wayvnc-control.py").read_text()
         self.assertIn('u:vnc:rx', launcher)
         self.assertIn('u:vnc:rwx', launcher)
@@ -304,8 +304,8 @@ class WayVNCProvisioningTests(unittest.TestCase):
     def setUp(self):
         import yaml
         from jinja2 import Environment, StrictUndefined
-        source = (Path(__file__).resolve().parents[2] /
-                  "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        source = role_source(Path(__file__).resolve().parents[2] /
+                  "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml")
         self.tasks = {task["name"]: task for task in yaml.safe_load(source)}
         self.env = Environment(undefined=StrictUndefined)
         import base64

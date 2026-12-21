@@ -58,7 +58,7 @@ class ProvisioningTests(unittest.TestCase):
         self.assertIn("gway_remote", playbook)
 
     def test_sound_helper_is_provisioned_root_owned(self):
-        tasks = Path("ansible/roles/gway_remote/tasks/appliance-auxiliary.yml").read_text()
+        tasks = role_source(Path("ansible/roles/gway_remote/tasks/appliance-auxiliary.yml"))
         self.assertIn("scripts/gway-promote-sound", tasks)
         self.assertIn("dest: /usr/local/sbin/gway-promote-sound", tasks)
         self.assertIn("validate: \"/usr/sbin/visudo -cf %s\"", tasks)

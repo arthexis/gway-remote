@@ -45,7 +45,7 @@ class ProvisionedIdentityAnsibleTests(unittest.TestCase):
     def test_only_preflight_selection_can_activate_guarded_identity(self):
         selection = SELECT.read_text()
         self.assertIn("include_tasks: node-exec-selected-prerequisites.yml", selection)
-        select = SELECT.with_name("node-exec-selected-prerequisites.yml").read_text() + selection
+        select = role_source(SELECT.with_name("node-exec-selected-prerequisites.yml")) + selection
         self.assertIn("gway_remote_exec_run_user == gway_remote_resolved_executor_user", select)
         self.assertIn("verify-exec-cutover.py", select)
         self.assertIn("verify-exec-relay-policy.py", select)

@@ -126,7 +126,7 @@ class ArchiveInstallerTests(unittest.TestCase):
 
     def test_bound_executor_prerequisites_precede_guard_without_cutover(self):
         tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
-        prep = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        prep = role_source(ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml")
         self.assertLess(tasks.index("Prepare already selected executor before guarded package activation"),
                         tasks.index("Install committed application package"))
         self.assertIn("--ordinary-bind", tasks)
@@ -217,7 +217,7 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertIn("changed_when: false", task)
 
     def test_executor_selection_uses_configured_roles_not_hostname(self):
-        tasks = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml")
         selection = tasks.split("- name: Look up selected existing executor account", 1)[0]
         self.assertIn("gway_remote_exec_run_user == gway_remote_resolved_executor_user", selection)
         self.assertIn("gway_remote_exec_run_user != 'root'", selection)

@@ -37,8 +37,7 @@ selection facts or extra variables are introduced.
 7. `core-verify.yml`: check installed CLI status and packaged inspection
    inventory before any ordinary auxiliary convergence.
 8. `appliance-auxiliary.yml`: keep the existing minimal-bootstrap exclusion
-   and all component-specific conditions. Capability-specific isolation
-   remains P3.3.
+   and all component-specific conditions.
 
 The preflight selection is read-only; preparation can write before package
 activation. This is not a change to stage-only or check mode semantics.
@@ -73,3 +72,23 @@ retain the original order. These checks do not prove production convergence.
 - Package guard, runtime profiles (#981), remote-only role exclusion (#641),
   and root-owned policy and ledger boundaries remain in force. A stranded
   migration or identity mismatch is a recovery task, not an ordinary redeploy.
+
+
+## Auxiliary components (P3.3)
+
+The full-appliance recipe is a fixed composition, not a new enable flag or
+new provider grant. Minimal bootstrap never enters these four recipes.
+
+| Component recipe | Existing admission and behavior |
+| --- | --- |
+| `auxiliary-sound.yml` | Existing local full-appliance operator only; fixed root-owned promotion helper and unchanged narrow sudo rule. No sound service activation or new host grants. |
+| `auxiliary-github-health.yml` | Full appliance only; install existing rendered units, enable timer only with private, owner-validated token; otherwise stop and disable it. |
+| `auxiliary-runner-watchdog.yml` | Full appliance on gway-001 only; alert-only timer starts after scoped preflight with private configuration. |
+| `auxiliary-webos.yml` | Full appliance on gway-001 only; retain on-demand service and verify ownership before retiring old timer. |
+| `wayvnc-integration.yml` | Within existing receiver preparation (including remote-only and explicit ABB cutover); vendor controller presence gates installation/activation, existing managed cleanup remains. Runtime mode/ACL and user-bus safety checks remain mandatory in selected-account preparation even without the vendor capability. |
+| `controller-agentops-policy.yml` | The existing committed gway-001 policy only; non-controller AgentOps runtime/repository variables fail before writes. Generic MCP registration is still an independent explicit opt-in. |
+
+The separation preserves activation order, existing health credential checks,
+restart predicates and pending recovery receipt for WayVNC, and webOS ownership
+checks. It adds no daemons, inventory admission, new sudo surface, credentials or
+automatic AgentOps execution. Host-specific inventory normalization remains P3.5.
