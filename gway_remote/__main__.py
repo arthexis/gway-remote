@@ -294,6 +294,8 @@ def deploy_lcd_sound(sha: str) -> None:
 
     Keep the existing observer in shadow mode; do not enable or start it.
     """
+    validate("lcd-sound-deploy", LCD_REPOSITORY, sha)
+    sha = sha.lower()
     with tempfile.TemporaryDirectory(prefix="lcd-sound-deploy-") as directory:
         source = Path(directory) / "source"
         subprocess.run(["git", "clone", "--quiet", "--no-checkout",
@@ -313,16 +315,9 @@ def deploy_lcd_sound(sha: str) -> None:
             raise ValueError("LCD Sound observer unit must remain shadow-only")
         env = {**os.environ, "PYTHONPATH": str(source / "scripts/gway")}
         subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/"],
-                       cwd=source, env=env, check=True, timeout=300)
-        subprocess.run(["bash", "scripts/deploy/install.sh", "install", "--no-restart"],
-                       cwd=source, check=True, timeout=120)
-        subprocess.run(["bash", "scripts/deploy/install.sh", "verify"],
-                       cwd=source, check=True, timeout=60)
-        from gway_remote.public_sound import promote
-        checksum = promote(sha)
-        print(f"Public sound player: sha256={checksum} release={sha}")
-        subprocess.run(["systemctl", "--user", "daemon-reload"],
-                       env=user_systemd_env(), check=True, timeout=20)
+                       cwd=source, env=env, check=True, timeout=600)
+        from .lcd_sound_deploy import converge
+        converge(source, sha, user_systemd_env())
 
 
 
