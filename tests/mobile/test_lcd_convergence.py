@@ -1,5 +1,6 @@
 """Appliance acceptance for the pinned LCD Sound lifecycle."""
-from contextlib import nullcontext
+from contextlib import contextmanager
+import fcntl
 from pathlib import Path
 import subprocess
 import tempfile
@@ -31,13 +32,35 @@ class LcdConvergenceTests(unittest.TestCase):
                                deployment=dict(schema=1, revision=pin, checkout=str(checkout),
                                                runner=str(checkout / "broker-deploy.sh")))
 
-    def deploy(self, before, after, pids, failure=None):
+    @contextmanager
+    def owner_lock(self, home):
+        with (home / "owner.lock").open("a") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+
+    def deploy(self, before, after, pids, failure=None, drift=False):
+        player = self.home / "sound"
+
+        def promote(sha):
+            # Reopen the lock just as the independently privileged helper does.
+            with self.owner_lock(self.home):
+                release = self.root / "releases" / sha[:12]
+                source = release / "scripts/gway/sound.sh"
+                source.parent.mkdir(parents=True)
+                source.touch()
+                current = self.root / "current"
+                if not current.is_symlink():
+                    current.symlink_to(release)
+                player.symlink_to(source)
+                return "fixture"
+
         with patch.object(Path, "home", return_value=self.home), \
-             patch.object(lcd.runpy, "run_path", return_value={"owner_lock": lambda home: nullcontext()}), \
+             patch.object(lcd.runpy, "run_path", return_value={"owner_lock": self.owner_lock}), \
              patch.object(lcd, "_checkout", return_value=self.target), \
-             patch.object(lcd, "discover_installed_providers", side_effect=[before, after]), \
-             patch.object(lcd, "_renderer", side_effect=pids), \
-             patch.object(lcd, "promote") as self.promote, \
+             patch.object(lcd, "discover_installed_providers", side_effect=[before, after, [] if drift else after]), \
+             patch.object(lcd, "_renderer", side_effect=pids + pids[-1:]), \
+             patch.object(lcd, "PLAYER", player), \
+             patch.object(lcd, "promote", side_effect=promote) as self.promote, \
              patch.object(subprocess, "run", side_effect=failure) as self.run_step:
             lcd.converge(self.home, self.sha, self.env)
 
@@ -47,6 +70,12 @@ class LcdConvergenceTests(unittest.TestCase):
         self.assertEqual(commands[0], ["/bin/sh", str(self.target / "broker-deploy.sh")])
         self.assertEqual(commands[1], ["/bin/sh", str(self.target / "deploy.sh"), "--verify"])
         self.assertTrue(all(call.kwargs["check"] for call in self.run_step.call_args_list))
+        self.promote.assert_called_once_with(self.sha)
+
+    def test_publication_handoff_detects_provider_drift(self):
+        pins = [self.provider(self.sha, self.sha)]
+        with self.assertRaisesRegex(RuntimeError, "changed during public sound promotion"):
+            self.deploy(pins, pins, [123, 456], drift=True)
         self.promote.assert_called_once_with(self.sha)
 
     def test_same_release_can_repair_pins_without_restarting(self):
