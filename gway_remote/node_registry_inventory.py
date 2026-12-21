@@ -345,6 +345,7 @@ def capabilities(node, path=SNAPSHOT, *, execution_enabled=False):
     if found is None:
         raise ValueError("unregistered node")
     return {"node": node, "capabilities": ["inventory"],
+            "identity_verified": found["identity_verified"], "observed_at": found.get("observed_at"),
             "execute_available": found["execute_available"], "limits": None,
             "execution_health": "unverified",
             "approval_required": False, "reachable": found["reachable"],
