@@ -58,6 +58,33 @@ def profile_memory_bytes(profile):
     return PROFILE_MEMORY_BYTES[profile]
 
 
+def auto_candidates(runtime_seconds, memory_mib):
+    """Ordered concrete profiles. None is the existing ordinary v1 contract."""
+    if (type(runtime_seconds) is not int or runtime_seconds < 1
+            or type(memory_mib) is not int or memory_mib < 1):
+        raise ValueError("auto requires positive integer runtime and memory minima")
+    memory = memory_mib * 2**20
+    if runtime_seconds <= DEFAULT_LIMITS["job_timeout_seconds"] and memory <= DEFAULT_MEMORY_BYTES:
+        return (None,)
+    choices = tuple(name for name in ("standard", "extended")
+                    if runtime_seconds <= experimental_runtime_seconds(name)
+                    and memory <= profile_memory_bytes(name))
+    if not choices:
+        raise ValueError("requirements exceed supported profiles")
+    return choices
+
+
+def validate_profile_request(args):
+    """Reject incomplete auto declarations and never ignore explicit requirements."""
+    keys = {"min_runtime_seconds", "min_memory_mib"}
+    if args.get("profile") == "auto":
+        auto_candidates(args.get("min_runtime_seconds"), args.get("min_memory_mib"))
+    elif keys.intersection(args):
+        raise ValueError("resource minima require profile auto")
+    elif "profile" in args:
+        experimental_runtime_seconds(args["profile"])
+
+
 def validate_profile_memory(seconds, memory):
     # v2 receipts retain the historical 128 MiB limit.
     expected = {300: PROFILE_MEMORY_BYTES["standard"], 900: PROFILE_MEMORY_BYTES["extended"]}

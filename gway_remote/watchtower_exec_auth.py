@@ -61,10 +61,12 @@ class AuthorizedExecution:
             FailureReceipts(self.ledger).record(request_id, principal, "current_eligibility")
             raise
 
-    def _negotiate_profile(self, node, profile, deadline):
+    def _negotiate_profile(self, node, choices, deadline):
         from .node_exec_profile_policy import allowed_profiles
-        budget = experimental_runtime_seconds(profile)
-        if node == RELAY_ONLY_NODE or allowed_profiles(node).get(profile) != budget:
+        policy = {} if node == RELAY_ONLY_NODE else allowed_profiles(node)
+        candidates = [name for name in choices
+                      if policy.get(name) == experimental_runtime_seconds(name)]
+        if not candidates:
             raise PermissionError("gateway runtime profile not enabled")
         rid = secrets.token_hex(16)
         try:
@@ -78,10 +80,14 @@ class AuthorizedExecution:
                 or type(reply.get("profile_version")) is not int
                 or reply["profile_version"] != PROFILE_PROTOCOL_VERSION
                 or type(reply.get("profiles")) is not dict
-                or type(reply["profiles"].get(profile)) is not int
-                or reply["profiles"][profile] != budget
                 or type(reply.get("concurrent_jobs_per_node")) is not int
                 or not 2 <= reply["concurrent_jobs_per_node"] <= 8):
+            raise PermissionError("node runtime profile not negotiated")
+        # Only absence from a valid capability map permits a larger choice.
+        # Never retry a rejected submit or reinterpret a malformed budget.
+        profile = next((name for name in candidates if name in reply["profiles"]), None)
+        if (profile is None or type(reply["profiles"][profile]) is not int
+                or reply["profiles"][profile] != experimental_runtime_seconds(profile)):
             raise PermissionError("node runtime profile not negotiated")
         memory = profile_memory_bytes(profile)
         capacity = reply["concurrent_jobs_per_node"]
@@ -100,7 +106,7 @@ class AuthorizedExecution:
                 or type(reply.get("memory_capacity_bytes")) is not int
                 or not memory + headroom <= reply["memory_capacity_bytes"] <= MAX_PROFILE_MEMORY_CAPACITY):
             raise PermissionError("node memory profile not negotiated")
-        return memory
+        return profile, memory
 
     def _bound_digest(self, request_id, node, command, principal, host_key, profile):
         from .watchtower_exec_transport import _digest
@@ -121,13 +127,23 @@ class AuthorizedExecution:
         return response
 
     def exec(self, *, principal, request_id, node, command, wait_seconds=10, profile=None,
-             _profile_deadline=None):
+             _profile_deadline=None, min_runtime_seconds=None, min_memory_mib=None):
         if type(wait_seconds) is not int or not 0 <= wait_seconds <= 10:
             raise ValueError("invalid inline wait")
         self._allow(principal)
         validate_request_id(request_id)
         validate_command(node, command)
-        deadline = None
+        automatic = profile == "auto"
+        if automatic:
+            from .node_exec_contract import auto_candidates
+            choices = auto_candidates(min_runtime_seconds, min_memory_mib)
+            profile = choices[0]
+            wait_seconds = 0
+        else:
+            if min_runtime_seconds is not None or min_memory_mib is not None:
+                raise ValueError("resource minima require profile auto")
+            choices = (profile,)
+        deadline = _profile_deadline if automatic else None
         if profile is not None:
             experimental_runtime_seconds(profile)
             deadline = time.monotonic() + PROFILE_START_WORK_SECONDS
@@ -144,6 +160,12 @@ class AuthorizedExecution:
                 raise
             prior = None
         if prior is not None:
+            if automatic and profile is not None:
+                binding = self.ledger.profile_binding(request_id)
+                if (not binding or binding["profile"] not in choices
+                        or binding.get("memory_max_bytes", DEFAULT_MEMORY_BYTES) < min_memory_mib * 2**20):
+                    raise PermissionError("request ID already bound to another job")
+                profile = binding["profile"]
             if (prior["node"] != node or prior["principal"] != principal or
                     prior["host_key_sha256"] != pinned_transport(self.relay.transport, node).node.host_key_sha256 or
                     prior["command_sha256"] != self._bound_digest(request_id, node, command, principal,
@@ -157,7 +179,7 @@ class AuthorizedExecution:
         if profile is not None:
             # Do not negotiate/retry an existing ID. An old node must fail
             # before a new reservation, never fall back to a v1 submit.
-            memory = self._negotiate_profile(node, profile, deadline)
+            profile, memory = self._negotiate_profile(node, choices, deadline)
             if time.monotonic() >= deadline:
                 raise TimeoutError("profile negotiation deadline exhausted")
         # Persist the original dispatch window for restart recovery.
@@ -188,8 +210,10 @@ class AuthorizedExecution:
             from .node_exec_profile_policy import allowed_profiles
             if allowed_profiles(node).get(profile) != experimental_runtime_seconds(profile):
                 raise PermissionError("gateway runtime profile revoked")
+        if automatic and profile is None and deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("automatic start deadline exhausted")
         dispatched = self.relay.dispatch(request_id, **(
-            {"deadline":deadline} if deadline is not None else {}))
+            {"deadline":deadline} if profile is not None and deadline is not None else {}))
         evidence = dispatched if type(dispatched) is dict else {}
         status = evidence.get("status") if evidence else dispatched
         response = {"request_id": request_id, "node": node, "status": status}

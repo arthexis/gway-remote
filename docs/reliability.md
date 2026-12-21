@@ -84,3 +84,31 @@ Reconciliation happens on a result read and never submits or cancels work.
 A verified queued or running receipt repairs an interrupted dispatch claim.
 Stale acknowledgements cannot undo it. No background polling or output cache
 is added.
+
+## Automatic profile selection (#1146 P2.1)
+
+To run asynchronously, set `profile` to `auto` and supply both positive integer
+minima. For example, a test run needing 180 seconds and 256 MiB can use
+`{"profile":"auto","min_runtime_seconds":180,"min_memory_mib":256}`
+alongside the usual node, command and unique request ID.
+
+| Effective profile | Runtime | Memory | Slots |
+| --- | ---: | ---: | ---: |
+| Ordinary (v1) | 60 s | 128 MiB | 1 |
+| standard | 300 s | 512 MiB | 2 |
+| extended | 900 s | 1024 MiB | 3 |
+
+Both minima must fit. Ordinary requests retain the v1 receipt without a
+profile field. Larger requests use the first matching profile advertised by
+both the gateway and the receiver. A standard workload can select extended
+if standard is absent from either policy. The selected profile must pass
+the existing slot, memory, protocol and dispatch checks. A malformed reply,
+insufficient resources or a busy worker never triggers another submission.
+No command text is analyzed. Auto is asynchronous even for ordinary jobs.
+Read results with the original ID. Repeating an identical request uses its
+stored binding without fresh negotiation.
+
+Omit the profile and minima to keep ordinary inline behavior. To require
+exactly standard or extended, specify that profile alone. Existing operator
+opt-ins and receiver enforcement requirements still apply. The capability
+advertisement is not a measurement of the launched cgroup (tracked in #1124).
