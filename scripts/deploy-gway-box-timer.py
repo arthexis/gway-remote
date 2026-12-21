@@ -1,5 +1,6 @@
 """Owner-only fixed inactive runtime deployment, not backup or configuration."""
 import argparse
+import ast
 import fcntl
 import hashlib
 import json
@@ -11,6 +12,7 @@ import socket
 import stat
 import subprocess
 import tempfile
+import time
 from urllib.request import Request, urlopen
 
 
@@ -21,8 +23,42 @@ JOBS = frozenset({"unit", "offline-integrity", "postgres-offline", "native-resol
                   "ansible-offline", "arm64-offline", "real-components-arm64-offline",
                   "remaining-public-arm64-offline", "owner-components-arm64-offline",
                   "bastion-arm64-offline", "owner-boundary-offline", "codex-native-offline"})
-FILES = ("scripts/gway-box.py", "scripts/recovery-timer.py", "scripts/recovery-schedule.py",
-         "scripts/recovery-policy.py", "docs/recovery/policy-v1.schema.json")
+# Fixed independently reviewed source closure from Box's recovery package.
+# A future closure change requires a reviewed update here; never trust a
+# configuration-supplied path or expand deployment scope dynamically.
+RECOVERY_PLAYBOOK = "packaging/ansible/install-recovery-runtime.yml"
+FILES = (
+    "scripts/gway-box.py",
+    "scripts/recovery-timer.py",
+    "scripts/recovery-opportunity.py",
+    "scripts/recovery-schedule.py",
+    "scripts/recovery-policy.py",
+    "scripts/recovery-owner-reservation.py",
+    "scripts/shared-maintenance-lock.py",
+    "scripts/recovery-system-admission.py",
+    "scripts/recovery-systemd.py",
+    "scripts/recovery-quiescence.py",
+    "scripts/recovery-selected-stage.py",
+    "scripts/recovery-supervisor.py",
+    "scripts/recovery-selection.py",
+    "scripts/recovery-inventory.py",
+    "scripts/verify-recovery-contract.py",
+    "scripts/verify-offline-bundle.py",
+    "scripts/build-offline-bundle.py",
+    "scripts/capture-stable-resource.py",
+    "scripts/restore-worktree.py",
+    "scripts/snapshot-sqlite.py",
+    "scripts/restore-sqlite.py",
+    "scripts/snapshot-postgresql.py",
+    "scripts/recovery-media.py",
+    "scripts/recovery-card-writer.py",
+    "scripts/recovery-journal.py",
+    "scripts/recovery-owner-bridge.py",
+    "scripts/recovery-assembly.py",
+    "scripts/recovery-coordinator.py",
+    "scripts/recovery-installed.py",
+    "docs/recovery/policy-v1.schema.json",
+)
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 
@@ -100,17 +136,66 @@ def require_operator_lock(owner):
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-def check_installed(checkout):
+
+def check_reviewed_closure(checkout):
+    """Read the exact reviewed Box checker without executing it."""
+    checker = checkout / "scripts/check-timer-install-target.py"
+    raw = checker.read_bytes()
+    if len(raw) > 256 * 1024:
+        raise ValueError("oversized recovery closure declaration")
+    tree = ast.parse(raw, filename=str(checker))
+    assignments = [node for node in tree.body if isinstance(node, ast.Assign) and any(
+        isinstance(t, ast.Name) and t.id == "RECOVERY_RUNTIME_FILES" for t in node.targets)]
+    if len(assignments) != 1 or ast.literal_eval(assignments[0].value) != FILES:
+        raise ValueError("Box recovery source closure differs from reviewed scope")
+    for relative in (*FILES, RECOVERY_PLAYBOOK):
+        source = checkout / relative
+        info = source.lstat()
+        if source.resolve(strict=True) != source or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("reviewed recovery source is not a regular file")
+
+
+def file_digest(path, *, installed=False, uid=0, gid=0):
+    """Hash a canonical fixed regular file and recheck identity/metadata."""
+    if path.resolve(strict=True) != path:
+        raise ValueError("recovery source or installed path is not canonical")
+    before = path.lstat()
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        def stamp(row):
+            return (row.st_dev, row.st_ino, row.st_mode, row.st_uid, row.st_gid,
+                    row.st_nlink, row.st_size, row.st_mtime_ns, row.st_ctime_ns)
+        if (stamp(info) != stamp(before) or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1 or not 0 < info.st_size <= 4 * 1024 * 1024
+                or (installed and (info.st_uid != uid or info.st_gid != gid
+                                   or stat.S_IMODE(info.st_mode) != 0o644))):
+            raise ValueError("unsafe recovery runtime file")
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            data = stream.read(4 * 1024 * 1024 + 1)
+        if (len(data) != info.st_size or stamp(os.fstat(fd)) != stamp(info)
+                or stamp(path.lstat()) != stamp(info) or path.resolve(strict=True) != path):
+            raise ValueError("recovery runtime changed during verification")
+        return hashlib.sha256(data).hexdigest()
+    finally:
+        os.close(fd)
+
+
+def check_installed(checkout, *, target_root=Path("/opt/gway-box"), uid=0, gid=0):
+    manifest = {}
     for relative in FILES:
-        target = Path("/opt/gway-box") / relative
-        info = target.lstat()
-        if (target.resolve(strict=True) != target or not stat.S_ISREG(info.st_mode)
-                or info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o777 != 0o644
-                or hashlib.sha256(target.read_bytes()).digest() != hashlib.sha256((checkout / relative).read_bytes()).digest()):
-            raise ValueError("installed timer runtime did not match reviewed source")
+        source = file_digest(checkout / relative)
+        target = file_digest(target_root / relative, installed=True, uid=uid, gid=gid)
+        if source != target:
+            raise ValueError("installed recovery runtime did not match reviewed source")
+        manifest[relative] = source
+    raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("ascii")
+    return {"verified_files": len(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
 
 
 def install(revision, number):
+    started = time.monotonic()
+    phases = {}
     uid = os.geteuid()
     owner = pwd.getpwuid(uid)
     if uid == 0 or owner.pw_name != "arthe" or socket.gethostname().split(".")[0] != "gway-001":
@@ -122,6 +207,7 @@ def install(revision, number):
             or os.environ.get("GITHUB_SHA") != api("repos/arthexis/gway-remote/branches/main")["commit"]["sha"]):
         raise PermissionError("current owner-dispatched GWay Remote main required")
     evidence = verify_release(revision, number)
+    phases["initial_admission_seconds"] = round(time.monotonic() - started, 3)
     env = os.environ.copy()
     for key in ("GH_TOKEN", "GITHUB_TOKEN", "GIT_TRACE", "GIT_CURL_VERBOSE", "PYTHONPATH"):
         env.pop(key, None)
@@ -131,6 +217,7 @@ def install(revision, number):
                                        text=True, timeout=60).strip()
     with tempfile.TemporaryDirectory(prefix="gway-box-reviewed-") as temp:
         checkout = Path(temp) / "box"
+        phase = time.monotonic()
         subprocess.run(["git", "clone", "--depth", "1", "--branch", "main", ORIGIN, str(checkout)],
                        env=env, check=True, timeout=120)
         if (git(checkout, "rev-parse", "HEAD") != revision
@@ -138,17 +225,28 @@ def install(revision, number):
                 or git(checkout, "status", "--porcelain", "--untracked-files=all")
                 or git(checkout, "remote", "get-url", "origin") != ORIGIN):
             raise ValueError("checkout not the exact reviewed merge tree")
+        check_reviewed_closure(checkout)
+        phases["checkout_and_closure_seconds"] = round(time.monotonic() - phase, 3)
+        phase = time.monotonic()
         if verify_release(revision, number) != evidence:
             raise ValueError("release evidence changed before installation")
+        phases["final_admission_seconds"] = round(time.monotonic() - phase, 3)
         # Existing installation owner uses existing Ansible escalation only;
         # never grant sudo, run an arbitrary command, install a policy or arm
         # either the new or old backup timer.
+        phase = time.monotonic()
         subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/ansible-playbook", "-i", "localhost,",
-                        str(checkout / "packaging/ansible/install-timer-runtime.yml"),
+                        str(checkout / RECOVERY_PLAYBOOK),
                         "--extra-vars", '{"box_timer_install":true}'], cwd=checkout,
                        env=env, check=True, timeout=300)
-        check_installed(checkout)
-    print(f"BOX_TIMER_RUNTIME_INSTALLED revision={revision} ci_run={evidence['run_id']} activation=false")
+        phases["ansible_seconds"] = round(time.monotonic() - phase, 3)
+        phase = time.monotonic()
+        receipt = check_installed(checkout)
+        phases["verification_seconds"] = round(time.monotonic() - phase, 3)
+    phases["total_seconds"] = round(time.monotonic() - started, 3)
+    result = {"revision": revision, "ci_run": evidence["run_id"], "activation": False,
+              "scope": "inactive-recovery-runtime", **receipt, "timings": phases}
+    print("BOX_RECOVERY_RUNTIME_INSTALLED " + json.dumps(result, sort_keys=True))
 
 
 def main():
