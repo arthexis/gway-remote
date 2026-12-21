@@ -96,3 +96,23 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def owner_baseline(registry, token, execution):
+    """Best-effort fixed window; never return request data or affect admission."""
+    import sqlite3
+    import time
+    try:
+        if not registry.owner_execution_principal(token):
+            return None
+        end = datetime.now(timezone.utc)
+        with execution.ledger.read_connection() as db:
+            db.execute("PRAGMA busy_timeout=50")
+            deadline = time.monotonic() + 0.25
+            db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+            try:
+                return report(db, end - timedelta(days=14), end)
+            finally:
+                db.set_progress_handler(None, 0)
+    except (AttributeError, OSError, ValueError, TypeError, sqlite3.Error):
+        return None

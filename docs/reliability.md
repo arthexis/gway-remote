@@ -2,6 +2,10 @@
 
 ## Operator baseline
 
+The enrolled operator can read reliability_14d via mcp_source_status.
+This fixed aggregate omits reviewed events. An unavailable or slow ledger
+omits the section and never blocks source discovery indefinitely.
+
 Run `python3 -m gway_remote.reliability_report --days 14` from a matching
 checkout as the ledger owner. This uses the existing read-only RequestLedger
 connection. It needs no network access. The UTC cohort includes requests
@@ -53,8 +57,8 @@ Admission reflects the gateway gate only. No probe, SSH or reservation runs.
 
 ## Recovery
 
-For tool errors inspect result._meta["gway/recovery"]. For an uncertain receipt
-or admission rejection inspect recovery in the JSON text. Existing error text,
+For tool errors, uncertain receipts and admission rejections inspect
+result._meta["gway/recovery"]. Existing error text,
 OAuth challenge and deployment codes remain available. Null dispatched means
 delivery is unresolved. Never replay on that basis. Use node_exec_diagnostic
 for the original request ID or node_deploy_status for the original deployment.

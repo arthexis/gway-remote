@@ -820,6 +820,11 @@ class Handler(BaseHTTPRequestHandler):
                 # Classification counts are not caller admission. Report only verified
                 # capability booleans, without revealing the credential or principal.
                 selected["caller_admission"] = {"read": has_read, "execute": has_exec}
+                if has_exec and self.server.execution is not None:
+                    from .reliability_report import owner_baseline
+                    baseline = owner_baseline(self.server.registry, token, self.server.execution)
+                    if baseline is not None:
+                        selected["reliability_14d"] = baseline
                 result = {"content": [{"type": "text",
                                       "text": json.dumps(selected, separators=(",", ":"))}]}
                 if version == "2026-07-28":
@@ -964,10 +969,10 @@ class Handler(BaseHTTPRequestHandler):
                     elif selected.get("status") in ("uncertain", "unknown") or (
                             name == "node_exec_diagnostic" and selected.get("status") in ("failure", "blocked")):
                         reason = reason or selected.get("stage") or "outcome_unknown"
-                    if reason:
-                        selected = {**selected, "recovery": guidance(reason)}
                 self._audit_execution(name, args, "returned", selected)
                 result = {"content":[{"type":"text","text":json.dumps(selected,separators=(",",":"))}]}
+                if reason:
+                    result["_meta"] = {"gway/recovery": guidance(reason)}
             except (PermissionError, ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
                 if principal is not None:
                     self._audit_execution(name, args, "rejected")

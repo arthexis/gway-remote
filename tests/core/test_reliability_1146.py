@@ -66,3 +66,15 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(data["reviewed"]["intervention"]["percent"], 0)
         self.assertIsNone(data["reviewed"]["success"]["percent"])
         self.assertNotIn("sensitive", json.dumps(data))
+
+    def test_owner_baseline_requires_operator_and_omits_private_data(self):
+        from gway_remote.reliability_report import owner_baseline
+        from unittest.mock import Mock
+        registry = Mock()
+        registry.owner_execution_principal.side_effect = PermissionError("private")
+        self.assertIsNone(owner_baseline(registry, "token", self.service))
+        registry.owner_execution_principal.side_effect = None
+        registry.owner_execution_principal.return_value = "private"
+        result = owner_baseline(registry, "token", self.service)
+        self.assertEqual(result["ledger"]["requests"], 0)
+        self.assertNotIn("private", json.dumps(result))

@@ -55,9 +55,11 @@ class GatewayExecuteHTTPTests(unittest.TestCase):
                         "node": "gway-001", "request_id": "a"*32, "status": "uncertain",
                         "failure_stage": "ssh_transport"}
                     mock_execution.ledger = None
-                    recovered = json.loads(call(execute_token)[1]["result"]["content"][0]["text"])
-                    self.assertEqual(recovered["recovery"]["reason"], "ssh_transport")
-                    self.assertIsNone(recovered["recovery"]["dispatched"])
+                    receipt = call(execute_token)[1]["result"]
+                    self.assertNotIn("recovery", json.loads(receipt["content"][0]["text"]))
+                    recovered = receipt["_meta"]["gway/recovery"]
+                    self.assertEqual(recovered["reason"], "ssh_transport")
+                    self.assertIsNone(recovered["dispatched"])
                     mock_execution.exec.side_effect = PermissionError("private detail")
                     rejected = call(execute_token)[1]["result"]
                     self.assertNotIn("private detail", json.dumps(rejected))
