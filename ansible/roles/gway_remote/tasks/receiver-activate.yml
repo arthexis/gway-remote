@@ -1,25 +1,10 @@
 ---
-- name: Select node-local executor identity
-  ansible.builtin.include_tasks: node-exec-select.yml
+- name: Verify node-local executor identity without migration
+  ansible.builtin.include_tasks: node-exec-converge.yml
   when: (ansible_hostname | default('')) is match('^gway-[0-9]+$')
 
 - name: Provision private deployment state using selected executor identity
   ansible.builtin.include_tasks: node-mcp-deploy.yml
-  when: (ansible_hostname | default('')) is match('^gway-[0-9]+$')
-
-- name: Verify installed package imports as unprivileged executor
-  ansible.builtin.command:
-    argv:
-      - /usr/bin/sudo
-      - -n
-      - -u
-      - "{{ gway_remote_exec_run_user }}"
-      - /usr/bin/env
-      - "PYTHONPATH={{ gway_remote_install_root }}"
-      - /usr/bin/python3
-      - -c
-      - "import gway_remote.node_exec_worker; print(gway_remote.node_exec_worker.__file__)"
-  changed_when: false
   when: (ansible_hostname | default('')) is match('^gway-[0-9]+$')
 
 # Not enabled by default; provision only with explicit, audited key.

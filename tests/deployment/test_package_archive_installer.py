@@ -129,7 +129,9 @@ class ArchiveInstallerTests(unittest.TestCase):
         prep = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
         self.assertLess(tasks.index("Prepare already selected executor before guarded package activation"),
                         tasks.index("Install committed application package"))
-        self.assertIn("gway_preinstall_identity.stat.exists", tasks)
+        self.assertIn("--ordinary-bind", tasks)
+        self.assertIn("--expected-executor", tasks)
+        self.assertEqual(tasks.count("include_tasks: node-exec-selected-prerequisites.yml"), 1)
         self.assertIn("node-exec-selected-prerequisites.yml", tasks)
         self.assertIn("Start selected executor user manager", prep)
         self.assertIn("/var/lib/gway-remote-exec-", prep)
@@ -205,8 +207,10 @@ class ArchiveInstallerTests(unittest.TestCase):
 
     def test_deploy_checks_real_executor_import_not_only_cli_status(self):
         tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
-        start = tasks.index("- name: Verify installed package imports as unprivileged executor")
-        task = tasks[start:].split("- name: Copy CLI installer", 1)[0]
+        self.assertIn("node-exec-converge.yml", tasks)
+        converge = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-converge.yml").read_text()
+        task = converge.split("- name: Verify selected executor can import the installed worker", 1)[1].split("- name:", 1)[0]
+        self.assertIn("require_account()", task)
         self.assertIn("gway_remote_exec_run_user", task)
         self.assertIn("gway_remote.node_exec_worker", task)
         self.assertIn("PYTHONPATH={{ gway_remote_install_root }}", task)

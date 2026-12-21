@@ -1,30 +1,35 @@
 ---
-# A bootstrap may already have selected the operator, while the CLI and
-# selected user's ledger are not installed yet. The root-owned policy was
-# validated by the resolver above. Never change its contents here.
-- name: Inspect existing executor policy before guarded package activation
-  ansible.builtin.stat:
-    path: /etc/gway-remote/executor-identity.json
-    follow: false
-  register: gway_preinstall_identity
-  when: (ansible_hostname | default('')) is match('^gway-[0-9]+$')
-
+# Only a new policy may be created. A persisted selection is never rewritten.
 - name: Prepare already selected executor before guarded package activation
-  when:
-    - (ansible_hostname | default('')) is match('^gway-[0-9]+$')
-    - gway_preinstall_identity.stat.exists | default(false)
+  when: (ansible_hostname | default('')) is match('^gway-[0-9]+$')
   block:
-    - name: Require a validated root-controlled identity policy
-      ansible.builtin.assert:
-        that:
-          - gway_preinstall_identity.stat.isreg | default(false)
-          - not (gway_preinstall_identity.stat.islnk | default(false))
-          - gway_preinstall_identity.stat.uid == 0
-          - gway_preinstall_identity.stat.mode in ['0600', '0644']
+    - name: Bind new executor policy or verify existing selection without migration
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -B
+          - "{{ playbook_dir }}/../scripts/resolve-executor-user.py"
+          - --root
+          - "{{ gway_remote_install_root }}"
+          - --ordinary-bind
+          - "{{ gway_remote_executor_plan | to_json }}"
+      register: gway_remote_identity_binding
+      changed_when: gway_remote_identity_binding.stdout == 'bound'
+
     - name: Ensure selected executor can read non-secret identity policy
       ansible.builtin.file:
         path: /etc/gway-remote/executor-identity.json
         mode: '0644'
         follow: false
+
+    # Preserve an existing legacy account/rollback ledger or the 001-only
+    # isolated file reader. Clean operator receivers do not need this account.
+    - name: Converge dormant executor prerequisites only where needed
+      ansible.builtin.include_tasks: node-exec-prepare.yml
+      when: gway_remote_executor_plan.legacy_required | bool or ansible_hostname == 'gway-001'
+
+    - name: Install shared executor command guide
+      ansible.builtin.include_tasks: node-exec-guide.yml
+
     - name: Converge prerequisites for the already bound executor
       ansible.builtin.include_tasks: node-exec-selected-prerequisites.yml

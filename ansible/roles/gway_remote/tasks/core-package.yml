@@ -8,6 +8,7 @@
       {{ ['/usr/bin/python3', playbook_dir ~ '/../scripts/install-package-archive.py',
           '--source', playbook_dir ~ '/..', '--root', gway_remote_install_root]
          + (['--guard-executor'] if (ansible_hostname | default('')) is match('^gway-[0-9]+$') else [])
+         + (['--expected-executor', gway_remote_resolved_executor_user] if (ansible_hostname | default('')) is match('^gway-[0-9]+$') else [])
          + (['--maintenance-transition'] if gway_remote_maintenance_transition | default(false) | bool else []) }}
   register: gway_remote_source
   changed_when: gway_remote_source.rc == 0 and ((gway_remote_source.stdout | from_json).changed | bool)

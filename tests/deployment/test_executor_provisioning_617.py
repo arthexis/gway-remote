@@ -68,13 +68,19 @@ class ProvisioningIdentityTests(unittest.TestCase):
             relay = root / "relay"
             with patch.object(bootstrap, "read_executor_policy", return_value=None):
                 self.assertEqual(bootstrap.resolve_executor_user("alice", policy=policy,
-                                                                 legacy_state=legacy, legacy_relay=relay), "alice")
+                                                                 legacy_state=legacy, legacy_relay=relay,
+                                                                 legacy_sudo=root / "sudo", install_root=root,
+                                                                 operator_state_parent=root), "alice")
                 legacy.mkdir()
                 self.assertEqual(bootstrap.resolve_executor_user("bob", policy=policy,
-                                                                 legacy_state=legacy, legacy_relay=relay), "gway-exec")
+                                                                 legacy_state=legacy, legacy_relay=relay,
+                                                                 legacy_sudo=root / "sudo", install_root=root,
+                                                                 operator_state_parent=root), "gway-exec")
             with patch.object(bootstrap, "read_executor_policy", return_value="alice"):
                 self.assertEqual(bootstrap.resolve_executor_user("bob", policy=policy,
-                                                                 legacy_state=legacy, legacy_relay=relay), "alice")
+                                                                 legacy_state=legacy, legacy_relay=relay,
+                                                                 legacy_sudo=root / "sudo", install_root=root,
+                                                                 operator_state_parent=root), "alice")
 
     def test_bootstrap_persists_identity_only_after_enrollment(self):
         events = []
@@ -82,6 +88,7 @@ class ProvisioningIdentityTests(unittest.TestCase):
               patch.object(bootstrap, "resolve_executor_user", side_effect=lambda *_: events.append("resolve") or "alice"),
               patch.object(bootstrap, "bootstrap", side_effect=lambda *_a, **_k: events.append("wire") or {"ok": True}),
               patch.object(bootstrap, "persist_executor_user", side_effect=lambda *_: events.append("persist")),
+              patch.object(bootstrap, "legacy_executor_needed", return_value=True),
               patch.object(bootstrap, "prepare_dormant_executor", side_effect=lambda: events.append("prepare") or {"execution_enabled": False}),
               patch.object(bootstrap, "_key", return_value="x"),
               patch("sys.argv", ["client.py", "bootstrap", "--device", "gway-004", "--server-public-key", "x"]),
@@ -89,6 +96,25 @@ class ProvisioningIdentityTests(unittest.TestCase):
               patch("builtins.print")):
             bootstrap.main()
         self.assertEqual(events, ["resolve", "wire", "persist", "prepare"])
+
+    def test_clean_operator_bootstrap_binds_identity_without_dormant_account(self):
+        events = []
+        with (patch.object(bootstrap, "sudo_install_user", return_value="alice"),
+              patch.object(bootstrap, "resolve_executor_user", side_effect=lambda *_: events.append("resolve") or "alice"),
+              patch.object(bootstrap, "bootstrap", side_effect=lambda *_a, **_k: events.append("wire") or {"ok": True}),
+              patch.object(bootstrap, "persist_executor_user", side_effect=lambda *_: events.append("persist")),
+              patch.object(bootstrap, "legacy_executor_needed", return_value=False),
+              patch.object(bootstrap, "prepare_dormant_executor") as prepare,
+              patch.object(bootstrap, "_key", return_value="x"),
+              patch("sys.argv", ["client.py", "bootstrap", "--device", "gway-004", "--server-public-key", "x"]),
+              patch("getpass.getpass", return_value="x" * 40),
+              patch("builtins.print") as output):
+            bootstrap.main()
+        self.assertEqual(events, ["resolve", "wire", "persist"])
+        prepare.assert_not_called()
+        result = json.loads(output.call_args.args[0])
+        self.assertFalse(result["executor_prepared"])
+        self.assertFalse(result["execution_enabled"])
 
     def test_ansible_uses_verified_account_primary_group_not_username(self):
         from pathlib import Path

@@ -222,7 +222,7 @@ def read_executor_policy(path=EXECUTOR_POLICY):
     parent_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
         except FileNotFoundError:
             return None
         try:
@@ -263,14 +263,33 @@ def select_executor_user(installer, override=None, *, existing=None, legacy=Fals
     return _existing_executor(installer)
 
 
+def require_unbound_executor_selection(user, *, root, legacy, operator_state_parent):
+    """Refuse to invent a new binding when an existing receipt may be orphaned."""
+    installed = any(os.path.lexists(root / name) for name in (
+        "gway_remote", ".gway_remote.legacy-before-archive", ".package-releases",
+        ".executor-update.json",
+    ))
+    with os.scandir(operator_state_parent) as entries:
+        orphaned_operator = any(entry.name.startswith("gway-remote-exec-") for entry in entries)
+    if orphaned_operator or (installed and not legacy) or (legacy and user != "gway-exec"):
+        raise PermissionError("unbound existing receiver requires explicit identity review")
+
+
 def resolve_executor_user(installer=None, override=None, *,
                           policy=EXECUTOR_POLICY,
                           legacy_state=Path("/var/lib/gway-exec"),
-                          legacy_relay=Path("/etc/ssh/sshd_config.d/40-gway-exec-relay.conf")):
+                          legacy_relay=Path("/etc/ssh/sshd_config.d/40-gway-exec-relay.conf"),
+                          legacy_sudo=Path("/etc/sudoers.d/gway-exec-relay"),
+                          install_root=Path("/opt/gway-remote"),
+                          operator_state_parent=Path("/var/lib")):
     old = read_executor_policy(policy)
-    return select_executor_user(installer, override, existing=old,
-                                legacy=old is None and (legacy_state.exists() or legacy_relay.exists()))
-
+    legacy = any(os.path.lexists(path) for path in (legacy_state, legacy_relay, legacy_sudo))
+    selected = select_executor_user(installer, override, existing=old,
+                                    legacy=old is None and legacy)
+    if old is None:
+        require_unbound_executor_selection(selected, root=install_root, legacy=legacy,
+                                           operator_state_parent=operator_state_parent)
+    return selected
 
 def persist_executor_user(user, *, policy=EXECUTOR_POLICY):
     """Bootstrap records only new root-owned policies; never performs a cutover."""
@@ -438,6 +457,18 @@ def bootstrap(device, server_key, token, *, config=Path("/etc/wireguard/gway.con
     return {"device": device, "configured": True, "reused": False}
 
 
+def legacy_executor_needed(selected, device):
+    """Preserve legacy/rollback state and the 001-only isolated reader."""
+    import pwd
+    try:
+        pwd.getpwnam("gway-exec")
+    except KeyError:
+        if os.path.lexists("/var/lib/gway-exec"):
+            raise PermissionError("legacy storage without its account requires review")
+        return selected == "gway-exec" or device == "gway-001"
+    return True
+
+
 def prepare_dormant_executor(*, run=subprocess.run,
                               state=Path("/var/lib/gway-exec")):
     """Standard bootstrap prerequisite; never grants remote execution access.
@@ -478,10 +509,11 @@ def prepare_dormant_executor(*, run=subprocess.run,
         raise PermissionError("unsafe executor state symlink")
     if not state.exists():
         state.mkdir(mode=0o700)
+        os.chown(state, account.pw_uid, group.gr_gid)
     info = state.lstat()
-    if not stat.S_ISDIR(info.st_mode):
-        raise PermissionError("unsafe executor state type")
-    os.chown(state, account.pw_uid, group.gr_gid)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != account.pw_uid
+            or info.st_gid != group.gr_gid):
+        raise PermissionError("unsafe or foreign executor state")
     os.chmod(state, 0o700)
     if not Path("/var/lib/systemd/linger/gway-exec").exists():
         run(["loginctl", "enable-linger", name], check=True, timeout=15)
@@ -784,7 +816,12 @@ def main(argv=None):
             if not args.repair_host_identity:
                 stage = "executor"
                 persist_executor_user(selected)
-                result.update(prepare_dormant_executor())
+                if legacy_executor_needed(selected, args.device):
+                    result.update(prepare_dormant_executor())
+                else:
+                    # Ordinary Ansible prepares the selected operator manager
+                    # and private ledger. Enrollment itself grants no execution.
+                    result.update(executor_prepared=False, execution_enabled=False)
             print(json.dumps(result))
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         category = _bootstrap_failure_category(locals().get("stage", "invitation"), exc)
