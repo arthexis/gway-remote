@@ -89,6 +89,21 @@ watchtower_notice deploy-started
 # fd 9 around the local transaction. Unfinished journals require recovery.
 . "$tmp/source/scripts/watchtower-mcp-transaction.sh"
 watchtower_mcp_transaction "$tmp/source" "$sha"
+# Read the sealed release as the operator. Never import from the runtime.
+watchtower_release_digest() {
+  /usr/bin/python3 -I -B - "$tmp/source/scripts/stage-mcp-runtime.py" "$sha" <<'PY'
+from pathlib import Path
+import runpy
+import sys
+
+check = runpy.run_path(sys.argv[1])["watchtower_release_digest"]
+try:
+    print(check(Path("/opt/gway-mcp"), sys.argv[2]))
+except (OSError, ValueError, RuntimeError, KeyError):
+    raise SystemExit("Watchtower release integrity check failed") from None
+PY
+}
+initial_digest=$(watchtower_release_digest)
 watchtower_notice deploy-activated
 
 # Enrollment is a distinct pre-provisioned Watchtower-only service. Refresh it
@@ -136,5 +151,10 @@ with urlopen("http://127.0.0.1:19012/.well-known/oauth-authorization-server",
 assert result["issuer"] == "https://remote.arthexis.com"
 assert "S256" in result["code_challenge_methods_supported"]
 PY
+final_digest=$(watchtower_release_digest)
+[ -n "$initial_digest" ] && [ "$final_digest" = "$initial_digest" ] || {
+  echo "Watchtower manifest changed during follow-on deployment" >&2; exit 1;
+}
+printf 'watchtower_manifest_verified=%s\n' "$sha"
 watchtower_notice deploy-verified
 printf 'watchtower_mcp_revision=%s\n' "$sha"

@@ -214,3 +214,20 @@ Inspect the retained phase, both releases and existing claims independently.
 A retained journal alone cannot establish whether admission is frozen. A
 compatible transition may have acquired no fence, and an earlier thaw may
 have completed without acknowledgement. Preserve quarantine and receipts.
+
+## Watchtower integrity after follow-on playbooks
+
+The main-push installer holds the ordinary deployment lock and reads the
+root-owned runtime as the existing unprivileged operator. It verifies the
+selected release immediately after supervised handoff and again after the
+follow-on playbooks and OAuth check. Both checks require a clear journal,
+the requested pointer and an exact manifest and file set. The manifest
+digest must remain unchanged. The installer uses isolated Python with
+bytecode writes disabled and does not import the deployed services.
+
+Look for `watchtower_manifest_verified=SHA` before the final revision
+marker. A failed check stops publication of deployment success. The prior
+supervised transaction may already have committed. Preserve its receipts
+and any unexpected files. Inspect the journal, pointer and manifests before
+considering separately authorized recovery. The check does not roll back
+follow-on playbooks or prove continuous integrity between observations.
