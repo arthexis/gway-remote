@@ -244,3 +244,28 @@ keep their session format. No registration command is exposed through MCP.
 | verify_readiness | Check node_capabilities for current admission and recent probe evidence. Ledger eligibility alone cannot establish readiness. |
 
 The table prioritizes one check. Review all flags before taking action.
+
+## Provider versions and partial discovery (#1146 P4.4)
+
+Read mcp_source_status and compare sources by (node, source). Each visible
+source reports the following evidence from the current discovery call.
+
+- registration_revision is the full lowercase Git SHA pinned in the node's
+  provider registration. It is null if the declaration lacks a valid pin.
+  It does not attest to running bytes or an upstream application's version.
+- contract_sha256 fingerprints the visible canonical tool names mapped to
+  [scope, inputSchema], using the same sorted-key encoding as catalog inspection.
+  It includes execute contracts without publishing their arguments or tool lists.
+  It excludes timing, revision, descriptions outside the input schema and
+  legacy aliases. A missing fingerprint means evidence was unavailable.
+- legacy_alias_count counts alias routes separately. withheld_contract_count
+  counts canonical conflicts withheld from this catalog. Inspect node_discovery
+  for declared versus available providers and timing. A missing provider,
+  failed node or withheld conflict makes discovery partial. An intentional
+  policy exclusion by itself does not.
+
+A changed pin with a stable contract can be a compatible rollout. A changed
+contract under a stable pin warrants checking the provider and refreshing the
+client's tools/list. Treat partial discovery as incomplete evidence before
+considering retirement. Neither digest nor pin authorizes a call. Every call
+still uses fresh route checks and the owning node's declaration validation.
