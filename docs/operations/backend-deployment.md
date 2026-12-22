@@ -280,3 +280,26 @@ It never starts a probe, reloads systemd or changes files.
 
 A warning leaves backend health and rollback decisions unchanged. There is
 no raw unit content or manager output in the report.
+
+## Compatible Watchtower handoff evidence
+
+On a normal forward transition the stager emits the previous and target
+revisions only after verifying the selected runtime, checking the owner
+and auxiliary membership, and archiving the completed transaction. The
+playbook checks both revisions and binds its message to the supervisor
+attempt. After reacquiring the deployment lock and checking the pointer
+and clear journal, the wrapper looks for that exact message for up to
+five seconds. Only a fixed result reaches the deployment log.
+
+- `watchtower_compatible_archived=<target SHA>` identifies a supervised
+  forward finish on the compatible path. The stager queries ownership
+  without issuing freeze or thaw. Check both pinned compatibility epochs
+  and the final manifest, revision and joint verification separately.
+- `watchtower_compatible_archived=unobserved` is inconclusive. A different
+  callback format, missing journal access, a same-revision deployment or
+  recovery can all leave this marker unavailable. Inspect the existing
+  run and receipts. Never replay a deployment to obtain this marker.
+
+This diagnostic cannot prove that historical application receipts remained
+unchanged or that no independent process modified a ledger. Keep those
+checks separate. Never publish private journal lines or transaction tokens.
