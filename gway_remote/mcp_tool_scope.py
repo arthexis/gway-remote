@@ -13,6 +13,6 @@ def required_scope(tool):
     annotations = tool.get("annotations")
     if (type(annotations) is dict
             and annotations.get("readOnlyHint") is True
-            and annotations.get("destructiveHint") is not True):
+            and annotations.get("destructiveHint", False) is False):
         return "read"
     return "execute"

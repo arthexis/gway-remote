@@ -125,7 +125,7 @@ not reinstalled or restarted. No release staging, migration, backup,
 application restart, broker accept or receipt rewrite is needed.
 OCPP and Arthexis process identity must remain unchanged.
 
-The installer and federated receiver accept only exact versioned catalogs.
+The installer validates the live catalog schema and the federated receiver enforces the installed provider’s scope ceiling. Individual tool additions and removals do not require a Remote release.
 The 20-tool contract adds `arthexis_webhook_status` (read) and
 `arthexis_webhook_enable` / `arthexis_webhook_disable` (execute);
 their readOnlyHint, destructiveHint, idempotentHint and openWorldHint

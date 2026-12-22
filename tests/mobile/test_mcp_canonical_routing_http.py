@@ -52,7 +52,6 @@ class Transport:
 
 class CanonicalHTTPTests(unittest.TestCase):
     def test_abb_provider_outage_is_not_an_authentication_failure(self):
-        from gway_remote.node_exec_contract import ABB_ARTHEXIS_CURRENT_SCOPES
         from gway_remote.mcp_provider_transport import ProviderUnavailable
         node = "ocpp-abb-1"
         lookup = "arthexis__arthexis_drive_issue_lookup"
@@ -68,7 +67,7 @@ class CanonicalHTTPTests(unittest.TestCase):
                     {"name": name, "inputSchema": {"type": "object"},
                      "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False,
                                      "idempotentHint": True, "openWorldHint": False}}
-                    for name, scope in ABB_ARTHEXIS_CURRENT_SCOPES.items()
+                    for name, scope in {"arthexis_drive_issue_lookup": "execute", "arthexis_drive_inspect": "read"}.items()
                 ]
                 response = reply(node, source="arthexis", tools=tools)
                 provider = response["providers"][0]
@@ -108,7 +107,12 @@ class CanonicalHTTPTests(unittest.TestCase):
                             with exc:
                                 body = exc.read()
                                 return exc.code, json.loads(body) if body else None
-                    # Cold discovery: the node is online but its provider is not.
+                    # Cold outage: unknown tools cannot be classified as known.
+                    self.assertEqual(call(lookup, {"node": node}, execute)[0], 403)
+                    # Warm discovery records names, but must not route from history.
+                    transport.status = "available"
+                    federation.discover()
+                    transport.status = "provider_unavailable"
                     self.assertEqual(call(lookup, {"node": node}, execute)[0], 503)
                     self.assertEqual(call(inspect, {"node": node}, read)[0], 503)
                     self.assertEqual(call(lookup, {"node": node}, restricted)[0], 401)

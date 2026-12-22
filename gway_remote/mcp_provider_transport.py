@@ -12,7 +12,7 @@ from .mcp_perf_profile import transport as record_transport
 from .mcp_provider_deadlines import ssh_read_deadline
 from .mcp_provider_delivery import ProviderSSHExit
 from .node_exec_contract import (RELAY_ONLY_NODE, ABB_PROVIDER_READ_OPERATIONS,
-                                 ABB_ARTHEXIS_TRANSIENT_ERRORS, abb_drive_allowed)
+                                 ABB_ARTHEXIS_TRANSIENT_ERRORS, abb_provider_scope_allowed)
 
 
 class ProviderUnavailable(OSError):
@@ -37,6 +37,10 @@ class ProviderTransport:
 
     def invoke_principal(self, node, request, *, trusted_scope, verified_principal):
         from .mcp_owner_bound_wire import make_payload
+        if node == RELAY_ONLY_NODE and (not self.supports_discovery(node) or
+                not abb_provider_scope_allowed(request["provider"], request["tool"],
+                                               trusted_scope, owner_bound=True)):
+            raise PermissionError("ABB owner provider route denied")
         payload = make_payload(node, request, trusted_scope, verified_principal,
                                secrets.token_hex(16))
         record_transport("ssh")
@@ -46,7 +50,7 @@ class ProviderTransport:
             # A bare SSH exit is not a verified provider outage. Preserve the
             # existing denial, but correlate it to the reserved relay request.
             raise ProviderSSHExit(node, payload["request_id"], exc.returncode) from None
-        if (node == RELAY_ONLY_NODE and abb_drive_allowed(request["provider"], request["tool"], trusted_scope)
+        if (node == RELAY_ONLY_NODE and abb_provider_scope_allowed(request["provider"], request["tool"], trusted_scope, owner_bound=True)
                 and type(response) is dict and set(response) == {"node", "request_id", "error"}
                 and response["node"] == node and response["request_id"] == payload["request_id"]
                 and type(response["error"]) is str and response["error"] in ABB_ARTHEXIS_TRANSIENT_ERRORS):

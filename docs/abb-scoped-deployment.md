@@ -94,4 +94,4 @@ execution occurs during verification. The receiver trusts the existing
 authenticated Watchtower relay (not arbitrary node shell operators).
 Verified origin means a correlated read of the installed provider,
 not independent evidence of accounting completeness or bank settlement.
-Keep exact 7/8/9-tool catalogs during rollout; no generic ABB routes.
+Authorize the installed provider, not an enumerated tool catalog; no generic ABB routes.

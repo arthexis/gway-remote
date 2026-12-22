@@ -119,78 +119,21 @@ RELAY_ONLY_OPERATIONS = frozenset({"submit", "result", "cancel", "limits", "peri
                                    "feed_provision_status", "feed_provision_install"})
 # ABB retains its relay-only boundary except for explicit deployment-only opt-ins.
 # Only the existing root-console, feed-only credential delivery is admitted.
-# The original relay-only grant remains unchanged. This narrow extension
-# allows discovery and read RPCs for one installed, read-only CSMS provider.
+# ABB remains a restricted relay: opt in to installed providers and a maximum
+# scope, not to the names of their tools. The owning node validates the live
+# declaration again before invoking it. No generic execute grant for ABB.
 ABB_PROVIDER_READ_OPERATIONS = frozenset({"provider_list", "provider_read"})
-ABB_OCPP_READ_TOOLS = frozenset({"charger_list", "charger_status", "connector_list",
-                                 "transaction_list", "event_list"})
-
-
-# Exact typed Drive exception; no legacy provider_call or generic execute grant.
-ABB_DRIVE_SCOPES = {
-    "arthexis_drive_preview": "read", "arthexis_drive_context": "read",
-    "arthexis_drive_inspect": "read", "arthexis_drive_history": "read",
-    "arthexis_drive_prepare": "execute", "arthexis_drive_checkpoint": "execute",
-    "arthexis_drive_abandon": "execute",
-}
-
-
-# Keep the exact legacy catalog during the guarded receiver/gateway upgrade.
-ABB_ARTHEXIS_REVIEW_SCOPES = {**ABB_DRIVE_SCOPES, "arthexis_financial_evidence_review": "read"}
-ABB_ARTHEXIS_FINANCIAL_SCOPES = {**ABB_ARTHEXIS_REVIEW_SCOPES, "arthexis_financial_evidence_verify": "execute"}
-ABB_ARTHEXIS_DEPENDENCY_SCOPES = {
-    "arthexis_dependency_list": "read", "arthexis_dependency_inspect": "read",
-    "arthexis_dependency_impact": "read", "arthexis_dependency_cycles": "read",
-    "arthexis_dependency_affected": "read", "arthexis_dependency_extract": "read",
-    "arthexis_dependency_capture": "execute", "arthexis_dependency_incremental": "execute",
-}
-ABB_ARTHEXIS_PRODUCT_SCOPES = {**ABB_ARTHEXIS_FINANCIAL_SCOPES, **ABB_ARTHEXIS_DEPENDENCY_SCOPES}
-ABB_ARTHEXIS_WEBHOOK_SCOPES = {
-    "arthexis_webhook_status": "read",
-    "arthexis_webhook_enable": "execute",
-    "arthexis_webhook_disable": "execute",
-}
-ABB_ARTHEXIS_SCOPES = {**ABB_ARTHEXIS_PRODUCT_SCOPES, **ABB_ARTHEXIS_WEBHOOK_SCOPES}
-ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES = {
-    "arthexis_drive_release_train_bind": "execute",
-    "arthexis_drive_release_train_context": "read",
-    "arthexis_drive_release_train_checkpoint": "execute",
-    "arthexis_drive_release_train_checkpoint_reference": "read",
-    "arthexis_drive_release_train_track_effect": "execute",
-    "arthexis_drive_release_train_prepare_merge": "execute",
-    "arthexis_drive_release_train_reconcile": "read",
-    "arthexis_drive_release_train_refresh": "execute",
-}
-ABB_ARTHEXIS_TRAIN_CATALOG = {**ABB_ARTHEXIS_SCOPES, **ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES}
-ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES = {
-    "arthexis_drive_issue_lookup": "execute",
-    "arthexis_drive_issue_preview": "read",
-    "arthexis_drive_issue_start": "execute",
-}
-ABB_ARTHEXIS_ISSUE_CATALOG = {**ABB_ARTHEXIS_TRAIN_CATALOG, **ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES}
-ABB_ARTHEXIS_OBSERVATION_SCOPES = {"arthexis_observation_plan": "read", "arthexis_observation_refresh": "execute"}
-ABB_ARTHEXIS_OBSERVATION_CATALOG = {**ABB_ARTHEXIS_ISSUE_CATALOG, **ABB_ARTHEXIS_OBSERVATION_SCOPES}
-ABB_ARTHEXIS_TRAIN_SETUP_SCOPES = {
-    "arthexis_drive_release_train_declare": "execute",
-    "arthexis_drive_release_train_describe": "read",
-    "arthexis_drive_release_train_inspect": "execute",
-    "arthexis_drive_release_train_binding_preview": "read",
-}
-ABB_ARTHEXIS_TRAIN_SETUP_CATALOG = {**ABB_ARTHEXIS_OBSERVATION_CATALOG, **ABB_ARTHEXIS_TRAIN_SETUP_SCOPES}
-ABB_ARTHEXIS_BROWSER_AUTH_SCOPES = {"arthexis_browser_authenticate": "execute"}
-ABB_ARTHEXIS_CURRENT_SCOPES = {**ABB_ARTHEXIS_TRAIN_SETUP_CATALOG, **ABB_ARTHEXIS_BROWSER_AUTH_SCOPES}
-# Exact relay-reported transport failures; never classify permission or policy errors as outages.
+ABB_PROVIDER_GRANTS = {"ocpp": ("read", False), "arthexis": ("execute", True)}
 ABB_ARTHEXIS_TRANSIENT_ERRORS = frozenset({"provider_unavailable", "provider_timeout"})
-ABB_ARTHEXIS_CATALOGS = (ABB_DRIVE_SCOPES, ABB_ARTHEXIS_REVIEW_SCOPES,
-                         ABB_ARTHEXIS_FINANCIAL_SCOPES, ABB_ARTHEXIS_PRODUCT_SCOPES,
-                         ABB_ARTHEXIS_SCOPES, ABB_ARTHEXIS_TRAIN_CATALOG, ABB_ARTHEXIS_ISSUE_CATALOG,
-                         ABB_ARTHEXIS_OBSERVATION_CATALOG, ABB_ARTHEXIS_TRAIN_SETUP_CATALOG, ABB_ARTHEXIS_CURRENT_SCOPES)
 
 
-def abb_drive_allowed(provider, tool, scope):
-    return (provider == "arthexis" and type(tool) is str
-            and tool in ABB_ARTHEXIS_CURRENT_SCOPES and scope in ("read", "execute")
-            and (scope == "execute" or ABB_ARTHEXIS_CURRENT_SCOPES[tool] == "read"))
+def abb_provider_scope_allowed(provider, tool, scope, *, owner_bound):
+    if type(provider) is not str or type(tool) is not str or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", tool):
+        return False
+    grant = ABB_PROVIDER_GRANTS.get(provider)
+    return (grant is not None and scope in ("read", "execute")
+            and grant[1] is owner_bound
+            and (scope == "read" or grant[0] == "execute"))
 
 
 def abb_drive_registration(registration):
@@ -202,80 +145,26 @@ def abb_drive_registration(registration):
             and registration.argv == (executable,) and registration.deployment is None)
 
 
-def webhook_annotations_allowed(tool):
-    annotations = tool.get("annotations")
-    return (type(annotations) is dict
-            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_WEBHOOK_SCOPES[tool["name"]] == "read")
-            and annotations.get("destructiveHint") is False
-            and annotations.get("idempotentHint") is True
-            and annotations.get("openWorldHint") is False)
-
-
-def release_train_annotations_allowed(tool):
-    annotations = tool.get("annotations")
-    return (type(annotations) is dict
-            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_CURRENT_SCOPES[tool["name"]] == "read")
-            and annotations.get("destructiveHint") is False
-            and annotations.get("idempotentHint") is True
-            and annotations.get("openWorldHint") is False)
-
-
-def issue_drive_annotations_allowed(tool):
-    annotations = tool.get("annotations")
-    return (type(annotations) is dict
-            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES[tool["name"]] == "read")
-            and annotations.get("destructiveHint") is False
-            and annotations.get("idempotentHint") is True
-            and annotations.get("openWorldHint") is False)
-
-
-def observation_annotations_allowed(tool):
-    annotations = tool.get("annotations")
-    return (type(annotations) is dict
-            and annotations.get("readOnlyHint") is (ABB_ARTHEXIS_OBSERVATION_SCOPES[tool["name"]] == "read")
-            and annotations.get("destructiveHint") is False
-            and annotations.get("idempotentHint") is True
-            and annotations.get("openWorldHint") is False)
-
-
-def browser_auth_annotations_allowed(tool):
-    annotations = tool.get("annotations")
-    return (type(annotations) is dict
-            and annotations.get("readOnlyHint") is False
-            and annotations.get("destructiveHint") is False
-            and annotations.get("idempotentHint") is True
-            and annotations.get("openWorldHint") is False)
-
-
 def abb_provider_catalog_allowed(provider):
-    if abb_ocpp_catalog_allowed(provider):
-        return True
-    if type(provider) is not dict or provider.get("provider") != "arthexis":
+    """Apply provider-level scope ceilings to a fresh, authenticated catalog."""
+    if type(provider) is not dict or type(provider.get("provider")) is not str:
         return False
+    grant = ABB_PROVIDER_GRANTS.get(provider["provider"])
     tools = provider.get("tools")
-    if type(tools) is not list:
+    if grant is None or type(tools) is not list or len(tools) > 64:
         return False
     if provider.get("status") == "unavailable":
         return not tools
+    if provider.get("status") != "available" or provider.get("supports_provider_read") is not True:
+        return False
+    from .mcp_catalog import compose_catalog, ToolCatalogError
     from .mcp_tool_scope import required_scope
-    return (provider.get("status") == "available"
-            and provider.get("supports_provider_read") is True
-            and len(tools) in tuple(map(len, ABB_ARTHEXIS_CATALOGS))
-            and all(type(t) is dict and type(t.get("name")) is str
-                    and ABB_ARTHEXIS_CURRENT_SCOPES.get(t["name"]) == required_scope(t)
-                    and (t["name"] not in ABB_ARTHEXIS_WEBHOOK_SCOPES
-                         or webhook_annotations_allowed(t))
-                    and (t["name"] not in (ABB_ARTHEXIS_RELEASE_TRAIN_SCOPES | ABB_ARTHEXIS_TRAIN_SETUP_SCOPES)
-                         or release_train_annotations_allowed(t))
-                    and (t["name"] not in ABB_ARTHEXIS_ISSUE_DRIVE_SCOPES
-                         or issue_drive_annotations_allowed(t))
-                    and (t["name"] not in ABB_ARTHEXIS_OBSERVATION_SCOPES
-                         or observation_annotations_allowed(t))
-                    and (t["name"] not in ABB_ARTHEXIS_BROWSER_AUTH_SCOPES
-                         or browser_auth_annotations_allowed(t))
-                    for t in tools)
-            and len({t["name"] for t in tools}) == len(tools)
-            and {t["name"] for t in tools} in tuple(map(set, ABB_ARTHEXIS_CATALOGS)))
+    try:
+        compose_catalog(tools)
+        return all(abb_provider_scope_allowed(provider["provider"], t["name"],
+                   required_scope(t), owner_bound=grant[1]) for t in tools)
+    except (ToolCatalogError, TypeError, ValueError):
+        return False
 
 
 ABB_DEPLOYMENT_APPLICATIONS = frozenset({"arthexis", "ocpp_reports"})
@@ -296,14 +185,13 @@ def validate_abb_relay_request(request):
         return
     if op in RELAY_ONLY_OPERATIONS or op == "provider_list":
         return
-    if (op == "provider_read" and request.get("provider") == "ocpp"
-            and type(request.get("tool")) is str
-            and request["tool"] in ABB_OCPP_READ_TOOLS
+    if (op == "provider_read" and abb_provider_scope_allowed(
+            request.get("provider"), request.get("tool"), "read", owner_bound=False)
             and type(request.get("arguments")) is dict):
         return
     if (op in ("provider_owner_read", "provider_owner_execute")
-            and abb_drive_allowed(request.get("provider"), request.get("tool"),
-                                  op.removeprefix("provider_owner_"))
+            and abb_provider_scope_allowed(request.get("provider"), request.get("tool"),
+                                  op.removeprefix("provider_owner_"), owner_bound=True)
             and type(request.get("arguments")) is dict):
         return
     raise PermissionError("relay-only node operation denied")
@@ -322,21 +210,9 @@ def abb_ocpp_registration(registration):
 
 
 def abb_ocpp_catalog_allowed(provider):
-    """Fail closed if the node advertises any additional or execute tools."""
-    from .mcp_tool_scope import required_scope
-    if type(provider) is not dict or provider.get("provider") != "ocpp":
-        return False
-    tools = provider.get("tools")
-    if type(tools) is not list:
-        return False
-    if provider.get("status") == "unavailable":
-        return not tools
-    return (provider.get("status") == "available"
-            and provider.get("supports_provider_read") is True
-            and len(tools) == len(ABB_OCPP_READ_TOOLS)
-            and all(type(tool) is dict and type(tool.get("name")) is str
-                    and required_scope(tool) == "read" for tool in tools)
-            and {tool["name"] for tool in tools} == ABB_OCPP_READ_TOOLS)
+    return (type(provider) is dict and provider.get("provider") == "ocpp"
+            and abb_provider_catalog_allowed(provider))
+
 
 _NODE = re.compile(r"(?:gway-[0-9]{3,}|ocpp-abb-1)\Z")
 _REQUEST = re.compile(r"[a-f0-9]{32}$")
