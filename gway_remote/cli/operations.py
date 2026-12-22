@@ -48,7 +48,10 @@ def register(subparsers, targets, names):
         plan.add_argument("--json", action="store_true")
     if "doctor" in names:
         drift = subparsers.add_parser("doctor", help="Read-only local Git/inventory/runtime drift diagnosis")
-        drift.add_argument("--checkout", metavar="PATH",
+        source = drift.add_mutually_exclusive_group()
+        source.add_argument("--from-stdin", action="store_true",
+                            help="Diagnose a public node_list, node_capabilities or node_inspect JSON snapshot")
+        source.add_argument("--checkout", metavar="PATH",
                            help="Optional local Git checkout on main (never fetches GitHub)")
         drift.add_argument("--json", action="store_true")
     if "logs" in names:
@@ -58,6 +61,17 @@ def register(subparsers, targets, names):
 
 def dispatch(args, parser):
     if args.command == "doctor":
+        if args.from_stdin:
+            import sys
+            from ..snapshot_doctor import from_stream, render
+            try:
+                report = from_stream(sys.stdin.buffer)
+            except (ValueError, OSError, RecursionError):
+                parser.exit(2, "gway-remote: invalid doctor snapshot\n")
+            print(json.dumps(report, sort_keys=True) if args.json else render(report))
+            if report.get("attention", 1):
+                parser.exit(1)
+            return True
         from ..drift_doctor import doctor, format_report
         try:
             report = doctor(checkout=args.checkout)
