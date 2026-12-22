@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import tempfile
 
+from gway_remote import android_rc_precreate as recovery
 from gway_remote.android_release_candidate import (
     Candidate, RepositoryCandidate, EXTERNAL_REPOSITORY, SHA, require,
     _private_artifact_dir,
@@ -170,8 +171,10 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     artifact = local_artifact(ledger, candidate, artifact_dir)
     require(artifact.apk_sha256 == plan["apk_sha256"], "local_candidate_mismatch")
     match = verify_channel(ledger, candidate, plan, gate)
-    if repair:
-        require(match is not None, "publication_repair_requires_existing_release")
+    if repair and match is None:
+        require("published" not in state and recovery.proven_before_create(prior),
+                "publication_repair_requires_existing_release")
+    elif repair:
         verify_release(prior, match, draft=match.get("draft") is True)
         if "published" in state:
             require(state["published"] == {**prior, "release_id": match["id"]}
@@ -373,10 +376,11 @@ def main():
         if lock is not None: os.close(lock)
 
 
-def verify_tag(gate, plan, *, required):
+def verify_tag(gate, plan, *, required, absent=False):
     repo, tag = plan["destination"], tag_for(plan)
     rows = json.loads(gate.gh("api", f"repos/{repo}/git/matching-refs/tags/{tag}"))
     refs = [r for r in rows if r.get("ref") == "refs/tags/" + tag]
+    require(not absent or not refs, "external_release_tag_present")
     require(len(refs) <= 1 and (refs or not required), "external_release_tag_missing")
     if refs:
         row = json.loads(gate.gh("api", f"repos/{repo}/commits/{tag}"))
@@ -413,7 +417,9 @@ def publish_exact(ledger, candidate, *, destination, revision, artifact_dir, gat
     prior = state.get("approved")
     require(prior is None or prior == plan, "external_approval_conflict")
     require(state.get("accepted") in (None, plan), "external_acceptance_conflict")
-    require(match is not None or prior is None, "publication_intent_uncertain")
+    require(match is not None or prior is None or
+            ("published" not in state and recovery.proven_before_create(prior)),
+            "publication_intent_uncertain")
     # Validate the tag before recording intent; never replay uncertain creation.
     verify_tag(gate, plan, required=False)
     if match is not None:
@@ -422,10 +428,11 @@ def publish_exact(ledger, candidate, *, destination, revision, artifact_dir, gat
     ledger.record(candidate.candidate_id, "approved", plan)
     repo, tag = destination, tag_for(plan)
     def fresh():
-        current, _ = preflight(ledger, candidate, destination, revision, artifact_dir, gate)
+        current, observed = preflight(ledger, candidate, destination, revision, artifact_dir, gate)
         require(current == {k:v for k,v in plan.items() if k != "approval_run"},
                 "external_promotion_plan_changed")
         verify_approval(plan, gate, approval_run)
+        return observed
     def release_row():
         rows = [r for r in releases(gate, repo) if r["tag_name"] == tag]
         require(len(rows) == 1, "external_release_identity_unverified")
@@ -434,13 +441,18 @@ def publish_exact(ledger, candidate, *, destination, revision, artifact_dir, gat
         require(row["id"] == rid, "external_release_identity_mismatch")
         return row
     if match is None:
-        fresh()
+        observed = fresh()
+        if prior is not None:
+            require(observed is None, "external_release_appeared")
+            verify_tag(gate, plan, required=False, absent=True)
         apk = _private_artifact_dir(artifact_dir)/f"{candidate.candidate_id}.apk"
         with tempfile.TemporaryDirectory() as tmp:
             local = Path(tmp)/"gway-remote.apk"
             local.write_bytes(apk.read_bytes())
             require(hashlib.sha256(local.read_bytes()).hexdigest() == expected_digest,
                     "local_candidate_mismatch")
+            if prior is not None:
+                recovery.claim_once(ledger, prior)
             gate.gh("release", "create", tag, str(local), "-R", repo, "--draft",
                     "--target", plan["target_commit"], "--title", "GWay Android " + tag,
                     "--notes", release_notes(plan))

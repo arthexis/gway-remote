@@ -219,6 +219,8 @@ class ExternalPromotionTests(unittest.TestCase):
             channel.return_value = None
             with self.assertRaisesRegex(ValueError,"publication_repair_requires_existing_release"):
                 preflight()
+            with patch.object(p.recovery, "proven_before_create", return_value=True):
+                self.assertIsNone(preflight()[1])
             channel.return_value = dict(self.release(),body="wrong approval")
             with self.assertRaisesRegex(ValueError,"external_release_notes_mismatch"):
                 preflight()
