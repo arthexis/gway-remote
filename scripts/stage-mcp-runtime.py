@@ -133,6 +133,14 @@ def watchtower_release_digest(prefix, revision):
     return digest
 
 
+def _manifest_object(pairs):
+    """Require unique keys in both the envelope and the file digest map."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate manifest key")
+    return obj
+
+
 def _verify_release(prefix, revision, owner, *, sync=False):
     if not SHA.fullmatch(revision):
         raise ValueError("invalid runtime revision")
@@ -156,8 +164,14 @@ def _verify_release(prefix, revision, owner, *, sync=False):
             files[str(p.relative_to(release))] = p
         else:
             raise PermissionError("unsafe immutable release member")
-    manifest = files.pop("manifest.json").read_bytes()
-    data = json.loads(manifest)
+    try:
+        manifest = files.pop("manifest.json").read_bytes()
+    except (KeyError, FileNotFoundError):
+        raise ValueError("immutable release manifest missing") from None
+    try:
+        data = json.loads(manifest, object_pairs_hook=_manifest_object)
+    except (ValueError, RecursionError):
+        raise ValueError("immutable release manifest invalid") from None
     if (type(data) is not dict or set(data) != {"revision","sha256"} or data["revision"] != revision
             or type(data["sha256"]) is not dict):
         raise ValueError("immutable release manifest mismatch")
