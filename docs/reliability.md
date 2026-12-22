@@ -172,3 +172,26 @@ snapshots. Programs that buffer their own output may remain silent.
 A prefix proves neither successful completion nor process cleanup. Managed
 terminal publication still requires cleanup evidence. Older workers without
 progress support should be polled for the final result from offset zero.
+
+## Compare a client catalog (#1146 P4.1)
+
+An empty mcp_catalog_inspect request retains its existing response. Pass the
+complete list of unprefixed client names in client_tools (up to 512 unique
+names). Omit that field for a schema-only check. An empty list means the
+client sees zero tools. schema_tools accepts up to 16 unique names.
+
+For example, send `{"schema_tools":["node_exec","node_inspect","node_result"]}`.
+Compare input_schema_sha256 with the corresponding raw tools/list inputSchema
+using Python `hashlib.sha256(json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()`.
+Missing schemas return null. Unlisted names contribute only to a count.
+This compares exact declarations including descriptions and array order.
+A generated client signature can omit constraints. Check its fields and enums
+separately if it lacks raw JSON. These hashes do not identify provider versions.
+
+client_comparison reports missing live names (first 32 sorted, plus total)
+and a count of names only the client reported. Check mcp_source_status for
+partial discovery, scope and release changes before diagnosing a mismatch.
+Refresh the connection, repeat tools/list under the same identity and compare
+again. A mismatch alone cannot prove caching. If it persists, record the
+revision, time, counts and affected public names. Never resend a pending
+operation to refresh discovery.

@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .mcp_bearer import BearerVerifier
+from . import mcp_catalog_diagnostics as catalog_diagnostics
 from .mcp_tool_scope import required_scope
 from .activity_feed_mcp import FEED_TOOLS, FEED_NAMES, call_feed
 from .artifact_mcp import ARTIFACT_TOOLS, ARTIFACT_NAMES, EXEC_NAMES as ARTIFACT_EXEC_NAMES, INTERNAL_SOURCE, call_artifact
@@ -116,8 +117,8 @@ NODE_TOOLS = (
          "required": ["node", "filename", "offset"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
     {"name": "mcp_catalog_inspect", "_meta": READ_SECURITY,
-     "description": "Inspect the live Watchtower federated MCP catalog, origin and required OAuth scope; never returns credentials or executes tools.",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+     "description": "Inspect the live Watchtower federated MCP catalog, origin and required OAuth scope; optionally compare client names and fingerprint schemas.",
+     "inputSchema": catalog_diagnostics.INSPECT_INPUT,
      "annotations": {"readOnlyHint": True}},
     {"name": "workspace_inspect", "_meta": READ_SECURITY,
      "description": "Inspect an allowlisted repository on the authenticated node; unknown evidence is explicit.",
@@ -867,7 +868,9 @@ class Handler(BaseHTTPRequestHandler):
                 payload.get("params", {}).get("name") == "mcp_catalog_inspect"):
             stage = "backend_request"
             try:
-                if payload["params"].get("arguments", {}) != {} or self.server.federation is None:
+                arguments = payload["params"].get("arguments", {})
+                catalog_diagnostics.validate_inspection(arguments)
+                if self.server.federation is None:
                     raise ValueError("invalid catalog request")
                 # Read the same private backend list as tools/list, then reuse
                 # the *same* trusted catalog composer and scope projection.
@@ -896,10 +899,11 @@ class Handler(BaseHTTPRequestHandler):
                     except (ValueError, TypeError, KeyError) as exc:
                         return self.reject_catalog("backend_decode", exc)
                 stage = "catalog_compose"
-                _, selected = effective_catalog(
+                public_tools, selected = effective_catalog(
                     backend_tools, federation=self.server.federation,
                     execution=self.server.execution, activity_feed=getattr(self.server, 'activity_feed', None),
                     artifact_api=getattr(self.server, 'artifact_api', None))
+                selected.update(catalog_diagnostics.comparison(public_tools, arguments))
                 result = {"content": [{"type": "text",
                                       "text": json.dumps(selected, separators=(",", ":"))}]}
                 if version == "2026-07-28":
