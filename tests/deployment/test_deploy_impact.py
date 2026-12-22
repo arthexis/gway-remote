@@ -147,6 +147,53 @@ class PushImpactTests(unittest.TestCase):
         self.assertEqual(check(tamper=True), 'deploy')
         self.assertEqual(check(mixed=True), 'deploy')
 
+    def test_android_signing_mirror_pushes_skip_backend_installation(self):
+        mirror_1182 = {
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/ActivityFeedComposeTest.kt",
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcLiturgiaContractTest.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/feed/ActivityFeedPanel.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/DhhLinks.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/FixedCalendarView.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaPanel.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/ui/shell/CompanionScreen.kt",
+            "android/app/src/test/java/com/arthexis/gwayremote/features/liturgia/DhhLinksTest.kt",
+        }
+        mirror_1184 = {
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcLiturgiaContractTest.kt",
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/ComposePanelsTest.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/FixedCalendarView.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaPanel.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/operations/OperationModulePage.kt",
+        }
+        combined = mirror_1182 | mirror_1184
+        for paths in (mirror_1182, mirror_1184, combined, combined | POLICY_PATHS):
+            with self.subTest(paths=paths):
+                self.assertEqual(classify_paths(sorted(paths)), "skip")
+
+    def test_android_signing_mirror_keeps_runtime_and_unknown_paths_deployable(self):
+        mirror = deploy_impact.ANDROID_SIGNING_MIRROR_PATHS
+        promotion_1186 = {
+            "gway_remote/android_rc_external_promotion.py",
+            "gway_remote/android_rc_precreate.py",
+            "tests/infrastructure/test_android_rc_external_promotion.py",
+            "tests/infrastructure/test_android_rc_precreate.py",
+        }
+        self.assertEqual(classify_paths(sorted(promotion_1186)), "deploy")
+        self.assertEqual(classify_paths(sorted(mirror | promotion_1186)), "deploy")
+        for extra in (
+            "gway_remote/android_rc_external_promotion.py",
+            "gway_remote/android_rc_precreate.py",
+            "gway_remote/android_release_status.py",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/operations/NewPage.kt",
+            "android/app/src/main/AndroidManifest.xml",
+            "android/app/build.gradle.kts",
+            "scripts/sync-android-mirror.sh",
+            ".github/workflows/deploy-backend.yml",
+            "gway_remote/deploy_impact.py",
+        ):
+            with self.subTest(extra=extra):
+                self.assertEqual(classify_paths(sorted(mirror | {extra})), "deploy")
+
     def test_android_bridge_acceptance_only_push_1157(self):
         paths = [
             "docs/android-bridge-acceptance.md",
