@@ -889,6 +889,81 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual((self.prefix / "current").resolve(), original)
         return original, candidate
 
+    def test_journal_conflicting_rollback_phase_blocks_local_actions(self):
+        original, candidate = self.interrupted_local_rollback()
+        journal = self.prefix / STAGE.JOURNAL
+        raw = journal.read_bytes()
+        # Both orders must fail even when the last value is a valid phase.
+        for payload in (b'{"phase":"prepared",' + raw[1:], raw[:-1] + b',"phase":"prepared"}'):
+            journal.write_bytes(payload)
+            with self.subTest(), patch.object(STAGE, "local_service") as service, patch.object(
+                    STAGE, "switch_pointer") as switch:
+                with self.assertRaisesRegex(ValueError, "^invalid runtime transition journal$"):
+                    STAGE.local_converge(self.prefix, candidate.name)
+                service.assert_not_called()
+                switch.assert_not_called()
+                self.assertEqual(journal.read_bytes(), payload)
+                self.assertEqual((self.prefix / "current").resolve(), original)
+
+    def test_journal_ambiguous_nested_evidence_blocks_supervisor(self):
+        units, record, original, candidate = self.supervised_pair("prepared")
+        journal = self.prefix / STAGE.JOURNAL
+        raw = journal.read_bytes()
+        invalid = [
+            b'{"token":"private-value",' + raw[1:],
+            json.dumps(dict(record, auxiliary=[{}])).encode(),
+            b'{"private-value":', b'\xff', b'[' * 2000,
+        ]
+        for key in (candidate.name, next(iter(record["units"]))):
+            field = json.dumps(key).encode() + b':'
+            invalid.append(raw.replace(field, field + b'"private-value",' + field, 1))
+        for index, payload in enumerate(invalid):
+            self.assertNotEqual(payload, raw)
+            journal.write_bytes(payload)
+            with self.subTest(index=index), patch.object(STAGE, "recover_prepared_locked") as recover, patch.object(
+                    STAGE, "gate_call") as gate, patch.object(STAGE.subprocess, "run") as service:
+                with self.assertRaisesRegex(ValueError, "^invalid runtime transition journal$"):
+                    STAGE.reconcile_watchtower(self.prefix, units)
+                recover.assert_not_called()
+                gate.assert_not_called()
+                service.assert_not_called()
+                self.assertEqual(journal.read_bytes(), payload)
+                self.assertEqual((self.prefix / "current").resolve(), original)
+
+    def test_journal_size_change_during_read_is_not_accepted(self):
+        self.supervised_pair("prepared")
+        journal = self.prefix / STAGE.JOURNAL
+        raw = journal.read_bytes()
+        stat_fd = os.fstat
+
+        def grow_after_stat(fd):
+            info = stat_fd(fd)
+            with journal.open("ab") as stream:
+                stream.write(b" ")
+            return info
+
+        with patch.object(STAGE.os, "fstat", side_effect=grow_after_stat):
+            with self.assertRaisesRegex(ValueError, "^invalid runtime transition journal$"):
+                STAGE.read_journal(self.prefix)
+        self.assertEqual(journal.read_bytes(), raw + b" ")
+
+    def test_journal_fifo_rejected_without_waiting_for_writer(self):
+        self.prefix.mkdir()
+        os.mkfifo(self.prefix / STAGE.JOURNAL, 0o600)
+        result = subprocess.run(["python3", "-I", "-B", "-c", """
+import runpy, sys
+from pathlib import Path
+read = runpy.run_path(sys.argv[1])["read_journal"]
+try:
+    read(Path(sys.argv[2]))
+except PermissionError as error:
+    print(error)
+""", str(ROOT / "scripts/stage-mcp-runtime.py"), str(self.prefix)],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "unsafe runtime transition journal")
+        self.assertTrue((self.prefix / STAGE.JOURNAL).is_fifo())
+
     def test_local_rollback_write_failure_stops_before_compensation(self):
         _, candidate = self.staged_pair()
         write = STAGE.write_journal
