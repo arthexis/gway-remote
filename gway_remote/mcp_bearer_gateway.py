@@ -86,13 +86,13 @@ EXEC_TOOLS = (
      "inputSchema":{"type":"object","properties":{
          "node":{"type":"string"},"command":{"type":"string","maxLength":4096},
          "request_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
-         "wait_seconds":{"type":"integer","minimum":0,"maximum":10},
+         "wait_seconds":{"type":"integer","minimum":0,"maximum":10,"description":"Use 0 for a handle immediately after dispatch. Inline polling stops early when the response budget is low."},
          "profile":{"type":"string","enum":["standard","extended","auto"],
                     "description":"Asynchronous. Auto requires both minima and selects the smallest allowed profile. Omit for ordinary execution."},
          "min_runtime_seconds":{"type":"integer","minimum":1,"maximum":900,"description":"Auto only."},
          "min_memory_mib":{"type":"integer","minimum":1,"maximum":1024,"description":"Auto only."}},
          "required":["node","command","request_id"],"additionalProperties":False}},
-    {"name":"node_result", "_meta": EXEC_SECURITY, "description":"Read the requester's bounded remote job result.",
+    {"name":"node_result", "_meta": EXEC_SECURITY, "description":"Read output using the original request_id. For active jobs, pass progress.resume_cursor as the next integer byte offset. For completed pages, use cursor until null.",
      "inputSchema":{"type":"object","properties":{
          "request_id":{"type":"string"},"cursor":{"type":"integer","minimum":0}},
          "required":["request_id"],"additionalProperties":False}},

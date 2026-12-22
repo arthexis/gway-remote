@@ -144,3 +144,31 @@ depends on the executor account. Zero visible errors cannot prove a clean system
 Missing evidence is null. Results preserve input order. For pending work, call
 node_result with the returned ID. Never repeat an uncertain dispatch just to
 recover output. A busy response means the batch was not started.
+
+## Resuming output (#1146 P2.4)
+
+Keep the request ID before submitting. Use wait_seconds=0 to return after
+dispatch. For ordinary inline calls Watchtower also stops starting result
+reads when the remaining budget cannot accommodate a full result RPC.
+Negotiated profiles retain their asynchronous start contract.
+
+1. Call node_result with the same ID and integer cursor 0.
+2. Append stdout once. While queued or running, save progress.resume_cursor
+   as the next integer byte offset, including when the legacy cursor is null.
+   An unchanged offset means no new complete text is available. Do not
+   calculate offsets from the length of decoded text.
+3. Check progress.available_bytes and progress.cancel_requested. Cancellation
+   is an intent until the worker publishes a terminal status. After node_cancel
+   keep polling node_result for the final outcome.
+4. At a terminal status, read any remaining pages using the legacy cursor
+   converted to an integer. A null terminal cursor ends the stream. Respect
+   truncated and result_available. If a poll fails, keep the last consumed
+   offset and repeat the read only. Never resubmit to recover a stream.
+
+Updated workers checkpoint the existing bounded output buffer in the job
+database. The first snapshot is eligible after one second. The minimum
+interval grows by one second per 64 KiB retained. Busy storage may defer
+snapshots. Programs that buffer their own output may remain silent.
+A prefix proves neither successful completion nor process cleanup. Managed
+terminal publication still requires cleanup evidence. Older workers without
+progress support should be polled for the final result from offset zero.
