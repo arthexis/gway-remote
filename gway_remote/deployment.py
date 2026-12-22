@@ -220,11 +220,14 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
                 emit("deploy-started")
                 installed = install()
                 if installed is False:
-                    # The installer explicitly confirmed an unchanged, healthy release.
-                    # Do not restart the API merely because CI ran again.
                     _require_original(executable, original)
-                    check_api("noop")
-                    _require_original(executable, original)
+                    try:
+                        check_api("noop")
+                    finally:
+                        # A failed probe still fails deployment. Only disarm
+                        # rollback after proving there is nothing to restore.
+                        _require_original(executable, original)
+                        changed = False
                     emit("deploy-skipped")
                     return
                 activated = _snapshot(executable)
