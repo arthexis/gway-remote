@@ -1,7 +1,7 @@
 """Registration lifecycle overview tests; use a disposable enrollment ledger."""
 import pytest
 
-from gway_remote.registration_status import render_status
+from gway_remote.registration_status import next_action, render_status
 from gway_remote.watchtower_enrollment_ledger import FreshDeviceRequired
 
 
@@ -107,6 +107,7 @@ def test_interrupted_reset_fences_issuance_until_reconciled(ledger, tmp_path, mo
     with pytest.raises(OSError):
         provisioner.reset("gway-003", authorized=True)
     assert ledger.registration_status("gway-003")[0]["reset"] == "pending"
+    assert next_action(ledger.registration_status("gway-003")[0]) == "review_reset_plan"
     assert first.public_key in provisioner.wireguard.peers
     with pytest.raises(ValueError, match="reset pending"):
         ledger.register("gway-003", public_url=ORIGIN)
@@ -123,6 +124,8 @@ def test_reset_refuses_explicit_hold_and_unowned_config(ledger, tmp_path):
         db.execute(DDL)
         db.execute("INSERT INTO execution_eligibility VALUES(?,?,?,?,?)",
                    ("gway-003", "", 0, "now", "root"))
+    assert next_action(ledger.registration_status("gway-003")[0]) == "review_execution_hold"
+    assert not ledger.registration_status("gway-006")[0]["execution_hold"]
     with pytest.raises(ValueError, match="explicit execution hold"):
         provisioner.reset("gway-003", authorized=True)
     assert provisioner.wireguard.has_peer(peer.public_key, peer.address)
@@ -226,6 +229,7 @@ def test_managed_reset_reenrollment_is_bound_to_fresh_invitation(ledger, tmp_pat
         ledger.collector_session_identity(secret, "gway-003", key)
     peer = provisioner.enroll("gway-003", key, secret, ssh_host_key=host)
     assert peer.operation_id != old.operation_id
+    assert next_action(ledger.registration_status("gway-003")[0]) == "inspect_completion"
     assert ledger.collector_session_identity(secret, "gway-003", key) == host
     assert ledger.registration_status("gway-003")[0]["execution_eligibility"] == "not eligible"
     assert ledger.complete_bootstrap(secret, "gway-003", key, profile=profile, managed_host_key=host)

@@ -221,3 +221,26 @@ drift and enrollment checks.
   service is installed, running or healthy.
 - node_result means look up the original request_id. Never replay an uncertain
   operation. Missing service data stays unknown.
+
+## Registration checks (#1146 P4.3)
+
+On Watchtower, use `gway-remote register status NODE` to choose the next
+inspection. The compact table includes NEXT CHECK. Filtered status with
+`--json` adds next_action, execution_hold, operation_unresolved and
+bootstrap_incomplete. Unfiltered `register status --json`, history and --all
+keep their session format. No registration command is exposed through MCP.
+
+| Next check | Operator action |
+| --- | --- |
+| review_reset_plan | Inspect `register reset NODE --dry-run` and the pending reset receipt. Require separate authorization before any change. |
+| review_execution_hold / review_identity | Review the owner decision or identity conflict. Preserve holds and pins. |
+| reconcile_enrollment | Review the original operation and peer state before issuing anything else. |
+| inspect_completion | The selected invitation was consumed without recorded bootstrap completion. Check the existing stage receipts and profile. Do not replay the URL. |
+| check_existing_session | Review the outstanding session in `register history NODE`. Do not publish the URL. |
+| review_expiry / review_revocation / inspect_history | Inspect history and current authorization. Expiration alone cannot authorize renewal. A revoked or consumed link cannot be reused. |
+| review_registration | Confirm the intended node and approved profile before issuance. |
+| inspect_attestation / inspect_eligibility | Run `gway-remote node doctor NODE` and review the binding and eligibility separately. |
+| inspect_connectivity | Inspect connectivity first. Unknown handshake evidence does not justify a reset. |
+| verify_readiness | Check node_capabilities for current admission and recent probe evidence. Ledger eligibility alone cannot establish readiness. |
+
+The table prioritizes one check. Review all flags before taking action.

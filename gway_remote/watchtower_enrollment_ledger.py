@@ -663,6 +663,9 @@ class Ledger:
             ])
             now = _now()
             result = []
+            has_grants = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_eligibility'"
+            ).fetchone() is not None
             for node in nodes:
                 enrollment = connection.execute(
                     "SELECT state FROM devices WHERE device=?", (node,)
@@ -696,11 +699,23 @@ class Ledger:
                 eligible = "unknown"
                 if enrollment and enrollment["state"] == "active":
                     eligible = "not eligible"
-                    if host_state == "active" and connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_eligibility'").fetchone():
+                    if host_state == "active" and has_grants:
                         match = connection.execute("SELECT 1 FROM execution_eligibility e JOIN host_identities h ON h.device=e.device JOIN devices d ON d.device=e.device WHERE e.device=? AND e.enabled=1 AND e.host_public_key=h.host_public_key AND h.wireguard_identity=d.public_key", (node,)).fetchone()
                         if match:
                             eligible = "eligible"
+                hold = has_grants and connection.execute(
+                    "SELECT 1 FROM execution_eligibility WHERE device=? AND enabled=0", (node,)
+                ).fetchone() is not None
+                unresolved = connection.execute(
+                    "SELECT 1 FROM operations WHERE device=? AND state NOT IN ('committed','rolled_back') LIMIT 1",
+                    (node,),
+                ).fetchone() is not None
                 result.append({
+                    "execution_hold": hold,
+                    "operation_unresolved": unresolved,
+                    "bootstrap_incomplete": bool(current and current["invitation_consumed"]
+                                                 and not current["consumed_at"]
+                                                 and state(current) != "revoked"),
                     "reset": reset["state"] if reset else "absent",
                     "device": node,
                     "enrollment": enrollment["state"] if enrollment else "absent",
