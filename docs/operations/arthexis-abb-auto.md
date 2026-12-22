@@ -126,12 +126,11 @@ application restart, broker accept or receipt rewrite is needed.
 OCPP and Arthexis process identity must remain unchanged.
 
 The installer validates the live catalog schema and the federated receiver enforces the installed provider’s scope ceiling. Individual tool additions and removals do not require a Remote release.
-The 20-tool contract adds `arthexis_webhook_status` (read) and
-`arthexis_webhook_enable` / `arthexis_webhook_disable` (execute);
-their readOnlyHint, destructiveHint, idempotentHint and openWorldHint
-must be the expected boolean values. The manifest-only webhook recovery
-requires the full 20-tool catalog. Missing, duplicate, unknown or
-misannotated webhook tools fail closed before manifest publication.
+The provider owns its webhook operation names and contracts. Its release
+tests verify webhook behavior; the Remote installer rejects malformed or
+duplicate declarations but does not require a particular version or tool
+count. An unavailable socket still fails the discovery gate before manifest
+publication.
 Owner binding and existing authenticated scopes still apply. No new
 OAuth grant, generic provider call or subscription is created.
 An ordinary reconciliation of an already active release refuses a stale
