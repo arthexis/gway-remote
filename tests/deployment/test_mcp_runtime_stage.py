@@ -549,6 +549,90 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 child.wait(timeout=3)
                 child.stdout.close()
 
+    def test_launcher_imports_leave_exact_file_set_even_on_failure(self):
+        release = STAGE.stage(self.source, self.sha, self.prefix)
+        digest = STAGE.verify_release(self.prefix, self.sha)
+        for command in ("--check", "mcp_http", "cli"):
+            with self.subTest(command=command):
+                result = subprocess.run(["/usr/bin/python3", "-I", str(release / "run.py"), command],
+                                        capture_output=True, timeout=15)
+                if command == "cli":
+                    # This fixture deliberately has no CLI module.
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"gway_remote.__main__", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0)
+                self.assertEqual(STAGE.verify_release(self.prefix, self.sha), digest)
+
+    def staged_pair(self):
+        original = STAGE.stage(self.source, self.sha, self.prefix)
+        subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "--allow-empty",
+                        "-qm", "candidate"], check=True)
+        target = subprocess.check_output(
+            ["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
+        return original, STAGE.stage(self.source, target, self.prefix, stage_only=True)
+
+    def converge_fixture(self, target, verify):
+        with patch.object(STAGE, "stop_local"), patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active"}), patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            STAGE.local_converge(self.prefix, target)
+
+    def test_local_candidate_bytecode_after_start_restores_verified_original(self):
+        original, candidate = self.staged_pair()
+        extra = candidate / "private-name.pyc"
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                extra.write_bytes(b"unexpected")
+
+        with self.assertRaisesRegex(ValueError, "extra=1 missing=0 bytecode=1") as failure:
+            self.converge_fixture(candidate.name, verify)
+        self.assertNotIn(extra.name, str(failure.exception))
+        self.assertTrue(extra.exists())
+        self.assertEqual((self.prefix / "current").resolve(), original)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_local_rollback_rejects_previous_drift_before_switch(self):
+        original, candidate = self.staged_pair()
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                (original / "run.py").write_text("changed")
+                raise RuntimeError("candidate failed")
+
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual((self.prefix / "current").resolve(), candidate)
+        self.assertIsNotNone(STAGE.read_journal(self.prefix))
+
+    def test_local_rollback_rechecks_journal_digest_after_start(self):
+        original, candidate = self.staged_pair()
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                raise RuntimeError("candidate failed")
+            manifest = original / "manifest.json"
+            manifest.write_bytes(manifest.read_bytes() + b" ")
+
+        with self.assertRaisesRegex(RuntimeError, "local release manifest changed"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual((self.prefix / "current").resolve(), original)
+        self.assertIsNotNone(STAGE.read_journal(self.prefix))
+
+    def test_local_repeat_rechecks_files_without_restart(self):
+        original = STAGE.stage(self.source, self.sha, self.prefix)
+
+        def verify(prefix, revision, **kwargs):
+            (original / "run.py").unlink()
+
+        with patch.object(STAGE, "local_service") as service, patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            with self.assertRaisesRegex(ValueError, "extra=0 missing=1 bytecode=0"):
+                STAGE.local_converge(self.prefix, self.sha)
+        service.assert_not_called()
+
     def test_local_convergence_preserves_immutable_releases_and_rollback(self):
         original = STAGE.stage(self.source, self.sha, self.prefix)
         (self.source / "gway_remote/mcp_http.py").write_text("print('candidate')\n")
