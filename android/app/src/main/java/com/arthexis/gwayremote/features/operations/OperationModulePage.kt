@@ -206,17 +206,20 @@ internal fun ModuleNotificationsContent(
     onExecute: (String, Map<String, String>) -> Unit
 ) {
     var selected by remember { mutableStateOf("sound") }
-    TabRow(selectedTabIndex = if (selected == "sound") 0 else 1) {
-        Tab(selected = selected == "sound", onClick = { selected = "sound" },
-            text = { Text("Sound") })
-        Tab(selected = selected == "lcd", onClick = { selected = "lcd" },
-            text = { Text("LCD message") })
+    // Keep action hit targets below the tabs even without a Column parent.
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        TabRow(selectedTabIndex = if (selected == "sound") 0 else 1) {
+            Tab(selected = selected == "sound", onClick = { selected = "sound" },
+                text = { Text("Sound") })
+            Tab(selected = selected == "lcd", onClick = { selected = "lcd" },
+                text = { Text("LCD message") })
+        }
+        val state = if (selected == "sound") sound else lcd
+        val spec = requireNotNull(OperationRegistry.get(selected))
+        PanelActions(spec, OperationPanel(selected, state.inputs, state.loading, state.output, state.error),
+            onRefresh = {}, onInput = onInput, onExecute = onExecute, motifs = motifs)
+        ModuleLoading(state.loading)
+        ModuleNotice(state.error, isError = true)
+        state.output?.let { GenericResultRenderer(it) }
     }
-    val state = if (selected == "sound") sound else lcd
-    val spec = requireNotNull(OperationRegistry.get(selected))
-    PanelActions(spec, OperationPanel(selected, state.inputs, state.loading, state.output, state.error),
-        onRefresh = {}, onInput = onInput, onExecute = onExecute, motifs = motifs)
-    ModuleLoading(state.loading)
-    ModuleNotice(state.error, isError = true)
-    state.output?.let { GenericResultRenderer(it) }
 }
