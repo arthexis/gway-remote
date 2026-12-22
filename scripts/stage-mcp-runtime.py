@@ -266,7 +266,7 @@ def verify_processes(prefix,revision,unit_root):
         unit_bytes(unit_root,name)
 
 
-def read_journal(prefix):
+def read_journal(prefix, *, local=False):
     try:
         fd = os.open(prefix / JOURNAL, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -289,7 +289,10 @@ def read_journal(prefix):
             or type(record["units"]) is not dict
             or set(record["units"]) not in (set(),set(UNIT_MODULES))
             or not all(isinstance(v,str) and len(v)<=44000 for v in record["units"].values())
-            or record["phase"] not in ("prepared","frozen","verified","compatible")
+            or (record["phase"] not in ("prepared","frozen","verified","compatible")
+                and not (local and record["phase"] == "local_rollback"
+                         and not record["units"] and not record["auxiliary"]
+                         and record["previous"] != record["target"]))
             or record["selected"] not in (record["previous"],record["target"])
             or (record["phase"] != "verified" and record["selected"] != record["previous"])
             or ("supervised" in record and not record["units"])):
@@ -1167,11 +1170,41 @@ def finish_local(prefix, record):
     sync_directory(prefix)
 
 
+def resume_local_rollback(prefix, record):
+    """Finish only the recorded restoration. Never grant candidate success."""
+    previous = record["previous"]
+    digest = record["digests"][previous]
+    require_local_release(prefix, previous, digest)
+    state = local_service("show")
+    if (state.get("ActiveState") == "inactive" and state.get("MainPID") == "0"
+            and state.get("ControlPID") == "0"):
+        selected = current_revision(prefix)
+        if selected not in (previous, record["target"]) or read_journal(prefix, local=True) != record:
+            raise RuntimeError("local rollback changed during recovery")
+        if selected != previous:
+            switch_pointer(prefix, previous)
+        local_service("start")
+        state = local_service("show")
+    if (current_revision(prefix) != previous or state.get("ActiveState") != "active"
+            or state.get("ControlPID") != "0" or int(state.get("MainPID", "0")) <= 1):
+        raise RuntimeError("ambiguous local rollback")
+    verify_local(prefix, previous)
+    require_local_release(prefix, previous, digest)
+    final = local_service("show")
+    if (final.get("ActiveState") != "active" or final.get("ControlPID") != "0"
+            or final.get("MainPID") != state["MainPID"] or current_revision(prefix) != previous
+            or read_journal(prefix, local=True) != record):
+        raise RuntimeError("local rollback changed during recovery")
+    (prefix / JOURNAL).unlink()
+    sync_directory(prefix)
+    raise RuntimeError("local rollback verified, candidate deployment failed")
+
+
 def local_converge(prefix, revision):
     """Separate local service lifecycle; never use a Watchtower ledger gate."""
     import uuid
     with transition_lock(prefix):
-        record = read_journal(prefix)
+        record = read_journal(prefix, local=True)
         current = current_revision(prefix)
         if record is None:
             if current is None:
@@ -1187,9 +1220,11 @@ def local_converge(prefix, revision):
                       "digests": {r: verify_release(prefix, r, sync=True) for r in (current, revision)},
                       "phase": "prepared", "selected": current, "units": {}, "auxiliary": []}
             write_journal(prefix, record)
-        if (record["phase"] != "prepared" or record["units"] or record["auxiliary"]
+        if (record["phase"] not in ("prepared", "local_rollback") or record["units"] or record["auxiliary"]
                 or record["target"] != revision or current not in (record["previous"], revision)):
             raise RuntimeError("different local transition requires explicit recovery")
+        if record["phase"] == "local_rollback":
+            return resume_local_rollback(prefix, record)
         for rev, digest in record["digests"].items():
             require_local_release(prefix, rev, digest)
         if current == revision:
@@ -1220,7 +1255,8 @@ def local_converge(prefix, revision):
             verify_local(prefix, revision)
             require_local_release(prefix, revision, record["digests"][revision])
         except Exception:
-            # Stop before restoring, never certify a partial rollback.
+            # Persist the direction before any compensating service change.
+            write_journal(prefix, dict(record, phase="local_rollback"))
             stop_local()
             previous = record["previous"]
             require_local_release(prefix, previous, record["digests"][previous])
