@@ -589,6 +589,64 @@ class MCPRuntimeStageTests(unittest.TestCase):
         gate.assert_not_called()
         self.assertEqual(STAGE.read_journal(self.prefix), record)
 
+    def test_forward_compatible_marker_requires_archived_verified_transition(self):
+        self.check_forward_marker(interrupt=False)
+
+    def test_interrupted_forward_archive_and_verified_retry_emit_no_marker(self):
+        self.check_forward_marker(interrupt=True)
+
+    def check_forward_marker(self, *, interrupt):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        (self.source / "gway_remote/__init__.py").write_text("LIVE_PACKAGE_COMPATIBILITY = 2\n")
+        units = self.source / "deploy/mcp-bearer"
+        for name in STAGE.UNIT_MODULES:
+            (units / name).write_text("[Service]\n")
+            (units / name).chmod(0o644)
+        subprocess.run(["git", "-C", str(self.source), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "-qm", "compatible"], check=True)
+        self.sha = subprocess.check_output(
+            ["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
+        original, candidate = self.staged_pair()
+        token = "c" * 32
+        owner = {"frozen": False, "auxiliary": ["coordination"]}
+        with patch.object(STAGE, "gate_call", return_value=owner) as gate, patch.object(
+                STAGE, "verify_processes"), patch.object(STAGE, "verify_watchtower_http"):
+            STAGE.transition(self.prefix, "begin", candidate.name, token, previous=original.name,
+                             supervised=True, unit_root=units)
+            STAGE.transition(self.prefix, "activate", candidate.name, token, unit_root=units)
+            with redirect_stdout(StringIO()) as output:
+                if interrupt:
+                    with patch.object(STAGE, "archive_preparation", side_effect=OSError("interrupted")):
+                        with self.assertRaises(OSError):
+                            STAGE.transition(self.prefix, "finish", candidate.name, token,
+                                             verified=True, unit_root=units)
+                    self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "verified")
+                STAGE.transition(self.prefix, "finish", candidate.name, token, verified=True, unit_root=units)
+            expected = "" if interrupt else f"compatible_archived {original.name} {candidate.name}\n"
+            self.assertEqual(output.getvalue(), expected)
+            self.assertEqual({call.args[2] for call in gate.call_args_list}, {"owner"})
+            self.assertIsNone(STAGE.read_journal(self.prefix))
+            receipt, = (self.prefix / ".runtime-transition-receipts").glob("*.json")
+            self.assertEqual(json.loads(receipt.read_text())["selected"], candidate.name)
+
+    def test_rollback_and_verified_retry_do_not_report_forward_compatibility(self):
+        units, record, original, candidate = self.supervised_pair("compatible")
+        owner = {"frozen": False, "auxiliary": []}
+        with patch.object(STAGE, "compatible_transition", return_value=True), patch.object(
+                STAGE, "verify_processes"), patch.object(STAGE, "verify_watchtower_http"), patch.object(
+                STAGE, "gate_call", return_value=owner), patch("builtins.print") as output:
+            with patch.object(STAGE, "archive_preparation", side_effect=OSError("interrupted")):
+                with self.assertRaises(OSError):
+                    STAGE.transition(self.prefix, "finish", original.name, record["token"],
+                                     verified=True, unit_root=units)
+            self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "verified")
+            STAGE.transition(self.prefix, "finish", original.name, record["token"],
+                             verified=True, unit_root=units)
+            output.assert_not_called()
+
     def test_compatible_finish_rejects_pointer_change_without_fencing(self):
         units, record, original, candidate = self.supervised_pair("compatible")
         owner = {"frozen": False, "auxiliary": []}

@@ -55,4 +55,14 @@ watchtower_mcp_transaction() {
     echo "Unfinished Watchtower runtime transition; explicit recovery required." >&2
     exit 3
   fi
+  # Ansible's default callback quotes the fixed message. Never copy raw
+  # journal output to Actions, even if journald ignores the filter.
+  pattern="^[[:space:]]*\"msg\": \"gway_mcp_compatible $attempt $2\"[[:space:]]*$"
+  if timeout 5s sudo -n /usr/bin/journalctl --unit=gway-mcp-transaction.service --no-pager \
+      --since '20 min ago' --output=cat --grep="$pattern" -n 2 2>/dev/null | \
+      grep -Eq "$pattern"; then
+    printf 'watchtower_compatible_archived=%s\n' "$2"
+  else
+    echo 'watchtower_compatible_archived=unobserved'
+  fi
 }
