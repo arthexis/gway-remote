@@ -16,6 +16,7 @@ from .deployment_sound import DeploymentSound
 
 
 SERVICE = "gway-remote-mobile-api.service"
+HEALTH_ATTEMPTS = 15
 HEALTH_URL = "http://10.90.0.2:8765/api/v1/health"
 EXECUTABLE = "/usr/local/bin/gway-remote"
 
@@ -24,18 +25,34 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def health(token, *, attempts=15, pause=time.sleep, request=urllib.request.urlopen):
+def health(token, *, attempts=HEALTH_ATTEMPTS, pause=time.sleep, request=None):
+    """Return the one-based attempt on authenticated success, otherwise raise."""
+    if request is None:
+        request = urllib.request.urlopen
+    saved = 0.0
     for index in range(attempts):
+        refused = False
         try:
             req = urllib.request.Request(HEALTH_URL, headers={"Authorization": "Bearer " + token})
             with request(req, timeout=2) as response:
                 data = json.load(response)
             if data == {"status": "ok", "api": "gway-remote/v1"}:
-                return
-        except (OSError, ValueError, KeyError):
+                return index + 1
+        except OSError as exc:
+            refused = isinstance(getattr(exc, "reason", exc), ConnectionRefusedError)
+        except (ValueError, KeyError):
             pass
         if index + 1 < attempts:
-            pause(1)
+            delay = 1.0
+            # Redistribute only refused connections. Keep all 14 seconds of
+            # scheduled waits and never accelerate a response from the API.
+            if attempts == HEALTH_ATTEMPTS:
+                if index < 8 and refused:
+                    delay = 0.5
+                    saved += 0.5
+                elif index >= HEALTH_ATTEMPTS - 5:
+                    delay += saved / 4
+            pause(delay)
     raise RuntimeError("Authenticated mobile API health check failed")
 
 
@@ -130,24 +147,54 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
     def systemctl(*args):
         execute("systemctl", "--user", *args)
 
+    def timestamp():
+        try:
+            return time.monotonic_ns()
+        except Exception:
+            return None
+
+    def duration(start, end):
+        if start is None or end is None or end < start:
+            return None
+        return (end - start) // 1_000_000
+
     def check_api(phase):
         # Measure only the service check. Later file and receipt checks can still fail.
-        try:
-            started = time.monotonic_ns()
-        except Exception:
-            started = None
+        started = timestamp()
+        probing = phase == "noop"
+        boundary = started if probing else None
+        attempts = None
+        wait_ms = None
+
+        def pause(seconds):
+            nonlocal wait_ms
+            wait_ms += int(seconds * 1000)
+            time.sleep(seconds)
+
         healthy = False
         try:
-            if phase != "noop":
+            if not probing:
                 systemctl("restart", SERVICE)
                 systemctl("is-active", "--quiet", SERVICE)
-            probe(token)
+                boundary = timestamp()
+                probing = True
+            if probe is health:
+                wait_ms = 0
+                result = probe(token, pause=pause)
+            else:
+                result = probe(token)
             healthy = True
+            if type(result) is int and 1 <= result <= HEALTH_ATTEMPTS:
+                attempts = result
         finally:
             try:
-                elapsed = (time.monotonic_ns() - started) // 1_000_000 if started is not None else None
+                ended = timestamp()
+                service_end = boundary if probing else ended
                 print("controller_api_check " + json.dumps({
-                    "phase": phase, "elapsed_ms": elapsed, "healthy": healthy,
+                    "phase": phase, "elapsed_ms": duration(started, ended), "healthy": healthy,
+                    "service_ms": None if phase == "noop" else duration(started, service_end),
+                    "probe_ms": duration(boundary, ended) if probing else None,
+                    "probe_attempts": attempts, "scheduled_wait_ms": wait_ms,
                 }), file=sys.stderr, flush=True)
             except Exception:
                 # Diagnostics must never trigger or suppress rollback.
@@ -173,11 +220,14 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
                 emit("deploy-started")
                 installed = install()
                 if installed is False:
-                    # The installer explicitly confirmed an unchanged, healthy release.
-                    # Do not restart the API merely because CI ran again.
                     _require_original(executable, original)
-                    check_api("noop")
-                    _require_original(executable, original)
+                    try:
+                        check_api("noop")
+                    finally:
+                        # A failed probe still fails deployment. Only disarm
+                        # rollback after proving there is nothing to restore.
+                        _require_original(executable, original)
+                        changed = False
                     emit("deploy-skipped")
                     return
                 activated = _snapshot(executable)

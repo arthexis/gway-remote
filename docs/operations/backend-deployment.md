@@ -136,6 +136,14 @@ against that digest before installation and again before restoration. A
 mismatch stops the operation. A claimed no-op must preserve the original
 bytes and metadata across authenticated health verification.
 
+If the installer explicitly skips and the probe fails, the controller checks
+the executable again. When both snapshots match the original, the deployment
+fails without reinstalling the same file, restarting the API or publishing
+a new receipt. The previous receipt describes historical success only.
+Inspect service health and authentication before considering recovery.
+Drift or inability to verify the executable keeps rollback armed. A failed
+installer or a real activation still follows the ordinary rollback path.
+
 After restoration the installer checks the original bytes and metadata
 before restarting the API and again after active service and authenticated
 health checks. Only then can it report `rollback-verified`. The deployment
@@ -159,3 +167,50 @@ or null times and report the count excluded. Never assume a missing line
 means zero downtime. The interval includes service manager and probe latency.
 It does not measure the actual outage or cover isolated MCP and Watchtower.
 File verification, receipt publication and joint acceptance remain separate.
+
+Use `service_ms` for restart through the active check and `probe_ms` for
+the authenticated probe including retry waits. Each interval rounds down
+independently to milliseconds. A noop has no service interval. A service
+failure before probing has no probe interval. Missing clock readings leave
+affected intervals null. The built-in probe reports `probe_attempts` on
+success, counting the initial request. Use `scheduled_wait_ms` for the
+requested sleep budget, excluding network and scheduler latency. Null means
+unavailable. Before P3.7 each retry scheduled one second.
+
+For the default 15 attempts, a refused connection during the first eight
+attempts schedules a half-second pause. Other early failures retain the
+one-second pause. The final four waits share the saved time equally, up to
+two seconds per wait. This preserves the 14-second total sleep budget and
+the two-second request timeout. Fast startups can be detected sooner.
+Late startups can take longer to detect. Compare healthy samples at similar
+load and report the phase, attempt count and scheduled wait alongside timing.
+
+## Isolated MCP release integrity on 001
+
+After checking the process and HTTP endpoint, the local stager verifies the
+selected release again against the manifest digest captured before startup.
+A same-revision check repeats verification without restarting the service.
+If activation fails, the stager stops the candidate and verifies the previous
+release before switching back and again after its service checks. If that
+proof fails, the service may be stopped and the transition journal remains.
+Inspect the selected revision and both releases before authorizing recovery.
+Never clear the journal or delete unexpected files to force convergence.
+
+A file-set mismatch reports counts of extra files, missing files and extra
+files ending in `.pyc`. The last count is a subset of extras and does not
+identify the writer. Preserve evidence for operator review. These checks
+do not change Watchtower admission or coordination claims.
+
+## Watchtower verification before reopening admission
+
+During supervised finish, the stager checks both recorded manifests and the
+selected pointer again after HTTP and process checks. This also applies when
+resuming an already verified selection. Prepared recovery repeats its original
+pointer, manifest and unit checks after HTTP health and before invoking the
+ownership helper. An integrity failure at these checks leaves the journal in
+place and prevents this path from thawing admission or archiving success.
+
+Inspect the retained phase, both releases and existing claims independently.
+A retained journal alone cannot establish whether admission is frozen. A
+compatible transition may have acquired no fence, and an earlier thaw may
+have completed without acknowledgement. Preserve quarantine and receipts.
