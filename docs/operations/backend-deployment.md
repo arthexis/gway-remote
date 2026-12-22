@@ -247,6 +247,22 @@ activation. An ambiguous service state or failed active proof stops
 reconciliation for operator inspection. Preserve the journal and inspect
 both releases and service state before any further action.
 
+On activation failure, 001 records `local_rollback` before attempting
+the compensating stop. If interrupted, an authorized repeat for the same
+target can only recover the previous revision. A fully stopped service
+can start on the verified previous release. An already running original
+must prove its pinned launcher, HTTP health, stable PID and unchanged
+manifest, selection and journal. An active candidate or ambiguous state
+requires operator inspection. Watchtower rejects this local-only phase.
+
+Even after successful recovery the command exits with an error reporting
+`local rollback verified, candidate deployment failed`. Preserve the
+failed deployment record. Never use a repeat to obtain a green run.
+If recording the rollback fails, compensation stops before the service
+change. Older or unwritten rollback decisions leave no direction in a
+prepared journal. Inspect the original run and service evidence before
+deciding how to recover them.
+
 A file-set mismatch reports counts of extra files, missing files and extra
 files ending in `.pyc`. The last count is a subset of extras and does not
 identify the writer. Preserve evidence for operator review. These checks
