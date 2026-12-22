@@ -163,6 +163,21 @@ class GatewayNodeInventoryTests(unittest.TestCase):
         self.assertEqual(result["nodes"][0]["execution_health"], "unverified")
         self.assertIs(result["nodes"][0]["execute_available"], False)
 
+    def test_doctor_is_opt_in_and_matches_public_snapshot(self):
+        from gway_remote.snapshot_doctor import diagnose
+        for tool, args in (("node_list", {}), ("node_capabilities", {"node": "gway-001"})):
+            for enabled in (False, True):
+                status, response = self.rpc("tools/call", {"name": tool,
+                    "arguments": dict(args, doctor=True) if enabled else args})
+                self.assertEqual(status, 200)
+                data = json.loads(response["result"]["content"][0]["text"])
+                if tool == "node_capabilities":
+                    self.assertTrue(data["registered"])
+                if enabled:
+                    self.assertEqual(data.pop("doctor"), diagnose(data))
+                else:
+                    self.assertNotIn("doctor", data)
+
     def test_operational_metadata_is_same_in_both_read_tools(self):
         from datetime import datetime, timezone
         declared = {"status":"owner-declared", "source":"watchtower-owner-declaration",

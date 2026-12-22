@@ -195,3 +195,29 @@ Refresh the connection, repeat tools/list under the same identity and compare
 again. A mismatch alone cannot prove caching. If it persists, record the
 revision, time, counts and affected public names. Never resend a pending
 operation to refresh discovery.
+
+## Snapshot doctor (#1146 P4.2)
+
+Add `"doctor":true` to node_list (fleet), node_capabilities (one node) or
+node_inspect (one to three nodes, include the services section). The original
+response stays available alongside doctor.nodes. Read tools stay read-only.
+node_inspect still requires execute scope and runs the selected fixed probes
+once. Doctor itself issues no new request and never repairs, retries or grants.
+
+For the same report locally, send the decoded JSON object from the first MCP
+text block to `gway-remote doctor --from-stdin --json` (maximum 256 KiB and
+256 rows). Omit --json for compact text. Exit 0 means no attention requested
+for that snapshot, 1 means attention or missing evidence, 2 means invalid
+input. Saved input is historical and untrusted. Confirm request ownership
+before looking up a handle. Plain doctor and node doctor retain their local
+drift and enrollment checks.
+
+- A verified probe describes past execution. Check node_capabilities for current
+  scope and admission. Capacity remains unknown until negotiation.
+- inspect_connectivity means check link and observation age first. Do not reset
+  registration on that evidence. A closed gate requires maintenance review.
+- inspect_service_status means inspect the reported units on that node. The
+  failed-unit list is capped at 16. An empty list cannot prove a particular
+  service is installed, running or healthy.
+- node_result means look up the original request_id. Never replay an uncertain
+  operation. Missing service data stays unknown.

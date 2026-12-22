@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .mcp_bearer import BearerVerifier
 from . import mcp_catalog_diagnostics as catalog_diagnostics
+from . import snapshot_doctor
 from .mcp_tool_scope import required_scope
 from .activity_feed_mcp import FEED_TOOLS, FEED_NAMES, call_feed
 from .artifact_mcp import ARTIFACT_TOOLS, ARTIFACT_NAMES, EXEC_NAMES as ARTIFACT_EXEC_NAMES, INTERNAL_SOURCE, call_artifact
@@ -55,6 +56,7 @@ EXEC_TOOLS = (
     {"name": "node_inspect", "_meta": EXEC_SECURITY,
      "description": "Run bounded diagnostics on up to three eligible nodes. Select sections or omit for all. Pending requests can be read with node_result.",
      "inputSchema": {"type": "object", "properties": {
+         "doctor": snapshot_doctor.OPTION,
          "nodes": {"type": "array", "minItems": 1, "maxItems": MAX_NODES,
                    "uniqueItems": True, "items": {"type": "string"}},
          "sections": {"type": "array", "minItems": 1, "maxItems": len(SECTIONS),
@@ -135,10 +137,10 @@ NODE_TOOLS = (
          "required": ["node", "application"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
     {"name": "node_list", "_meta": READ_SECURITY, "description": "List active enrolled nodes and owner-declared operational metadata (read-only; unclassified is not a lab assignment).",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+     "inputSchema": {"type": "object", "properties": {"doctor": snapshot_doctor.OPTION}, "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
     {"name": "node_capabilities", "_meta": READ_SECURITY, "description": "Inspect registration capability and owner-declared operational metadata for one enrolled node; no command execution.",
-     "inputSchema": {"type": "object", "properties": {"node": {"type": "string"}},
+     "inputSchema": {"type": "object", "properties": {"doctor": snapshot_doctor.OPTION, "node": {"type": "string"}},
                      "required": ["node"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
     {"name": "node_exec_preview", "_meta": READ_SECURITY, "description": "Preview a shell command for an attested node; never executes.",
@@ -960,8 +962,11 @@ class Handler(BaseHTTPRequestHandler):
                             return self._bridge_node_tool("node_exec", arguments, token)
                         return self.server.execution.exec(principal=principal, **arguments)
 
-                    selected = inspect_nodes(args, ledger=self.server.execution.ledger,
+                    explain, inspection = snapshot_doctor.options(args)
+                    selected = inspect_nodes(inspection, ledger=self.server.execution.ledger,
                                              principal=principal, execute=execute_inspection)
+                    if explain:
+                        selected = {**selected, "doctor": snapshot_doctor.diagnose(selected)}
                 elif name == "node_exec_diagnostic":
                     if set(args) != {"request_id"}:
                         raise ValueError("invalid diagnostic arguments")
@@ -1052,6 +1057,9 @@ class Handler(BaseHTTPRequestHandler):
             started = time.monotonic()
             arguments = payload["params"].get("arguments", {})
             try:
+                explain = False
+                if payload["params"]["name"] in {"node_list", "node_capabilities"}:
+                    explain, arguments = snapshot_doctor.options(arguments)
                 if self.server.bridge_transport is not None:
                     selected = self._bridge_node_tool(
                         payload["params"]["name"], arguments, token)
@@ -1074,6 +1082,8 @@ class Handler(BaseHTTPRequestHandler):
                 if (payload["params"]["name"] == "node_capabilities" and type(selected) is dict
                         and type(selected.get("readiness")) is dict):
                     selected["readiness"]["authorization"] = "execute_scope" if has_exec else "read_only"
+                if explain:
+                    selected = {**selected, "doctor": snapshot_doctor.diagnose(selected)}
                 result = {"content": [{"type": "text", "text": json.dumps(selected, separators=(",", ":"))}]}
             except (OSError, ValueError, PermissionError, KeyError, TypeError, json.JSONDecodeError) as exc:
                 from .execution_health import guidance
