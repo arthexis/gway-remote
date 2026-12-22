@@ -29,7 +29,12 @@ class DeploymentWorkflowTests(unittest.TestCase):
                 self.assertNotIn(prohibited, self.workflow)
 
     def test_stale_revision_skips_install(self):
-        self.assertEqual(self.workflow.count('test "$TARGET_SHA" = "$(gh api'), 6)
+        self.assertEqual(self.workflow.count('test "$TARGET_SHA" = "$(gh api'), 5)
+        verify = self.workflow.split("\n  verify:\n", 1)[1].split("\n  summary:", 1)[0]
+        self.assertLess(verify.index("branches/main"), verify.index("actions/checkout"))
+        self.assertIn('if [[ "$TARGET_SHA" != "$observed" ]]', verify)
+        self.assertIn('superseded_by=$observed', verify)
+        self.assertLess(verify.index("exit 1"), verify.index("actions/checkout"))
 
     def test_dedicated_runner_and_guarded_order(self):
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
