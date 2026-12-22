@@ -94,6 +94,29 @@ def phase_evidence(job, script):
     return {"job": outcome, "script": result}
 
 
+def check_skip(run_id, get=read):
+    """Confirm the hosted skip pattern without granting deployment credit."""
+    run, jobs = run_evidence(run_id, get)
+    # A later attempt cannot rule out host activity in an earlier attempt.
+    require(run["conclusion"] == "success" and run["run_attempt"] == 1)
+    hosted = {
+        "Classify push impact (hosted, read-only)": "Evaluate complete push range (fail closed)",
+        "Deployment execution summary": "Publish deployment outcomes",
+    }
+    skipped = {"watchtower-baseline", "Verify deployment compatibility", "deploy-local",
+               "deploy-watchtower-parallel", "deploy-watchtower-sequential", "verify"}
+    require(set(jobs) == skipped | set(hosted))
+    for name, job in jobs.items():
+        require(job["run_attempt"] == 1)
+        if name in hosted:
+            require(job["conclusion"] == "success")
+            step(job, hosted[name], "success")
+        else:
+            require(job["conclusion"] == "skipped" and not job.get("steps"))
+    return {"status": "backend_jobs_skipped", "run": run_id, "sha": run["head_sha"],
+            "attempt": 1, "deployment_verified": False}
+
+
 def inspect_run(run_id, get=read):
     run, jobs = run_evidence(run_id, get)
     require(run["conclusion"] in ("failure", "cancelled", "timed_out", "stale"))
@@ -119,16 +142,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("previous", type=int)
     parser.add_argument("successor", type=int, nargs="?")
-    parser.add_argument("--inspect", action="store_true",
-                        help="inspect one interrupted run without granting acceptance")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inspect", action="store_true",
+                      help="inspect one interrupted run without granting acceptance")
+    mode.add_argument("--check-skip", action="store_true",
+                      help="confirm skipped backend jobs on a single-attempt push")
     args = parser.parse_args()
-    if args.inspect != (args.successor is None):
-        parser.error("supply two runs or --inspect RUN_ID")
+    if (args.inspect or args.check_skip) != (args.successor is None):
+        parser.error("supply two runs, --inspect RUN_ID or --check-skip RUN_ID")
     try:
         if args.inspect:
             print(json.dumps(inspect_run(args.previous), sort_keys=True))
             return 1
-        report = reconcile(args.previous, args.successor)
+        if args.check_skip:
+            report = check_skip(args.previous)
+        else:
+            report = reconcile(args.previous, args.successor)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         print(json.dumps({"status": "unresolved", "action": "inspect_runs_and_receipts"}))
         return 1
