@@ -78,3 +78,27 @@ health; managed deployment still verifies and records those independently.
 The [Ansible deployment profiles](../ansible-deployment-profiles.md) describe
 the common CLI, managed receiver, controller, Watchtower and ABB entrypoints
 and their preflight, activation and verification boundaries.
+
+## Reconcile a superseded backend run
+
+If main advances between installation and joint verification, the verification
+guard stops before checkout. The summary records the observed main revision.
+A failed or malformed branch lookup cannot establish supersession. Preserve
+the failed run and its receipts. Never rerun a stale installer to obtain a
+green result.
+
+From a reviewed checkout with an authenticated GitHub CLI, use
+`python3 scripts/reconcile-backend-runs.py PREVIOUS_RUN_ID SUCCESSOR_RUN_ID`.
+Choose the original deployment and a later backend push that includes it.
+The command uses up to five read-only GitHub requests. It never contacts a
+node, triggers a workflow or changes an existing run.
+
+A verified_successor report requires successful installations on both hosts
+in both runs, a failed pre-check and skipped verification script in the
+original, a later successful joint verification and proven descendant
+history. This reports evidence for the successor only. Historical guard
+failures alone cannot distinguish branch movement from an API outage.
+A skipped, node-only, unrelated, partially rerun or incomplete successor
+may leave the result unresolved. Check individual jobs and local recovery
+journals through authorized operator procedures before considering any
+further action. A historical success does not establish current fleet health.
