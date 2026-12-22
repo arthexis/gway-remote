@@ -184,3 +184,19 @@ two seconds per wait. This preserves the 14-second total sleep budget and
 the two-second request timeout. Fast startups can be detected sooner.
 Late startups can take longer to detect. Compare healthy samples at similar
 load and report the phase, attempt count and scheduled wait alongside timing.
+
+## Isolated MCP release integrity on 001
+
+After checking the process and HTTP endpoint, the local stager verifies the
+selected release again against the manifest digest captured before startup.
+A same-revision check repeats verification without restarting the service.
+If activation fails, the stager stops the candidate and verifies the previous
+release before switching back and again after its service checks. If that
+proof fails, the service may be stopped and the transition journal remains.
+Inspect the selected revision and both releases before authorizing recovery.
+Never clear the journal or delete unexpected files to force convergence.
+
+A file-set mismatch reports counts of extra files, missing files and extra
+files ending in `.pyc`. The last count is a subset of extras and does not
+identify the writer. Preserve evidence for operator review. These checks
+do not change Watchtower admission or coordination claims.
