@@ -25,19 +25,34 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def health(token, *, attempts=HEALTH_ATTEMPTS, pause=time.sleep, request=urllib.request.urlopen):
+def health(token, *, attempts=HEALTH_ATTEMPTS, pause=time.sleep, request=None):
     """Return the one-based attempt on authenticated success, otherwise raise."""
+    if request is None:
+        request = urllib.request.urlopen
+    saved = 0.0
     for index in range(attempts):
+        refused = False
         try:
             req = urllib.request.Request(HEALTH_URL, headers={"Authorization": "Bearer " + token})
             with request(req, timeout=2) as response:
                 data = json.load(response)
             if data == {"status": "ok", "api": "gway-remote/v1"}:
                 return index + 1
-        except (OSError, ValueError, KeyError):
+        except OSError as exc:
+            refused = isinstance(getattr(exc, "reason", exc), ConnectionRefusedError)
+        except (ValueError, KeyError):
             pass
         if index + 1 < attempts:
-            pause(1)
+            delay = 1.0
+            # Redistribute only refused connections. Keep all 14 seconds of
+            # scheduled waits and never accelerate a response from the API.
+            if attempts == HEALTH_ATTEMPTS:
+                if index < 8 and refused:
+                    delay = 0.5
+                    saved += 0.5
+                elif index >= HEALTH_ATTEMPTS - 5:
+                    delay += saved / 4
+            pause(delay)
     raise RuntimeError("Authenticated mobile API health check failed")
 
 
@@ -149,6 +164,13 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
         probing = phase == "noop"
         boundary = started if probing else None
         attempts = None
+        wait_ms = None
+
+        def pause(seconds):
+            nonlocal wait_ms
+            wait_ms += int(seconds * 1000)
+            time.sleep(seconds)
+
         healthy = False
         try:
             if not probing:
@@ -156,7 +178,11 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
                 systemctl("is-active", "--quiet", SERVICE)
                 boundary = timestamp()
                 probing = True
-            result = probe(token)
+            if probe is health:
+                wait_ms = 0
+                result = probe(token, pause=pause)
+            else:
+                result = probe(token)
             healthy = True
             if type(result) is int and 1 <= result <= HEALTH_ATTEMPTS:
                 attempts = result
@@ -168,7 +194,7 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
                     "phase": phase, "elapsed_ms": duration(started, ended), "healthy": healthy,
                     "service_ms": None if phase == "noop" else duration(started, service_end),
                     "probe_ms": duration(boundary, ended) if probing else None,
-                    "probe_attempts": attempts,
+                    "probe_attempts": attempts, "scheduled_wait_ms": wait_ms,
                 }), file=sys.stderr, flush=True)
             except Exception:
                 # Diagnostics must never trigger or suppress rollback.
