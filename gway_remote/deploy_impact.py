@@ -30,6 +30,10 @@ ANDROID_DELIVERY_PATHS = frozenset({
     ".github/workflows/android-release-candidate-promote.yml",
     ".github/workflows/android-release-candidate.yml",
     "docs/android-single-release-candidate.md",
+    # #1157 changed only this checklist and two release-channel tests.
+    "docs/android-bridge-acceptance.md",
+    "tests/infrastructure/test_android_rc_external.py",
+    "tests/infrastructure/test_android_rc_external_promotion.py",
     "gway_remote/android_canary_certificate.py",
     "gway_remote/android_release_candidate.py",
     "gway_remote/android_rc_health.py",
