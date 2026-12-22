@@ -102,3 +102,28 @@ A skipped, node-only, unrelated, partially rerun or incomplete successor
 may leave the result unresolved. Check individual jobs and local recovery
 journals through authorized operator procedures before considering any
 further action. A historical success does not establish current fleet health.
+
+## Inspect interrupted activation
+
+After a failed or cancelled backend push finishes, run
+`python3 scripts/reconcile-backend-runs.py --inspect RUN_ID` from a reviewed
+checkout with authenticated GitHub CLI. This also works when cancellation
+prevented the hosted summary from running. It makes at most two GET requests
+and always exits 1 (unresolved). A missing job, incomplete page, wrong branch
+or inconsistent attempt can leave only generic guidance.
+
+Read the job and script outcomes separately. A skipped script is evidence
+only for that attempt. A successful script followed by job failure may have
+already installed a release. Unknown, failed or cancelled steps cannot prove
+whether activation or rollback took effect. Review both lanes if both have
+evidence. For reruns, inspect earlier attempts as well.
+
+- On 001 compare the protected controller receipt, active isolated MCP
+  revision and health. The receipt can precede isolated MCP convergence.
+- On Watchtower check the local supervisor, pending journal, retained claims,
+  active revision and follow-on playbooks independently of 001. A runner
+  cancellation can leave supervised work running. Preserve locks and claims.
+- Compare admission, current main and joint verification. Never replay an
+  uncertain operation, clear a journal or infer rollback from Actions alone.
+  Escalate discrepancies for separately authorized recovery. A later green
+  run cannot resolve an interrupted installer through the two-run check.

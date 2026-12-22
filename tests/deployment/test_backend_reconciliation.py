@@ -99,3 +99,84 @@ class ReconciliationTests(unittest.TestCase):
                     capture_output=True)
                 self.assertEqual(result.returncode, code)
                 self.assertEqual(out.read_text().strip(), expected)
+
+    def inspect(self):
+        return MODULE["inspect_run"](1, self.responses.__getitem__)
+
+    def test_interrupted_remote_after_local_success(self):
+        jobs = self.responses["actions/runs/1/attempts/1/jobs?per_page=100"]["jobs"]
+        for outcome in ("cancelled", "timed_out", "failure"):
+            self.responses["actions/runs/1"]["conclusion"] = outcome
+            jobs[2]["conclusion"] = outcome
+            jobs[2]["steps"][0]["conclusion"] = outcome
+            jobs[3].update(conclusion="skipped", steps=None)
+            report = self.inspect()
+            self.assertEqual(report["action"], "do_not_replay")
+            self.assertEqual(report["status"], "unresolved")
+            self.assertEqual(report["gway-001"]["script"], "success")
+            self.assertEqual(report["watchtower"]["sequential"]["script"], outcome)
+            self.assertEqual(len(report["checks"]), 3)
+            with self.assertRaises(ValueError):
+                self.check_pair()
+
+    def test_parallel_and_missing_step_preserve_uncertainty(self):
+        jobs = self.responses["actions/runs/1/attempts/1/jobs?per_page=100"]["jobs"]
+        jobs[0].update(conclusion="failure", steps=[])
+        jobs[1].update(conclusion="failure", steps=jobs[2]["steps"])
+        jobs[2].update(conclusion="skipped", steps=None)
+        report = self.inspect()
+        self.assertEqual(report["gway-001"]["script"], "unknown")
+        self.assertEqual(report["watchtower"]["parallel"], {"job": "failure", "script": "success"})
+        self.assertEqual(len(report["checks"]), 3)
+        jobs[1]["steps"][0]["conclusion"] = "skipped"
+        self.assertEqual(len(self.inspect()["checks"]), 2)
+
+    def test_inspect_incomplete_ambiguous_or_successful_run(self):
+        with self.assertRaises(ValueError):
+            MODULE["inspect_run"](2, self.responses.__getitem__)
+        page = self.responses["actions/runs/1/attempts/1/jobs?per_page=100"]
+        steps = page["jobs"][0]["steps"]
+        steps.append(steps[0])
+        with self.assertRaises(ValueError):
+            self.inspect()
+        steps.pop()
+        page["jobs"].pop()
+        page["total_count"] -= 1
+        with self.assertRaises(KeyError):
+            self.inspect()
+
+    def test_cli_inspection_is_read_only_and_never_accepts(self):
+        import json
+        from unittest.mock import patch
+        self.responses["actions/runs/1"]["run_attempt"] = 2
+        self.responses["actions/runs/1/attempts/2/jobs?per_page=100"] = self.responses[
+            "actions/runs/1/attempts/1/jobs?per_page=100"]
+        with patch("sys.argv", ["tool", "--inspect", "1"]), patch("builtins.print") as output, \
+                patch("subprocess.run") as gh:
+            gh.side_effect = [subprocess.CompletedProcess([], 0, json.dumps(self.responses[path]))
+                              for path in ("actions/runs/1", "actions/runs/1/attempts/2/jobs?per_page=100")]
+            self.assertEqual(MODULE["main"](), 1)
+            self.assertEqual(gh.call_count, 2)
+            for call in gh.call_args_list:
+                self.assertEqual(call.args[0][:6], ["gh", "api", "--hostname", "github.com", "--method", "GET"])
+            report = json.loads(output.call_args.args[0])
+            self.assertIn("inspect_prior_attempts_on_both_hosts", report["checks"])
+
+    def test_summary_routes_interrupted_jobs_only(self):
+        summary = WORKFLOW.split("\n  summary:\n", 1)[1]
+        script = textwrap.dedent(summary.split("run: |\n", 1)[1])
+        for local, verify, moved, expected in (
+            ("failure", "skipped", "", "--inspect 123"),
+            ("success", "cancelled", "", "--inspect 123"),
+            ("success", "failure", "a" * 40, "123 SUCCESSOR_RUN_ID"),
+            ("success", "success", "", "Joint verification passed"),
+        ):
+            with tempfile.TemporaryDirectory() as root:
+                out = Path(root) / "summary"
+                subprocess.run(["bash", "-c", script], check=True, env=dict(
+                    MODE="false", PLAN="success", LOCAL=local, VERIFY=verify,
+                    SUPERSEDED_BY=moved, ADMISSION="success", DEPLOY="true",
+                    WATCHTOWER_DEPLOY="true", PARALLEL="skipped", SEQUENTIAL="success",
+                    GITHUB_RUN_ID="123", GITHUB_SHA="b" * 40, GITHUB_STEP_SUMMARY=str(out)))
+                self.assertIn(expected, out.read_text())
+                self.assertEqual("--inspect" in out.read_text(), "--inspect" in expected)
