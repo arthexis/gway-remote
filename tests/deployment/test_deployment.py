@@ -5,6 +5,7 @@ import pathlib
 import socket
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import Mock, patch
 
 from gway_remote.deployment import deploy, health, local_api_token, SERVICE
@@ -67,9 +68,9 @@ class DeploymentTests(unittest.TestCase):
                 self.run_deploy()
         self.assertEqual(self.measurements(output), [
             {"phase": "activation", "healthy": False, "elapsed_ms": 12,
-             "service_ms": 4, "probe_ms": 8, "probe_attempts": None},
+             "service_ms": 4, "probe_ms": 8, "probe_attempts": None, "scheduled_wait_ms": None},
             {"phase": "rollback", "healthy": True, "elapsed_ms": 20,
-             "service_ms": 9, "probe_ms": 11, "probe_attempts": None},
+             "service_ms": 9, "probe_ms": 11, "probe_attempts": None, "scheduled_wait_ms": None},
         ])
         self.assertNotIn("secret", output.getvalue())
         self.assertNotIn("health failed", output.getvalue())
@@ -96,6 +97,19 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(sample["probe_attempts"], 3)
         self.assertEqual(request.call_count, 3)
         self.assertEqual(pause.call_count, 2)
+
+    def test_builtin_probe_reports_scheduled_wait_without_real_sleep(self):
+        self.probe = health
+        responses = [urllib.error.URLError(ConnectionRefusedError()), ConnectionRefusedError(),
+                     io.BytesIO(b'{"status":"ok","api":"gway-remote/v1"}')]
+        with patch("urllib.request.urlopen", side_effect=responses), patch(
+                "gway_remote.deployment.time.sleep") as sleep, patch(
+                "sys.stderr", new_callable=io.StringIO) as output:
+            self.run_deploy()
+        sample, = self.measurements(output)
+        self.assertEqual(sample["probe_attempts"], 3)
+        self.assertEqual(sample["scheduled_wait_ms"], 1000)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.5, 0.5])
 
     def test_restart_failure_does_not_imply_probe(self):
         self.fail_restart = True
@@ -396,6 +410,35 @@ class DeploymentTests(unittest.TestCase):
                 env.write_text(content)
                 with self.assertRaisesRegex(RuntimeError, "credential unavailable or ambiguous"):
                     local_api_token(execute=execute)
+
+
+class HealthRetryTests(unittest.TestCase):
+    def exhausted(self, failures):
+        waits = []
+        request = Mock(side_effect=failures)
+        with self.assertRaisesRegex(RuntimeError, "health check failed"):
+            health("fixture", pause=waits.append, request=request)
+        self.assertEqual(request.call_count, 15)
+        self.assertEqual(len(waits), 14)
+        self.assertEqual(sum(waits), 14)
+        return waits
+
+    def test_refused_startup_preserves_last_attempt(self):
+        self.assertEqual(self.exhausted(ConnectionRefusedError()),
+                         [0.5] * 8 + [1] * 2 + [2] * 4)
+
+    def test_mixed_failures_only_shorten_refusals(self):
+        failures = [ConnectionRefusedError(), TimeoutError(), ValueError(),
+                    urllib.error.URLError(ConnectionRefusedError())] + [OSError()] * 11
+        self.assertEqual(self.exhausted(failures), [0.5, 1, 1, 0.5] + [1] * 6 + [1.25] * 4)
+
+    def test_http_error_and_custom_limit_retain_cadence(self):
+        error = urllib.error.HTTPError("http://fixture", 403, "denied", {}, None)
+        self.assertEqual(self.exhausted(error), [1] * 14)
+        waits = []
+        with self.assertRaises(RuntimeError):
+            health("fixture", attempts=3, pause=waits.append, request=Mock(side_effect=ConnectionRefusedError()))
+        self.assertEqual(waits, [1, 1])
 
 
 if __name__ == "__main__":

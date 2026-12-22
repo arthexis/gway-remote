@@ -165,6 +165,14 @@ the authenticated probe including retry waits. Each interval rounds down
 independently to milliseconds. A noop has no service interval. A service
 failure before probing has no probe interval. Missing clock readings leave
 affected intervals null. The built-in probe reports `probe_attempts` on
-success, counting the initial request. With the current policy, each retry
-adds a scheduled one-second pause. This wait affects detection time even
-if the service becomes ready sooner. A missing count gives no retry evidence.
+success, counting the initial request. Use `scheduled_wait_ms` for the
+requested sleep budget, excluding network and scheduler latency. Null means
+unavailable. Before P3.7 each retry scheduled one second.
+
+For the default 15 attempts, a refused connection during the first eight
+attempts schedules a half-second pause. Other early failures retain the
+one-second pause. The final four waits share the saved time equally, up to
+two seconds per wait. This preserves the 14-second total sleep budget and
+the two-second request timeout. Fast startups can be detected sooner.
+Late startups can take longer to detect. Compare healthy samples at similar
+load and report the phase, attempt count and scheduled wait alongside timing.
