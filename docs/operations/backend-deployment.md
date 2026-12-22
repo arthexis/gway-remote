@@ -273,6 +273,14 @@ and any unexpected files. Inspect the journal, pointer and manifests before
 considering separately authorized recovery. The check does not roll back
 follow-on playbooks or prove continuous integrity between observations.
 
+The shared runtime verifier reports `immutable release manifest missing`
+when the selected release lacks a manifest and `immutable release manifest invalid`
+for decoding failures or duplicate JSON keys, including repeated file names
+in the digest map. Preserve the release and journal for inspection. Compare
+with the reviewed build and recorded digest before recovery. Never rewrite
+the manifest in place or choose between conflicting values. Verification
+still binds the original bytes, including whitespace.
+
 ## Avoid bytecode in immutable MCP releases
 
 Prefer the pinned release launcher, which disables bytecode before importing
