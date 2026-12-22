@@ -237,6 +237,16 @@ proof fails, the service may be stopped and the transition journal remains.
 Inspect the selected revision and both releases before authorizing recovery.
 Never clear the journal or delete unexpected files to force convergence.
 
+If an authorized repeat on 001 finds a prepared local journal with the
+target already selected and running, it verifies the pinned process and
+HTTP health without another stop or start. Both manifest digests must
+match before and after probing. The service PID, pointer and journal must
+remain stable before publishing the previous link and clearing the journal.
+An inactive target with zero main and control PIDs follows ordinary
+activation. An ambiguous service state or failed active proof stops
+reconciliation for operator inspection. Preserve the journal and inspect
+both releases and service state before any further action.
+
 A file-set mismatch reports counts of extra files, missing files and extra
 files ending in `.pyc`. The last count is a subset of extras and does not
 identify the writer. Preserve evidence for operator review. These checks

@@ -791,6 +791,76 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 STAGE, "verify_local", side_effect=verify):
             STAGE.local_converge(self.prefix, target)
 
+    def interrupted_local_start(self):
+        original, candidate = self.staged_pair()
+        # Simulate process loss after the pointer switch and successful start.
+        with self.assertRaises(KeyboardInterrupt):
+            self.converge_fixture(candidate.name, KeyboardInterrupt())
+        self.assertEqual((self.prefix / "current").resolve(), candidate)
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+        return original, candidate
+
+    def test_local_resume_verifies_running_candidate_without_second_outage(self):
+        original, candidate = self.interrupted_local_start()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local") as verify, patch.object(STAGE, "switch_pointer") as switch:
+            STAGE.local_converge(self.prefix, candidate.name)
+            verify.assert_called_once_with(self.prefix, candidate.name)
+            self.assertEqual((self.prefix / "previous").resolve(), original)
+            self.assertIsNone(STAGE.read_journal(self.prefix))
+            STAGE.local_converge(self.prefix, candidate.name)
+            self.assertEqual(verify.call_count, 2)
+            switch.assert_not_called()
+            self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+
+    def test_local_resume_keeps_evidence_when_active_proof_fails(self):
+        original, candidate = self.interrupted_local_start()
+        journal = (self.prefix / STAGE.JOURNAL).read_bytes()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        for failure in ("health", "candidate", "previous"):
+            manifest = (original if failure == "previous" else candidate) / "manifest.json"
+            raw = manifest.read_bytes()
+
+            def verify(prefix, revision):
+                if failure == "health":
+                    raise RuntimeError("health unavailable")
+                manifest.write_bytes(raw + b" ")
+
+            with self.subTest(failure=failure), patch.object(
+                    STAGE, "local_service", return_value=active) as service, patch.object(
+                    STAGE, "verify_local", side_effect=verify):
+                with self.assertRaisesRegex(RuntimeError, "health unavailable|manifest changed"):
+                    STAGE.local_converge(self.prefix, candidate.name)
+                self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+                self.assertEqual((self.prefix / STAGE.JOURNAL).read_bytes(), journal)
+                self.assertEqual((self.prefix / "current").resolve(), candidate)
+            manifest.write_bytes(raw)
+
+    def test_local_resume_requires_stable_service_before_cleanup(self):
+        _, candidate = self.interrupted_local_start()
+        journal = (self.prefix / STAGE.JOURNAL).read_bytes()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        for states in ([dict(active, ControlPID="42")], [dict(active, ActiveState="activating")],
+                       [dict(active, ActiveState="inactive")], [active, dict(active, MainPID="456")]):
+            with self.subTest(states=states), patch.object(
+                    STAGE, "local_service", side_effect=states) as service, patch.object(STAGE, "verify_local"):
+                with self.assertRaisesRegex(RuntimeError, "local activation"):
+                    STAGE.local_converge(self.prefix, candidate.name)
+                self.assertEqual((self.prefix / STAGE.JOURNAL).read_bytes(), journal)
+                self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+
+    def test_local_resume_stopped_candidate_uses_normal_activation(self):
+        original, candidate = self.interrupted_local_start()
+        inactive = {"ActiveState": "inactive", "MainPID": "0", "ControlPID": "0"}
+        with patch.object(STAGE, "local_service", return_value=inactive) as service, patch.object(
+                STAGE, "verify_local") as verify:
+            STAGE.local_converge(self.prefix, candidate.name)
+            verify.assert_called_once_with(self.prefix, candidate.name)
+            self.assertEqual([c.args[0] for c in service.call_args_list], ["show", "stop", "show", "start"])
+            self.assertEqual((self.prefix / "previous").resolve(), original)
+            self.assertIsNone(STAGE.read_journal(self.prefix))
+
     def test_local_candidate_bytecode_after_start_restores_verified_original(self):
         original, candidate = self.staged_pair()
         extra = candidate / "private-name.pyc"
