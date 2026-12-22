@@ -181,7 +181,7 @@ def dispatch(args, parser):
                     parser.error("register inspection accepts only a node filter, --json and --all")
                 if args.target == "history" and not args.session_id:
                     parser.error("register history requires a node")
-                from ..registration_status import render_history, render_status
+                from ..registration_status import next_action, render_history, render_status
                 if args.target == "history" or args.all or (args.json and not args.session_id):
                     rows = ledger.bootstrap_status(args.session_id, all_rows=args.all or args.target == "history")
                     print(json.dumps(rows, sort_keys=True) if args.json else render_history(rows))
@@ -191,6 +191,7 @@ def dispatch(args, parser):
                     observed = observe(ledger.path)
                     for row in rows:
                         row["reachability"] = observed.get(row["device"], {}).get("reachable", "unknown")
+                        row["next_action"] = next_action(row)
                     print(json.dumps(rows, sort_keys=True) if args.json else render_status(rows))
             elif args.target == "revoke":
                 if not args.session_id or args.repair_host_identity or args.replace or args.profile or args.collector_config_stdin or args.all:
@@ -262,7 +263,7 @@ def dispatch(args, parser):
         except RegistrationLifecycleError as exc:
             parser.exit(1, "gway-remote: " + str(exc) + "\n")
         except EnrollmentFailure:
-            parser.exit(1, "gway-remote: enrollment reconciliation incomplete; inspect register status NODE and retry the authorized reset if pending\n")
+            parser.exit(1, "gway-remote: enrollment reconciliation incomplete; inspect register status NODE and review register reset NODE --dry-run if pending\n")
         except (OSError, ValueError, KeyError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as exc:
             parser.exit(1, "gway-remote: Watchtower registration unavailable: "
                         + type(exc).__name__ + "\n")
