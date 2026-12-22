@@ -321,11 +321,12 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                 "concurrent_jobs_per_node": configured_max_active()}
     if op == "runtime_profiles":
         from .node_exec_profile_policy import allowed_profiles
-        from .node_exec_worker import configured_max_active, profile_memory_capacity
+        from .node_exec_worker import configured_max_active, profile_memory_capacity, memory_delegated
         capacity = configured_max_active()
+        delegated = memory_delegated()
         profiles = {p: seconds for p, seconds in allowed_profiles(host).items()
-                    if PROFILE_SLOT_COSTS[p] <= capacity}
-        memory_capacity = profile_memory_capacity()
+                    if delegated and PROFILE_SLOT_COSTS[p] <= capacity}
+        memory_capacity = profile_memory_capacity() if delegated else 0
         return {"node": host, "request_id": rid, "profile_version": PROFILE_PROTOCOL_VERSION,
                 "profiles": profiles, "concurrent_jobs_per_node": capacity,
                 "memory_profile_version": MEMORY_PROFILE_VERSION,
@@ -418,9 +419,13 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             return {'node':host,'request_id':rid,'status':'accepted'}
         return jobs.probe_result(rid)
     if op == "submit":
+        from .node_exec_worker import ExecutorBusy
         validate_command(host, req["command"])
         try:
             jobs.submit(host, req["command"], request_id=rid)
+        except ExecutorBusy:
+            return {"node": host, "request_id": rid, "status": "rejected",
+                    "reason": "capacity_exhausted"}
         except RuntimeError as exc:
             # Only an exact, locally proven worker-readiness condition is typed.
             # Never send exception text, commands or host configuration.

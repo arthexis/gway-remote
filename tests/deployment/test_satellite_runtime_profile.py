@@ -145,8 +145,11 @@ class SatelliteRuntimeProfileTests(unittest.TestCase):
         target = self.tmp / ("b" * 64)
         self.patch_module("gway_remote.node_exec_identity",
                           types.SimpleNamespace(selected_user=lambda: "operator"))
+        delegated = mock.Mock(return_value=False)
+        self.patch(maint.pwd, "getpwnam", lambda user: types.SimpleNamespace(pw_uid=1002))
         self.patch_module("gway_remote.node_exec_worker",
                           types.SimpleNamespace(configured_max_active=lambda: 4,
+                                                memory_delegated=delegated,
                                                 profile_memory_capacity=lambda: 2**30))
         self.patch(maint.socket, "gethostname", lambda: "gway-005")
         self.patch(maint, "live_package", lambda: target if "install" in calls else current)
@@ -169,6 +172,11 @@ class SatelliteRuntimeProfileTests(unittest.TestCase):
             self.assertEqual(calls, ["install", "policy"])
             return reply_for(payload)
         self.patch(maint, "run_as", as_user)
+        with self.assertRaisesRegex(RuntimeError, "memory controller"):
+            maint.node_reconcile("gway-005", "c" * 40, apply=True)
+        delegated.assert_called_once_with(1002)
+        self.assertEqual(calls, [])
+        delegated.return_value = True
         self.assertEqual(maint.node_reconcile("gway-005", "c" * 40, apply=False)["phase"], "node-plan")
         self.assertEqual(calls, [])
         report = maint.node_reconcile("gway-005", "c" * 40, apply=True)

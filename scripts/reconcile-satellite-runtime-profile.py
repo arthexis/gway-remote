@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import secrets
@@ -152,11 +153,13 @@ def live_package():
 def node_reconcile(node, revision, *, apply):
     from gway_remote.node_exec_identity import selected_user
     from gway_remote.node_exec_profile_policy import allowed_profiles, enable_standard
-    from gway_remote.node_exec_worker import configured_max_active, profile_memory_capacity
+    from gway_remote.node_exec_worker import configured_max_active, profile_memory_capacity, memory_delegated
     require_node(node, socket.gethostname().split(".", 1)[0])
     previous = live_package()
     before = fingerprint()
     user = selected_user()
+    if not memory_delegated(pwd.getpwnam(user).pw_uid):
+        raise RuntimeError("executor memory controller unavailable or not delegated")
     run(["/usr/bin/python3", "-I", "-B", str(SOURCE / "scripts/verify-exec-relay-policy.py"),
          "--user", user])
     require_capacity(configured_max_active(), profile_memory_capacity())

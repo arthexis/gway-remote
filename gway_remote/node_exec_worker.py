@@ -176,6 +176,28 @@ def _cgroup_identity():
     return boot, namespace
 
 
+def memory_delegated(uid=None):
+    """Read only the unified hierarchy for the selected systemd user manager."""
+    uid = os.geteuid() if uid is None else uid
+    manager = CGROUP_ROOT / "user.slice" / f"user-{uid}.slice" / f"user@{uid}.service"
+    try:
+        _cgroup_identity()
+        control = (manager / "cgroup.subtree_control").stat()
+        return (control.st_uid == uid and bool(control.st_mode & stat.S_IWUSR)
+                and all("memory" in (path / "cgroup.controllers").read_text().split()
+                        for path in (CGROUP_ROOT, manager)))
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _memory_matches(group, job_id, expected):
+    try:
+        limit = _cgroup_path(group, job_id) / "memory.max"
+        return limit.read_text().strip() == str(expected)
+    except (OSError, ValueError):
+        return False
+
+
 def _cgroup_path(group, job_id):
     parts = group.split("/")
     if (not group.startswith("/") or len(parts) < 2
@@ -496,6 +518,8 @@ class Jobs:
                 return job_id
             if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
                 raise RuntimeError("executor admission closed")
+            if memory > DEFAULT_MEMORY_BYTES and not memory_delegated():
+                raise RuntimeError("executor admission closed")
             active = self.active_slots(db)
             from .node_exec_contract import RELAY_ONLY_NODE
             managed = node != RELAY_ONLY_NODE
@@ -625,7 +649,7 @@ class Jobs:
     def row(self, job_id):
         unit_name(job_id)
         with self.connection() as db:
-            record = db.execute("SELECT j.*,r.seconds AS runtime_seconds FROM jobs j "
+            record = db.execute("SELECT j.*,r.seconds AS runtime_seconds,r.memory_max_bytes AS bound_bytes FROM jobs j "
                                 "LEFT JOIN job_runtime_profile r ON r.id=j.id WHERE j.id=?", (job_id,)).fetchone()
         if record is None:
             raise ValueError("job not found")
@@ -1088,6 +1112,12 @@ def worker(database, job_id, *, managed=False):
         if profiled:
             _permit_profile_transition(db, job_id, False)
     # Capture into a bounded spool. No command output enters the service journal.
+    if _is_stale(row):
+        _save_outcome(jobs, job_id, "failed", None, b"queue_deadline_exceeded", False, managed=managed)
+        return 1
+    if profiled and not _memory_matches(binding[0], job_id, row["bound_bytes"]):
+        _save_outcome(jobs, job_id, "failed", None, b"memory_limit_unverified", False, managed=True)
+        return 1
     output = bytearray()
     truncated = False
     try:

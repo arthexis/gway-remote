@@ -69,13 +69,19 @@ class AuthorizedExecution:
         if not candidates:
             raise PermissionError("gateway runtime profile not enabled")
         rid = secrets.token_hex(16)
-        try:
+        # One reconnect for a read-only capability refresh, sharing the original budget.
+        for attempt in range(2):
             if time.monotonic() >= deadline:
-                raise TimeoutError("profile negotiation deadline exhausted")
-            reply = self.relay.transport.invoke({"operation":"runtime_profiles", "node":node, "request_id":rid},
-                                                deadline=deadline)
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            raise PermissionError("node runtime profile negotiation unavailable") from None
+                raise PermissionError("node runtime profile negotiation unavailable")
+            try:
+                reply = self.relay.transport.invoke({"operation":"runtime_profiles", "node":node, "request_id":rid},
+                                                    deadline=deadline)
+                break
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                transient = (isinstance(exc, (ConnectionError, TimeoutError, subprocess.TimeoutExpired))
+                             or isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 255)
+                if attempt or not transient:
+                    raise PermissionError("node runtime profile negotiation unavailable") from None
         if (type(reply) is not dict or reply.get("node") != node or reply.get("request_id") != rid
                 or type(reply.get("profile_version")) is not int
                 or reply["profile_version"] != PROFILE_PROTOCOL_VERSION
@@ -121,6 +127,7 @@ class AuthorizedExecution:
         if profile is not None:
             binding = self.ledger.profile_binding(request_id)
             response.update(profile=profile, **profile_wire_fields(binding))
+        if profile is not None or status == "failed":
             reason = self.ledger.profile_rejection(request_id)
             if reason is not None:
                 response["reason"] = reason
@@ -230,6 +237,8 @@ class AuthorizedExecution:
             return self._execution_start_receipt(request_id, node, status, profile) | (
                 {"failure_stage":response["failure_stage"]} if "failure_stage" in response else {}) | (
                 {"reason":evidence["reason"]} if evidence.get("reason") == "dispatch_deadline_exhausted" else {})
+        if status == "failed" and evidence.get("reason") == "capacity_exhausted":
+            response["reason"] = evidence["reason"]
         if status != "dispatched" or wait_seconds == 0:
             return response
         deadline = min(inline_cutoff, time.monotonic() + wait_seconds)

@@ -98,3 +98,32 @@ under a root-owned writer lock; existing policy entries and file mode
 are preserved. Do not concurrently hand-edit the policy while using the
 operator action. No restart is needed for policy reads.
 
+### P1.3 acceptance and recovery (#1124, #775)
+
+Run the existing node plan before opting in. The selected user's systemd
+manager must have the unified memory controller and delegated subtree control.
+The receiver withholds experimental profiles if either check fails. A worker
+checks its own bound unit's memory.max before spawning the payload. Missing,
+unlimited or mismatched values produce memory_limit_unverified and a failed
+result after cleanup. Default jobs and periodic probes retain their existing
+memory policy. Never enable an additional profile as a recovery shortcut.
+
+On a Pi, inspect /proc/cmdline, /sys/fs/cgroup/cgroup.controllers and the
+selected user manager's cgroup.controllers and cgroup.subtree_control ownership.
+If disabled, back up the active boot command line before an approved change.
+Remove a conflicting cgroup_disable=memory and set cgroup_enable=memory.
+Keep the original single-line format. Obtain explicit reboot approval and
+arrange local recovery first. After reboot, verify the effective controller
+and delegation, repeat the plan and check memory.max inside a short, approved
+worker. Expect 536870912 for standard and 1073741824 for extended. A configured
+policy alone does not establish enforcement. Restore the backup under an
+approved maintenance window if recovery fails.
+
+Only a correlated ordinary capacity_exhausted receipt proves that no job
+was admitted. Wait for a slot before starting new work with a new ID.
+Use the original ID for result and diagnostic reads after any lost reply.
+A capability refresh can reconnect once inside the original start deadline.
+Neither submit nor credential issuance is retried. The existing weighted
+capacity bounds the queue. A late worker past the runtime plus stale margin
+fails before starting the command. For ineligible nodes inspect registration,
+then pinned identity, then execution eligibility before requesting changes.
