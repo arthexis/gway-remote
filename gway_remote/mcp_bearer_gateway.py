@@ -239,11 +239,16 @@ def _discover_catalog(federation, **kwargs):
 
 def federated_source_status(federation, *, artifact_api=None):
     """Summarize the exact node-federated routes, without exposing transport details."""
-    _, routes = _discover_catalog(federation)
+    declarations, routes = _discover_catalog(federation)
+    schemas = {tool["name"]: tool.get("inputSchema") for tool in declarations}
+    revisions = getattr(routes, "registration_revisions", {})
     sources = {}
+    contracts = {}
+    aliases = 0
     for name in sorted(routes):
         route = routes[name]
         if len(route) > 6 and route[6] == "alias":
+            aliases += 1
             continue
         candidates = route[5].values() if len(route) > 5 else (route,)
         for candidate in candidates:
@@ -254,15 +259,25 @@ def federated_source_status(federation, *, artifact_api=None):
                 "source": source, "node": node, "enabled": True,
                 "status": "available", "tools": [],
                 "withheld_execute_count": 0})
+            contracts.setdefault((node, source), {})[name] = [scope, schemas.get(name)]
             if scope == "read":
                 item["tools"].append(name)
             else:
                 item["withheld_execute_count"] += 1
-    result = {"sources": list(sources.values()),
+    for key, item in sources.items():
+        item["registration_revision"] = revisions.get(key)
+        item["contract_sha256"] = catalog_diagnostics.contract_fingerprint(contracts[key])
+    result = {"sources": list(sources.values()), "legacy_alias_count": aliases,
               "registered_count": len(sources), "discovery": "node_federation"}
     if hasattr(routes, "health"):
         result["node_discovery"] = routes.health
-        result["partial"] = any(h["state"] not in ("available", "excluded") for h in routes.health.values())
+        conflicts = getattr(routes, "withheld_conflicts", 0)
+        result["withheld_contract_count"] = conflicts
+        result["partial"] = bool(conflicts) or any(
+            h["state"] not in ("available", "excluded")
+            or (h["state"] == "available" and h.get("provider_count") !=
+                h.get("declared_provider_count", h.get("provider_count")))
+            for h in routes.health.values())
     return result
 
 

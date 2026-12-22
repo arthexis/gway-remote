@@ -39,6 +39,16 @@ def _fingerprint(schema):
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def contract_fingerprint(contracts):
+    """Missing or non-encodable schema evidence must not break status."""
+    if any(type(schema) is not dict for _, schema in contracts.values()):
+        return None
+    try:
+        return _fingerprint(contracts)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
 def comparison(tools, arguments):
     """Only echo names from the public snapshot. Never infer cache state."""
     if not arguments:

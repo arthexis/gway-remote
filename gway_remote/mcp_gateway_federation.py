@@ -289,8 +289,18 @@ class FederatedProviders:
             and type(p["error"].get("code")) is str
             and p["error"]["code"] in ABB_ARTHEXIS_TRANSIENT_ERRORS
             for p in replies.get(RELAY_ONLY_NODE, {}).get("providers", ()))
-        return tools, DiscoveryRoutes(routes, health, prior, canonical=self.canonical,
-                                     abb_drive_unavailable=abb_drive_unavailable)
+        snapshot = DiscoveryRoutes(routes, health, prior, canonical=self.canonical,
+                                   abb_drive_unavailable=abb_drive_unavailable)
+        if catalog_only:
+            # Diagnostic metadata only. Never persist it in prior routes or
+            # consult it for dispatch. The status projection joins visible routes.
+            snapshot.registration_revisions = {
+                (node, p["provider"]): p["revision"]
+                for node, reply in replies.items() for p in reply["providers"]
+                if p["status"] == "available" and re.fullmatch(r"[0-9a-f]{40}", p["revision"])
+            }
+            snapshot.withheld_conflicts = len(conflicts)
+        return tools, snapshot
 
     def can_direct_agentops_status(self, name, arguments):
         """Only the fixed, explicitly addressed status read skips remote discovery."""
