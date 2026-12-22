@@ -87,26 +87,63 @@ private fun dailyDhhAllowed(day: DayReadings): Boolean =
     day.status !in setOf("stale", "calendar_only", "cache_unavailable", "form_unavailable") &&
         day.selectedForm in setOf("ordinary", "proper")
 
-internal fun allDailyDhhUrl(day: DayReadings): String? {
-    if (!dailyDhhAllowed(day)) return null
-    if (!day.readings.map { it.role }.containsAll(requiredDailyRoles.keys) ||
-        day.readings.any { it.dhhPassages.isEmpty() }) return null
-    return dhhUrl(day.readings.flatMap { it.dhhPassages })
+// The calendar can supply an explicit citation but no typed DHH mapping,
+// particularly for numbered books and canticles outside the Psalter.
+// Only accept whole, single-chapter citations with known book names.
+// Do not infer psalm numbering, alternatives or translations from free text.
+private val citationBooks = mapOf(
+    "1 Samuel" to ("1SA" to 31), "2 Samuel" to ("2SA" to 24),
+    "1 Kings" to ("1KI" to 22), "2 Kings" to ("2KI" to 25),
+    "1 Chronicles" to ("1CH" to 29), "2 Chronicles" to ("2CH" to 36),
+    "1 Corinthians" to ("1CO" to 16), "2 Corinthians" to ("2CO" to 13),
+    "1 Thessalonians" to ("1TH" to 5), "2 Thessalonians" to ("2TH" to 3),
+    "1 Timothy" to ("1TI" to 6), "2 Timothy" to ("2TI" to 4),
+    "1 Peter" to ("1PE" to 5), "2 Peter" to ("2PE" to 3),
+    "1 John" to ("1JN" to 5), "2 John" to ("2JN" to 1), "3 John" to ("3JN" to 1),
+    "Exodus" to ("EXO" to 40), "Isaiah" to ("ISA" to 66), "Luke" to ("LUK" to 24)
+)
+private val citationHeader = Regex("""((?:[1-3] )?[A-Za-z]+) ([1-9][0-9]{0,2}):(.+)""")
+// Bible Gateway opens the containing verse for lectionary fragments such as 8abcd.
+private const val versePart = "([1-9][0-9]{0,2})(?:abcd|abc|bcd|ab|bc|cd|[a-d])?"
+private val citationVerses = Regex("$versePart(?:[-–]$versePart)?")
+
+private fun citationPassages(citation: String): List<DhhPassage> {
+    if (citation.length > 512) return emptyList()
+    val (name, chapter, verses) = citationHeader.matchEntire(citation.trim())?.destructured
+        ?: return emptyList()
+    val (id, chapters) = citationBooks[name] ?: return emptyList()
+    if (chapter.toInt() > chapters) return emptyList()
+    val parts = verses.split(',')
+    if (parts.size > 40) return emptyList()
+    return parts.map { part ->
+        val (start, end) = citationVerses.matchEntire(part.trim())?.destructured ?: return emptyList()
+        val ref = DhhPassage(id, chapter.toInt(), start.toInt(), last = end.ifEmpty { start }.toInt())
+        if (formatDhh(ref) == null) return emptyList()
+        ref
+    }
 }
+
+internal fun Reading.linkPassages(): List<DhhPassage> {
+    if (dhhPassages.isNotEmpty() || status != "unverified" || ranges.isNotEmpty() ||
+        !dhhNote.isNullOrBlank()) return dhhPassages
+    return citation?.let(::citationPassages).orEmpty()
+}
+
+internal fun allDailyDhhUrl(day: DayReadings): String? =
+    dailyDhhLink(day)?.takeIf { it.omitted.isEmpty() }?.url
 
 internal data class DailyDhhLink(val url: String, val omitted: List<String> = emptyList())
 
-/** Open only verified whole readings. Never construct a range from the source citation. */
+/** Never include a partial parse or discard an explicit provider mapping. */
 internal fun dailyDhhLink(day: DayReadings): DailyDhhLink? {
     if (!dailyDhhAllowed(day)) return null
-    allDailyDhhUrl(day)?.let { return DailyDhhLink(it) }
 
     val omitted = requiredDailyRoles.filterKeys { role ->
         day.readings.none { it.role == role }
     }.values.toMutableList()
     val passages = mutableListOf<DhhPassage>()
     for (reading in day.readings) {
-        val refs = reading.dhhPassages.distinct()
+        val refs = reading.linkPassages().distinct()
         val combined = (passages + refs).distinct()
         if (refs.isEmpty() || refs.any { formatDhh(it) == null } || combined.size > 40) {
             omitted.add(requiredDailyRoles[reading.role] ?: reading.label.ifBlank { "Otra lectura" })
