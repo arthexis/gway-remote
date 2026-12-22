@@ -194,8 +194,15 @@ BOX_OFFLINE_RECOVERY_PATHS = frozenset({
     "tests/test_recovery_mail.py",
     "tests/test_recovery_owner_profiles.py",
 })
+# Kotlin UI and instrumentation mirrored for signing (#1182, #1184).
+# Android release status also consumes Python helpers, which stay out.
+ANDROID_SIGNING_MIRROR_PATHS = frozenset({
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/ComposePanelsTest.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/FixedCalendarView.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/operations/OperationModulePage.kt",
+})
 SAFE_PATHS = (GWAY_BOX_TIMER_DELIVERY_PATHS | GWAY_MAIL_DELIVERY_PATHS | ARTHEXIS_ABB_DELIVERY_PATHS | WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
-              | BOX_OFFLINE_RECOVERY_PATHS
+              | BOX_OFFLINE_RECOVERY_PATHS | ANDROID_SIGNING_MIRROR_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS | ANDROID_ODOO_NAVIGATION_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a

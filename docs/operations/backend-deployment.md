@@ -63,6 +63,17 @@ skipped jobs. It reports the target SHA, selected mode, baseline evidence and
 individual job outcomes without accessing either production host. A baseline
 not evaluated by the planner is reported as not-checked.
 
+## Android signing mirror
+
+The Kotlin-only pushes in #1182 and #1184 can skip backend installation.
+`ANDROID_SIGNING_MIRROR_PATHS` adds only the fixed calendar view, operation
+module page and Compose panel test to the reviewed paths. New paths still
+default to deployment. A mixed push with the Python promotion helpers in
+#1186 deploys because the backend uses them for Android release status.
+
+A skip leaves Android parity checks, signing and publication to their own
+workflows. It cannot reconcile an interrupted backend rollout.
+
 ## Independent offline recovery inputs
 
 The three GWay Box recovery sources for mail, artifacts and Remote
