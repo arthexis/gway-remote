@@ -67,3 +67,22 @@ lifecycle, as Odoo is for `odoo.json`.
 
 Related: GWay Remote issues #474 and #487, and
 `arthexis/odoo-gelectriic` PR #48.
+
+## Catalog independence on restricted nodes
+
+The same live declaration contract applies to every enrolled node.
+ABB retains a provider-level grant: the exact installed CSMS read-only
+registration may advertise read tools, and the exact installed Arthexis
+registration may advertise owner-bound read/execute tools. Neither grant
+permits generic relay execution, approval of a different provider, or
+caller-supplied identity. The receiver revalidates the current tool and
+scope before dispatch, and read-only routes never use the execute wire.
+
+No Remote code or deployment check enumerates the provider's complete set
+of tools. Provider-owned semantic and release acceptance remains in the
+provider repository. A known tool that disappears is removed from routing;
+provider outages can use recent observed names only for failure
+classification, never dispatch. On a cold outage there is no evidence
+that a requested name was ever advertised. The initial migration requires
+compatible receiver and gateway revisions before changing a provider's
+catalog; no new credentials, scope, or service identity is involved.

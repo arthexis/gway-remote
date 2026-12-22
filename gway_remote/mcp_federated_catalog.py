@@ -7,7 +7,7 @@ import re
 
 from .mcp_catalog import compose_catalog
 from .mcp_tool_scope import required_scope
-from .node_exec_contract import RELAY_ONLY_NODE, ABB_OCPP_READ_TOOLS, abb_provider_catalog_allowed, abb_drive_allowed
+from .node_exec_contract import RELAY_ONLY_NODE, abb_provider_catalog_allowed, abb_provider_scope_allowed
 
 _NODE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 _PROVIDER = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
@@ -102,18 +102,19 @@ def route_provider_call(routes, name, arguments, *, authorized_scope, invoke,
     # Reject unsupported reads instead of downgrading to an execute-shaped RPC.
     if authorized_scope == "read" and not (len(route) > 4 and route[4] is True):
         raise FederationError("provider_read_receiver_unsupported")
-    if node == RELAY_ONLY_NODE and provider == "arthexis":
-        if not abb_drive_allowed(provider, tool, authorized_scope) or not abb_drive_allowed(provider, tool, scope):
-            raise PermissionError("ABB Drive route denied")
-    elif node == RELAY_ONLY_NODE:
-        if (provider != "ocpp" or tool not in ABB_OCPP_READ_TOOLS or scope != "read"
-                or len(route) < 5 or route[4] is not True
-                or verified_principal is not None):
+    if node == RELAY_ONLY_NODE:
+        from .mcp_principal_admission import owner_bound
+        bound = owner_bound(provider)
+        if not abb_provider_scope_allowed(provider, tool, scope, owner_bound=bound):
             raise PermissionError("ABB provider route denied")
-        # A caller possessing execute scope must still use the read RPC here.
-        # The relay-only receiver never accepts provider_call for ABB.
-        return invoke(node, {"operation": "provider_read", "provider": provider,
-                             "tool": tool, "arguments": arguments}, trusted_scope="read")
+        if not bound:
+            if (scope != "read" or len(route) < 5 or route[4] is not True
+                    or verified_principal is not None):
+                raise PermissionError("ABB provider route denied")
+            # An execute credential still uses the read-only wire for a
+            # read-only provider. The receiver checks its live declaration.
+            return invoke(node, {"operation": "provider_read", "provider": provider,
+                                 "tool": tool, "arguments": arguments}, trusted_scope="read")
     from .mcp_principal_admission import owner_bound, validate_principal, validate_owner_arguments
     if owner_bound(provider):
         principal = validate_principal(verified_principal)
