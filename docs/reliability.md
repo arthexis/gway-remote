@@ -269,3 +269,36 @@ contract under a stable pin warrants checking the provider and refreshing the
 client's tools/list. Treat partial discovery as incomplete evidence before
 considering retirement. Neither digest nor pin authorizes a call. Every call
 still uses fresh route checks and the owning node's declaration validation.
+
+## Discovery latency (#820)
+
+In a full batch of more than three providers, submit Odoo, OCPP, webOS
+and Liturgia early if enabled. The three-worker ceiling, registry output
+order and filtered requests are unchanged. This scheduling hint uses the
+longer durations observed on 001. Other workloads can differ.
+
+Inspect mcp_source_status.node_discovery for the following measurements.
+On a single successful attempt with consistent new receiver timing, the
+gateway reports provider_batch_ms (wall time including pool startup and
+teardown) and outside_provider_batch_ms (remaining discovery time including
+transport, receiver setup and validation). Individual provider durations
+overlap. Never add them to approximate elapsed time. An older receiver,
+a retry or inconsistent timing leaves the breakdown absent.
+
+### Development measurement, Dec 22 2026 UTC
+
+Five consecutive full discovery calls on 001 during rollout reported
+2956, 4503, 6415, 3842 and 4526 ms, each with 12 providers and one attempt.
+Use the same order of per-provider durations in a local three-worker
+simulation, substituting sleep for each provider call and alternating
+which policy runs first. Results in ms follow.
+
+| Schedule | Five simulated batches | Median | Maximum |
+| --- | --- | ---: | ---: |
+| Registry | 1228, 1712, 3759, 1937, 2672 | 1937 | 3759 |
+| Early start | 1069, 1658, 3405, 1924, 2655 | 1924 | 3405 |
+
+This small simulation measures scheduling only. It excludes real subprocess
+contention, SSH and host load. Repeat on the approved revision, distinguish
+cold and warm observations where known, and compare provider batch time,
+remaining time, timeouts and resource use before claiming the 3 s target.

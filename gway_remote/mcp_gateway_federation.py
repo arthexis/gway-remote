@@ -74,6 +74,16 @@ def discover_node(transport, node, selection=None, requested_tool=None):
                        if type(p.get('discovery_ms')) is int and 0 <= p['discovery_ms'] <= 120000]
             if timings:
                 status['provider_timings'] = timings
+                # Only subtract a consistent, bounded full batch from a single
+                # successful attempt. The remainder includes transport and setup.
+                batch = response['providers'][0].get('discovery_batch_ms')
+                if (attempt == 1 and type(batch) is int
+                        and len(timings) == len(response['providers'])
+                        and max(t['elapsed_ms'] for t in timings) <= batch <= min(status['elapsed_ms'], 120000)
+                        and all(type(p.get('discovery_batch_ms')) is int
+                                and p['discovery_batch_ms'] == batch for p in response['providers'])):
+                    status['provider_batch_ms'] = batch
+                    status['outside_provider_batch_ms'] = status['elapsed_ms'] - batch
             if selection is not None:
                 status['selected'] = True
             if fallback:
