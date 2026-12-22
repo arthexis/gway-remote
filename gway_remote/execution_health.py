@@ -160,6 +160,10 @@ def readiness(row, execution, *, now=None):
     except (TypeError, ValueError, OverflowError):
         result["connectivity"] = "unknown"
     if not eligible:
+        result["recommended_action"] = (
+            "inspect_node_registration" if row.get("registered") is not True
+            else "verify_node_identity" if row.get("identity_verified") is not True
+            else "inspect_execution_eligibility")
         return result
     try:
         with execution.ledger.read_connection() as db:
@@ -191,6 +195,7 @@ def guidance(reason):
         "ssh_transport": "inspect_request",
         "worker_readiness": "inspect_request",
         "capacity_or_admission": "check_capacity_and_admission",
+        "capacity_exhausted": "wait_for_capacity",
         "dispatch_deadline_exhausted": "inspect_request",
         "inventory_unavailable": "inspect_node_registration",
         "deployment_unavailable": "inspect_deployment_status",
@@ -199,7 +204,7 @@ def guidance(reason):
     if not isinstance(reason, str) or reason not in actions:
         reason = "outcome_unknown"
     before = reason in {"auth_scope", "current_eligibility", "pinned_transport",
-                        "inventory_unavailable", "capacity_or_admission"}
+                        "inventory_unavailable", "capacity_or_admission", "capacity_exhausted"}
     return {"status": "unavailable", "reason": reason,
             "dispatched": False if before else None, "retryable": False,
             "recommended_action": actions[reason]}

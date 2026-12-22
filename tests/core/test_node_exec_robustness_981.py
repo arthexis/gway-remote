@@ -330,6 +330,7 @@ with patch.object(w, 'require_account'), patch.object(w, 'Jobs', return_value=j)
     def run_managed(self, key):
         binding = ("/synthetic/" + worker.unit_name(key), "boot", "namespace")
         with patch.object(worker, "Jobs", return_value=self.jobs), \
+                patch.object(worker, "_memory_matches", return_value=True), \
                 patch.object(worker, "_capture_cgroup", return_value=binding):
             return worker.worker(self.path, key, managed=True)
 

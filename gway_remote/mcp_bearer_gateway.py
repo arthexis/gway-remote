@@ -994,7 +994,7 @@ class Handler(BaseHTTPRequestHandler):
                     selected = {key: value for key, value in selected.items()
                                 if key != "failure_stage"}
                 if name in {"node_exec", "node_result", "node_exec_diagnostic"} and type(selected) is dict:
-                    if selected.get("reason") in ("capacity_or_admission", "dispatch_deadline_exhausted"):
+                    if selected.get("reason") in ("capacity_or_admission", "capacity_exhausted", "dispatch_deadline_exhausted"):
                         reason = selected["reason"]
                     elif selected.get("status") in ("uncertain", "unknown") or (
                             name == "node_exec_diagnostic" and selected.get("status") in ("failure", "blocked")):
