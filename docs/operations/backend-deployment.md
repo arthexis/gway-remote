@@ -127,3 +127,20 @@ evidence. For reruns, inspect earlier attempts as well.
   uncertain operation, clear a journal or infer rollback from Actions alone.
   Escalate discrepancies for separately authorized recovery. A later green
   run cannot resolve an interrupted installer through the two-run check.
+
+## Controller rollback evidence
+
+While holding the deployment lock, the 001 installer captures the existing
+executable's digest, owner, group and permission bits. It checks the backup
+against that digest before installation and again before restoration. A
+mismatch stops the operation. A claimed no-op must preserve the original
+bytes and metadata across authenticated health verification.
+
+After restoration the installer checks the original bytes and metadata
+before restarting the API and again after active service and authenticated
+health checks. Only then can it report `rollback-verified`. The deployment
+still fails. A failed verification requires operator inspection before any
+further action. Do not assume a restart occurred or a backup is retained.
+
+This evidence covers the controller executable and API. Check isolated MCP,
+the receiver package, Watchtower and joint acceptance independently.

@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import shlex
+import stat
 import subprocess
 import tempfile
 import time
@@ -68,6 +69,27 @@ def local_api_token(*, service=SERVICE, execute=subprocess.run):
     return values[0]
 
 
+def _snapshot(path):
+    """Capture regular-file bytes and the metadata restored by this installer."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not info.st_size:
+            raise RuntimeError("Invalid deployment executable")
+        checksum = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(128 * 1024), b""):
+            checksum.update(chunk)
+        current = path.lstat()
+        if (not os.path.samestat(info, current) or info.st_ctime_ns != current.st_ctime_ns
+                or info.st_size != current.st_size or info.st_mtime_ns != current.st_mtime_ns):
+            raise RuntimeError("Deployment executable changed during inspection")
+    return checksum.digest(), info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)
+
+
+def _require_original(path, original):
+    if _snapshot(path) != original:
+        raise RuntimeError("Deployment executable differs from original bytes or metadata")
+
+
 def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
            runtime=None, backup_dir=None, notify=None, revision=None, record_verified=None):
     if not token:
@@ -114,10 +136,13 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
         systemctl("is-active", "--quiet", SERVICE)
         with tempfile.TemporaryDirectory(dir=backup_dir) as temp:
             backup = pathlib.Path(temp) / "previous"
+            original = _snapshot(executable)
+            original_digest, uid, gid, mode = original
             execute("sudo", "-n", "cp", "-p", str(executable), str(backup))
             execute("sudo", "-n", "chown", f"{os.getuid()}:{os.getgid()}", str(backup))
-            original = executable.stat()
-            original_digest = hashlib.sha256(backup.read_bytes()).digest()
+            if _snapshot(backup)[0] != original_digest:
+                raise RuntimeError("Deployment backup differs from original executable")
+            _require_original(executable, original)
             changed = False
             try:
                 changed = True
@@ -126,32 +151,36 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
                 if installed is False:
                     # The installer explicitly confirmed an unchanged, healthy release.
                     # Do not restart the API merely because CI ran again.
+                    _require_original(executable, original)
                     probe(token)
+                    _require_original(executable, original)
                     emit("deploy-skipped")
                     return
-                installed_digest = hashlib.sha256(executable.read_bytes()).digest()
+                activated = _snapshot(executable)
                 emit("deploy-activated")
                 systemctl("restart", SERVICE)
                 systemctl("is-active", "--quiet", SERVICE)
                 probe(token)
-                if hashlib.sha256(executable.read_bytes()).digest() != installed_digest:
+                if _snapshot(executable) != activated:
                     raise RuntimeError("Installed executable changed during verification")
                 if record_verified is not None:
-                    record_verified(revision, installed_digest.hex())
+                    record_verified(revision, activated[0].hex())
                 emit("deploy-verified")
             except Exception as failure:
                 emit("deploy-failed")
                 if changed:
                     emit("rollback-started")
                     try:
-                        execute("sudo", "-n", "install", "-m", format(original.st_mode & 0o7777, "04o"),
+                        if _snapshot(backup)[0] != original_digest:
+                            raise RuntimeError("Deployment backup changed before restore")
+                        execute("sudo", "-n", "install", "-m", format(mode, "04o"),
                                 str(backup), str(executable))
-                        execute("sudo", "-n", "chown", f"{original.st_uid}:{original.st_gid}", str(executable))
+                        execute("sudo", "-n", "chown", f"{uid}:{gid}", str(executable))
+                        _require_original(executable, original)
                         systemctl("restart", SERVICE)
                         systemctl("is-active", "--quiet", SERVICE)
                         probe(token)
-                        if hashlib.sha256(executable.read_bytes()).digest() != original_digest:
-                            raise RuntimeError("Restored executable differs from backup")
+                        _require_original(executable, original)
                         emit("rollback-verified")
                     except Exception as rollback_error:
                         emit("rollback-failed")
