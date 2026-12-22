@@ -416,8 +416,13 @@ class ExternalTests(unittest.TestCase):
             self.ledger.record(self.c.candidate_id, "approved", approved)
             with self.assertRaisesRegex(ValueError, "legacy_publisher_retired"):
                 legacy_publisher_open(self.ledger)
+            # The approved draft still does not unlock the extracted channel.
+            with self.assertRaisesRegex(ValueError, "legacy_bridge_not_published"):
+                binding(self.ledger, self.c, EXTRACTED, "1"*40)
             self.ledger.record(self.c.candidate_id, "published", {**approved, "release_id": 71})
             self.assertIn("published", _candidate(row, self.ledger)[1])
+            with self.assertRaisesRegex(ValueError, "bridge_version_floor"):
+                binding(self.ledger, self.c, EXTRACTED, "1"*40)
             with self.assertRaises(ValueError):
                 self.ledger.record(self.c.candidate_id, "published", {**approved, "release_id": 72})
             from gway_remote.android_rc_external import advance_install
