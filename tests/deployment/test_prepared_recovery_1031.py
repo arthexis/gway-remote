@@ -1,8 +1,10 @@
 """Interrupt real SQLite gate commits in a disposable supervised preparation."""
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -21,6 +23,85 @@ SPEC.loader.exec_module(stage)
 
 class Interrupted(BaseException):
     """Simulate loss of the helper after commit but before acknowledgement."""
+
+
+class AuxiliaryInspectionTests(unittest.TestCase):
+    token = "a" * 32
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "private #1.sqlite3"
+        self.ledger = Ledger(self.path, epoch="b" * 32, members=["gway-001"])
+        self.ledger.initialize(["c" * 64])
+
+    def test_fresh_owner_neither_migrates_nor_takes_writer_lock(self):
+        before = self.path.read_bytes()
+        with closing(sqlite3.connect(self.path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            with patch.object(sqlite3, "connect", wraps=sqlite3.connect) as connect:
+                self.assertEqual(self.ledger.transition_gate("owner", self.token),
+                                 {"ready": True, "frozen": False})
+                self.assertEqual(connect.call_args.args[0], self.path.resolve().as_uri() + "?mode=ro")
+                self.assertTrue(connect.call_args.kwargs["uri"])
+            with self.assertRaises(ValueError):
+                self.ledger.transition_gate("status", self.token)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_frozen_observation_and_wrong_token_preserve_bytes(self):
+        self.ledger.transition_gate("freeze", self.token)
+        before = self.path.read_bytes()
+        for operation in ("owner", "status"):
+            self.assertEqual(self.ledger.transition_gate(operation, self.token),
+                             {"ready": True, "frozen": True})
+            with self.assertRaises(ValueError):
+                self.ledger.transition_gate(operation, "d" * 32)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertTrue(self.ledger.transition_gate("thaw", self.token)["ready"])
+
+    def test_busy_quota_and_uncommitted_release_still_block_freeze(self):
+        with self.ledger.transaction() as db:
+            db.execute("INSERT INTO quota_probes(identity,account,node,token,state) "
+                       "VALUES (?,?,?,?,'reserved')", ("e"*64, "fixture", "gway-001", "f"*32))
+        before = self.path.read_bytes()
+        with closing(sqlite3.connect(self.path)) as writer:
+            writer.execute("UPDATE quota_probes SET state='released'")
+            self.assertEqual(self.ledger.transition_gate("owner", self.token),
+                             {"ready": False, "frozen": False})
+        self.assertEqual(self.path.read_bytes(), before)
+        with self.assertRaises(ValueError):
+            self.ledger.transition_gate("freeze", self.token)
+
+    def test_incomplete_fence_fails_closed_without_repair(self):
+        self.ledger.transition_gate("freeze", self.token)
+        with self.ledger.transaction() as db:
+            db.execute("DROP TRIGGER quota_probes_transition_closed")
+        before = self.path.read_bytes()
+        for operation in ("owner", "status"):
+            with self.assertRaises(ValueError):
+                self.ledger.transition_gate(operation, self.token)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_read_only_inspection_observes_committed_wal_reservation(self):
+        with closing(sqlite3.connect(self.path)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute("INSERT INTO reservations(identity,state,created_at) VALUES (?,?,?)",
+                           ("e" * 64, "reserved", "fixture"))
+            writer.commit()
+            version = writer.execute("PRAGMA data_version").fetchone()
+            self.assertEqual(self.ledger.transition_gate("owner", self.token),
+                             {"ready": False, "frozen": False})
+            self.assertEqual(writer.execute("PRAGMA data_version").fetchone(), version)
+
+    def test_foreign_membership_and_missing_database_fail_closed(self):
+        foreign = Ledger(self.path, epoch="b"*32, members=["gway-002"])
+        with self.assertRaises(ValueError):
+            foreign.transition_gate("owner", self.token)
+        self.path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.ledger.transition_gate("owner", self.token)
+        self.assertFalse(self.path.exists())
 
 
 class PreparedRecoveryTests(unittest.TestCase):
