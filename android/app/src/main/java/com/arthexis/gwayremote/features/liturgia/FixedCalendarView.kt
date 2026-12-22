@@ -23,12 +23,24 @@ private val spanishDate = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale
 private val roman = listOf("I", "II", "III", "IV", "V", "VI")
 
 @Composable
-internal fun FixedDateHeader(day: LocalDate) {
+internal fun LiturgiaDatePair(day: LocalDate, today: LocalDate) {
+    val formatted = day.format(spanishDate)
     val fixed = FixedDate.from(day)
+    val fixedWeekday = fixed.day?.let {
+        listOf("domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado")[(it - 1) % 7]
+    } ?: "fuera de semana"
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(if (day == today) "$formatted (hoy)" else formatted, textAlign = TextAlign.Center)
+        Text("${fixed.label()} · $fixedWeekday IFC", textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun LongYearTracker(day: LocalDate) {
     val tracker = longYear(day)
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val fixedWeekday = fixed.day?.let { listOf("domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado")[(it - 1) % 7] } ?: "fuera de semana"
-    Text("${fixed.label()} · $fixedWeekday IFC", style = MaterialTheme.typography.bodyMedium)
     TextButton(onClick = { expanded = true }, modifier = Modifier.semantics {
         contentDescription = "Año Largo, fase ${roman[tracker.phase]}, ciclo ${tracker.sundayCycle}, ferial representativo ${tracker.representativeFerial}. Abrir detalles"
     }) {
