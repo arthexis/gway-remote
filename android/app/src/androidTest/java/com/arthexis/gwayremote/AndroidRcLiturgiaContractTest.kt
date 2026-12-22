@@ -120,6 +120,26 @@ class AndroidRcLiturgiaContractTest {
         assertEquals(LocalDate.of(2024, 12, 31), selected)
     }
 
+    @Test fun dailyButtonIncludesSamuelCanticleAndGospelWhenOnlyGospelIsMapped() {
+        val source = object : LiturgiaSource by Fixture() {
+            override suspend fun readings(day: LocalDate, form: String, edition: String) =
+                DayReadings(day, "Adviento", "ordinary", "partial", "partial", listOf(
+                    Reading("first", "Primera lectura", "1 Samuel 1:24-28", "unverified", emptyList()),
+                    Reading("psalm", "Cántico", "1 Samuel 2:1, 4-5, 6-7, 8abcd", "unverified", emptyList()),
+                    Reading("gospel", "Evangelio", "Luke 1:46-56", "reference_only", emptyList(),
+                        dhhPassages = listOf(DhhPassage("LUK", 1, 46, 1, 56)))
+                ), emptyList())
+        }
+        val opened = CopyOnWriteArrayList<String>()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
+        rule.onNodeWithTag("rc-liturgia-dhh-complete").assertIsEnabled()
+        rule.onNodeWithTag("rc-liturgia-dhh-omitted").assertDoesNotExist()
+        click("Leer en DHH")
+        assertEquals("https://www.biblegateway.com/passage/?search=1 Samuel 1:24-28, 1 Samuel 2:1, " +
+            "1 Samuel 2:4-5, 1 Samuel 2:6-7, 1 Samuel 2:8, Lucas 1:46-56&version=DHH",
+            java.net.URLDecoder.decode(opened.single(), "UTF-8"))
+    }
+
     @Test fun dayFormAndRightsBoundary() {
         val source = Fixture()
         val opened = CopyOnWriteArrayList<String>()

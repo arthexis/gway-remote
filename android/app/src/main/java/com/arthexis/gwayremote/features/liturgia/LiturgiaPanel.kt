@@ -308,7 +308,11 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                                     Text("Pasajes bíblicos; no incluye las oraciones del misal.")
                                     result.readings.forEach { reading ->
                                         reading.dhhNote?.let { note -> Text(listOfNotNull(reading.citation, note).joinToString(" · ")) }
-                                        if (reading.dhhPassages.isEmpty()) reading.note?.let { Text(it) }
+                                        if (reading.dhhPassages.isEmpty()) {
+                                            if (reading.linkPassages().isNotEmpty()) {
+                                                Text("${reading.citation} · DHH abre versículos completos según la cita del día.")
+                                            } else reading.note?.let { Text(it) }
+                                        }
                                     }
                                     result.sources.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                                 }
