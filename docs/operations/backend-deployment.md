@@ -335,3 +335,18 @@ It tests durable state after lost acknowledgements, without a service restart,
 privileged account, production database or real request dispatch. It does
 not establish the cause of the historical outage. Never clear a reservation
 or replay an uncertain deployment to reproduce the fixture.
+
+## Auxiliary admission inspection
+
+On maintenance paths that include auxiliary ledgers, `owner` and `status`
+open an existing SQLite database with `mode=ro` and a deferred read
+transaction. Each call sees one committed snapshot per database. A freshly
+seeded database can lack the optional quota and transition structures.
+An incomplete transition schema, unexpected membership or foreign token
+requires review. Inspection never installs triggers or repairs the database.
+
+Readiness is advisory. A reservation may commit after inspection. The
+existing freeze and thaw transactions still check ownership and active
+reservations under the writer lock. Never infer permission to thaw from a
+read or clear a retained claim. Ordinary compatible updates use primary-only
+ownership checks and do not exercise this auxiliary path.

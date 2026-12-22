@@ -6,7 +6,7 @@ reviewed historical seed; normal operations never create/reset it.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
 import os
@@ -144,6 +144,10 @@ class Ledger:
         finally:
             db.close()
 
+    def _verify_membership(self, db):
+        require([tuple(r) for r in db.execute("SELECT epoch,members FROM meta")]
+                == [(self.epoch,json.dumps(self.members))])
+
     @contextmanager
     def transaction(self):
         self._check()
@@ -152,8 +156,7 @@ class Ledger:
         try:
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
-            require([tuple(r) for r in db.execute("SELECT epoch,members FROM meta")]
-                    == [(self.epoch,json.dumps(self.members))])
+            self._verify_membership(db)
             columns = {r[1] for r in db.execute("PRAGMA table_info(reservations)")}
             if "kind" not in columns:
                 db.execute("ALTER TABLE reservations ADD COLUMN kind TEXT NOT NULL DEFAULT 'issue' CHECK(kind IN ('issue','external_repository'))")
@@ -177,8 +180,43 @@ class Ledger:
         finally:
             db.close()
 
+    def _inspect_gate(self, operation, token):
+        """Observe one committed snapshot, including a freshly seeded ledger."""
+        self._check()
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.execute("BEGIN")
+            self._verify_membership(db)
+            # initialize() predates the optional quota and gate structures.
+            # A missing optional table is different from an unreadable one.
+            tables = dict(db.execute("SELECT lower(name), type FROM sqlite_master "
+                                     "WHERE type IN ('table','view')"))
+            require(tables.get("reservations") == "table")
+            busy = db.execute("SELECT 1 FROM reservations WHERE state='reserved' LIMIT 1").fetchone()
+            if "quota_probes" in tables:
+                require(tables["quota_probes"] == "table")
+                quota = db.execute("SELECT 1 FROM quota_probes WHERE state='reserved' LIMIT 1").fetchone()
+                busy = busy or quota
+            gate = "coordination_transition_gate"
+            frozen = False
+            triggers = dict(db.execute("SELECT lower(name), lower(tbl_name) FROM sqlite_master "
+                                       "WHERE type='trigger' AND lower(name) IN "
+                                       "('reservations_transition_closed','quota_probes_transition_closed')"))
+            if gate in tables or triggers:
+                require(tables.get(gate) == "table" and "quota_probes" in tables)
+                for table in ("reservations", "quota_probes"):
+                    require(triggers.get(table + "_transition_closed") == table)
+                owners = db.execute("SELECT singleton,token FROM coordination_transition_gate LIMIT 2").fetchall()
+                require(not owners or owners == [(1, token)])
+                frozen = bool(owners)
+            if operation == "status":
+                require(frozen and not busy)
+            return {"frozen": frozen, "ready": not busy}
+
     def transition_gate(self, operation, token):
         require(matches(TOKEN,token))
+        if operation in ("owner", "status"):
+            return self._inspect_gate(operation, token)
         with self.transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS coordination_transition_gate (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), token TEXT NOT NULL)""")
@@ -194,11 +232,6 @@ class Ledger:
             if operation=="freeze":
                 require(active==0)
                 db.execute("INSERT OR IGNORE INTO coordination_transition_gate VALUES (1,?)",(token,))
-                return {"frozen":True,"ready":True}
-            if operation=="owner":
-                return {"frozen":owner is not None,"ready":active==0}
-            if operation=="status":
-                require(owner is not None and active==0)
                 return {"frozen":True,"ready":True}
             if operation=="thaw":
                 if owner is not None:
