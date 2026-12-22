@@ -183,7 +183,19 @@ GWAY_MAIL_DELIVERY_PATHS = frozenset({
     "tests/infrastructure/test_mail_http.py",
     "tests/infrastructure/test_mail_service.py",
 })
+# Standalone Box recovery inputs (#1178, #1180). No online installer,
+# service registration or implicit activation belongs in this set.
+BOX_OFFLINE_RECOVERY_PATHS = frozenset({
+    "recovery/README.md",
+    "recovery/group-artifact-recovery.py",
+    "recovery/group-remote-continuation.py",
+    "recovery/group-mail-replay.py",
+    "recovery/mail-replay.md",
+    "tests/test_recovery_mail.py",
+    "tests/test_recovery_owner_profiles.py",
+})
 SAFE_PATHS = (GWAY_BOX_TIMER_DELIVERY_PATHS | GWAY_MAIL_DELIVERY_PATHS | ARTHEXIS_ABB_DELIVERY_PATHS | WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+              | BOX_OFFLINE_RECOVERY_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS | ANDROID_ODOO_NAVIGATION_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a

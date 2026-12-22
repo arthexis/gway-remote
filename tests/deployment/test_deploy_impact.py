@@ -13,6 +13,65 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class PushImpactTests(unittest.TestCase):
+    def test_offline_recovery_inputs_are_exact_and_mixed_changes_deploy(self):
+        mail = {"recovery/group-mail-replay.py", "recovery/mail-replay.md",
+                "tests/test_recovery_mail.py"}
+        owners = {"recovery/README.md", "recovery/group-artifact-recovery.py",
+                  "recovery/group-remote-continuation.py", "tests/test_recovery_owner_profiles.py"}
+        self.assertEqual(deploy_impact.BOX_OFFLINE_RECOVERY_PATHS, mail | owners)
+        for changed in (mail, owners, mail | owners, mail | owners | POLICY_PATHS):
+            self.assertEqual(classify_paths(sorted(changed)), "skip")
+            for path in ("recovery/group-new.py", "recovery/install.sh", "tests/test_recovery_new.py",
+                         "gway_remote/artifact_store.py", "gway_remote/watchtower_exec_transport.py",
+                         "gway_remote/release_artifacts.py", "scripts/stage-mcp-runtime.py",
+                         "deploy/mcp-bearer/gway-mcp-gateway.service", ".github/workflows/deploy-backend.yml"):
+                with self.subTest(path=path):
+                    self.assertEqual(classify_paths([*changed, path]), "deploy")
+        for path in POLICY_PATHS:
+            self.assertEqual(classify_paths([*mail, path]), "deploy")
+
+    def test_offline_push_leaves_committed_runtime_payloads_unchanged(self):
+        from gway_remote.release_artifacts import archive_files, committed_archive
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+
+            def runner(argv, **kwargs):
+                return subprocess.run(["git", "-C", directory, *argv[1:]], **kwargs)
+
+            def git(*args):
+                return runner(["git", *args], capture_output=True, check=True).stdout.decode().strip()
+
+            def commit(paths):
+                for name in paths:
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(name + "\n")
+                git("add", ".")
+                git("commit", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+
+            def payloads(revision):
+                _, package = committed_archive(root, revision)
+                roots = ("gway_remote", "deploy/mcp-bearer")
+                _, runtime = committed_archive(root, revision, roots=roots)
+                return archive_files(package), archive_files(runtime, roots=roots)
+
+            git("init", "-q")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "user.name", "Fixture")
+            base = commit(["gway_remote/__init__.py", "deploy/mcp-bearer/example.service"])
+            offline = commit(deploy_impact.BOX_OFFLINE_RECOVERY_PATHS)
+            self.assertEqual(classify_push(base, offline, runner=runner), "skip")
+            self.assertEqual(payloads(base), payloads(offline))
+            mixed = commit(["gway_remote/artifact_store.py"])
+            self.assertNotEqual(payloads(base), payloads(mixed))
+            self.assertEqual(classify_push(base, mixed, runner=runner), "deploy")
+            # Even an approved destination must not hide a runtime deletion.
+            git("mv", "-f", "gway_remote/artifact_store.py", "recovery/group-artifact-recovery.py")
+            git("commit", "-qm", "move out of runtime")
+            self.assertEqual(classify_push(mixed, git("rev-parse", "HEAD"), runner=runner), "deploy")
+
     def test_recovery_fixture_never_exempts_a_gate_or_ledger_change(self):
         evidence = [*POLICY_PATHS, "tests/deployment/test_prepared_recovery_1031.py",
                     "docs/operations/backend-deployment.md"]
