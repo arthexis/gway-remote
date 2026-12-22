@@ -549,6 +549,70 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 child.wait(timeout=3)
                 child.stdout.close()
 
+    def supervised_pair(self, phase):
+        original, candidate = self.staged_pair()
+        units = self.root / "units"
+        units.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (units / name).write_text("[Service]\\n")
+            (units / name).chmod(0o644)
+        record = dict(token="a" * 32, previous=original.name, target=candidate.name,
+                      supervised=True, selected=original.name, phase=phase,
+                      units=STAGE.snapshot_units(units), auxiliary=[],
+                      digests={p.name: STAGE.verify_release(self.prefix, p.name)
+                               for p in (original, candidate)})
+        STAGE.write_journal(self.prefix, record)
+        return units, record, original, candidate
+
+    def test_prepared_recovery_rechecks_helper_before_thaw(self):
+        units, record, original, candidate = self.supervised_pair("prepared")
+        extra = candidate / "unexpected.pyc"
+        with patch.object(STAGE, "verify_processes"), patch.object(
+                STAGE, "verify_watchtower_http", side_effect=lambda: extra.write_bytes(b"x")), patch.object(
+                STAGE, "gate_call", return_value={"frozen": True, "auxiliary": [], "thawed": True}) as gate:
+            with self.assertRaisesRegex(ValueError, "bytecode=1"):
+                STAGE.recover_prepared(self.prefix, candidate.name, record["token"], units)
+        gate.assert_not_called()
+        self.assertEqual(STAGE.read_journal(self.prefix), record)
+        self.assertTrue(extra.exists())
+
+    def test_supervised_finish_rechecks_original_after_health_before_verification(self):
+        units, record, original, candidate = self.supervised_pair("frozen")
+        manifest = original / "manifest.json"
+        before = manifest.read_bytes()
+        with patch.object(STAGE, "verify_processes"), patch.object(
+                STAGE, "verify_watchtower_http", side_effect=lambda: manifest.write_bytes(before + b" ")), patch.object(
+                STAGE, "gate_ready", return_value=True), patch.object(STAGE, "gate_call") as gate:
+            with self.assertRaisesRegex(RuntimeError, "runtime manifest changed"):
+                STAGE.transition(self.prefix, "finish", original.name, record["token"],
+                                 verified=True, unit_root=units)
+        gate.assert_not_called()
+        self.assertEqual(STAGE.read_journal(self.prefix), record)
+
+    def test_compatible_finish_rejects_pointer_change_without_fencing(self):
+        units, record, original, candidate = self.supervised_pair("compatible")
+        owner = {"frozen": False, "auxiliary": []}
+        with patch.object(STAGE, "compatible_transition", return_value=True), patch.object(
+                STAGE, "verify_processes"), patch.object(
+                STAGE, "verify_watchtower_http", side_effect=lambda: STAGE.switch_pointer(
+                    self.prefix, candidate.name)), patch.object(STAGE, "gate_call", return_value=owner) as gate:
+            with self.assertRaisesRegex(RuntimeError, "selection changed"):
+                STAGE.transition(self.prefix, "finish", original.name, record["token"],
+                                 verified=True, unit_root=units)
+        self.assertEqual([call.args[2] for call in gate.call_args_list], ["owner"])
+        self.assertEqual(STAGE.read_journal(self.prefix), record)
+
+    def test_verified_recovery_drift_never_restarts_or_thaws(self):
+        units, record, original, candidate = self.supervised_pair("verified")
+        with patch.object(STAGE, "verify_processes"), patch.object(
+                STAGE, "verify_watchtower_http", side_effect=lambda: (original / "run.py").unlink()), patch.object(
+                STAGE, "gate_call") as gate, patch.object(STAGE.subprocess, "run") as service:
+            with self.assertRaisesRegex(ValueError, "missing=1"):
+                STAGE.reconcile_watchtower(self.prefix, units)
+        gate.assert_not_called()
+        service.assert_not_called()
+        self.assertEqual(STAGE.read_journal(self.prefix), record)
+
     def test_launcher_imports_leave_exact_file_set_even_on_failure(self):
         release = STAGE.stage(self.source, self.sha, self.prefix)
         digest = STAGE.verify_release(self.prefix, self.sha)

@@ -200,3 +200,17 @@ A file-set mismatch reports counts of extra files, missing files and extra
 files ending in `.pyc`. The last count is a subset of extras and does not
 identify the writer. Preserve evidence for operator review. These checks
 do not change Watchtower admission or coordination claims.
+
+## Watchtower verification before reopening admission
+
+During supervised finish, the stager checks both recorded manifests and the
+selected pointer again after HTTP and process checks. This also applies when
+resuming an already verified selection. Prepared recovery repeats its original
+pointer, manifest and unit checks after HTTP health and before invoking the
+ownership helper. An integrity failure at these checks leaves the journal in
+place and prevents this path from thawing admission or archiving success.
+
+Inspect the retained phase, both releases and existing claims independently.
+A retained journal alone cannot establish whether admission is frozen. A
+compatible transition may have acquired no fence, and an earlier thaw may
+have completed without acknowledgement. Preserve quarantine and receipts.
