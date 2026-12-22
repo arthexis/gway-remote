@@ -442,14 +442,18 @@ def gate_call(prefix, record, operation):
     return report
 
 
+def validate_runtime_manifests(prefix, record):
+    for rev, digest in record["digests"].items():
+        if verify_release(prefix, rev) != digest:
+            raise RuntimeError("runtime manifest changed")
+
+
 def validate_prepared_original(prefix, record, unit_root):
     if (record is None or record["phase"] != "prepared"
             or current_revision(prefix) != record["previous"]
             or record["selected"] != record["previous"]):
         raise RuntimeError("not an untouched owned preparation")
-    for rev, digest in record["digests"].items():
-        if verify_release(prefix, rev) != digest:
-            raise RuntimeError("runtime manifest changed")
+    validate_runtime_manifests(prefix, record)
     if snapshot_units(unit_root) != record["units"]:
         raise RuntimeError("original unit snapshot changed")
 
@@ -508,6 +512,8 @@ def recover_prepared_locked(prefix, record, unit_root):
     verify_processes(prefix, record["previous"], unit_root)
     if record.get("supervised"):
         verify_watchtower_http()
+        # Do not invoke the release helper or thaw on stale pre-probe evidence.
+        validate_prepared_original(prefix, record, unit_root)
     if prepared_owner(prefix, record)["frozen"]:
         result = gate_call(prefix, record, "thaw")
         if result.get("thawed") is not True or result.get("auxiliary") != record["auxiliary"]:
@@ -870,9 +876,7 @@ def transition_locked(prefix, operation, revision, token, *, previous=None, veri
         raise RuntimeError("runtime transition ownership mismatch")
     if revision not in (record["previous"],record["target"]) or current not in (record["previous"],record["target"]):
         raise RuntimeError("runtime transition revision mismatch")
-    for rev,digest in record["digests"].items():
-        if verify_release(prefix,rev)!=digest:
-            raise RuntimeError("runtime manifest changed")
+    validate_runtime_manifests(prefix, record)
     if record.get("supervised") and unit_root is None:
         raise RuntimeError("supervised Watchtower transition requires service evidence")
     live = record["phase"] == "compatible"
@@ -960,6 +964,11 @@ def transition_locked(prefix, operation, revision, token, *, previous=None, veri
         if record.get("supervised"):
             verify_watchtower_http()
             verify_processes(prefix, revision, unit_root)
+            # Check both the selected runtime and the gate helper before
+            # advancing the journal or releasing any existing fence.
+            validate_runtime_manifests(prefix, record)
+            if current_revision(prefix) != revision:
+                raise RuntimeError("runtime selection changed during verification")
         if live and not record.get("supervised"):
             # There is no maintenance gate to release, including after a
             # lost acknowledgement. Leave all existing fences untouched.
