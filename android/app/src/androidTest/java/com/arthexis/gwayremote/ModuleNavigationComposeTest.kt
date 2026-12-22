@@ -7,6 +7,8 @@ import com.arthexis.gwayremote.features.feed.*
 import com.arthexis.gwayremote.ui.components.ModulePage
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import com.arthexis.gwayremote.features.nfc.CsmsTabs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -18,6 +20,17 @@ import org.junit.Test
 
 class ModuleNavigationComposeTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test fun nfcTabReplacesChargerContentOnlyWhileSelected() {
+        rule.setContent { MaterialTheme { CsmsTabs { Text("CSMS content") } } }
+        rule.onNodeWithText("CSMS content").assertExists()
+        rule.onNodeWithText("Lector NFC").performClick()
+        rule.onNodeWithText("CSMS content").assertDoesNotExist()
+        rule.onNodeWithText("Solo lectura.", substring = true).assertExists()
+        rule.onNodeWithText("Cargadores").performClick()
+        rule.onNodeWithText("CSMS content").assertExists()
+        rule.onNodeWithText("Solo lectura.", substring = true).assertDoesNotExist()
+    }
 
     @Test fun drawerSelectsAnEntireModuleWithoutOpeningASecondPanel() {
         var selected by mutableStateOf(ModuleRegistry.HOME)
