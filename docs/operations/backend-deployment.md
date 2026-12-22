@@ -271,7 +271,9 @@ It never starts a probe, reloads systemd or changes files.
   backend installer does not enroll this optional application.
 - `review` exits nonzero and produces a workflow warning. Compare the
   reported disk and manager states independently. Preserve overrides and
-  unknown files. If the disk matches but the command differs, check for a
+  unknown files. The command comparison remains visible even when a
+  drop-in is present. A matching command alone cannot attest the rest
+  of an overridden service. If the disk matches but the command differs, check for a
   stale loaded definition. Seek separate authorization for a scoped unit
   update or user manager reload. Recheck the report, the next natural timer
   result and the immutable manifest. Do not replay the backend deployment.

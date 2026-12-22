@@ -38,9 +38,14 @@ class FleetLCDReleaseTests(unittest.TestCase):
         path = self.directory / SERVICE
         expected = path.read_bytes()
         path.write_bytes(expected.replace(b" -B ", b" "))
-        self.assertEqual(self.report()["units"][SERVICE], {"disk": "different", "manager": "match"})
+        self.assertEqual(self.report()["units"][SERVICE]["disk"], "different")
         self.values[SERVICE]["ExecStart"] = self.values[SERVICE]["ExecStart"].replace(" -B ", " ")
-        self.assertEqual(self.report()["units"][SERVICE]["manager"], "command-mismatch")
+        self.values[SERVICE]["DropInPaths"] = "private"
+        row = self.report()["units"][SERVICE]
+        self.assertEqual(row["command"], "command-mismatch")
+        self.assertEqual(row["drop_ins"], "present")
+        self.assertNotIn("private", json.dumps(row))
+        self.values[SERVICE]["DropInPaths"] = ""
         path.write_bytes(expected)
         self.assertEqual(self.report()["state"], "review")
 
