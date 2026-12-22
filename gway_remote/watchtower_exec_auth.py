@@ -11,7 +11,7 @@ import subprocess
 import time
 
 from .node_exec_contract import (validate_command, PROFILE_PROTOCOL_VERSION,
-    experimental_runtime_seconds, RELAY_ONLY_NODE, PROFILE_START_WORK_SECONDS,
+    experimental_runtime_seconds, RELAY_ONLY_NODE, PROFILE_START_WORK_SECONDS, PROFILE_RPC_SECONDS,
     MEMORY_PROFILE_VERSION, DEFAULT_MEMORY_BYTES, MAX_PROFILE_MEMORY_CAPACITY, profile_memory_bytes, profile_wire_fields, PROFILE_SLOT_COSTS)
 from .node_exec_worker import validate_request_id
 from .watchtower_exec_transport import RequestLedger, DormantRelay, HEX_SHA256, pinned_transport
@@ -133,6 +133,8 @@ class AuthorizedExecution:
         self._allow(principal)
         validate_request_id(request_id)
         validate_command(node, command)
+        # Reserve room for a full result RPC within the gateway response budget.
+        inline_cutoff = time.monotonic() + PROFILE_START_WORK_SECONDS - PROFILE_RPC_SECONDS
         automatic = profile == "auto"
         if automatic:
             from .node_exec_contract import auto_candidates
@@ -230,8 +232,8 @@ class AuthorizedExecution:
                 {"reason":evidence["reason"]} if evidence.get("reason") == "dispatch_deadline_exhausted" else {})
         if status != "dispatched" or wait_seconds == 0:
             return response
-        deadline = time.monotonic() + wait_seconds
-        while True:
+        deadline = min(inline_cutoff, time.monotonic() + wait_seconds)
+        while time.monotonic() < deadline:
             result = self.relay.result(request_id)
             if result.get("status") in {"succeeded", "failed", "cancelled", "timed_out"}:
                 return result
@@ -241,6 +243,7 @@ class AuthorizedExecution:
             if remaining <= 0:
                 return response
             time.sleep(min(0.2, remaining))
+        return response
 
     def deployment_preview(self, *, node, application, revision="main"):
         """Read-only pinned preview with sanitized stage-specific failures."""

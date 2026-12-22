@@ -5,6 +5,7 @@ manager. Future Watchtower B2b transport must authenticate separately.
 """
 from __future__ import annotations
 
+import codecs
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 import json
@@ -630,6 +631,31 @@ class Jobs:
             raise ValueError("job not found")
         return dict(record)
 
+    def cancellation_requested(self, job_id):
+        # Do not load the growing output blob on each pipe read.
+        with self.connection() as db:
+            row = db.execute("SELECT cancel_requested FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None:
+                raise ValueError("job not found")
+            return bool(row[0])
+
+    def checkpoint_output(self, job_id, output, truncated):
+        """Publish only a running prefix. Never wait for a writer or finalize a job."""
+        if len(output) > MAX_OUTPUT:
+            raise ValueError("invalid output size")
+        try:
+            with self.connection() as db:
+                db.execute("PRAGMA busy_timeout=0")
+                db.execute("UPDATE jobs SET output=?, truncated=? WHERE id=? AND status='running' "
+                           "AND length(output)<=? AND NOT EXISTS "
+                           "(SELECT 1 FROM job_cleanup WHERE id=? AND outcome IS NOT NULL)",
+                           (bytes(output), int(truncated), job_id, len(output), job_id))
+        except sqlite3.OperationalError:
+            # A missed intermediate snapshot must not interrupt the worker.
+            # The authoritative outcome still goes through _save_outcome.
+            return False
+        return True
+
     def cleanup_record(self, job_id):
         with self.connection() as db:
             item = db.execute("SELECT * FROM job_cleanup WHERE id=?", (job_id,)).fetchone()
@@ -885,11 +911,20 @@ class Jobs:
                     row = self.row(job_id)
         output = row["output"]
         chunk = output[cursor:cursor + DEFAULT_LIMITS["max_output_chunk_bytes"]]
-        next_cursor = cursor + len(chunk)
-        return {"schema": 1, "request_id": job_id, "node": row["node"],
-                "status": row["status"], "stdout": chunk.decode("utf-8", errors="replace"),
+        active = row["status"] in ("queued", "running")
+        # A page or snapshot can split a UTF-8 sequence. Retain the incomplete
+        # suffix at the same byte offset until the next poll can decode it.
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        text = decoder.decode(chunk, final=not active and cursor + len(chunk) >= len(output))
+        next_cursor = cursor + len(chunk) - len(decoder.getstate()[0])
+        more = cursor + len(chunk) < len(output)
+        progress = {"progress": {"resume_cursor": next_cursor,
+                                 "available_bytes": len(output),
+                                 "cancel_requested": bool(row["cancel_requested"])}} if active else {}
+        return {"schema": 1, "request_id": job_id, "node": row["node"], **progress,
+                "status": row["status"], "stdout": text,
                 "stderr": row["launch_diagnostic"], "truncated": bool(row["truncated"]),
-                "cursor": str(next_cursor) if next_cursor < len(output) else None,
+                "cursor": str(next_cursor) if more else None,
                 "exit_code": row["exit_code"], "started_at": row["started_at"],
                 "finished_at": row["finished_at"]}
 
@@ -1069,14 +1104,17 @@ def worker(database, job_id, *, managed=False):
         import selectors
         sel = selectors.DefaultSelector()
         sel.register(process.stdout, selectors.EVENT_READ)
-        deadline = time.monotonic() + budget
+        started = time.monotonic()
+        deadline = started + budget
+        next_snapshot = started + 1
+        published = (0, False)
         expired = False
         cancelled = False
         pipe_open = True
         while True:
             # The cancel caller persists intent before notifying this worker.
             # Never kill the worker itself: it must record the terminal state.
-            if jobs.row(job_id)["cancel_requested"]:
+            if jobs.cancellation_requested(job_id):
                 cancelled = True
                 _stop_group(process)
                 break
@@ -1084,6 +1122,13 @@ def worker(database, job_id, *, managed=False):
                 expired = True
                 _stop_group(process)
                 break
+            now = time.monotonic()
+            if now >= next_snapshot and (len(output), truncated) != published:
+                if jobs.checkpoint_output(job_id, output, truncated):
+                    published = (len(output), truncated)
+                # Bound write amplification on flash as the retained prefix grows.
+                next_snapshot = now + 1 + len(output) // 65536
+                continue
             # EOF is independent of exit. Keep enforcing the same deadline and
             # cancellation after stdout closes, without a busy loop.
             if not pipe_open and _leader_exited(process):

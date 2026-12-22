@@ -54,6 +54,52 @@ class NodeExecRobustness981(unittest.TestCase):
         with self.jobs.connection() as db:
             db.execute("UPDATE jobs SET created_at=? WHERE id=?", (created, key))
 
+    def test_resume_live_prefix_from_reopened_job_and_cancel(self):
+        from concurrent.futures import ThreadPoolExecutor
+        key = self.submit("printf 'first'; sleep 12; printf 'late'")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            done = pool.submit(self.run_worker, key)
+            reopened = worker.Jobs(self.path, max_active=3)
+            deadline = time.monotonic() + 6
+            try:
+                while time.monotonic() < deadline:
+                    first = reopened.result(key)
+                    if first["stdout"]:
+                        break
+                    time.sleep(0.05)
+                self.assertEqual((first["status"], first["stdout"]), ("running", "first"))
+                offset = first["progress"]["resume_cursor"]
+                self.assertEqual(offset, 5)
+                self.assertEqual(reopened.result(key, offset)["stdout"], "")
+            finally:
+                with reopened.connection() as db:
+                    db.execute("UPDATE jobs SET cancel_requested=1 WHERE id=?", (key,))
+                done.result(timeout=5)
+        self.assertEqual(reopened.result(key, offset)["status"], "cancelled")
+        self.assertEqual(reopened.result(key)["stdout"], "first")
+        reopened.checkpoint_output(key, b"late snapshot", False)
+        self.assertEqual(reopened.result(key)["stdout"], "first")
+
+    def test_resume_byte_offsets_do_not_split_multibyte_output(self):
+        key = self.submit()
+        with self.jobs.connection() as db:
+            db.execute("UPDATE jobs SET status='running',started_at=?,cancel_requested=1 WHERE id=?",
+                       (worker.utcnow(), key))
+        size = worker.DEFAULT_LIMITS["max_output_chunk_bytes"]
+        prefix = b"x" * (size - 1)
+        payload = prefix + "€".encode()
+        self.jobs.checkpoint_output(key, payload[:-2], False)
+        first = self.jobs.result(key)
+        self.assertEqual(first["stdout"], prefix.decode())
+        self.assertTrue(first["progress"]["cancel_requested"])
+        self.assertEqual(first["progress"]["resume_cursor"], len(prefix))
+        self.jobs.checkpoint_output(key, payload, False)
+        self.assertEqual(self.jobs.result(key)["cursor"], str(len(prefix)))
+        second = self.jobs.result(key, len(prefix))
+        self.assertEqual(second["stdout"], "€")
+        self.assertEqual(second["progress"]["resume_cursor"], len(payload))
+        self.assertIsNone(second["cursor"])
+
     def test_canonical_worker_cli_preserves_managed_entry_and_validates_id(self):
         key = self.key()
         for argv in (["worker","--database",str(self.path),"--run",key],
@@ -102,21 +148,18 @@ class NodeExecRobustness981(unittest.TestCase):
         command = "exec " + shlex.join([sys.executable, "-c",
             "import os,time;os.close(1);os.close(2);time.sleep(5)"])
         key = self.submit(command)
-        original = self.jobs.row
+        original = self.jobs.cancellation_requested
         seen = 0
 
-        def row(job_id):
+        def cancelled(job_id):
             nonlocal seen
-            record = original(job_id)
-            if record["status"] == "running":
-                seen += 1
-                if seen == 4:
-                    with self.jobs.connection() as db:
-                        db.execute("UPDATE jobs SET cancel_requested=1 WHERE id=?", (key,))
-                    record = original(job_id)
-            return record
+            seen += 1
+            if seen == 4:
+                with self.jobs.connection() as db:
+                    db.execute("UPDATE jobs SET cancel_requested=1 WHERE id=?", (key,))
+            return original(job_id)
 
-        with patch.object(self.jobs, "row", side_effect=row):
+        with patch.object(self.jobs, "cancellation_requested", side_effect=cancelled):
             self.run_worker(key)
         self.assertEqual(self.jobs.result(key)["status"], "cancelled")
 
@@ -842,14 +885,8 @@ with ExitStack() as patches:
                         finish = patches.enter_context(patch.object(worker, "_kill_group_and_wait", return_value=0))
                         # Avoid thousands of real SQLite reads in virtual time;
                         # reservation and both durable phases are still real.
-                        original = self.jobs.row
-                        saved = original(key)
-                        running = {**saved, "status": "running", "cancel_requested": 0}
-                        calls = [0]
-                        def row(job_id):
-                            calls[0] += 1
-                            return original(job_id) if calls[0] == 1 else running
-                        patches.enter_context(patch.object(self.jobs, "row", side_effect=row))
+                        patches.enter_context(patch.object(
+                            self.jobs, "cancellation_requested", return_value=False))
                         self.run_managed(key)
                     record = self.jobs.cleanup_record(key)
                     self.assertEqual(record["outcome"], expected)

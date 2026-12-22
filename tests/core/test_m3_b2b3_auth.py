@@ -89,6 +89,15 @@ class DispatchTests(unittest.TestCase):
         params.update(changes)
         return self.service.exec(**params)
 
+    def test_slow_submit_returns_handle_without_starting_another_rpc(self):
+        with patch("gway_remote.node_registry_inventory.load", return_value=self.granted), \
+             patch("gway_remote.watchtower_exec_auth.time.monotonic", side_effect=[0, 16, 16]), \
+             patch.object(self.relay, "result", side_effect=AssertionError("late poll")):
+            receipt = self.submit(wait_seconds=10)
+        self.assertEqual(receipt["request_id"], self.id)
+        self.assertEqual(receipt["status"], "dispatched")
+        self.assertEqual(self.relay.calls, 1)
+
     def test_two_distinct_commands_without_manual_approval(self):
         with patch("gway_remote.node_registry_inventory.load", return_value=self.granted):
             self.assertEqual(self.submit()["status"], "dispatched")
