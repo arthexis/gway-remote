@@ -303,3 +303,20 @@ five seconds. Only a fixed result reaches the deployment log.
 This diagnostic cannot prove that historical application receipts remained
 unchanged or that no independent process modified a ledger. Keep those
 checks separate. Never publish private journal lines or transaction tokens.
+
+## Prepared admission recovery coverage
+
+The disposable #1031 suite exercises the existing supervised maintenance
+path with one request ledger and two auxiliary SQLite ledgers. It interrupts
+each of three acquisitions and three releases after the transaction commits,
+then reopens the databases and reconciles the original journal. It also
+checks a retained reservation before preflight, a reservation arriving
+between acquisitions and a competing owner. A retained reservation must
+survive recovery. A foreign owner must leave the journal and fences intact.
+
+Run `python3 -m unittest discover -s tests/deployment -p test_prepared_recovery_1031.py`.
+This suite substitutes process and HTTP health checks and the helper launch.
+It tests durable state after lost acknowledgements, without a service restart,
+privileged account, production database or real request dispatch. It does
+not establish the cause of the historical outage. Never clear a reservation
+or replay an uncertain deployment to reproduce the fixture.
