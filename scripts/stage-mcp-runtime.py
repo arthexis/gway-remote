@@ -133,11 +133,11 @@ def watchtower_release_digest(prefix, revision):
     return digest
 
 
-def _manifest_object(pairs):
-    """Require unique keys in both the envelope and the file digest map."""
+def _unique_object(pairs):
+    """Reject ambiguous objects at every depth of a manifest or journal."""
     obj = dict(pairs)
     if len(obj) != len(pairs):
-        raise ValueError("duplicate manifest key")
+        raise ValueError("duplicate object key")
     return obj
 
 
@@ -169,7 +169,7 @@ def _verify_release(prefix, revision, owner, *, sync=False):
     except (KeyError, FileNotFoundError):
         raise ValueError("immutable release manifest missing") from None
     try:
-        data = json.loads(manifest, object_pairs_hook=_manifest_object)
+        data = json.loads(manifest, object_pairs_hook=_unique_object)
     except (ValueError, RecursionError):
         raise ValueError("immutable release manifest invalid") from None
     if (type(data) is not dict or set(data) != {"revision","sha256"} or data["revision"] != revision
@@ -268,14 +268,21 @@ def verify_processes(prefix,revision,unit_root):
 
 def read_journal(prefix, *, local=False):
     try:
-        fd = os.open(prefix / JOURNAL, os.O_RDONLY | os.O_NOFOLLOW)
+        # A FIFO must not hold the transition lock waiting for a writer.
+        fd = os.open(prefix / JOURNAL, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
-    with os.fdopen(fd) as stream:
+    with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 100000:
             raise PermissionError("unsafe runtime transition journal")
-        record = json.load(stream)
+        raw = stream.read(info.st_size + 1)
+        if len(raw) != info.st_size:
+            raise ValueError("invalid runtime transition journal")
+        try:
+            record = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+        except (ValueError, RecursionError):
+            raise ValueError("invalid runtime transition journal") from None
     if (type(record) is not dict or ("supervised" in record and record["supervised"] is not True)
             or set(record) - {"supervised"} != {"token","previous","target","digests","phase","selected","units","auxiliary"}
             or not isinstance(record["token"],str) or not TOKEN.fullmatch(record["token"])
@@ -284,6 +291,7 @@ def read_journal(prefix, *, local=False):
             or set(record["digests"]) != {record["previous"],record["target"]}
             or not all(isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",v) for v in record["digests"].values())
             or type(record["auxiliary"]) is not list
+            or not all(isinstance(name, str) for name in record["auxiliary"])
             or record["auxiliary"] != sorted(set(record["auxiliary"]))
             or not set(record["auxiliary"]) <= {"coordination","coordination_canary"}
             or type(record["units"]) is not dict
