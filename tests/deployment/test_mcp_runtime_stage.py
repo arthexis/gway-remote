@@ -682,6 +682,43 @@ class MCPRuntimeStageTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "pending"):
                 check(self.prefix, original.name)
 
+    def test_operator_postcheck_rejects_ambiguous_manifest_without_disclosing_fields(self):
+        release = STAGE.stage(self.source, self.sha, self.prefix)
+        manifest = release / "manifest.json"
+        raw = manifest.read_bytes()
+        # Each last value is correct. A last-key-wins decoder accepts these.
+        cases = [
+            b'{"revision":"private-value",' + raw[1:],
+            b'{"sha256":{},' + raw[1:],
+            raw.replace(b'"run.py":', b'"run.py":"private-value","run.py":', 1),
+            b'{"private-field":',
+            b'\xff',
+            b'[' * 2000,
+        ]
+        with patch.object(STAGE, "WATCHTOWER_RELEASE_UID", os.geteuid()):
+            for index, payload in enumerate(cases):
+                with self.subTest(index=index):
+                    self.assertNotEqual(payload, raw)
+                    manifest.write_bytes(payload)
+                    with self.assertRaisesRegex(ValueError, "^immutable release manifest invalid$"):
+                        STAGE.watchtower_release_digest(self.prefix, self.sha)
+                    self.assertEqual(manifest.read_bytes(), payload)
+            manifest.unlink()
+            with self.assertRaisesRegex(ValueError, "^immutable release manifest missing$"):
+                STAGE.watchtower_release_digest(self.prefix, self.sha)
+            self.assertFalse(manifest.exists())
+
+    def test_missing_manifest_blocks_prepared_recovery_before_thaw(self):
+        units, record, original, candidate = self.supervised_pair("prepared")
+        (candidate / "manifest.json").unlink()
+        with patch.object(STAGE, "gate_call") as gate, patch.object(STAGE.subprocess, "run") as service:
+            with self.assertRaisesRegex(ValueError, "manifest missing"):
+                STAGE.recover_prepared(self.prefix, candidate.name, record["token"], units)
+        gate.assert_not_called()
+        service.assert_not_called()
+        self.assertEqual(STAGE.read_journal(self.prefix), record)
+        self.assertEqual((self.prefix / "current").resolve(), original)
+
     def test_operator_postcheck_does_not_accept_arbitrary_owner(self):
         STAGE.stage(self.source, self.sha, self.prefix)
         self.assertEqual(STAGE.WATCHTOWER_RELEASE_UID, 0)
