@@ -47,3 +47,27 @@ one-time channel migration only, in a separate authorized window.
 Report: candidate IDs and versions; source and public origin for each leg;
 release/run/receipt references; SHA-256 and signer checks; authentication,
 preferences, Firebase and canary pass/fail/not run; unresolved blockers.
+
+## P5 delivery policy (proposed until physical acceptance)
+
+Do not activate this change before resolving the Galaxy API 28 updater failure
+and reviewing the migration evidence on #1067. Keep the bridge published.
+
+Through 823, compatibility checks read the original Remote revision and compare
+its Android subtree to the extracted app. From 824, all four boundaries
+(dispatch, signing, installation and promotion) use the exact reviewed Android
+tree and the build inputs pinned in `android_rc_external.DELIVERY_INPUTS`.
+A normal Kotlin or resource change no longer needs a mirror PR. Changes to
+the production manifest, build policy or release manifest generator need an
+explicit pin review. The pins check compatibility, not the safety of arbitrary
+source code. Protected review of the whole tree, independent artifact checks,
+isolated signing and owner approval remain required.
+
+The 823 pre-create exception is spent. Keep its ledger evidence and the
+original publication record. An approved candidate without an owned release
+must stop for reconciliation. Do not replay an uncertain creation.
+
+Before removing the mirror, verify an independently reviewed app-only change
+through the ordinary authorized pipeline, including the exact approved APK,
+unchanged signer and a single publication. Never allocate a test version to
+perform a policy dry run.
