@@ -613,6 +613,59 @@ class MCPRuntimeStageTests(unittest.TestCase):
         service.assert_not_called()
         self.assertEqual(STAGE.read_journal(self.prefix), record)
 
+    def test_operator_postcheck_rejects_pending_or_changed_selection(self):
+        original, candidate = self.staged_pair()
+        with patch.object(STAGE, "WATCHTOWER_RELEASE_UID", os.geteuid()):
+            check = STAGE.watchtower_release_digest
+            self.assertEqual(check(self.prefix, original.name), STAGE.verify_release(self.prefix, original.name))
+            with self.assertRaisesRegex(RuntimeError, "selection changed"):
+                check(self.prefix, candidate.name)
+            (self.prefix / STAGE.JOURNAL).symlink_to("missing")
+            with self.assertRaisesRegex(RuntimeError, "pending"):
+                check(self.prefix, original.name)
+
+    def test_operator_postcheck_does_not_accept_arbitrary_owner(self):
+        STAGE.stage(self.source, self.sha, self.prefix)
+        self.assertEqual(STAGE.WATCHTOWER_RELEASE_UID, 0)
+        with patch.object(STAGE, "WATCHTOWER_RELEASE_UID", os.geteuid() + 1):
+            with self.assertRaises(PermissionError):
+                STAGE.watchtower_release_digest(self.prefix, self.sha)
+
+    def test_follow_on_shell_checks_seal_before_success(self):
+        release = STAGE.stage(self.source, self.sha, self.prefix)
+        scripts = self.source / "scripts"
+        scripts.mkdir()
+        # Substitute the disposable owner only in a private copy.
+        helper = (ROOT / "scripts/stage-mcp-runtime.py").read_text()
+        (scripts / "stage-mcp-runtime.py").write_text(helper.replace(
+            "WATCHTOWER_RELEASE_UID = 0", "WATCHTOWER_RELEASE_UID = os.geteuid()"))
+        shell = (ROOT / "scripts/watchtower-auto-deploy.sh").read_text()
+        start = shell.index("watchtower_release_digest()")
+        end = shell.index("watchtower_notice deploy-activated", start)
+        final = shell.index("final_digest=", end)
+        self.assertLess(end, shell.index("watchtower-enrollment-refresh.yml"))
+        self.assertLess(shell.index("watchtower-abb-csms-read.yml"), final)
+        fragment = shell[start:end].replace("/opt/gway-mcp", str(self.prefix))
+        fragment += '"$@"\n' + shell[final:shell.index("watchtower_notice deploy-verified", final)]
+
+        def run(*command):
+            return subprocess.run(["sh", "-eu", "-c", fragment, "fixture", *command],
+                                  env={"tmp": str(self.root), "sha": self.sha, "PATH": "/usr/bin:/bin"},
+                                  capture_output=True, text=True, timeout=10)
+
+        result = run("true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "watchtower_manifest_verified=" + self.sha)
+        result = run("sh", "-c", 'echo >> "$1"', "fixture", str(release / "manifest.json"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("manifest changed", result.stderr)
+        extra = release / "private-name.pyc"
+        result = run("touch", str(extra))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(extra.name, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertTrue(extra.exists())
+
     def test_launcher_imports_leave_exact_file_set_even_on_failure(self):
         release = STAGE.stage(self.source, self.sha, self.prefix)
         digest = STAGE.verify_release(self.prefix, self.sha)
