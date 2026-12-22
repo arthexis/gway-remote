@@ -876,6 +876,113 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual((self.prefix / "current").resolve(), original)
         self.assertIsNone(STAGE.read_journal(self.prefix))
 
+    def interrupted_local_rollback(self):
+        original, candidate = self.staged_pair()
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                raise RuntimeError("candidate unhealthy")
+            raise KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual((self.prefix / "current").resolve(), original)
+        return original, candidate
+
+    def test_local_rollback_write_failure_stops_before_compensation(self):
+        _, candidate = self.staged_pair()
+        write = STAGE.write_journal
+
+        def record_phase(prefix, record):
+            if record["phase"] == "local_rollback":
+                raise OSError("journal unavailable")
+            write(prefix, record)
+
+        with patch.object(STAGE, "write_journal", side_effect=record_phase), patch.object(
+                STAGE, "stop_local") as stop, patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active"}), patch.object(
+                STAGE, "verify_local", side_effect=RuntimeError("unhealthy")):
+            with self.assertRaisesRegex(OSError, "journal unavailable"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            stop.assert_called_once_with()
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+        self.assertEqual((self.prefix / "current").resolve(), candidate)
+
+    def test_local_rollback_resume_never_reactivates_failed_candidate(self):
+        original, candidate = self.interrupted_local_rollback()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local") as verify, patch.object(STAGE, "switch_pointer") as switch:
+            with self.assertRaisesRegex(RuntimeError, "rollback verified"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            verify.assert_called_once_with(self.prefix, original.name)
+            self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+            switch.assert_not_called()
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual((self.prefix / "current").resolve(), original)
+
+    def test_local_rollback_interrupted_before_pointer_restore(self):
+        original, candidate = self.staged_pair()
+        with patch.object(STAGE, "stop_local", side_effect=[None, KeyboardInterrupt()]), patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active"}), patch.object(
+                STAGE, "verify_local", side_effect=RuntimeError("unhealthy")):
+            with self.assertRaises(KeyboardInterrupt):
+                STAGE.local_converge(self.prefix, candidate.name)
+        self.assertEqual((self.prefix / "current").resolve(), candidate)
+        journal = (self.prefix / STAGE.JOURNAL).read_bytes()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local") as verify:
+            with self.assertRaisesRegex(RuntimeError, "ambiguous local rollback"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            verify.assert_not_called()
+            self.assertEqual((self.prefix / STAGE.JOURNAL).read_bytes(), journal)
+            self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+        inactive = {"ActiveState": "inactive", "ControlPID": "0", "MainPID": "0"}
+        with patch.object(STAGE, "local_service", side_effect=[inactive, None, active, active]) as service, patch.object(
+                STAGE, "verify_local") as verify:
+            with self.assertRaisesRegex(RuntimeError, "rollback verified"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            self.assertEqual([c.args[0] for c in service.call_args_list], ["show", "start", "show", "show"])
+            verify.assert_called_once_with(self.prefix, original.name)
+        self.assertEqual((self.prefix / "current").resolve(), original)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_local_rollback_resume_requires_original_health_and_stable_evidence(self):
+        original, candidate = self.interrupted_local_rollback()
+        journal = (self.prefix / STAGE.JOURNAL).read_bytes()
+        with self.assertRaisesRegex(ValueError, "invalid runtime transition journal"):
+            STAGE.read_journal(self.prefix)
+        with patch.object(STAGE, "local_service") as service:
+            with self.assertRaisesRegex(RuntimeError, "different local transition"):
+                STAGE.local_converge(self.prefix, original.name)
+            service.assert_not_called()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        for fault in ("health", "digest", "pid", "control"):
+            manifest = original / "manifest.json"
+            raw = manifest.read_bytes()
+
+            def verify(prefix, revision):
+                if fault == "health":
+                    raise RuntimeError("health unavailable")
+                if fault == "digest":
+                    manifest.write_bytes(raw + b" ")
+
+            final = dict(active)
+            if fault == "pid":
+                final["MainPID"] = "456"
+            if fault == "control":
+                final["ControlPID"] = "456"
+            with self.subTest(fault=fault), patch.object(
+                    STAGE, "local_service", side_effect=[active, final]) as service, patch.object(
+                    STAGE, "verify_local", side_effect=verify):
+                with self.assertRaisesRegex(RuntimeError, "health unavailable|manifest changed|rollback changed"):
+                    STAGE.local_converge(self.prefix, candidate.name)
+                self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+                self.assertEqual((self.prefix / STAGE.JOURNAL).read_bytes(), journal)
+                self.assertEqual((self.prefix / "current").resolve(), original)
+            manifest.write_bytes(raw)
+
     def test_local_rollback_rejects_previous_drift_before_switch(self):
         original, candidate = self.staged_pair()
 
@@ -887,7 +994,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             self.converge_fixture(candidate.name, verify)
         self.assertEqual((self.prefix / "current").resolve(), candidate)
-        self.assertIsNotNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(STAGE.read_journal(self.prefix, local=True)["phase"], "local_rollback")
 
     def test_local_rollback_rechecks_journal_digest_after_start(self):
         original, candidate = self.staged_pair()
@@ -901,7 +1008,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "local release manifest changed"):
             self.converge_fixture(candidate.name, verify)
         self.assertEqual((self.prefix / "current").resolve(), original)
-        self.assertIsNotNone(STAGE.read_journal(self.prefix))
+        self.assertEqual(STAGE.read_journal(self.prefix, local=True)["phase"], "local_rollback")
 
     def test_local_repeat_rechecks_files_without_restart(self):
         original = STAGE.stage(self.source, self.sha, self.prefix)
