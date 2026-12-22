@@ -1,4 +1,6 @@
 """Behavioral tests: no real services, network requests or privileged writes."""
+import io
+import json
 import pathlib
 import socket
 import tempfile
@@ -50,6 +52,45 @@ class DeploymentTests(unittest.TestCase):
         return deploy(token=token, install=self.install, execute=self.execute,
                       probe=self.probe, executable=self.executable,
                       runtime=self.root, backup_dir=self.root, notify=self.events.append)
+
+    @staticmethod
+    def measurements(output):
+        return [json.loads(line.removeprefix("controller_api_check "))
+                for line in output.getvalue().splitlines() if line.startswith("controller_api_check ")]
+
+    def test_timing_separates_activation_and_recovery_without_sensitive_details(self):
+        with patch("sys.stderr", new_callable=io.StringIO) as output, patch(
+                "gway_remote.deployment.time.monotonic_ns",
+                side_effect=[0, 12_999_999, 90_000_000, 110_000_000]):
+            self.fail_probe = True
+            with self.assertRaisesRegex(RuntimeError, "health failed"):
+                self.run_deploy()
+        self.assertEqual(self.measurements(output), [
+            {"phase": "activation", "healthy": False, "elapsed_ms": 12},
+            {"phase": "rollback", "healthy": True, "elapsed_ms": 20},
+        ])
+        self.assertNotIn("secret", output.getvalue())
+        self.assertNotIn("health failed", output.getvalue())
+
+    def test_noop_probe_is_not_an_activation_sample(self):
+        self.install = lambda: False
+        with patch("sys.stderr", new_callable=io.StringIO) as output:
+            self.run_deploy()
+        sample, = self.measurements(output)
+        self.assertEqual(sample["phase"], "noop")
+        self.assertTrue(sample["healthy"])
+        self.assertFalse(any("restart" in command for command in self.commands))
+
+    def test_timing_failure_does_not_change_service_outcome(self):
+        with patch("gway_remote.deployment.time.monotonic_ns", side_effect=OSError), \
+                patch("sys.stderr") as output:
+            output.write.side_effect = BrokenPipeError
+            self.run_deploy()
+            self.assertEqual(self.events[-1], "deploy-verified")
+            self.fail_restart = True
+            with self.assertRaisesRegex(RuntimeError, "restart failed"):
+                self.run_deploy()
+            self.assertEqual(self.events[-1], "rollback-verified")
 
     def test_successful_deploy(self):
         self.run_deploy()

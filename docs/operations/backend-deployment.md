@@ -144,3 +144,18 @@ further action. Do not assume a restart occurred or a backup is retained.
 
 This evidence covers the controller executable and API. Check isolated MCP,
 the receiver package, Watchtower and joint acceptance independently.
+
+## Measure the controller API handoff
+
+In the 001 installer log, each `controller_api_check` line contains a JSON
+object with `phase`, `healthy` and monotonic `elapsed_ms`. For activation
+and rollback the timer starts immediately before requesting the restart
+and ends after the active check and authenticated health probe, including
+retries, or at the first unhandled failure. A noop measures only the probe.
+
+Group samples by run, attempt and phase. Report successful activation
+durations separately from failed attempts, rollback and noop. Exclude missing
+or null times and report the count excluded. Never assume a missing line
+means zero downtime. The interval includes service manager and probe latency.
+It does not measure the actual outage or cover isolated MCP and Watchtower.
+File verification, receipt publication and joint acceptance remain separate.

@@ -7,6 +7,7 @@ import re
 import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -129,6 +130,29 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
     def systemctl(*args):
         execute("systemctl", "--user", *args)
 
+    def check_api(phase):
+        # Measure only the service check. Later file and receipt checks can still fail.
+        try:
+            started = time.monotonic_ns()
+        except Exception:
+            started = None
+        healthy = False
+        try:
+            if phase != "noop":
+                systemctl("restart", SERVICE)
+                systemctl("is-active", "--quiet", SERVICE)
+            probe(token)
+            healthy = True
+        finally:
+            try:
+                elapsed = (time.monotonic_ns() - started) // 1_000_000 if started is not None else None
+                print("controller_api_check " + json.dumps({
+                    "phase": phase, "elapsed_ms": elapsed, "healthy": healthy,
+                }), file=sys.stderr, flush=True)
+            except Exception:
+                # Diagnostics must never trigger or suppress rollback.
+                pass
+
     # The caller's environment is used by subprocess commands in the workflow.
     old_runtime = {key: os.environ.get(key) for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
     os.environ.update({"XDG_RUNTIME_DIR": str(runtime), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus"})
@@ -152,15 +176,13 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
                     # The installer explicitly confirmed an unchanged, healthy release.
                     # Do not restart the API merely because CI ran again.
                     _require_original(executable, original)
-                    probe(token)
+                    check_api("noop")
                     _require_original(executable, original)
                     emit("deploy-skipped")
                     return
                 activated = _snapshot(executable)
                 emit("deploy-activated")
-                systemctl("restart", SERVICE)
-                systemctl("is-active", "--quiet", SERVICE)
-                probe(token)
+                check_api("activation")
                 if _snapshot(executable) != activated:
                     raise RuntimeError("Installed executable changed during verification")
                 if record_verified is not None:
@@ -177,9 +199,7 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
                                 str(backup), str(executable))
                         execute("sudo", "-n", "chown", f"{uid}:{gid}", str(executable))
                         _require_original(executable, original)
-                        systemctl("restart", SERVICE)
-                        systemctl("is-active", "--quiet", SERVICE)
-                        probe(token)
+                        check_api("rollback")
                         _require_original(executable, original)
                         emit("rollback-verified")
                     except Exception as rollback_error:
