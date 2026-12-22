@@ -191,8 +191,10 @@ def send(token, expires):
 def validate_renewal_parent(status):
     """Do not let an old execute policy or credential bootstrap full authority."""
     if OPERATOR_MODE:
-        if (not status.get('active') or status.get('scope') != 'gway:execute gway:read'
-                or not status.get('unified_operator')
+        from .mcp_bearer import COMBINED_SCOPE, OPERATOR_SCOPE
+        if (status.get('active') is not True
+                or status.get('scope') not in (OPERATOR_SCOPE, COMBINED_SCOPE)
+                or status.get('unified_operator') is not True
                 or not re.fullmatch(r'[0-9a-f]{24}', status.get('operator_principal') or '')):
             raise RuntimeError('operator renewal requires an existing valid operator credential')
         return status['operator_principal']
