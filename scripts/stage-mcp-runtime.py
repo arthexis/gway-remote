@@ -1157,6 +1157,16 @@ def require_local_release(prefix, revision, digest):
         raise RuntimeError("local release manifest changed")
 
 
+def finish_local(prefix, record):
+    pending = prefix / ".previous-new"
+    pending.unlink(missing_ok=True)
+    pending.symlink_to(Path("releases") / record["previous"])
+    pending.replace(prefix / "previous")
+    sync_directory(prefix)
+    (prefix / JOURNAL).unlink()
+    sync_directory(prefix)
+
+
 def local_converge(prefix, revision):
     """Separate local service lifecycle; never use a Watchtower ledger gate."""
     import uuid
@@ -1182,6 +1192,27 @@ def local_converge(prefix, revision):
             raise RuntimeError("different local transition requires explicit recovery")
         for rev, digest in record["digests"].items():
             require_local_release(prefix, rev, digest)
+        if current == revision:
+            # The prior process may have died after start but before journal
+            # cleanup. Do not turn incomplete proof into another activation.
+            state = local_service("show")
+            if state.get("ControlPID") != "0" or record["previous"] == revision:
+                raise RuntimeError("ambiguous local activation")
+            if state.get("ActiveState") == "active":
+                if int(state.get("MainPID", "0")) <= 1:
+                    raise RuntimeError("ambiguous local activation")
+                verify_local(prefix, revision)
+                for rev, digest in record["digests"].items():
+                    require_local_release(prefix, rev, digest)
+                final = local_service("show")
+                if (final.get("ActiveState") != "active" or final.get("ControlPID") != "0"
+                        or final.get("MainPID") != state["MainPID"]
+                        or current_revision(prefix) != revision or read_journal(prefix) != record):
+                    raise RuntimeError("local activation changed during recovery")
+                finish_local(prefix, record)
+                return
+            if state.get("ActiveState") != "inactive" or state.get("MainPID") != "0":
+                raise RuntimeError("ambiguous local activation")
         try:
             stop_local()
             switch_pointer(prefix, revision)
@@ -1200,13 +1231,7 @@ def local_converge(prefix, revision):
             (prefix / JOURNAL).unlink()
             sync_directory(prefix)
             raise
-        pending = prefix / ".previous-new"
-        pending.unlink(missing_ok=True)
-        pending.symlink_to(Path("releases") / record["previous"])
-        pending.replace(prefix / "previous")
-        sync_directory(prefix)
-        (prefix / JOURNAL).unlink()
-        sync_directory(prefix)
+        finish_local(prefix, record)
 
 
 def stage(source, revision, prefix, *, stage_only=False):
