@@ -271,6 +271,8 @@ jobs:
               printf 'Joint verification passed for this revision.\n\n'
             elif [[ "$ADMISSION" == success && "$DEPLOY" == false && "$WATCHTOWER_DEPLOY" == false ]]; then
               printf 'Impact skip. This run provides no evidence of prior deployment recovery.\n\n'
+            elif [[ "$LOCAL $PARALLEL $SEQUENTIAL $VERIFY" =~ failure|cancelled ]]; then
+              printf 'No joint acceptance. Do not replay. After completion inspect `python3 scripts/reconcile-backend-runs.py --inspect %s`.\n\n' "$GITHUB_RUN_ID"
             else
               printf 'No joint acceptance. Inspect individual jobs and receipts before taking action.\n\n'
             fi

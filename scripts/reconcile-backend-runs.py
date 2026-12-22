@@ -1,4 +1,4 @@
-"""Read-only operator check of two main-push backend runs. Never dispatch."""
+"""Read-only operator inspection and reconciliation of main-push backend runs. Never dispatch."""
 import argparse
 import json
 import re
@@ -76,12 +76,58 @@ def reconcile(previous, successor, get=read):
             "verified_run": successor, "verified_sha": head, "verified_attempt": new["run_attempt"]}
 
 
+def phase_evidence(job, script):
+    """Report only what Actions recorded, independently of host state."""
+    outcome = job["conclusion"]
+    require(outcome in ("success", "failure", "cancelled", "timed_out", "skipped",
+                        "stale", "action_required", "neutral", "startup_failure"))
+    matches = [s for s in job.get("steps") or []
+               if s["name"] == f"Run bash scripts/deploy-backend-{script}.sh"]
+    require(len(matches) <= 1)
+    result = "unknown"
+    if matches:
+        conclusion = matches[0].get("conclusion")
+        if conclusion in ("success", "skipped", "failure", "cancelled", "timed_out"):
+            result = conclusion
+    require(outcome != "success" or result == "success")
+    require(outcome != "skipped" or result in ("skipped", "unknown"))
+    return {"job": outcome, "script": result}
+
+
+def inspect_run(run_id, get=read):
+    run, jobs = run_evidence(run_id, get)
+    require(run["conclusion"] in ("failure", "cancelled", "timed_out", "stale"))
+    local = phase_evidence(jobs["deploy-local"], "local")
+    remote = {lane: phase_evidence(jobs["deploy-watchtower-" + lane], "watchtower")
+              for lane in ("parallel", "sequential")}
+    verification = phase_evidence(jobs["verify"], "verify")
+    checks = []
+    if local["job"] != "skipped" and local["script"] != "skipped":
+        checks.append("compare_001_controller_receipt_and_active_mcp_revision")
+    if any(item["job"] != "skipped" and item["script"] != "skipped"
+           for item in remote.values()):
+        checks.append("inspect_watchtower_supervisor_journal_claims_and_active_revision")
+    if run["run_attempt"] > 1:
+        checks.append("inspect_prior_attempts_on_both_hosts")
+    return {"status": "unresolved", "run": run_id, "attempt": run["run_attempt"],
+            "sha": run["head_sha"], "gway-001": local, "watchtower": remote,
+            "verify": verification, "checks": checks + ["inspect_admission_and_joint_verification"],
+            "action": "do_not_replay"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("previous", type=int)
-    parser.add_argument("successor", type=int)
+    parser.add_argument("successor", type=int, nargs="?")
+    parser.add_argument("--inspect", action="store_true",
+                        help="inspect one interrupted run without granting acceptance")
     args = parser.parse_args()
+    if args.inspect != (args.successor is None):
+        parser.error("supply two runs or --inspect RUN_ID")
     try:
+        if args.inspect:
+            print(json.dumps(inspect_run(args.previous), sort_keys=True))
+            return 1
         report = reconcile(args.previous, args.successor)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         print(json.dumps({"status": "unresolved", "action": "inspect_runs_and_receipts"}))
