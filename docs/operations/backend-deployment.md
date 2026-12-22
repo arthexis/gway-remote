@@ -63,6 +63,21 @@ skipped jobs. It reports the target SHA, selected mode, baseline evidence and
 individual job outcomes without accessing either production host. A baseline
 not evaluated by the planner is reported as not-checked.
 
+## Independent offline recovery inputs
+
+The three GWay Box recovery sources for mail, artifacts and Remote
+continuation ship through the offline Box release process. Their two
+guides and two test modules are also listed individually in
+`BOX_OFFLINE_RECOVERY_PATHS`. A push limited to those files can skip both
+backend installations. The skip grants no authority to capture, restore,
+restart, resend or publish anything. Box still requires reviewed source
+pins and its own acceptance checks.
+
+New paths default to deployment. A mixed range containing backend changes
+still deploys. If a service or installer starts consuming one of these
+files, remove its exemption in that same change. A skipped push cannot
+verify an earlier superseded installation.
+
 ## Operator entrypoint
 
 `deploy.sh` delegates argument validation, Ansible version checks, ordinary
