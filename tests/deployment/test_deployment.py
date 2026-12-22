@@ -216,6 +216,45 @@ class DeploymentTests(unittest.TestCase):
             self.run_deploy()
         self.assertNotIn("deploy-skipped", self.events)
 
+        self.assertEqual(self.events, ["deploy-started", "deploy-failed"])
+        self.assertEqual(self.calls, ["health"])
+        self.assertFalse(any("restart" in c or "install" in c for c in self.commands))
+
+    def test_repeat_preserves_receipt_and_rechecks_health_without_reactivation(self):
+        receipt = Mock()
+        args = dict(token="secret", execute=self.execute, probe=self.probe,
+                    executable=self.executable, runtime=self.root, backup_dir=self.root,
+                    notify=self.events.append, revision="a" * 40, record_verified=receipt)
+        deploy(install=self.install, **args)
+        before = self.executable.stat()
+        deploy(install=lambda: False, **args)
+        self.fail_probe = True
+        with self.assertRaisesRegex(RuntimeError, "health failed"):
+            deploy(install=lambda: False, **args)
+        receipt.assert_called_once()
+        self.assertEqual(self.calls, ["install", "health", "health", "health"])
+        self.assertEqual(sum("restart" in c for c in self.commands), 1)
+        self.assertEqual(self.executable.stat().st_ctime_ns, before.st_ctime_ns)
+        self.assertEqual(self.events[-1], "deploy-failed")
+        self.assertNotIn("rollback-started", self.events)
+
+    def test_drift_during_failed_noop_probe_still_rolls_back(self):
+        self.install = lambda: False
+        probe = self.probe
+
+        def drift(token):
+            if not self.calls:
+                self.executable.chmod(0o700)
+            probe(token)
+
+        self.probe = drift
+        self.fail_probe = True
+        with self.assertRaisesRegex(RuntimeError, "executable differs"):
+            self.run_deploy()
+        self.assertEqual(self.events[-1], "rollback-verified")
+        self.assertEqual(self.executable.stat().st_mode & 0o777, 0o750)
+        self.assertEqual(sum("restart" in c for c in self.commands), 1)
+
     def test_missing_token_fails_before_install(self):
         with self.assertRaises(ValueError):
             self.run_deploy(token="")

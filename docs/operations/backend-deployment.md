@@ -136,6 +136,14 @@ against that digest before installation and again before restoration. A
 mismatch stops the operation. A claimed no-op must preserve the original
 bytes and metadata across authenticated health verification.
 
+If the installer explicitly skips and the probe fails, the controller checks
+the executable again. When both snapshots match the original, the deployment
+fails without reinstalling the same file, restarting the API or publishing
+a new receipt. The previous receipt describes historical success only.
+Inspect service health and authentication before considering recovery.
+Drift or inability to verify the executable keeps rollback armed. A failed
+installer or a real activation still follows the ordinary rollback path.
+
 After restoration the installer checks the original bytes and metadata
 before restarting the API and again after active service and authenticated
 health checks. Only then can it report `rollback-verified`. The deployment
