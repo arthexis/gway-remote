@@ -72,6 +72,23 @@ class PushImpactTests(unittest.TestCase):
         self.assertEqual(check(tamper=True), 'deploy')
         self.assertEqual(check(mixed=True), 'deploy')
 
+    def test_android_bridge_acceptance_only_push_1157(self):
+        paths = [
+            "docs/android-bridge-acceptance.md",
+            "tests/infrastructure/test_android_rc_external.py",
+            "tests/infrastructure/test_android_rc_external_promotion.py",
+        ]
+        self.assertEqual(classify_paths(paths), "skip")
+        self.assertEqual(classify_paths([*paths, *POLICY_PATHS]), "skip")
+        for extra in ("gway_remote/android_rc_external.py",
+                      "gway_remote/android_rc_external_promotion.py",
+                      "tests/infrastructure/test_android_rc_external_new.py",
+                      "docs/android-bridge-acceptance.md.bak",
+                      ".github/workflows/deploy-backend.yml",
+                      "gway_remote/deploy_impact.py"):
+            with self.subTest(extra=extra):
+                self.assertEqual(classify_paths([*paths, extra]), "deploy")
+
     def test_android_delivery_only_and_mixed_paths(self):
         self.assertEqual(classify_paths(sorted(ANDROID_DELIVERY_PATHS)), "skip")
         self.assertEqual(classify_paths([".github/workflows/android-release-candidate-install.yml"]), "skip")
