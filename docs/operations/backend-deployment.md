@@ -226,6 +226,19 @@ the two-second request timeout. Fast startups can be detected sooner.
 Late startups can take longer to detect. Compare healthy samples at similar
 load and report the phase, attempt count and scheduled wait alongside timing.
 
+## Invalid runtime transition journals
+
+On 001 and Watchtower the stager rejects duplicate JSON keys at any
+depth, including repeated phases, revisions in the digest map and unit
+names. A FIFO at the journal path is rejected without waiting for a
+writer. Malformed content returns a fixed diagnostic without field values.
+
+If recovery reports an invalid or unsafe journal, retain the original
+entry. Check its type and ownership before attempting to read it. Compare
+the protected deployment receipts, active selection and service state
+under the existing recovery procedure. Never pick a duplicate value,
+rewrite the journal or repeat activation to resolve ambiguous evidence.
+
 ## Isolated MCP release integrity on 001
 
 After checking the process and HTTP endpoint, the local stager verifies the
