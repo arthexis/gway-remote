@@ -231,3 +231,18 @@ supervised transaction may already have committed. Preserve its receipts
 and any unexpected files. Inspect the journal, pointer and manifests before
 considering separately authorized recovery. The check does not roll back
 follow-on playbooks or prove continuous integrity between observations.
+
+## Avoid bytecode in immutable MCP releases
+
+Prefer the pinned release launcher, which disables bytecode before importing
+service modules. For authorized diagnostics that must import directly, use
+`/usr/bin/python3 -I -B` and select only the verified release explicitly.
+Isolated mode ignores Python environment settings, including
+`PYTHONDONTWRITEBYTECODE`. The fleet LCD unit uses `-B` alone because it
+requires its configured `PYTHONPATH`. Keep the private enrollment tree
+separate. Do not change ownership or remove unexpected files to pass checks.
+
+For an ordinary Watchtower rollout, confirm the manifest marker matches
+the final revision after the ABB read checks. A successful deployment alone
+does not establish that a conditional probe, routing diagnostic or timer
+actually ran. Record those observations separately when authorized.
