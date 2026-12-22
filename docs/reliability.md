@@ -57,6 +57,11 @@ Admission reflects the gateway gate only. No probe, SSH or reservation runs.
 
 ## Recovery
 
+The gateway mirrors gway/recovery and gway/reconciliation in a second JSON
+text block for connectors that omit MCP metadata. The first content block
+retains the original receipt or error. Authentication challenges stay private
+to the standard MCP metadata channel.
+
 For tool errors, uncertain receipts and admission rejections inspect
 result._meta["gway/recovery"]. Existing error text,
 OAuth challenge and deployment codes remain available. Null dispatched means
@@ -112,3 +117,30 @@ Omit the profile and minima to keep ordinary inline behavior. To require
 exactly standard or extended, specify that profile alone. Existing operator
 opt-ins and receiver enforcement requirements still apply. The capability
 advertisement is not a measurement of the launched cgroup (tracked in #1124).
+
+## Batch inspection (#1146 P2.3)
+
+Call `node_inspect` with `{"nodes":["gway-001","gway-005"],"sections":["health","disk","memory"]}`.
+Omit sections for all eight. Up to three distinct nodes run concurrently, one
+batch per gateway process. This operation requires execute scope. Live sections
+use one fixed nonprivileged Python command per node through normal execution
+authorization, signed bridge when configured, resource limits and receipts.
+Only enrolled, eligible nodes can execute it. A deployment-only lookup reads
+the caller's own ledger locally.
+
+| Section | Returned evidence |
+| --- | --- |
+| health | Uptime seconds and one-minute load average |
+| disk | Root filesystem total and free bytes |
+| memory | Total and available RAM in bytes |
+| services | Up to 16 failed system service names |
+| network | Up to 16 interface names and operational states, without addresses |
+| revisions | OCPP CSMS, OCPP Reports and AgentOps current release links visible to the executor |
+| logs | Up to 32 visible error-or-higher journal entries counted over 15 minutes, no messages |
+| deployment | State and update time of the caller's last updated deployment record on that node |
+
+An empty revision map indicates no recognized release links. Journal visibility
+depends on the executor account. Zero visible errors cannot prove a clean system.
+Missing evidence is null. Results preserve input order. For pending work, call
+node_result with the returned ID. Never repeat an uncertain dispatch just to
+recover output. A busy response means the batch was not started.

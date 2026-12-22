@@ -19,7 +19,7 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
     def test_tool_schemes_annotate_read_and_execute_separately(self):
         self.assertEqual({item["name"] for item in EXEC_TOOLS},
                          {"node_exec", "node_result", "node_cancel",
-                          "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set"})
+                          "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
         for tool in EXEC_TOOLS:
             self.assertEqual(scoped_tool(tool, EXEC_SECURITY)["securitySchemes"],
                              [{"type": "oauth2", "scopes": ["gway:execute"]}])
@@ -113,9 +113,26 @@ class ExecuteScopeChallengeTests(unittest.TestCase):
                     updated = call(owner, "node_exec_diagnostic", query)
                     self.assertEqual(updated["_meta"]["gway/reconciliation"]["phase"], "terminal")
                     self.assertNotIn("gway/recovery", updated["_meta"])
+                    self.assertEqual(json.loads(updated["content"][1]["text"]), updated["_meta"])
+                    self.assertEqual(json.loads(own["content"][1]["text"]), own["_meta"])
+                    self.assertNotIn("pinned_transport", json.dumps(outsider))
                     self.assertNotIn("gway/reconciliation",
                                      call(other, "node_exec_diagnostic", query).get("_meta", {}))
                     self.assertEqual(executor.exec.call_count, 1)
+                    inspection = {"nodes": ["gway-001"], "sections": ["disk"]}
+                    with self.assertRaises(HTTPError):
+                        call(read_token, "node_inspect", inspection)
+                    self.assertEqual(executor.exec.call_count, 1)
+                    executor.exec.side_effect = lambda **kw: dict(
+                        kw, status="succeeded", truncated=False,
+                        stdout='{"disk":{"free_bytes":100,"total_bytes":200}}')
+                    batch = call(owner, "node_inspect", inspection)
+                    row = json.loads(batch["content"][0]["text"])["nodes"][0]
+                    self.assertEqual(row["sections"]["disk"]["free_bytes"], 100)
+                    self.assertNotIn("command", row)
+                    self.assertEqual(executor.exec.call_args.kwargs["principal"],
+                                     BearerVerifier(registry.path).execution_principal(owner))
+
                 finally:
                     gateway.shutdown()
                     thread.join(timeout=3)
