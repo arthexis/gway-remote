@@ -246,3 +246,11 @@ For an ordinary Watchtower rollout, confirm the manifest marker matches
 the final revision after the ABB read checks. A successful deployment alone
 does not establish that a conditional probe, routing diagnostic or timer
 actually ran. Record those observations separately when authorized.
+
+The hosted supervisor fixture checks the staged release under both root
+and the unprivileged runner UID in a network namespace without external
+access. It exercises the real launcher with disposable service and CLI
+modules, a real contract import and a deliberate missing probe dependency.
+It compares the file set, digests and original manifest after every call.
+This covers interpreter behavior. It cannot establish that any particular
+conditional production probe ran or identify a historical bytecode writer.
