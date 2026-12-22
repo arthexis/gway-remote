@@ -254,3 +254,27 @@ modules, a real contract import and a deliberate missing probe dependency.
 It compares the file set, digests and original manifest after every call.
 This covers interpreter behavior. It cannot establish that any particular
 conditional production probe ran or identify a historical bytecode writer.
+
+## Independent fleet LCD release check on 001
+
+After local backend success, the 001 job runs
+`/usr/bin/python3 -I -B scripts/check-fleet-lcd-release.py` from the
+admitted checkout. The same read-only command works as the installation
+user from a verified checkout. Compare the JSON with that checkout's SHA.
+It queries the user manager twice with a three-second timeout per unit.
+It never starts a probe, reloads systemd or changes files.
+
+- `aligned` means matching service and timer files, expected fragments,
+  no reported drop-ins or pending reload, matching service command and
+  active timer. Confirm a natural cycle and release integrity separately.
+- `absent` means both files and both manager units are missing. The
+  backend installer does not enroll this optional application.
+- `review` exits nonzero and produces a workflow warning. Compare the
+  reported disk and manager states independently. Preserve overrides and
+  unknown files. If the disk matches but the command differs, check for a
+  stale loaded definition. Seek separate authorization for a scoped unit
+  update or user manager reload. Recheck the report, the next natural timer
+  result and the immutable manifest. Do not replay the backend deployment.
+
+A warning leaves backend health and rollback decisions unchanged. There is
+no raw unit content or manager output in the report.
