@@ -85,7 +85,31 @@ class AndroidRcLiturgiaContractTest {
     private fun assertSelectedDate(day: LocalDate, today: Boolean) {
         val dateLabel = day.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale("es", "MX")))
         val expected = if (today) "$dateLabel (hoy)" else dateLabel
-        rule.onNode(hasContentDescription("Volver a hoy") and hasText(expected)).assertExists()
+        rule.onNode(hasContentDescription("Volver a hoy") and hasText(expected) and
+            hasText(FixedDate.from(day).label(), substring = true)).assertExists()
+    }
+
+    @Test fun datesShareTheSpaceBetweenArrowsAndReadingsAreInset() {
+        val source = Fixture()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        val day = source.days.first().first
+        val gregorian = rule.onNodeWithText("(hoy)", substring = true, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val fixed = rule.onNodeWithText(FixedDate.from(day).label(), substring = true, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val left = rule.onNodeWithContentDescription("Día anterior").fetchSemanticsNode().boundsInRoot
+        val right = rule.onNodeWithContentDescription("Día siguiente").fetchSemanticsNode().boundsInRoot
+        val middle = (left.right + right.left) / 2f
+        assertTrue(fixed.top >= gregorian.bottom)
+        for (date in listOf(gregorian, fixed)) {
+            assertEquals(middle, date.center.x, 2f)
+            assertTrue(date.left >= left.right && date.right <= right.left)
+        }
+        val start = rule.onNodeWithTag("rc-liturgia-today").fetchSemanticsNode().positionInRoot.x
+        for (label in listOf("Fixture reading", "Salmo responsorial", "Fixture gospel",
+            "Génesis 1:1", "Salmos 95:1-2, 6-7", "Lucas 21:34-36")) {
+            assertTrue(rule.onNodeWithText(label).fetchSemanticsNode().positionInRoot.x > start)
+        }
     }
 
     @Test fun calendarNavigationAndTrackerKeepReadingSelection() {

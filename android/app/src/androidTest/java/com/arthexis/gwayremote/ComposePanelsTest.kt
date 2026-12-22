@@ -54,10 +54,22 @@ class ComposePanelsTest {
                 )
             }
         }
-        rule.onNodeWithText("LCD message").performClick()
-        rule.runOnIdle { assertTrue(executions.isEmpty()) }
-        rule.onNodeWithText("Sound").performClick()
-        rule.runOnIdle { assertTrue(executions.isEmpty()) }
+        val lcd = rule.onNodeWithText("LCD message")
+        val sound = rule.onNodeWithText("Sound")
+        fun assertPanel(tab: SemanticsNodeInteraction, action: String) {
+            val bottom = tab.assertIsSelected().fetchSemanticsNode().boundsInRoot.bottom
+            val button = rule.onNodeWithText(action).assertIsDisplayed()
+            assertTrue(button.fetchSemanticsNode().boundsInRoot.top >= bottom)
+            rule.runOnIdle {
+                assertTrue(inputs.isEmpty())
+                assertTrue(executions.isEmpty())
+            }
+        }
+        assertPanel(sound, "Play sound")
+        lcd.performTouchInput { click() }
+        assertPanel(lcd, "Show on LCD")
+        sound.performTouchInput { click() }
+        assertPanel(sound, "Play sound")
     }
 
     @Test fun systemChecksDoNotRequireLegacyPanelChrome() {
