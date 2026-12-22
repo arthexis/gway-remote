@@ -95,5 +95,5 @@ def renew(entry,*,source=source_call,issue=prepare,force=False):
 def run(entry,state_dir,*,bastion=None,runner=None,force=False):
     validate(entry)
     fake={'node':'gway-001','days':30,'lead_days':1}
-    return coordinator.run(fake,Path(state_dir)/('lcd-'+entry['origin']),probe=True,bastion=bastion,
+    return coordinator.run(fake,Path(state_dir)/('lcd-'+entry['origin']),probe=True, identity='lcd:' + entry['origin'],bastion=bastion,
                            runner=runner or (lambda _:renew(entry,force=force)))
