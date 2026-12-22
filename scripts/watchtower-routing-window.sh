@@ -14,7 +14,7 @@ marker="# gway-routing-benchmark:$run"
 if [ "$mode" = https_pilot_local ] || [ "$mode" = outbound_canary_local ]; then
   [ "$#" -eq 3 ] && [ "$(id -un)" = arthe ] && [ "$(hostname -s)" = gway-001 ] || exit 2
   [ "$(readlink /opt/gway-mcp/current)" = "releases/$sha" ] || exit 3
-  exec python3 - "$sha" "$mode" <<'PY_HTTPS_PILOT'
+  exec python3 -I -B - "$sha" "$mode" <<'PY_HTTPS_PILOT'
 import base64
 from contextlib import redirect_stderr
 import http.server
@@ -375,7 +375,7 @@ def outbound_canary(path, ip, peer):
                + "\nexcept Exception as exc:\n"
                  "    print('outbound_canary_stage=' + stage + ':' + type(exc).__name__, flush=True)\n"
                  "    raise SystemExit(3) from None\n")
-    remote = f"sudo -n -u gway-mcp-gateway -g gway-mcp-read /usr/bin/python3 -I - {sha}"
+    remote = f"sudo -n -u gway-mcp-gateway -g gway-mcp-read /usr/bin/python3 -I -B - {sha}"
     proc = subprocess.Popen(["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                              "-o", "ConnectTimeout=8", "gelectriic.com", remote],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -495,7 +495,7 @@ try:
                 # Same exact interpreter/argument contract as the existing
                 # Watchtower benchmark. Pass transport data on stdin only.
                 remote = ("sudo -n -u gway-mcp-gateway -g gway-mcp-read "
-                          f"/usr/bin/python3 -I - {sha}")
+                          f"/usr/bin/python3 -I -B - {sha}")
                 result = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes",
                                          "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8",
                                          "gelectriic.com", remote], input=program,
@@ -585,7 +585,7 @@ fi
 if [ "$mode" = ssh_compare ]; then
   health
   # Execute only fixed reads as the gateway service user, without changing it.
-  sudo -n -u gway-mcp-gateway -g gway-mcp-read /usr/bin/python3 -I - "$sha" <<'PY'
+  sudo -n -u gway-mcp-gateway -g gway-mcp-read /usr/bin/python3 -I -B - "$sha" <<'PY'
 import json
 from contextlib import redirect_stderr
 import os

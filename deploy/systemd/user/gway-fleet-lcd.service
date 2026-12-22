@@ -7,7 +7,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 Environment=PYTHONPATH=/opt/gway-mcp/current
-ExecStart=/usr/bin/python3 -m gway_remote.fleet_lcd_notifications --once
+ExecStart=/usr/bin/python3 -B -m gway_remote.fleet_lcd_notifications --once
 TimeoutStartSec=180
 UMask=0077
 NoNewPrivileges=true

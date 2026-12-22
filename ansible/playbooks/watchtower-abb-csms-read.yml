@@ -71,7 +71,7 @@
     - name: Confirm existing read-only manifest and pinned receiver before opt-in
       become: true
       ansible.builtin.command:
-        argv: [/usr/sbin/runuser, -u, gway-mcp-gateway, --, /usr/bin/python3, -I, -c, "{{ abb_probe }}"]
+        argv: [/usr/sbin/runuser, -u, gway-mcp-gateway, --, /usr/bin/python3, -I, -B, -c, "{{ abb_probe }}"]
       register: abb_preflight
       changed_when: false
       no_log: true
@@ -129,7 +129,7 @@
           when: abb_change.changed | default(false)
           become: true
           ansible.builtin.command:
-            argv: [/usr/sbin/runuser, -u, gway-mcp-gateway, --, /usr/bin/python3, -I, -c, "{{ abb_probe }}"]
+            argv: [/usr/sbin/runuser, -u, gway-mcp-gateway, --, /usr/bin/python3, -I, -B, -c, "{{ abb_probe }}"]
           changed_when: false
           no_log: true
       rescue:
