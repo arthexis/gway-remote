@@ -105,3 +105,29 @@ print or pass the private claim fields as command-line arguments.
 The monitor observes the terminal outcome through its ordinary authenticated
 result check and can submit a fresh request on a later scheduled check.
 Verify that fresh request independently before reconciling renewal.
+
+### Read-only incident triage (#991)
+
+Run `gway-remote bearer-renewal status` to inspect every configured identity.
+Use `status --identity execute`, `status --identity observer`, `status --identity feed:NODE`
+or `status --identity lcd:ORIGIN` to narrow the report. The existing
+`status --identity probe` evidence format is unchanged. Exit zero means
+the report was generated. Inspect the state and action for each identity.
+
+* An uncertain marker always calls for issuance review, even when current
+  health looks good. Status never issues, sends, removes or archives anything.
+* Execute uses the existing read-only parent lookup. A waiting replacement
+  requires a matching operator principal and a live link. A mismatched policy
+  is reported separately from unavailable transport. No policy is changed.
+* Probe evidence combines the private coordinator record, node readiness,
+  authoritative parent validity and recent execution health. These observations
+  cannot establish the outcome of a lost one-use operation.
+* Feed, LCD and observer results describe the last local receipt only. New
+  completion records carry their identity. Earlier two-field records are
+  labeled legacy_path. Missing, malformed or mismatched completion evidence
+  must never be interpreted as proof of a successful delivery.
+
+The scheduled run can retry only its pinned SSH connectivity check once
+on a timeout or exit 255, within the original 20-second budget. There is
+no automatic replay of an issuance, installation, message or refresh.
+A failed preflight defers work to the next timer cycle.

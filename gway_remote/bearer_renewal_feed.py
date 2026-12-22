@@ -130,10 +130,20 @@ def validate_probe(entry):
     return entry
 
 
-def run(entry, state_dir, *, runner=None, bastion=None, probe=False, force=False):
+def valid_completion(record, identity):
+    """Recognize the original exact receipt and new identity-bound receipts."""
+    return (type(record) is dict and record.get("state") == "complete"
+            and record.get("result") in ("rotated", "not_due")
+            and (set(record) == {"state", "result"}
+                 or (set(record) == {"state", "result", "identity"}
+                     and record["identity"] == identity)))
+
+
+def run(entry, state_dir, *, runner=None, bastion=None, probe=False, force=False, identity=None):
     entry = validate_probe(entry) if probe else validate(entry)
     if runner is None: runner = lambda item: invoke(item, probe=probe, force=force)
     prefix = 'probe-' if probe else 'feed-'
+    identity = identity or ('probe' if probe else 'feed:' + entry['node'])
     if bastion is None:
         def bastion():
             checked = subprocess.run(['/usr/local/libexec/bastion-key-present', '--status'], capture_output=True, text=True, timeout=10)
@@ -158,7 +168,7 @@ def run(entry, state_dir, *, runner=None, bastion=None, probe=False, force=False
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 1024:
                     raise PermissionError('unsafe renewal state')
                 previous = json.load(stream)
-            if previous.get('state') != 'complete': raise RenewalUncertain('renewal requires reconciliation')
+            if not valid_completion(previous, identity): raise RenewalUncertain('renewal requires reconciliation')
         started_at = int(time.time())
         atomic(state, {'state': 'uncertain', 'stage': 'dispatch', 'started_at': started_at})
         try:
@@ -172,7 +182,7 @@ def run(entry, state_dir, *, runner=None, bastion=None, probe=False, force=False
             atomic(state, marker)
             raise
         if result not in ('not_due', 'rotated'): raise RuntimeError('invalid renewal result')
-        atomic(state, {'state': 'complete', 'result': result})
+        atomic(state, {'state': 'complete', 'result': result, 'identity': identity})
         return result
     finally: os.close(lockfd)
 
