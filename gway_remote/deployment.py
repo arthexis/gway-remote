@@ -16,6 +16,7 @@ from .deployment_sound import DeploymentSound
 
 
 SERVICE = "gway-remote-mobile-api.service"
+HEALTH_ATTEMPTS = 15
 HEALTH_URL = "http://10.90.0.2:8765/api/v1/health"
 EXECUTABLE = "/usr/local/bin/gway-remote"
 
@@ -24,14 +25,15 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def health(token, *, attempts=15, pause=time.sleep, request=urllib.request.urlopen):
+def health(token, *, attempts=HEALTH_ATTEMPTS, pause=time.sleep, request=urllib.request.urlopen):
+    """Return the one-based attempt on authenticated success, otherwise raise."""
     for index in range(attempts):
         try:
             req = urllib.request.Request(HEALTH_URL, headers={"Authorization": "Bearer " + token})
             with request(req, timeout=2) as response:
                 data = json.load(response)
             if data == {"status": "ok", "api": "gway-remote/v1"}:
-                return
+                return index + 1
         except (OSError, ValueError, KeyError):
             pass
         if index + 1 < attempts:
@@ -130,24 +132,43 @@ def deploy(*, token, install, execute=run, probe=health, executable=EXECUTABLE,
     def systemctl(*args):
         execute("systemctl", "--user", *args)
 
+    def timestamp():
+        try:
+            return time.monotonic_ns()
+        except Exception:
+            return None
+
+    def duration(start, end):
+        if start is None or end is None or end < start:
+            return None
+        return (end - start) // 1_000_000
+
     def check_api(phase):
         # Measure only the service check. Later file and receipt checks can still fail.
-        try:
-            started = time.monotonic_ns()
-        except Exception:
-            started = None
+        started = timestamp()
+        probing = phase == "noop"
+        boundary = started if probing else None
+        attempts = None
         healthy = False
         try:
-            if phase != "noop":
+            if not probing:
                 systemctl("restart", SERVICE)
                 systemctl("is-active", "--quiet", SERVICE)
-            probe(token)
+                boundary = timestamp()
+                probing = True
+            result = probe(token)
             healthy = True
+            if type(result) is int and 1 <= result <= HEALTH_ATTEMPTS:
+                attempts = result
         finally:
             try:
-                elapsed = (time.monotonic_ns() - started) // 1_000_000 if started is not None else None
+                ended = timestamp()
+                service_end = boundary if probing else ended
                 print("controller_api_check " + json.dumps({
-                    "phase": phase, "elapsed_ms": elapsed, "healthy": healthy,
+                    "phase": phase, "elapsed_ms": duration(started, ended), "healthy": healthy,
+                    "service_ms": None if phase == "noop" else duration(started, service_end),
+                    "probe_ms": duration(boundary, ended) if probing else None,
+                    "probe_attempts": attempts,
                 }), file=sys.stderr, flush=True)
             except Exception:
                 # Diagnostics must never trigger or suppress rollback.
