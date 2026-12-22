@@ -13,6 +13,16 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class PushImpactTests(unittest.TestCase):
+    def test_operator_reconciliation_is_independent_of_installation(self):
+        evidence = {"scripts/reconcile-backend-runs.py",
+                    "tests/deployment/test_backend_reconciliation.py",
+                    "docs/operations/backend-deployment.md"}
+        for paths in (evidence, evidence | POLICY_PATHS):
+            self.assertEqual(classify_paths(sorted(paths)), "skip")
+            for extra in ("scripts/reconcile-backend-new.py", "scripts/deploy-backend-local.sh",
+                          ".github/workflows/deploy-backend.yml", "gway_remote/deployment.py"):
+                self.assertEqual(classify_paths(sorted(paths | {extra})), "deploy")
+
     def test_offline_recovery_inputs_are_exact_and_mixed_changes_deploy(self):
         mail = {"recovery/group-mail-replay.py", "recovery/mail-replay.md",
                 "tests/test_recovery_mail.py"}

@@ -105,6 +105,21 @@ The [Ansible deployment profiles](../ansible-deployment-profiles.md) describe
 the common CLI, managed receiver, controller, Watchtower and ABB entrypoints
 and their preflight, activation and verification boundaries.
 
+## Confirm a skipped backend push
+
+Run `python3 scripts/reconcile-backend-runs.py --check-skip RUN_ID` from
+a reviewed checkout with authenticated GitHub CLI. Two read-only GitHub
+requests check the completed main push and its attempt-specific jobs.
+Exit 0 with `backend_jobs_skipped` requires successful hosted admission
+and summary steps and all six remaining jobs skipped without steps.
+Reruns, changed job sets, partial installations and incomplete evidence
+return unresolved (exit 1). Inspect those attempts separately.
+
+This checks job outcomes only. For the classifier decision read the
+admission log. Exclude skips from rollout measurements. They cannot
+verify a host, establish current health or reconcile a previous failure.
+The standalone operator script and its tests can ship independently.
+
 ## Reconcile a superseded backend run
 
 If main advances between installation and joint verification, the verification
