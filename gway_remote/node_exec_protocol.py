@@ -203,13 +203,13 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         from .mcp_owner_bound_wire import validate, reserve
         from .mcp_installed_providers import discover_installed_providers
         from .mcp_node_providers import NodeProviderError, provider_call
-        from .node_exec_contract import (ABB_ARTHEXIS_TRANSIENT_ERRORS, abb_drive_allowed)
+        from .node_exec_contract import (ABB_ARTHEXIS_TRANSIENT_ERRORS, abb_provider_scope_allowed)
         scope = validate(req, host)
         reserve(req)
         registrations = discover_installed_providers()
         if host == RELAY_ONLY_NODE:
             registrations = tuple(r for r in registrations if abb_drive_registration(r))
-        reviewed = host == RELAY_ONLY_NODE and abb_drive_allowed(req["provider"], req["tool"], scope)
+        reviewed = host == RELAY_ONLY_NODE and abb_provider_scope_allowed(req["provider"], req["tool"], scope, owner_bound=True)
         operation = req["provider"] + "_" + req["tool"]
         if reviewed:
             _provider_relay_receipt(rid, operation, "received", started=protocol_started)
@@ -242,7 +242,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         registrations = discover_installed_providers()
         registry_ms = (time.monotonic_ns() - registry_started) // 1_000_000
         if host == RELAY_ONLY_NODE:
-            # Only exact OCPP reads or fixed Drive discovery are admitted.
+            # Only installed read-only OCPP or owner-bound Arthexis discovery.
             # Drive invocation exclusively uses the owner RPC branch above.
             registrations = tuple(r for r in registrations if abb_ocpp_registration(r) or
                                   (op == "provider_list" and abb_drive_registration(r)))

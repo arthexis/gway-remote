@@ -89,13 +89,14 @@ and unrelated provider calls remain intentionally denied.
 
 The original relay-only grant remains the baseline. The proposed protocol
 extension admits only authenticated `provider_list` and
-`provider_read` for the five fixed CSMS stored-evidence tools on
+`provider_read` for the live read-only CSMS catalog on
 `ocpp-abb-1`. The receiver filters its root-owned manifest registry to the
 exact CSMS immutable-release executable and schema-8 data directory already
 owned by ubuntu. The manifest must not enable execute or contain a managed
 deployment declaration. With no valid manifest, no ABB provider is exposed.
-Both endpoints reject all other provider operations; node declarations cannot
-add tools, and even an execute-scoped MCP principal uses the read RPC for ABB.
+Both endpoints reject other providers and the receiver checks each requested
+tool against its live declaration. CSMS may add or remove read tools without
+a Remote change. Even an execute-scoped MCP principal uses the read RPC for ABB.
 Canonical discovery introduces no new ABB aliases. Legacy discovery keeps ABB excluded. Neither selector optimization is advertised, so repeated reads continue to use the single admitted discovery verb. Existing generic execution,
 periodic health, pinning, keys, other nodes and deployment denials remain intact.
 
@@ -121,7 +122,7 @@ deleted or bypassed to install a new receiver. Before rollout:
    gate. Do not handwrite an alternate provider registry or grant shell access.
    Verify the actual writer, provider revision, root-owned manifest and
    absence of execute. Do not restart a charging CSMS merely to register it.
-4. Validate the five canonical tools against real stored evidence with
+4. Validate the installed provider’s canonical read tools against real stored evidence with
    independently authorized read and execute-scoped sessions; both must
    use only the read RPC for ABB. Verify missing/invalid manifest,
    wrong node, unknown tool, other provider, owner RPC, provider_call and
@@ -171,11 +172,11 @@ No production authorization or rollout is implied by this document.
 ### Arthexis Drive candidate (#1034)
 
 The canonical Arthexis Admin and SQLite database are on ocpp-abb-1.
-The exact seven Drive tools are an additional typed owner-bound exception,
+The installed Arthexis provider has an owner-bound read/execute grant,
 not a legacy provider_call or a general execute grant. Existing OCPP read
 and deployment scopes are unchanged. Both relay validation boundaries and
 the authenticated catalog filter admit only the fixed Arthexis source and
-its explicit tool scopes. Discovery still requires the existing ABB
+its live declaration scopes. Discovery still requires the existing ABB
 canonical provider discovery setting; no additional credential or scope.
 
 The ordinary application deployment stages the revision-pinned bridge,
@@ -191,6 +192,7 @@ write; reconcile its command receipt. A rollback may leave the provider
 offline until the exact accepted release is reconciled.
 
 No live installation or account association is made by this candidate.
-Coordinate GWay receiver/Watchtower compatibility before accepting the
-Arthexis source deployment; verify Admin/MCP parity with a real owner
+For the initial transition, coordinate receiver and gateway deployment before
+changing either provider catalog. Subsequent provider releases own their tool
+contracts without editing Remote; verify Admin/MCP parity with a real owner
 principal after activation.

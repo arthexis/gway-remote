@@ -8,9 +8,6 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from gway_remote.node_exec_contract import (ABB_ARTHEXIS_CATALOGS, ABB_ARTHEXIS_SCOPES,
-                                           ABB_ARTHEXIS_CURRENT_SCOPES, ABB_ARTHEXIS_TRAIN_SETUP_CATALOG)
-
 ROOT = Path(__file__).resolve().parents[2]
 TASKS = (ROOT / "deploy/abb/arthexis-drive.yml").read_text()
 SCRIPT = (ROOT / "scripts/reconcile-arthexis-main.sh").read_text()
@@ -19,7 +16,7 @@ RECOVERY = (ROOT / "deploy/abb/arthexis-provider-reconcile.yml").read_text()
 
 
 def declarations(scopes):
-    return [{"name": name, "annotations": {"readOnlyHint": scope == "read",
+    return [{"name": name, "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": scope == "read",
             "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}}
             for name, scope in scopes.items()]
 
@@ -39,73 +36,19 @@ def validate_discovery(tools, mode="compatible"):
 
 
 class ProviderReconcileTests(unittest.TestCase):
-    def test_installer_matches_all_exact_federated_catalog_versions(self):
-        for scopes in ABB_ARTHEXIS_CATALOGS:
-            with self.subTest(count=len(scopes)):
-                validate_discovery(declarations(scopes))
-                if len(scopes) not in (20, 28, 31, 33, 37, 38):
-                    with self.assertRaises(AssertionError):
-                        validate_discovery(declarations(scopes), "webhook")
-        validate_discovery(declarations(ABB_ARTHEXIS_SCOPES), "webhook")
-        validate_discovery(declarations(ABB_ARTHEXIS_CURRENT_SCOPES), "webhook")
+    def test_installer_accepts_changed_catalogs(self):
+        a = declarations({"new_read": "read", "new_write": "execute"})
+        for tools in (a, a[:1], a[1:], [], declarations({"renamed": "read"})):
+            validate_discovery(tools)
 
-    def test_installer_rejects_partial_duplicate_or_misannotated_webhooks(self):
-        tools = declarations(ABB_ARTHEXIS_SCOPES)
-        for bad in (tools[:-1], tools + [tools[-1]]):
+    def test_installer_rejects_malformed_catalog(self):
+        tools = declarations({"new_read": "read"})
+        invalid = [tools + tools, [{"name": "bad/name", "inputSchema": {"type": "object"}}],
+                   [{"name": "new_read", "inputSchema": {"type": "array"}}],
+                   [{**tools[0], "annotations": {"readOnlyHint": "true"}}]]
+        for bad in invalid:
             with self.assertRaises(AssertionError):
                 validate_discovery(bad)
-        for tool in tools:
-            if not tool["name"].startswith("arthexis_webhook_"):
-                continue
-            for key, value in tool["annotations"].items():
-                with self.subTest(tool=tool["name"], key=key):
-                    bad = copy.deepcopy(tools)
-                    changed = next(t for t in bad if t["name"] == tool["name"])
-                    changed["annotations"][key] = not value
-                    with self.assertRaises(AssertionError):
-                        validate_discovery(bad)
-                    changed["annotations"].pop(key)
-                    with self.assertRaises((AssertionError, KeyError)):
-                        validate_discovery(bad)
-
-    def test_installer_rejects_partial_or_misannotated_release_train(self):
-        tools = declarations(ABB_ARTHEXIS_CURRENT_SCOPES)
-        for bad in (tools[1:], tools + [tools[-1]]):
-            with self.assertRaises(AssertionError):
-                validate_discovery(bad)
-        for tool in tools:
-            if not tool["name"].startswith(("arthexis_drive_release_train_", "arthexis_drive_issue_", "arthexis_observation_")):
-                continue
-            for key, value in tool["annotations"].items():
-                bad = copy.deepcopy(tools)
-                changed = next(t for t in bad if t["name"] == tool["name"])
-                changed["annotations"][key] = not value
-                with self.assertRaises(AssertionError):
-                    validate_discovery(bad)
-
-    def test_installer_admits_exact_execute_only_browser_pairing_catalog(self):
-        previous = declarations(ABB_ARTHEXIS_TRAIN_SETUP_CATALOG)
-        current = declarations(ABB_ARTHEXIS_CURRENT_SCOPES)
-        self.assertEqual(len(previous), 37)
-        self.assertEqual(len(current), 38)
-        for mode in ("compatible", "webhook"):
-            validate_discovery(previous, mode)
-            validate_discovery(current, mode)
-            tool = next(t for t in current if t["name"] == "arthexis_browser_authenticate")
-            for key, value in tool["annotations"].items():
-                for missing in (False, True):
-                    bad = copy.deepcopy(current)
-                    changed = next(t for t in bad if t["name"] == tool["name"])
-                    if missing:
-                        changed["annotations"].pop(key)
-                    else:
-                        changed["annotations"][key] = not value
-                    with self.assertRaises((AssertionError, KeyError)):
-                        validate_discovery(bad, mode)
-            bad = copy.deepcopy(current)
-            next(t for t in bad if t["name"] == tool["name"])["name"] = "arthexis_browser_enroll"
-            with self.assertRaises(AssertionError):
-                validate_discovery(bad, mode)
 
     def test_manifest_recovery_owner_only_and_distinct_from_install(self):
         self.assertIn("reconcile_active_provider:", WORKFLOW)

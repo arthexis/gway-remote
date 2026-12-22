@@ -5,12 +5,13 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 from gway_remote.node_exec_contract import (validate_command, RELAY_ONLY_OPERATIONS,
-    ABB_DEPLOYMENT_OPERATIONS, ABB_PROVIDER_READ_OPERATIONS, ABB_OCPP_READ_TOOLS, abb_ocpp_registration)
+    ABB_DEPLOYMENT_OPERATIONS, ABB_PROVIDER_READ_OPERATIONS, abb_ocpp_registration)
 from gway_remote.node_exec_protocol import serve_one, OPERATIONS
 from gway_remote.watchtower_exec_transport import SSHTransport, RequestLedger
 
 NODE = 'ocpp-abb-1'
 RID = 'a' * 32
+OCPP_FIXTURE_READS = {'charger_list', 'new_connector_read'}
 
 
 class AbbRelayTests(unittest.TestCase):
@@ -95,7 +96,7 @@ def _registration(*, execute=False, source="ocpp"):
 def _catalog(*, node=NODE, extra=False):
     tools = [{"name": name, "description": name, "inputSchema": {"type": "object"},
               "annotations": {"readOnlyHint": True, "destructiveHint": False}}
-             for name in sorted(ABB_OCPP_READ_TOOLS)]
+             for name in sorted(OCPP_FIXTURE_READS)]
     if extra:
         tools.append({"name": "reset", "inputSchema": {"type": "object"}})
     return {"node": node, "providers": [{"provider": "ocpp", "node": node,
@@ -121,7 +122,6 @@ class AbbReadOnlyTests(unittest.TestCase):
 
     def test_both_boundaries_deny_all_other_providers_and_execute(self):
         for op, provider, tool in (("provider_read", "odoo", "charger_list"),
-                                    ("provider_read", "ocpp", "reset"),
                                     ("provider_call", "ocpp", "charger_list")):
             payload = self.request(op, provider=provider, tool=tool, arguments={})
             run = Mock()
@@ -148,12 +148,12 @@ class AbbReadOnlyTests(unittest.TestCase):
                 serve_one(json.dumps(self.request("provider_list")).encode(),
                           hostname=NODE, trusted_relay=True)
 
-    def test_gateway_canonical_five_tools_no_new_alias_and_no_execute_transport(self):
+    def test_gateway_dynamic_tools_no_new_alias_and_no_execute_transport(self):
         from gway_remote.mcp_federated_catalog import catalog_from_nodes, route_provider_call
         from gway_remote.mcp_node_routing import canonical_catalog
         tools, routes = catalog_from_nodes((), {"gway-001": _catalog(node="gway-001"), NODE: _catalog()})
         public, routed = canonical_catalog((), tools, routes, legacy_aliases=True)
-        self.assertEqual({t["name"] for t in public}, {"ocpp__" + name for name in ABB_OCPP_READ_TOOLS})
+        self.assertEqual({t["name"] for t in public}, {"ocpp__" + name for name in OCPP_FIXTURE_READS})
         self.assertEqual(set(routed["ocpp__charger_list"][5]), {"gway-001", NODE})
         for scope in ("read", "execute"):
             invoke = Mock(return_value={"ok": True})
@@ -164,6 +164,33 @@ class AbbReadOnlyTests(unittest.TestCase):
         tools, routes = catalog_from_nodes((), {"gway-001": _catalog(node="gway-001"),
                                                NODE: _catalog(extra=True)})
         self.assertTrue(all(r[0] != NODE for r in routes.values()))
+
+    def test_read_receiver_revalidates_added_removed_and_changed_tools(self):
+        from gway_remote.mcp_node_providers import NodeProviderError
+        from gway_remote.mcp_source_stdio import SourceProtocolError
+        tool = "previously_unknown"
+        payload = self.request("provider_read", provider="ocpp", tool=tool, arguments={})
+        good = {"name": tool, "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": True, "destructiveHint": False}}
+        for catalog, permitted in (([good], True), ([], False),
+                ([{**good, "annotations": {"readOnlyHint": False}}], False),
+                ([{**good, "annotations": {"readOnlyHint": True, "destructiveHint": "true"}}], False)):
+            session = Mock()
+            session.request.side_effect = [{"tools": catalog}, {"content": []}]
+            with patch("gway_remote.node_exec_protocol.require_account"), \
+                 patch("gway_remote.mcp_installed_providers.discover_installed_providers",
+                       return_value=(_registration(),)), \
+                 patch("gway_remote.mcp_node_providers._node_registration", side_effect=lambda r: r), \
+                 patch("gway_remote.mcp_source_stdio._Session") as stdio:
+                stdio.return_value.__enter__.return_value = session
+                if permitted:
+                    self.assertEqual(serve_one(json.dumps(payload).encode(), hostname=NODE,
+                                               trusted_relay=True)["result"], {"content": []})
+                    self.assertEqual(session.request.call_count, 2)
+                else:
+                    with self.assertRaises((NodeProviderError, SourceProtocolError)):
+                        serve_one(json.dumps(payload).encode(), hostname=NODE, trusted_relay=True)
+                    self.assertEqual(session.request.call_count, 1)
 
     def test_live_gateway_discovery_uses_only_list_and_read_on_abb(self):
         from gway_remote.mcp_gateway_federation import FederatedProviders
