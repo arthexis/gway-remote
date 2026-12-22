@@ -147,6 +147,97 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.executable.read_text(), "old")
         self.assertEqual(self.calls, [])
 
+    def test_symlink_candidate_is_rejected_before_activation(self):
+        def substitute():
+            other = self.root / "other"
+            other.write_text("new")
+            self.executable.unlink()
+            self.executable.symlink_to(other)
+
+        # Model install replacing the destination rather than following a link.
+        execute = self.execute
+
+        def restore(*args):
+            if args[:3] == ("sudo", "-n", "install"):
+                self.executable.unlink()
+            execute(*args)
+
+        self.execute = restore
+        self.install = substitute
+        with self.assertRaises(OSError):
+            self.run_deploy()
+        self.assertNotIn("deploy-activated", self.events)
+        self.assertEqual(self.events[-1], "rollback-verified")
+        self.assertEqual(self.executable.read_text(), "old")
+
+    def test_corrupt_copy_prevents_install(self):
+        execute = self.execute
+
+        def corrupt_copy(*args):
+            execute(*args)
+            if args[:3] == ("sudo", "-n", "cp"):
+                pathlib.Path(args[-1]).write_text("invalid")
+
+        self.execute = corrupt_copy
+        with self.assertRaisesRegex(RuntimeError, "backup"):
+            self.run_deploy()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.executable.read_text(), "old")
+
+    def test_backup_changed_during_install_is_never_restored(self):
+        def broken():
+            next(self.root.glob("*/previous")).write_text("invalid")
+            raise RuntimeError("install failed")
+
+        self.install = broken
+        with self.assertRaisesRegex(RuntimeError, "rollback verification failed"):
+            self.run_deploy()
+        self.assertEqual(self.events[-1], "rollback-failed")
+        self.assertFalse(any("install" in c or "restart" in c for c in self.commands))
+
+    def test_bad_restore_stops_before_restart(self):
+        execute = self.execute
+        self.fail_probe = True
+
+        def wrong_bytes(*args):
+            execute(*args)
+            if args[:3] == ("sudo", "-n", "install"):
+                self.executable.write_text("invalid")
+
+        self.execute = wrong_bytes
+        with self.assertRaisesRegex(RuntimeError, "rollback verification failed"):
+            self.run_deploy()
+        self.assertEqual(sum("restart" in c for c in self.commands), 1)
+        self.assertEqual(self.events[-1], "rollback-failed")
+        self.assertEqual(self.calls, ["install", "health"])
+
+    def test_mode_drift_during_recovery_invalidates_health(self):
+        self.fail_probe = True
+        probe = self.probe
+
+        def drift(token):
+            probe(token)
+            self.executable.chmod(0o700)
+
+        self.probe = drift
+        with self.assertRaisesRegex(RuntimeError, "rollback verification failed"):
+            self.run_deploy()
+        self.assertEqual(self.events[-1], "rollback-failed")
+        self.assertNotIn("rollback-verified", self.events)
+
+    def test_false_noop_cannot_leave_changed_bytes(self):
+        def unchanged():
+            self.executable.write_text("unexpected")
+            return False
+
+        self.install = unchanged
+        with self.assertRaisesRegex(RuntimeError, "executable"):
+            self.run_deploy()
+        self.assertNotIn("deploy-skipped", self.events)
+        self.assertEqual(self.events[-1], "rollback-verified")
+        self.assertEqual(self.executable.read_text(), "old")
+
     def test_failed_install_rolls_back(self):
         def broken():
             self.executable.write_text("broken")
