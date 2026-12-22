@@ -106,20 +106,52 @@ def current_revision(prefix):
 
 
 def verify_release(prefix, revision, *, sync=False):
+    return _verify_release(prefix, revision, os.geteuid(), sync=sync)
+
+
+WATCHTOWER_RELEASE_UID = 0
+
+
+def watchtower_release_digest(prefix, revision):
+    """Read-only root-owned runtime check under the ordinary operator lock."""
+    def require_selection():
+        info = prefix.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != WATCHTOWER_RELEASE_UID or info.st_mode & 0o022:
+            raise PermissionError("unsafe Watchtower runtime root")
+        try:
+            (prefix / JOURNAL).lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise RuntimeError("pending Watchtower transition")
+        if current_revision(prefix) != revision:
+            raise RuntimeError("Watchtower selection changed")
+
+    require_selection()
+    digest = _verify_release(prefix, revision, WATCHTOWER_RELEASE_UID)
+    require_selection()
+    return digest
+
+
+def _verify_release(prefix, revision, owner, *, sync=False):
     if not SHA.fullmatch(revision):
         raise ValueError("invalid runtime revision")
     release = prefix / "releases" / revision
     for folder in (release.parent, release):
-        if folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != os.geteuid() or folder.stat().st_mode & 0o022:
+        if folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != owner or folder.stat().st_mode & 0o022:
             raise PermissionError("unsafe immutable release root")
     files = {}
     directories = [release]
-    for p in release.rglob("*"):
+    # Explicit traversal propagates unreadable directory errors to the operator.
+    pending = list(release.iterdir())
+    while pending:
+        p = pending.pop()
         info = p.lstat()
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        if info.st_uid != owner or info.st_mode & 0o022:
             raise PermissionError("unsafe immutable release member")
         if stat.S_ISDIR(info.st_mode):
             directories.append(p)
+            pending.extend(p.iterdir())
         elif stat.S_ISREG(info.st_mode):
             files[str(p.relative_to(release))] = p
         else:
