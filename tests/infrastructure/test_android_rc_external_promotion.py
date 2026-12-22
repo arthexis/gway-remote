@@ -244,6 +244,7 @@ class ExternalPromotionTests(unittest.TestCase):
         external.api.return_value = {"commit":{"sha":self.c.source_sha}}
         repo = self.plan["destination"]
         downloaded = self.apk
+        public_download = self.apk
 
         def api(path):
             if path.startswith("compare/"):
@@ -279,7 +280,7 @@ class ExternalPromotionTests(unittest.TestCase):
             if args[:2] == ("release","download"):
                 self.assertEqual(args[2], self.tag)
                 self.assertIn(repo, args)
-                (Path(args[args.index("--dir")+1])/"gway-remote.apk").write_bytes(self.apk)
+                (Path(args[args.index("--dir")+1])/"gway-remote.apk").write_bytes(public_download)
                 self.writes.append("public-download")
                 return ""
             raise AssertionError(args)  # Includes any attempt to create a release.
@@ -313,10 +314,19 @@ class ExternalPromotionTests(unittest.TestCase):
             self.assertNotIn("publish", self.writes)
             downloaded = self.apk
             self.writes.clear()
+            public_download = b"wrong public bytes"
+            with self.assertRaisesRegex(ValueError, "external_published_bytes_mismatch"):
+                self.publish(revision=revision)
+            self.assertFalse(self.rows[0]["draft"])
+            self.assertNotIn("published", self.state)
+            self.assertEqual(self.writes, ["draft-download", "publish", "public-download"])
+
+            # Recheck the existing public release rather than mutating it again.
+            public_download = self.apk
             result = self.publish(revision=revision)
-            self.assertEqual(result, {**self.approved,"release_id":71})
+            self.assertEqual(result, {**self.approved, "release_id":71})
             self.assertEqual(self.state["published"], result)
-            self.assertEqual(self.writes, ["draft-download","publish","public-download"])
+            self.assertEqual(self.writes, ["draft-download", "publish", "public-download", "public-download"])
             binding.assert_called_with(self.ledger,self.c,repo,self.plan["publication_revision"])
             approval.assert_called_with(self.approved,self.gate,61)
             self.assertEqual(self.publish(revision=revision), result)
