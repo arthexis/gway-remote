@@ -61,13 +61,15 @@ class DeploymentTests(unittest.TestCase):
     def test_timing_separates_activation_and_recovery_without_sensitive_details(self):
         with patch("sys.stderr", new_callable=io.StringIO) as output, patch(
                 "gway_remote.deployment.time.monotonic_ns",
-                side_effect=[0, 12_999_999, 90_000_000, 110_000_000]):
+                side_effect=[0, 4_000_000, 12_999_999, 90_000_000, 99_000_000, 110_000_000]):
             self.fail_probe = True
             with self.assertRaisesRegex(RuntimeError, "health failed"):
                 self.run_deploy()
         self.assertEqual(self.measurements(output), [
-            {"phase": "activation", "healthy": False, "elapsed_ms": 12},
-            {"phase": "rollback", "healthy": True, "elapsed_ms": 20},
+            {"phase": "activation", "healthy": False, "elapsed_ms": 12,
+             "service_ms": 4, "probe_ms": 8, "probe_attempts": None},
+            {"phase": "rollback", "healthy": True, "elapsed_ms": 20,
+             "service_ms": 9, "probe_ms": 11, "probe_attempts": None},
         ])
         self.assertNotIn("secret", output.getvalue())
         self.assertNotIn("health failed", output.getvalue())
@@ -79,7 +81,42 @@ class DeploymentTests(unittest.TestCase):
         sample, = self.measurements(output)
         self.assertEqual(sample["phase"], "noop")
         self.assertTrue(sample["healthy"])
+        self.assertIsNone(sample["service_ms"])
+        self.assertEqual(sample["probe_ms"], sample["elapsed_ms"])
         self.assertFalse(any("restart" in command for command in self.commands))
+
+    def test_real_probe_retries_are_counted_without_extra_requests(self):
+        pause = Mock()
+        request = Mock(side_effect=[OSError("starting"), io.BytesIO(b'{"status":"starting"}'),
+                                    io.BytesIO(b'{"status":"ok","api":"gway-remote/v1"}')])
+        self.probe = lambda token: health(token, pause=pause, request=request)
+        with patch("sys.stderr", new_callable=io.StringIO) as output:
+            self.run_deploy()
+        sample, = self.measurements(output)
+        self.assertEqual(sample["probe_attempts"], 3)
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(pause.call_count, 2)
+
+    def test_restart_failure_does_not_imply_probe(self):
+        self.fail_restart = True
+        with patch("sys.stderr", new_callable=io.StringIO) as output:
+            with self.assertRaisesRegex(RuntimeError, "restart failed"):
+                self.run_deploy()
+        failed, recovery = self.measurements(output)
+        self.assertEqual(failed["service_ms"], failed["elapsed_ms"])
+        self.assertIsNone(failed["probe_ms"])
+        self.assertIsNone(failed["probe_attempts"])
+        self.assertTrue(recovery["healthy"])
+
+    def test_missing_boundary_preserves_total_and_verified_event(self):
+        with patch("sys.stderr", new_callable=io.StringIO) as output, patch(
+                "gway_remote.deployment.time.monotonic_ns", side_effect=[0, OSError(), 9_000_000]):
+            self.run_deploy()
+        sample, = self.measurements(output)
+        self.assertEqual(sample["elapsed_ms"], 9)
+        self.assertIsNone(sample["service_ms"])
+        self.assertIsNone(sample["probe_ms"])
+        self.assertEqual(self.events[-1], "deploy-verified")
 
     def test_timing_failure_does_not_change_service_outcome(self):
         with patch("gway_remote.deployment.time.monotonic_ns", side_effect=OSError), \

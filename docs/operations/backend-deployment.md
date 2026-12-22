@@ -159,3 +159,12 @@ or null times and report the count excluded. Never assume a missing line
 means zero downtime. The interval includes service manager and probe latency.
 It does not measure the actual outage or cover isolated MCP and Watchtower.
 File verification, receipt publication and joint acceptance remain separate.
+
+Use `service_ms` for restart through the active check and `probe_ms` for
+the authenticated probe including retry waits. Each interval rounds down
+independently to milliseconds. A noop has no service interval. A service
+failure before probing has no probe interval. Missing clock readings leave
+affected intervals null. The built-in probe reports `probe_attempts` on
+success, counting the initial request. With the current policy, each retry
+adds a scheduled one-second pause. This wait affects detection time even
+if the service becomes ready sooner. A missing count gives no retry evidence.
