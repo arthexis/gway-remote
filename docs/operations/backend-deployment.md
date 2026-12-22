@@ -254,3 +254,52 @@ modules, a real contract import and a deliberate missing probe dependency.
 It compares the file set, digests and original manifest after every call.
 This covers interpreter behavior. It cannot establish that any particular
 conditional production probe ran or identify a historical bytecode writer.
+
+## Independent fleet LCD release check on 001
+
+After local backend success, the 001 job runs
+`/usr/bin/python3 -I -B scripts/check-fleet-lcd-release.py` from the
+admitted checkout. The same read-only command works as the installation
+user from a verified checkout. Compare the JSON with that checkout's SHA.
+It queries the user manager twice with a three-second timeout per unit.
+It never starts a probe, reloads systemd or changes files.
+
+- `aligned` means matching service and timer files, expected fragments,
+  no reported drop-ins or pending reload, matching service command and
+  active timer. Confirm a natural cycle and release integrity separately.
+- `absent` means both files and both manager units are missing. The
+  backend installer does not enroll this optional application.
+- `review` exits nonzero and produces a workflow warning. Compare the
+  reported disk and manager states independently. Preserve overrides and
+  unknown files. The command comparison remains visible even when a
+  drop-in is present. A matching command alone cannot attest the rest
+  of an overridden service. If the disk matches but the command differs, check for a
+  stale loaded definition. Seek separate authorization for a scoped unit
+  update or user manager reload. Recheck the report, the next natural timer
+  result and the immutable manifest. Do not replay the backend deployment.
+
+A warning leaves backend health and rollback decisions unchanged. There is
+no raw unit content or manager output in the report.
+
+## Compatible Watchtower handoff evidence
+
+On a normal forward transition the stager emits the previous and target
+revisions only after verifying the selected runtime, checking the owner
+and auxiliary membership, and archiving the completed transaction. The
+playbook checks both revisions and binds its message to the supervisor
+attempt. After reacquiring the deployment lock and checking the pointer
+and clear journal, the wrapper looks for that exact message for up to
+five seconds. Only a fixed result reaches the deployment log.
+
+- `watchtower_compatible_archived=<target SHA>` identifies a supervised
+  forward finish on the compatible path. The stager queries ownership
+  without issuing freeze or thaw. Check both pinned compatibility epochs
+  and the final manifest, revision and joint verification separately.
+- `watchtower_compatible_archived=unobserved` is inconclusive. A different
+  callback format, missing journal access, a same-revision deployment or
+  recovery can all leave this marker unavailable. Inspect the existing
+  run and receipts. Never replay a deployment to obtain this marker.
+
+This diagnostic cannot prove that historical application receipts remained
+unchanged or that no independent process modified a ledger. Keep those
+checks separate. Never publish private journal lines or transaction tokens.

@@ -70,6 +70,75 @@ class ReleaseStatusTests(unittest.TestCase):
     def status(self):
         return release_status(ledger_path=self.path, api=self.api)
 
+    def external_status(self, destination=REPO, head=TREE, repo_id=1498223820,
+                        files=None, successor=False):
+        origin = "arthexis/gway-android"
+        tag = "android-v0.2.820"
+        target = BASE if destination == REPO else TREE
+        plan = dict(destination=destination, target_commit=target, release_id=17,
+                    scope="external_owner_review_v1", lab_install_run=20 if destination == REPO else None)
+        published = dict(version="0.2.820", version_code=820, source_sha=TREE,
+                         repository=origin, promotion=plan, recorded_stages=["published"])
+        latest = (dict(version_code=821, repository=origin, source_sha=head,
+                       recorded_stages=["allocated", "built", "signed"]) if successor else published)
+        snapshot = dict(latest=latest, published=published, installed=None, runs=[])
+        release = {"id": 17, "tag_name": tag}
+        def remote(path, *, timeout):
+            if path == "releases/latest":
+                return release
+            if path == "commits/" + tag:
+                return {"sha": target}
+            self.assertFalse(path.startswith("compare/"))
+            return self.api(path, timeout=timeout)
+
+        def gh(command, endpoint, *, timeout):
+            self.assertEqual(command, "api")
+            self.assertLessEqual(timeout, 2.5)
+            root = "repos/" + origin
+            return json.dumps({
+                root: {"id": repo_id, "full_name": origin},
+                root + "/branches/main": {"commit": {"sha": head}},
+                root + "/releases/latest": release,
+                root + "/commits/" + tag: {"sha": target},
+                root + f"/compare/{TREE}...{head}?per_page=1": {
+                    "status": "ahead", "ahead_by": 1, "behind_by": 0, "files": files},
+            }[endpoint])
+
+        with patch("gway_remote.android_release_status._snapshot", return_value=snapshot), \
+             patch("gway_remote.android_rc_external_promotion.verify_release"), \
+             patch("gway_remote.android_release_status.gate.gh", side_effect=gh):
+            return release_status(ledger_path=self.path, api=remote)
+
+
+    def test_bridge_uses_extracted_source_even_when_target_is_remote(self):
+        status = self.external_status()
+        diff = status["accumulated_android_changes"]
+        self.assertEqual(status["main_sha"], HEAD)
+        self.assertEqual((diff["base_sha"], diff["head_sha"]), (TREE, TREE))
+        self.assertFalse(diff["has_android_changes"])
+        self.assertEqual(status["blockers"], [])
+
+    def test_extracted_diff_tracks_root_paths_and_renames_on_both_channels(self):
+        for destination in (REPO, "arthexis/gway-android"):
+            result = self.external_status(destination, head="e"*40,
+                files=[{"filename": "app/B.kt", "previous_filename": "app/A.kt"}])
+            diff = result["accumulated_android_changes"]
+            self.assertEqual(diff["android_paths"], ["app/A.kt", "app/B.kt"])
+            self.assertIn("android_changes_not_reserved", result["blockers"])
+
+    def test_wrong_origin_or_truncation_cannot_clear_diff(self):
+        result = self.external_status(repo_id=42)
+        self.assertIsNone(result["accumulated_android_changes"])
+        self.assertIn("android_diff_unverified", result["blockers"])
+        result = self.external_status(head="e"*40, files=[{"filename": "app/X.kt"}]*300)
+        self.assertIn("android_diff_incomplete", result["blockers"])
+
+    def test_signed_successor_needs_owner_review_without_another_bridge_install(self):
+        result = self.external_status(successor=True)
+        self.assertEqual(result["active_candidate"]["next_stage"], "accepted")
+        self.assertEqual(result["blockers"], ["external_publication_approval_pending"])
+        self.assertFalse(result["publication_admission"])
+
     def test_published_idle_and_unreserved_android_changes(self):
         before = self.path.read_bytes()
         result = self.status()
