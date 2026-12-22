@@ -28,7 +28,7 @@ internal fun FixedDateHeader(day: LocalDate) {
     val tracker = longYear(day)
     var expanded by rememberSaveable { mutableStateOf(false) }
     val fixedWeekday = fixed.day?.let { listOf("domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado")[(it - 1) % 7] } ?: "fuera de semana"
-    Text("Calendario fijo internacional: ${fixed.label()} · $fixedWeekday IFC", style = MaterialTheme.typography.bodyMedium)
+    Text("${fixed.label()} · $fixedWeekday IFC", style = MaterialTheme.typography.bodyMedium)
     TextButton(onClick = { expanded = true }, modifier = Modifier.semantics {
         contentDescription = "Año Largo, fase ${roman[tracker.phase]}, ciclo ${tracker.sundayCycle}, ferial representativo ${tracker.representativeFerial}. Abrir detalles"
     }) {

@@ -149,7 +149,9 @@ internal fun CompanionScreen(
             Box(Modifier.fillMaxSize().padding(padding)) {
                 key(selectedModuleId) {
                 when (selectedModuleId) {
-                    ModuleRegistry.HOME -> FeedRefreshHost { refreshRequest, onBusyChanged ->
+                    ModuleRegistry.HOME -> FeedRefreshHost(onRefreshHome = {
+                        if (updates.updatesEnabled && !updates.running) updates.check()
+                    }) { refreshRequest, onBusyChanged ->
                         ModulePage(scrollState = homeScrollState) {
                         ModuleHomePage(
                             installedVersion = installedVersion,
