@@ -1,7 +1,7 @@
 """Bounded, read-only release dashboard using the existing owner ledger.
 
 No device access, locks, coordinator advancement, dispatch, credential changes,
-or publication. GitHub GETs are fixed to the existing release repository.
+or publication. GitHub GETs are fixed to the two fixed release repositories.
 """
 from dataclasses import asdict
 from pathlib import Path
@@ -17,6 +17,7 @@ import time
 
 from .android_release_candidate import LAB_REVIEW_SCOPE, Candidate, RepositoryCandidate, CandidateLedger, STAGES, SHA, HEX, PACKAGE, require
 from .android_rc_coordinator import ACTIVE
+from .android_rc_external import EXTERNAL_REPOSITORY, repository_matches
 from . import android_release_gate as gate
 
 SCHEMA = "gway-android/release-status/v1"
@@ -204,6 +205,15 @@ def _observe_release(ledger_path, api, clock, started, reads):
         require(isinstance(value, str) and SHA.fullmatch(value), "invalid_sha")
         return value
 
+    def extracted(path):
+        remaining = 12 - (clock() - started)
+        if remaining <= 0.5:
+            raise TimeoutError("read_budget_exhausted")
+        endpoint = f"repos/{EXTERNAL_REPOSITORY}" + ("/" + path if path else "")
+        response = json.loads(gate.gh("api", endpoint, timeout=min(2.5, remaining)))
+        require(type(response) is dict, "invalid_github_response")
+        return response
+
     ledger = None
     try:
         ledger = _snapshot(ledger_path or Path.home()/".local/state/gway-android-rc/ledger.sqlite")
@@ -218,13 +228,7 @@ def _observe_release(ledger_path, api, clock, started, reads):
         if local and local.get("promotion"):
             from .android_rc_external_promotion import verify_release, EXTRACTED
             plan = local["promotion"]
-            def get_release(path):
-                if plan["destination"] != EXTRACTED:
-                    return get(path)
-                remaining = 12 - (clock() - started)
-                require(remaining > 0.5, "read_budget_exhausted")
-                return json.loads(gate.gh("api", f"repos/{EXTRACTED}/{path}",
-                                          timeout=min(2.5, remaining)))
+            get_release = extracted if plan["destination"] == EXTRACTED else get
             release = get_release("releases/latest")
             verify_release(plan, release, draft=False)
             require(release["id"] == plan["release_id"]
@@ -261,10 +265,24 @@ def _observe_release(ledger_path, api, clock, started, reads):
     published = result["published"]
     main = result["main_sha"]
     policy_read = reads.submit(get, f"contents/.github/workflows/android.yml?ref={main}") if main else None
-    base = (published.get("target_commit", published["source_sha"])
-            if published and published.get("repository", gate.REPO) == gate.REPO else None)
-    diff_read = (reads.submit(get, f"compare/{base}...{main}?per_page=1")
-                 if base and main and base != main else None)
+    # The bridge tag is on Remote, but its APK came from the extracted
+    # source. Keep policy and workflow checks on Remote's own main.
+    external = bool(published and ledger and ledger["published"]
+                    and ledger["published"].get("promotion"))
+    source_main = main
+    base = None
+    if published:
+        try:
+            base = valid_sha(published["source_sha"])
+            if external:
+                source_main = None
+                require(repository_matches(extracted("")), "external_repository_identity_mismatch")
+                source_main = valid_sha(extracted("branches/main")["commit"]["sha"])
+        except errors:
+            blockers.append("android_diff_unverified")
+    diff_read = (reads.submit(extracted if external else get,
+                              f"compare/{base}...{source_main}?per_page=1")
+                 if base and source_main and base != source_main else None)
     if ledger is not None:
         newest = ledger["latest"]
         local_published = ledger["published"]
@@ -275,18 +293,18 @@ def _observe_release(ledger_path, api, clock, started, reads):
             published.update({"review_mode":"owner_review_v1","physical_acceptance":local_published["physical_acceptance"]})
         floor = max((x["version_code"] for x in (published, local_published) if x), default=0)
         if newest and newest.get("repository") and newest["version_code"] > floor:
-            # Legacy status is not authority to route new-origin runs. Keep the
-            # global reservation visible, but never compare its SHA to old main.
+            # Only the legacy bridge needs a physical install before review.
             result["candidate_state"] = "reserved" if published else "reserved_publication_unverified"
-            result["active_candidate"] = {**newest, "next_stage":
-                "published" if "approved" in newest["recorded_stages"] else
-                "approved" if "accepted" in newest["recorded_stages"] else
-                "accepted" if "installed" in newest["recorded_stages"] else
-                "installed" if "signed" in newest["recorded_stages"] else
-                "signed" if "built" in newest["recorded_stages"] else "built"}
-            blockers.append("external_publication_approval_pending" if "installed" in newest["recorded_stages"]
-                            else "external_upgrade_bridge_not_admitted" if "signed" in newest["recorded_stages"]
-                            else "external_candidate_signer_not_admitted")
+            stages = newest["recorded_stages"]
+            order = STAGES if not external else tuple(s for s in STAGES if s != "installed" or s in stages)
+            next_stage = next(stage for stage in order if stage not in stages)
+            result["active_candidate"] = {**newest, "next_stage": next_stage}
+            if next_stage in {"accepted", "approved", "published"}:
+                blockers.append("external_publication_approval_pending")
+            elif next_stage == "installed":
+                blockers.append("external_upgrade_bridge_not_admitted")
+            else:
+                blockers.append("external_candidate_signer_not_admitted")
             if any(run is None for _, run in ledger["runs"]):
                 blockers.append("dispatch_reconciliation_required")
         elif newest and newest["version_code"] > floor and "published" not in newest["recorded_stages"]:
@@ -346,7 +364,7 @@ def _observe_release(ledger_path, api, clock, started, reads):
         except errors:
             blockers.append("publication_policy_unverified")
 
-    if published and main and base:
+    if published and source_main and base:
         try:
             row = (diff_read.result() if diff_read is not None else
                    {"status": "identical", "ahead_by": 0, "behind_by": 0, "files": []})
@@ -368,11 +386,12 @@ def _observe_release(ledger_path, api, clock, started, reads):
                     p = f[name]
                     if not isinstance(p, str) or not PATH.fullmatch(p):
                         omitted = True
-                    elif p.startswith("android/"):
+                    elif external or p.startswith("android/"):
                         paths.add(p)
             complete = len(files) < 300 and not omitted and relation in {"ahead", "identical"}
             result["accumulated_android_changes"] = {
-                "base_sha": base, "head_sha": main, "relation": relation,
+                "repository": EXTERNAL_REPOSITORY if external else gate.REPO,
+                "base_sha": base, "head_sha": source_main, "relation": relation,
                 "commits_ahead": row["ahead_by"], "android_paths": sorted(paths)[:60],
                 "complete": complete and len(paths) <= 60,
                 "has_android_changes": True if paths else (False if complete else None)}

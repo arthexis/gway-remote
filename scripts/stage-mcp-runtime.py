@@ -1019,6 +1019,10 @@ def transition_locked(prefix, operation, revision, token, *, previous=None, veri
             if prepared_owner(prefix, record)["frozen"]:
                 raise RuntimeError("unexpected fence on compatible transition")
             archive_preparation(prefix, completed=True)
+            # Only first-pass forward completion, never a verified-phase
+            # retry, rollback or same-revision reconciliation.
+            if live and revision == record["target"] and revision != record["previous"]:
+                print("compatible_archived", record["previous"], revision)
             return record
         # Crash after thaw but before unlink: do not reacquire the gate
         # or move the pointer; finish only the same verified selection.

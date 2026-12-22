@@ -128,6 +128,12 @@ jobs:
             [[ "$observed" == "releases/$PUSH_BEFORE" || "$observed" == "releases/$GITHUB_SHA" ]]
           fi
       - run: bash scripts/deploy-backend-local.sh
+      - name: Report optional fleet LCD release alignment
+        shell: bash
+        run: |
+          if ! /usr/bin/python3 -I -B scripts/check-fleet-lcd-release.py; then
+            echo "::warning::Review 001 fleet LCD unit files and loaded command per docs/operations/backend-deployment.md before any separate repair."
+          fi
 
   deploy-watchtower-parallel:
     needs: [admission, plan]

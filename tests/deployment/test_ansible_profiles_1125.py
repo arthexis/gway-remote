@@ -132,12 +132,19 @@ class AnsibleProfilesTests(unittest.TestCase):
             return self.yaml.safe_load(watchtower_source(path))[0]["tasks"]
 
         mcp = tasks("mcp")
-        runtime = mcp[-2]
+        runtime, finish, observation = mcp[-3:]
         for section in ("block", "rescue"):
             probes = [t["ansible.builtin.uri"] for t in runtime[section] if "ansible.builtin.uri" in t]
             self.assertEqual([p["status_code"] for p in probes], [405, 200])
             self.assertTrue(all(p["follow_redirects"] == "none" and not p["use_proxy"] for p in probes))
-        self.assertIn("--verified", mcp[-1]["ansible.builtin.command"]["argv"])
+        self.assertIn("--verified", finish["ansible.builtin.command"]["argv"])
+        self.assertEqual(finish["register"], "mcp_finish_result")
+        self.assertEqual(set(observation), {"name", "ansible.builtin.debug", "vars", "when"})
+        self.assertEqual(observation["ansible.builtin.debug"]["msg"],
+                         "gway_mcp_compatible {{ mcp_attempt }} {{ mcp_sha.stdout }}")
+        self.assertIn("mcp_supervised | default(false) | bool", observation["when"])
+        self.assertIn("mcp_finish_result.stdout", observation["when"][-1])
+        self.assertIn("mcp_original_target.stdout", observation["when"][-1])
         classification = next(t["ansible.builtin.set_fact"]["mcp_rollback_result"]
                               for t in runtime["rescue"] if "ansible.builtin.set_fact" in t)
         for gate in ("mcp_rollback_gateway_check", "mcp_rollback_oauth_check", "issuer", "S256"):

@@ -118,9 +118,23 @@ git() {
 check_locked() {
     if flock -n "$lock" true; then exit 81; fi
 }
+timeout() {
+    [ "$1" = 5s ] || exit 87
+    shift
+    "$@"
+}
 sudo() {
     [ "$1" = -n ] || exit 82
     if [ "$2" = /usr/bin/journalctl ]; then
+        if [ "$MODE" = compatible ]; then
+            printf '    "msg": "gway_mcp_compatible %s %s"\n' "$attempt" "$SHA"
+            return 0
+        fi
+        if [ "$MODE" = success ]; then
+            printf '    "msg": "gway_mcp_compatible %s %s"\n' "$attempt" "wrong" "stale" "$SHA"
+            echo "private fixture output"
+            return 0
+        fi
         [ "$MODE" = failed ] || exit 82
         printf '%s\n' "gway_mcp_transaction $attempt ansible" \
             "gway_mcp_transaction $attempt cleanup" \
@@ -156,7 +170,8 @@ echo continued
             ("wrong", 3, ["prepare", "transaction"]),
             ("interrupted", 3, ["prepare", "transaction"]),
             ("replaced", 3, ["prepare", "transaction"]),
-            ("success", 0, ["prepare", "transaction", "continued"]),
+            ("success", 0, ["prepare", "transaction", "watchtower_compatible_archived=unobserved", "continued"]),
+            ("compatible", 0, ["prepare", "transaction", "watchtower_compatible_archived=" + "a"*40, "continued"]),
         ]:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)

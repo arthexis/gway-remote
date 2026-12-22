@@ -14,6 +14,9 @@ import subprocess
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 EVIDENCE_PATHS = frozenset({
+    "tests/deployment/test_prepared_recovery_1031.py",
+    "scripts/test-watchtower-supervisor-systemd.sh",
+    "docs/operations/backend-deployment.md",
     "docs/development-evidence-v1.md",
     "tests/deployment/test_development_evidence.py",
     "gway_remote/development_evidence.py",

@@ -13,6 +13,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class PushImpactTests(unittest.TestCase):
+    def test_recovery_fixture_never_exempts_a_gate_or_ledger_change(self):
+        evidence = [*POLICY_PATHS, "tests/deployment/test_prepared_recovery_1031.py",
+                    "docs/operations/backend-deployment.md"]
+        self.assertEqual(classify_paths(evidence), "skip")
+        for production in ("scripts/stage-mcp-runtime.py", "gway_remote/watchtower_exec_update_gate.py",
+                           "gway_remote/watchtower_exec_transport.py", "gway_remote/agentops_coordination.py"):
+            self.assertEqual(classify_paths([*evidence, production]), "deploy")
+
+    def test_supervisor_fixture_does_not_exempt_production_stager(self):
+        evidence = ["scripts/test-watchtower-supervisor-systemd.sh",
+                    "docs/operations/backend-deployment.md"]
+        self.assertEqual(classify_paths([*POLICY_PATHS, *evidence]), "skip")
+        for production in ("scripts/stage-mcp-runtime.py", "scripts/watchtower-auto-deploy.sh",
+                           "scripts/watchtower-mcp-transaction.sh", "ansible/playbooks/watchtower-mcp.yml"):
+            self.assertEqual(classify_paths([*POLICY_PATHS, *evidence, production]), "deploy")
+
     def test_exact_v1_paths_only(self):
         self.assertEqual(classify_paths(sorted(SAFE_PATHS)), "skip")
         for path in SAFE_PATHS:
