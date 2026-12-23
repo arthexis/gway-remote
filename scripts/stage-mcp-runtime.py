@@ -1160,7 +1160,22 @@ def require_local_release(prefix, revision, digest):
         raise RuntimeError("local release manifest changed")
 
 
-def finish_local(prefix, record):
+def require_local_transition(prefix, record, selected):
+    if current_revision(prefix) != selected or read_journal(prefix, local=True) != record:
+        raise RuntimeError("local activation changed during verification")
+
+
+def finish_local(prefix, record, state):
+    """Publish a rollback target only if both releases and the activation still agree."""
+    previous = record["previous"]
+    require_local_release(prefix, previous, record["digests"][previous])
+    final = local_service("show")
+    if (state.get("ActiveState") != "active" or state.get("ControlPID") != "0"
+            or int(state.get("MainPID", "0")) <= 1
+            or final.get("ActiveState") != "active" or final.get("ControlPID") != "0"
+            or final.get("MainPID") != state["MainPID"]):
+        raise RuntimeError("local activation changed during verification")
+    require_local_transition(prefix, record, record["target"])
     pending = prefix / ".previous-new"
     pending.unlink(missing_ok=True)
     pending.symlink_to(Path("releases") / record["previous"])
@@ -1246,35 +1261,35 @@ def local_converge(prefix, revision):
                 if int(state.get("MainPID", "0")) <= 1:
                     raise RuntimeError("ambiguous local activation")
                 verify_local(prefix, revision)
-                for rev, digest in record["digests"].items():
-                    require_local_release(prefix, rev, digest)
-                final = local_service("show")
-                if (final.get("ActiveState") != "active" or final.get("ControlPID") != "0"
-                        or final.get("MainPID") != state["MainPID"]
-                        or current_revision(prefix) != revision or read_journal(prefix) != record):
-                    raise RuntimeError("local activation changed during recovery")
-                finish_local(prefix, record)
+                require_local_release(prefix, revision, record["digests"][revision])
+                finish_local(prefix, record, state)
                 return
             if state.get("ActiveState") != "inactive" or state.get("MainPID") != "0":
                 raise RuntimeError("ambiguous local activation")
+        require_local_transition(prefix, record, current)
         try:
             stop_local()
+            require_local_transition(prefix, record, current)
             switch_pointer(prefix, revision)
+            current = revision
             local_service("start")
+            state = local_service("show")
             verify_local(prefix, revision)
             require_local_release(prefix, revision, record["digests"][revision])
         except Exception:
             # Persist the direction before any compensating service change.
+            require_local_transition(prefix, record, current)
             rollback = dict(record, phase="local_rollback")
             write_journal(prefix, rollback)
             stop_local()
             previous = record["previous"]
             require_local_release(prefix, previous, record["digests"][previous])
+            require_local_transition(prefix, rollback, current)
             switch_pointer(prefix, previous)
             local_service("start")
             finish_local_rollback(prefix, rollback, local_service("show"), legacy=True)
             raise
-        finish_local(prefix, record)
+        finish_local(prefix, record, state)
 
 
 def stage(source, revision, prefix, *, stage_only=False):

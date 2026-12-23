@@ -237,6 +237,14 @@ proof fails, the service may be stopped and the transition journal remains.
 Inspect the selected revision and both releases before authorizing recovery.
 Never clear the journal or delete unexpected files to force convergence.
 
+On 001, initial activation and recovery check the previous release digest,
+stable active PID, zero control PID, selected target and prepared journal
+before updating the previous link. If this final check fails, inspect both
+releases and the service before proceeding. The candidate may still be
+running. A changed selection or journal also blocks recording rollback
+after a failed probe. After either stop, a mismatch blocks the pointer
+switch and the service may remain stopped. Preserve the observed journal.
+
 If an authorized repeat on 001 finds a prepared local journal with the
 target already selected and running, it verifies the pinned process and
 HTTP health without another stop or start. Both manifest digests must

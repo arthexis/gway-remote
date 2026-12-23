@@ -854,13 +854,139 @@ class MCPRuntimeStageTests(unittest.TestCase):
     def test_local_resume_stopped_candidate_uses_normal_activation(self):
         original, candidate = self.interrupted_local_start()
         inactive = {"ActiveState": "inactive", "MainPID": "0", "ControlPID": "0"}
-        with patch.object(STAGE, "local_service", return_value=inactive) as service, patch.object(
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        states = [inactive, None, inactive, None, active, active]
+        with patch.object(STAGE, "local_service", side_effect=states) as service, patch.object(
                 STAGE, "verify_local") as verify:
             STAGE.local_converge(self.prefix, candidate.name)
             verify.assert_called_once_with(self.prefix, candidate.name)
-            self.assertEqual([c.args[0] for c in service.call_args_list], ["show", "stop", "show", "start"])
+            self.assertEqual([c.args[0] for c in service.call_args_list], ["show", "stop", "show", "start", "show", "show"])
             self.assertEqual((self.prefix / "previous").resolve(), original)
             self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_initial_activation_checks_ownership_before_stop(self):
+        original, candidate = self.staged_pair()
+        check = STAGE.require_local_release
+
+        def replace_journal(prefix, revision, digest):
+            check(prefix, revision, digest)
+            record = STAGE.read_journal(prefix)
+            STAGE.write_journal(prefix, dict(record, token="f" * 32))
+
+        with patch.object(STAGE, "require_local_release", side_effect=replace_journal), patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active"}), patch.object(
+                STAGE, "stop_local") as stop:
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            stop.assert_not_called()
+        self.assertEqual(STAGE.current_revision(self.prefix), original.name)
+        self.assertEqual(STAGE.read_journal(self.prefix)["token"], "f" * 32)
+
+    def test_initial_activation_rechecks_selection_after_health(self):
+        original, candidate = self.staged_pair()
+
+        def verify(prefix, revision):
+            STAGE.switch_pointer(prefix, original.name)
+
+        with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+        self.assertEqual(STAGE.current_revision(self.prefix), original.name)
+        self.assertFalse((self.prefix / "previous").is_symlink())
+
+    def test_initial_activation_stops_on_replaced_journal_during_stop(self):
+        original, candidate = self.staged_pair()
+
+        def stop():
+            record = STAGE.read_journal(self.prefix)
+            STAGE.write_journal(self.prefix, dict(record, token="d" * 32))
+
+        with patch.object(STAGE, "stop_local", side_effect=stop) as stopped, patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active"}) as service:
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            stopped.assert_called_once_with()
+            service.assert_called_once_with("show")
+        self.assertEqual(STAGE.current_revision(self.prefix), original.name)
+        self.assertEqual(STAGE.read_journal(self.prefix)["token"], "d" * 32)
+
+    def test_initial_activation_stops_on_replaced_rollback_during_stop(self):
+        _, candidate = self.staged_pair()
+
+        def stop():
+            record = STAGE.read_journal(self.prefix, local=True)
+            if record["phase"] == "local_rollback":
+                STAGE.write_journal(self.prefix, dict(record, token="e" * 32))
+
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "stop_local", side_effect=stop), patch.object(
+                STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local", side_effect=RuntimeError("candidate unhealthy")):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            self.assertEqual([c.args[0] for c in service.call_args_list].count("start"), 1)
+        self.assertEqual(STAGE.current_revision(self.prefix), candidate.name)
+        self.assertEqual(STAGE.read_journal(self.prefix, local=True)["token"], "e" * 32)
+
+    def test_initial_activation_preserves_replaced_journal(self):
+        _, candidate = self.staged_pair()
+
+        def verify(prefix, revision):
+            record = STAGE.read_journal(prefix)
+            STAGE.write_journal(prefix, dict(record, token="b" * 32))
+
+        with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual(STAGE.read_journal(self.prefix)["token"], "b" * 32)
+        self.assertFalse((self.prefix / "previous").is_symlink())
+
+    def test_initial_activation_failed_probe_cannot_overwrite_another_transition(self):
+        _, candidate = self.staged_pair()
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                record = STAGE.read_journal(prefix)
+                STAGE.write_journal(prefix, dict(record, token="c" * 32))
+                raise RuntimeError("candidate unhealthy")
+
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "stop_local") as stop, patch.object(
+                STAGE, "local_service", return_value=active), patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            stop.assert_called_once_with()
+        self.assertEqual(STAGE.read_journal(self.prefix)["token"], "c" * 32)
+        self.assertEqual(STAGE.current_revision(self.prefix), candidate.name)
+
+    def test_initial_activation_rechecks_previous_manifest(self):
+        original, candidate = self.staged_pair()
+
+        def verify(prefix, revision):
+            manifest = original / "manifest.json"
+            manifest.write_bytes(manifest.read_bytes() + b" ")
+
+        with self.assertRaisesRegex(RuntimeError, "local release manifest changed"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+        self.assertEqual(STAGE.current_revision(self.prefix), candidate.name)
+        self.assertFalse((self.prefix / "previous").is_symlink())
+
+    def test_initial_activation_requires_stable_pid(self):
+        _, candidate = self.staged_pair()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+
+        def verify(prefix, revision):
+            active["MainPID"] = "456"
+
+        with patch.object(STAGE, "stop_local") as stop, patch.object(
+                STAGE, "local_service", side_effect=lambda action: active.copy()), patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            stop.assert_called_once_with()
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+        self.assertFalse((self.prefix / "previous").is_symlink())
 
     def test_local_candidate_bytecode_after_start_restores_verified_original(self):
         original, candidate = self.staged_pair()
