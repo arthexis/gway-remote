@@ -118,7 +118,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
 
     def test_one_automatic_deployer(self):
         self.assertFalse(LEGACY.exists())
-        self.assertIn('group: gway-001-appliance-report', self.workflow)
+        self.assertIn('group: gway-001-deployment', self.workflow)
 
 
 if __name__ == "__main__":

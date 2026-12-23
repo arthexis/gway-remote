@@ -60,10 +60,15 @@ except (OSError, ValueError):
 PY
 }
 
-# Open, acquire nonblocking and revalidate the actual descriptor on every path.
+# Only the outer canary installer waits. Other nodes and inherited descriptors fail fast.
 operator_deploy_lock_acquire() {
   operator_deploy_lock_open "${1:-}" || return $?
-  flock -n 9 || { echo "GWay Remote deployment/prune already running" >&2; return 3; }
+  if [ "${1:-}" != inherited ] && [ "$(hostname -s)" = gway-001 ]; then
+    echo "Waiting up to 900s for the 001 operator deployment lock" >&2
+    flock -w 900 9 || { echo "001 deployment lock unavailable within 900s" >&2; return 3; }
+  else
+    flock -n 9 || { echo "GWay Remote deployment/prune already running" >&2; return 3; }
+  fi
   operator_deploy_lock_validate
 }
 

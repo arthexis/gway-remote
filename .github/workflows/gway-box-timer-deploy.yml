@@ -14,8 +14,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: gway-001-appliance
+  group: gway-001-deployment
   cancel-in-progress: false
+  queue: max
 jobs:
   admission:
     if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.ref == 'refs/heads/main'
@@ -35,7 +36,7 @@ jobs:
     needs: admission
     if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.ref == 'refs/heads/main' && needs.admission.result == 'success'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 15
+    timeout-minutes: 31
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -50,4 +51,5 @@ jobs:
           set -euo pipefail
           source scripts/operator-deploy-lock.sh
           operator_deploy_lock_acquire
+          python3 -IB gway_remote/canary_deploy.py
           python3 -B scripts/deploy-gway-box-timer.py --install

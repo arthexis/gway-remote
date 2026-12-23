@@ -13,8 +13,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: remote-${{ github.event.client_payload.repository || 'local' }}-${{ github.event.client_payload.pr || 'manual' }}
+  group: ${{ (github.event.action == 'system-health' || github.event_name == 'workflow_dispatch') && 'remote-system-health' || 'gway-001-deployment' }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   authorize:
@@ -61,7 +62,7 @@ jobs:
   execute:
     needs: authorize
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 20
+    timeout-minutes: 36
     steps:
       - uses: actions/checkout@v4
         with:

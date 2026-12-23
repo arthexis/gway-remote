@@ -3,7 +3,7 @@
     needs: admission
     if: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == '@@TARGET@@') }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 30
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@v4
         with:
