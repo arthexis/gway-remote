@@ -251,6 +251,48 @@ def read_snapshot():
     return data
 
 
+def fault_reasons(row, previous_usb):
+    """Diagnostic capture thresholds only; never alter deployment admission."""
+    reasons = {}
+    for key, limit in (("read_mean_us", 1_000_000), ("write_mean_us", 1_000_000),
+                       ("io_mean_us", 1_000_000), ("gap_ms", 4500),
+                       ("iowait_permille", 500), ("blocked", 5),
+                       ("psi_full_permille", 200)):
+        value = row.get(key)
+        if type(value) is int and value >= limit:
+            reasons[key] = value
+    if row.get("uv") == 1:
+        reasons["uv"] = 1
+    if type(row.get("flags")) is int and row["flags"] & 0xf:
+        reasons["flags"] = row["flags"] & 0xf
+    if type(row.get("watchdog_s")) is int and row["watchdog_s"] <= 6:
+        reasons["watchdog_s"] = row["watchdog_s"]
+    for i in range(1, 5):
+        key = f"usb{i}"
+        old, new = previous_usb.get(key), row.get(key)
+        if type(old) is int and type(new) is int and new > old:
+            reasons[key] = new - old
+    mmc = row.get("mmc", {})
+    if type(mmc.get("count")) is int and mmc["count"] > 0:
+        reasons["mmc_count"] = mmc["count"]
+    return reasons
+
+
+class FaultGate:
+    """Log a new fault category promptly, with at most one reminder per minute."""
+    def __init__(self):
+        self.active = set()
+        self.last = None
+
+    def emit(self, reasons, now):
+        keys = set(reasons)
+        due = bool(keys) and (bool(keys - self.active) or self.last is None or now - self.last >= 60)
+        self.active = keys
+        if due:
+            self.last = now
+        return due
+
+
 def main():
     if socket.gethostname() != NODE:
         raise SystemExit("not the selected node")
@@ -261,7 +303,9 @@ def main():
         reset = None
     hw = {f.read_text().strip(): f.parent for f in Path("/sys/class/hwmon").glob("hwmon*/name")}
     rows = deque(maxlen=151)
-    prev_disk = prev_cpu = alarm = None
+    prev_disk = prev_cpu = None
+    gate = FaultGate()
+    previous_usb = {}
     last = cpu_due = temp_due = log_due = 0
     observer = IOObserver()
     slow = {}
@@ -305,16 +349,17 @@ def main():
                 save(runtime(), "window.json", list(rows))
                 report = io_report(rows, boot)
                 save(runtime(), "io.json", report)
-                print(json.dumps({"storage_io": report}, separators=(",", ":")), flush=True)
-                print(json.dumps(data, sort_keys=True), flush=True)
                 log_due = now+60
-            state = (row["uv"], row["flags"], *(row["usb"+str(i)] for i in range(1, 5)),
-                     row["watchdog_s"] is not None and row["watchdog_s"] <= 4, gap > 4500)
-            if state != alarm:
-                print(json.dumps(dict(row, boot=boot, rsts=reset)), flush=True)
-                alarm = state
+            reasons = fault_reasons({**row, **diagnostics}, previous_usb)
+            previous_usb = {f"usb{i}": row.get(f"usb{i}") for i in range(1, 5)}
+            if gate.emit(reasons, now):
+                # journald's default SyslogLevelPrefix interprets <3> as error.
+                # The usual health window remains available only in /run.
+                print("<3>" + json.dumps(dict(boot=boot, epoch=epoch, monitor_fault=reasons),
+                                         separators=(",", ":")), flush=True)
         time.sleep(max(.05, 1 - (time.monotonic()-now)))
 
 
 if __name__ == "__main__":
     main()
+
