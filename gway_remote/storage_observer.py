@@ -88,6 +88,20 @@ def report(previous, current):
                 other=[t for t in tasks if t["uid"] != 0 and not t["effective_caps"]][:5])
 
 
+def storage_fault(before, after, elapsed_ms):
+    """Passively attribute slow completed reads and writes."""
+    if before is None or after is None or elapsed_ms <= 0:
+        return {}
+    d = [b-a for a,b in zip(before,after)]
+    if len(d) < 10 or any(d[i] < 0 for i in (0,3,4,7,9)):
+        return {}
+    reasons = {}
+    for name, count, ms in (("read_mean_us",d[0],d[3]),("write_mean_us",d[4],d[7])):
+        if count and ms * 1000 // count >= 1_000_000:
+            reasons[name] = ms * 1000 // count
+    return reasons
+
+
 def main():
     if socket.gethostname() != "gway-001" or os.geteuid() != 0:
         raise SystemExit("restricted to gway-001 system service")
@@ -96,7 +110,11 @@ def main():
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     rows = deque(maxlen=151)
     prev = None
-    next_scan = next_log = last_log = 0
+    previous_disk = None
+    previous_tick = None
+    last_fault = None
+    active = set()
+    next_scan = next_log = 0
     while True:
         now = time.monotonic()
         row = dict(epoch=int(time.time()), tick=now)
@@ -115,6 +133,28 @@ def main():
                 prev = None
                 row["scan_unavailable"] = True
             next_scan = now + 10
+        try:
+            disk = list(map(int, Path("/sys/block/mmcblk0/stat").read_text().split()))
+            reasons = storage_fault(previous_disk, disk, round((now-previous_tick)*1000) if previous_tick is not None else 0)
+            previous_disk, previous_tick = disk, now
+        except (OSError, ValueError):
+            previous_disk, previous_tick, reasons = None, None, {}
+        if (type(row.get("nr_dirty")) is int and type(row.get("nr_dirty_background_threshold")) is int
+                and row["nr_dirty_background_threshold"] > 0
+                and row["nr_dirty"] >= row["nr_dirty_background_threshold"]):
+            reasons["nr_dirty"] = row["nr_dirty"]
+        keys = set(reasons)
+        if keys and (keys-active or last_fault is None or now-last_fault >= 60):
+            scans = [r for r in (*rows, row) if "writers" in r and now-r["tick"] <= 15]
+            # Last observed writer interval can predate the fault; report that timestamp.
+            latest = scans[-1] if scans else None
+            evidence = dict(boot=boot, epoch=row["epoch"], storage_observer_fault=reasons,
+                            nr_dirty=row.get("nr_dirty"), nr_writeback=row.get("nr_writeback"),
+                            writers_epoch=latest["epoch"] if latest else None,
+                            services=latest["writers"]["services"][:3] if latest else [])
+            print("<3>"+json.dumps(evidence,separators=(",",":")),flush=True)
+            last_fault = now
+        active = keys
         rows.append(row)
         while rows[0]["tick"] < now-300:
             rows.popleft()
@@ -123,18 +163,10 @@ def main():
             tmp = ROOT / ".new"
             tmp.write_text(json.dumps(dict(envelope, rows=list(rows)), separators=(",", ":")))
             tmp.replace(ROOT / "window.json")
-            # Keep the peak pending pages and largest SD contributors each minute.
-            recent = [r for r in rows if r["tick"] > last_log] if next_log else [row]
-            peak = max(recent, key=lambda r: (r.get("nr_dirty") or 0)+(r.get("nr_writeback") or 0))
-            scans = [r for r in recent if "writers" in r]
-            top = max(scans, key=lambda r: sum(v for _,v in r["writers"]["services"]), default=None)
-            print(json.dumps(dict(envelope, epoch=row["epoch"],
-                  pending_peak={k:v for k,v in peak.items() if k!="writers"}, busiest=top),
-                  separators=(",", ":")), flush=True)
-            last_log = now
             next_log = now + 60
         time.sleep(max(.1, 2-(time.monotonic()-now)))
 
 
 if __name__ == "__main__":
     main()
+
