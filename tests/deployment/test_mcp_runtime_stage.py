@@ -805,7 +805,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
         original, candidate = self.interrupted_local_start()
         active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
         with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
-                STAGE, "verify_local") as verify, patch.object(STAGE, "switch_pointer") as switch:
+                STAGE, "verify_local", return_value=active) as verify, patch.object(STAGE, "switch_pointer") as switch:
             STAGE.local_converge(self.prefix, candidate.name)
             verify.assert_called_once_with(self.prefix, candidate.name)
             self.assertEqual((self.prefix / "previous").resolve(), original)
@@ -1169,6 +1169,67 @@ class MCPRuntimeStageTests(unittest.TestCase):
             self.converge_fixture(candidate.name, verify)
         self.assertEqual((self.prefix / "current").resolve(), original)
         self.assertEqual(STAGE.read_journal(self.prefix, local=True)["phase"], "local_rollback")
+
+    def test_local_repeat_rejects_selection_change_during_final_digest(self):
+        original, candidate = self.staged_pair()
+        check = STAGE.require_local_release
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+
+        def change_selection(prefix, revision, digest):
+            check(prefix, revision, digest)
+            STAGE.switch_pointer(prefix, candidate.name)
+
+        with patch.object(STAGE, "require_local_release", side_effect=change_selection), patch.object(
+                STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local", return_value=active):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, original.name)
+            service.assert_called_once_with("show")
+        self.assertEqual(STAGE.current_revision(self.prefix), candidate.name)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_local_repeat_preserves_new_journal(self):
+        _, candidate = self.interrupted_local_start()
+        journal = self.prefix / STAGE.JOURNAL
+        raw = journal.read_bytes()
+        journal.unlink()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+
+        def verify(prefix, revision, *, legacy):
+            self.assertTrue(legacy)
+            STAGE.write_journal(prefix, json.loads(raw))
+            return active
+
+        with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            service.assert_called_once_with("show")
+        self.assertEqual(journal.read_bytes(), raw)
+        self.assertEqual(STAGE.current_revision(self.prefix), candidate.name)
+        self.assertFalse((self.prefix / "previous").is_symlink())
+
+    def test_local_repeat_rejects_service_drift_without_restart(self):
+        STAGE.stage(self.source, self.sha, self.prefix)
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        for change in ({"MainPID": "456"}, {"ControlPID": "77"}, {"ActiveState": "deactivating"}):
+            with self.subTest(change=change), patch.object(
+                    STAGE, "local_service", return_value=dict(active, **change)) as service, patch.object(
+                    STAGE, "verify_local", return_value=active):
+                with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                    STAGE.local_converge(self.prefix, self.sha)
+                service.assert_called_once_with("show")
+                self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_local_repeat_rejects_initial_control_process_even_if_later_idle(self):
+        STAGE.stage(self.source, self.sha, self.prefix)
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local", return_value=dict(active, ControlPID="77")):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, self.sha)
+            service.assert_called_once_with("show")
+        self.assertIsNone(STAGE.read_journal(self.prefix))
 
     def test_local_repeat_rechecks_files_without_restart(self):
         original = STAGE.stage(self.source, self.sha, self.prefix)
@@ -1609,7 +1670,8 @@ class LocalMCPStartupTests(unittest.TestCase):
             "http://127.0.0.1:8770/mcp", 401, "Unauthorized", {}, None)
         for p in (
             patch.object(STAGE, "Path", return_value=root),
-            patch.object(STAGE, "local_service", return_value={"ActiveState": "active", "MainPID": "42"}),
+            patch.object(STAGE, "local_service", return_value={
+                "ActiveState": "active", "MainPID": "42", "ControlPID": "0"}),
             patch.object(STAGE, "current_revision", return_value=self.revision),
             patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=1234)),
             patch("urllib.request.build_opener", return_value=self.opener),
@@ -1657,7 +1719,8 @@ class LocalMCPStartupTests(unittest.TestCase):
 
     def test_pinned_launcher_needs_no_wait(self):
         self.cmdline.read_bytes.return_value = self.argv(self.expected)
-        STAGE.verify_local(self.prefix, self.revision)
+        state = STAGE.verify_local(self.prefix, self.revision)
+        self.assertEqual(state["MainPID"], "42")
         self.assertEqual(self.now, 0)
         self.opener.open.assert_called_once()
 

@@ -231,6 +231,10 @@ load and report the phase, attempt count and scheduled wait alongside timing.
 After checking the process and HTTP endpoint, the local stager verifies the
 selected release again against the manifest digest captured before startup.
 A same-revision check repeats verification without restarting the service.
+After the final manifest check it reads service state again and requires
+the same active PID, zero control PID, unchanged selection and no pending
+transition. If any check fails, inspect the service, selection and journal.
+This path never clears a new journal or moves either release pointer.
 If activation fails, the stager stops the candidate and verifies the previous
 release before switching back and again after its service checks. If that
 proof fails, the service may be stopped and the transition journal remains.
