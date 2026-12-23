@@ -1099,6 +1099,7 @@ def stop_local():
 
 
 def verify_local(prefix, revision, *, legacy=False):
+    """Verify process and HTTP health and return the initial service snapshot."""
     import pwd
     import time
     import urllib.request
@@ -1153,6 +1154,7 @@ def verify_local(prefix, revision, *, legacy=False):
             or start_time() != start
             or current_revision(prefix) != revision):
         raise RuntimeError("local MCP process changed during verification")
+    return state
 
 
 def require_local_release(prefix, revision, digest):
@@ -1165,17 +1167,21 @@ def require_local_transition(prefix, record, selected):
         raise RuntimeError("local activation changed during verification")
 
 
-def finish_local(prefix, record, state):
-    """Publish a rollback target only if both releases and the activation still agree."""
-    previous = record["previous"]
-    require_local_release(prefix, previous, record["digests"][previous])
+def require_local_activation(prefix, record, revision, state):
     final = local_service("show")
     if (state.get("ActiveState") != "active" or state.get("ControlPID") != "0"
             or int(state.get("MainPID", "0")) <= 1
             or final.get("ActiveState") != "active" or final.get("ControlPID") != "0"
             or final.get("MainPID") != state["MainPID"]):
         raise RuntimeError("local activation changed during verification")
-    require_local_transition(prefix, record, record["target"])
+    require_local_transition(prefix, record, revision)
+
+
+def finish_local(prefix, record, state):
+    """Publish a rollback target only if both releases and the activation still agree."""
+    previous = record["previous"]
+    require_local_release(prefix, previous, record["digests"][previous])
+    require_local_activation(prefix, record, record["target"], state)
     pending = prefix / ".previous-new"
     pending.unlink(missing_ok=True)
     pending.symlink_to(Path("releases") / record["previous"])
@@ -1235,8 +1241,9 @@ def local_converge(prefix, revision):
                 raise RuntimeError("existing local runtime required")
             if current == revision:
                 digest = verify_release(prefix, revision)
-                verify_local(prefix, revision, legacy=True)
+                state = verify_local(prefix, revision, legacy=True)
                 require_local_release(prefix, revision, digest)
+                require_local_activation(prefix, None, revision, state)
                 return
             if local_service("show").get("ActiveState") != "active":
                 raise RuntimeError("existing active local MCP service required")
