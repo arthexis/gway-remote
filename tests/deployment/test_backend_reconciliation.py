@@ -226,6 +226,67 @@ class ReconciliationTests(unittest.TestCase):
             report = json.loads(output.call_args.args[0])
             self.assertIn("inspect_prior_attempts_on_both_hosts", report["checks"])
 
+    def historical_attempt(self):
+        path = "actions/runs/1/attempts/1"
+        self.responses[path] = self.responses["actions/runs/1"].copy()
+        self.responses["actions/runs/1"].update(run_attempt=2, conclusion="success")
+        jobs = self.responses[path + "/jobs?per_page=100"]["jobs"]
+        for job in jobs:
+            job["run_attempt"] = 1
+        jobs[0].update(conclusion="failure", steps=[])
+        jobs[-1].update(conclusion="skipped", steps=[])
+        return path, jobs
+
+    def test_inspect_failed_attempt_after_successful_retry(self):
+        import json
+        from unittest.mock import patch
+
+        path, _ = self.historical_attempt()
+        paths = [path, path + "/jobs?per_page=100"]
+        with patch("sys.argv", ["tool", "--inspect", "1", "--attempt", "1"]), patch(
+                "builtins.print") as output, patch("subprocess.run") as gh:
+            gh.side_effect = [subprocess.CompletedProcess([], 0, json.dumps(self.responses[p]))
+                              for p in paths]
+            self.assertEqual(MODULE["main"](), 1)
+            self.assertEqual([call.args[0] for call in gh.call_args_list], [
+                ["gh", "api", "--hostname", "github.com", "--method", "GET",
+                 "repos/" + MODULE["REPO"] + "/" + p] for p in paths])
+            report = json.loads(output.call_args.args[0])
+        self.assertEqual(report["attempt"], 1)
+        self.assertEqual(report["status"], "unresolved")
+        self.assertEqual(report["action"], "do_not_replay")
+        self.assertEqual(report["gway-001"], {"job": "failure", "script": "unknown"})
+        self.assertEqual(report["watchtower"]["sequential"]["script"], "success")
+        self.assertEqual(report["verify"]["job"], "skipped")
+
+    def test_pinned_inspection_requires_exact_attempt_metadata(self):
+        path, jobs = self.historical_attempt()
+        for value in (None, True, 2, "1"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                jobs[0]["run_attempt"] = value
+                MODULE["inspect_run"](1, self.responses.__getitem__, attempt=1)
+        del jobs[0]["run_attempt"]
+        with self.assertRaises(ValueError):
+            MODULE["inspect_run"](1, self.responses.__getitem__, attempt=1)
+        jobs[0]["run_attempt"] = 1
+        for change in (dict(run_attempt=2), dict(conclusion="success"), dict(status="in_progress")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.responses[path] = dict(self.responses["actions/runs/1"], run_attempt=1,
+                                            conclusion="failure")
+                self.responses[path].update(change)
+                MODULE["inspect_run"](1, self.responses.__getitem__, attempt=1)
+
+    def test_attempt_option_is_inspection_only(self):
+        from unittest.mock import patch
+
+        for args in (["1", "2", "--attempt", "1"], ["--check-skip", "1", "--attempt", "1"],
+                     ["--inspect", "1", "--attempt", "0"], ["--inspect", "1", "--attempt", "-1"]):
+            with self.subTest(args=args), patch("sys.argv", ["tool", *args]), patch(
+                    "sys.stderr"), patch("subprocess.run") as gh, self.assertRaises(SystemExit) as error:
+                MODULE["main"]()
+            self.assertEqual(error.exception.code, 2)
+            gh.assert_not_called()
+
     def test_summary_routes_interrupted_jobs_only(self):
         summary = WORKFLOW.split("\n  summary:\n", 1)[1]
         script = textwrap.dedent(summary.split("run: |\n", 1)[1])
