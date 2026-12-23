@@ -632,9 +632,10 @@ class SSHTransport:
 
     def invoke(self, payload, *, deadline=None):
         from .agentops_coordination import OPS as COORDINATION_OPS
-        if type(payload) is not dict or payload.get("operation") not in {"periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
+        if type(payload) is not dict or payload.get("operation") not in {"power_summary","periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
             raise ValueError("invalid node operation")
-        fields = {"periodic_health_submit":{"operation","node","request_id"},
+        fields = {"power_summary":{"operation","node","request_id"},
+                  "periodic_health_submit":{"operation","node","request_id"},
                   "periodic_health_result":{"operation","node","request_id"},"probe_provision_status":{"operation","node","request_id"},
                   "probe_renewal_status":{"operation","node","request_id"},
                   "probe_provision_install":{"operation","node","request_id","credential"},
@@ -685,7 +686,7 @@ class SSHTransport:
         if self.node.node == RELAY_ONLY_NODE:
             validate_abb_relay_request(payload)
         validate_request_id(payload.get("request_id"))
-        if payload['operation'] in ('health_probe_submit','health_probe_result','probe_provision_status','probe_renewal_status','probe_provision_install','probe_provision_replace','observer_provision_status','observer_provision_install') and self.node.node != 'gway-001':
+        if payload['operation'] in ('power_summary','health_probe_submit','health_probe_result','probe_provision_status','probe_renewal_status','probe_provision_install','probe_provision_replace','observer_provision_status','observer_provision_install') and self.node.node != 'gway-001':
             raise PermissionError('probe_node_denied')
         if payload["operation"] in ("periodic_health_submit", "periodic_health_result"):
             from .periodic_health_contract import validate_probe
