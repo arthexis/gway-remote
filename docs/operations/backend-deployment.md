@@ -255,6 +255,12 @@ must prove its pinned launcher, HTTP health, stable PID and unchanged
 manifest, selection and journal. An active candidate or ambiguous state
 requires operator inspection. Watchtower rejects this local-only phase.
 
+Immediate restoration and interrupted recovery both require a stable
+active PID, no control process, the original selection and digest, and
+the same rollback journal before cleanup. Only immediate restoration
+allows the legacy launcher alias. If evidence changes, inspect the
+service and journal before any further action.
+
 Even after successful recovery the command exits with an error reporting
 `local rollback verified, candidate deployment failed`. Preserve the
 failed deployment record. Never use a repeat to obtain a green run.
