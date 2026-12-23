@@ -34,6 +34,18 @@ class FaultTests(unittest.TestCase):
         self.assertEqual(f.classify(rec(json.dumps({"watchdog_s":6}),**fields))[0].kind,"power-monitor")
         self.assertEqual(f.classify(rec(json.dumps({"watchdog_s":12,"flags":0x10000}),**fields)),[])
         self.assertEqual(f.classify(rec(json.dumps(abnormal),_SYSTEMD_UNIT="unrelated.service")),[])
+    def test_fault_only_monitor_contract(self):
+        import json
+        user = rec(json.dumps({"monitor_fault":{"write_mean_us":10580000}}),
+                   _SYSTEMD_USER_UNIT=f.MONITOR)
+        root = rec(json.dumps({"storage_observer_fault":{"write_mean_us":10580000},
+                                "services":[["systemd-journald.service",1000]]}),
+                   _SYSTEMD_UNIT=f.SYSTEM_OBSERVER)
+        self.assertEqual(f.classify(user)[0].kind,"power-monitor")
+        self.assertEqual(f.classify(root)[0].kind,"storage-observer")
+        self.assertEqual(f.classify(rec(user["MESSAGE"],_SYSTEMD_USER_UNIT="other.service")),[])
+        self.assertEqual(f.classify(rec(root["MESSAGE"],_SYSTEMD_UNIT="other.service")),[])
+        self.assertEqual(f.classify(rec(json.dumps({"monitor_fault":{}}),_SYSTEMD_USER_UNIT=f.MONITOR)),[])
     def test_store_reopen_and_expiry(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"faults.sqlite3"
