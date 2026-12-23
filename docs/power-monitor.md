@@ -39,3 +39,34 @@ contract for Watchtower and deploy admission stays unchanged.
 Keep process names local. Do not forward detailed records through the
 numeric relay. The observer does not issue disk probes or change boot,
 kernel, journal, service or watchdog settings.
+
+## Optional system accounting for gway-001
+
+The companion is separate from the user sampler. Install the reviewed
+gway_remote/storage_observer.py as a root-owned regular file under
+/usr/local/lib/gway-storage-observer/ and the matching
+deploy/gway-storage-observer.service in /etc/systemd/system/. Use only
+administrator-owned paths. Enable the service only on 001. Stop and disable
+this unit to remove the observer without interrupting the user sampler.
+
+The service samples global /proc/vmstat every two seconds. Multiply page
+counts by page_bytes for bytes. nr_dirty is waiting for writeback and
+nr_writeback is being written. nr_dirtied and nr_written are cumulative.
+The private /run/gway-storage-observer/window.json contains five minutes
+of observations refreshed once a minute. The service journal records the
+minute's highest pending page sample and busiest system service interval.
+Correlate by boot ID and epoch with storage_io from the user monitor.
+
+Every ten seconds compare up to 768 PIDs and 384 system.slice entries.
+The kernel's cgroup io.stat wbytes for the exact mmcblk0 device is a
+service-level SD counter. PID write_bytes covers all devices. Matching
+unit_sd_bytes is shared by processes of the same unit and must never be
+summed across PIDs. Null indicates no matched positive delta. Root and
+effective capability holders are separated from ordinary tasks.
+Kernel writeback, exited tasks and children accounted on wait limit
+attribution. Short-lived tasks can be visible only in the unit totals.
+No command lines, file paths or environment values are collected.
+
+The unit uses only the capabilities needed to inspect cross-UID /proc
+counters. No direct device access, network, application hooks or
+watchdog configuration are needed. No change to the relay schema.

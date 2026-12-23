@@ -1,0 +1,43 @@
+[Unit]
+Description=Passive SD service accounting and pending pages on gway-001
+ConditionHost=gway-001
+ConditionPathExists=/sys/block/mmcblk0/dev
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/gway-storage-observer/storage_observer.py
+RuntimeDirectory=gway-storage-observer
+RuntimeDirectoryMode=0700
+UMask=0077
+User=root
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+SystemCallFilter=~@mount @reboot @swap @debug @raw-io @module @network-io @privileged
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=5%
+MemoryMax=48M
+TasksMax=2
+LimitCORE=0
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
