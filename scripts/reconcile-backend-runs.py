@@ -20,9 +20,13 @@ def require(condition):
         raise ValueError("insufficient evidence")
 
 
-def run_evidence(run_id, get):
+def run_evidence(run_id, get, *, requested_attempt=None):
     require(type(run_id) is int and run_id > 0)
-    run = get(f"actions/runs/{run_id}")
+    path = f"actions/runs/{run_id}"
+    if requested_attempt is not None:
+        require(type(requested_attempt) is int and requested_attempt > 0)
+        path += f"/attempts/{requested_attempt}"
+    run = get(path)
     require(run["id"] == run_id and run["repository"]["full_name"] == REPO
             and run["head_repository"]["full_name"] == REPO
             and run["event"] == "push" and run["head_branch"] == "main"
@@ -30,12 +34,15 @@ def run_evidence(run_id, get):
             and re.fullmatch("[0-9a-f]{40}", run["head_sha"]))
     attempt = run["run_attempt"]
     require(type(attempt) is int and attempt > 0)
+    require(requested_attempt is None or attempt == requested_attempt)
     page = get(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
     jobs = {job["name"]: job for job in page["jobs"]}
     require(len(jobs) == len(page["jobs"]) == page["total_count"])
     for job in jobs.values():
+        job_attempt = job.get("run_attempt", attempt if requested_attempt is None else None)
+        require(type(job_attempt) is int and job_attempt == attempt)
         require(job["run_id"] == run_id and job["head_sha"] == run["head_sha"]
-                and job["status"] == "completed" and job.get("run_attempt", attempt) == attempt)
+                and job["status"] == "completed")
     return run, jobs
 
 
@@ -117,8 +124,8 @@ def check_skip(run_id, get=read):
             "attempt": 1, "deployment_verified": False}
 
 
-def inspect_run(run_id, get=read):
-    run, jobs = run_evidence(run_id, get)
+def inspect_run(run_id, get=read, *, attempt=None):
+    run, jobs = run_evidence(run_id, get, requested_attempt=attempt)
     require(run["conclusion"] in ("failure", "cancelled", "timed_out", "stale"))
     local = phase_evidence(jobs["deploy-local"], "local")
     remote = {lane: phase_evidence(jobs["deploy-watchtower-" + lane], "watchtower")
@@ -147,12 +154,15 @@ def main():
                       help="inspect one interrupted run without granting acceptance")
     mode.add_argument("--check-skip", action="store_true",
                       help="confirm skipped backend jobs on a single-attempt push")
+    parser.add_argument("--attempt", type=int, help="inspect this failed attempt even after a rerun")
     args = parser.parse_args()
+    if args.attempt is not None and (not args.inspect or args.attempt < 1):
+        parser.error("--attempt requires --inspect and a positive attempt number")
     if (args.inspect or args.check_skip) != (args.successor is None):
         parser.error("supply two runs, --inspect RUN_ID or --check-skip RUN_ID")
     try:
         if args.inspect:
-            print(json.dumps(inspect_run(args.previous), sort_keys=True))
+            print(json.dumps(inspect_run(args.previous, attempt=args.attempt), sort_keys=True))
             return 1
         if args.check_skip:
             report = check_skip(args.previous)

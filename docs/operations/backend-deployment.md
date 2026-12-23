@@ -159,6 +159,15 @@ already installed a release. Unknown, failed or cancelled steps cannot prove
 whether activation or rollback took effect. Review both lanes if both have
 evidence. For reruns, inspect earlier attempts as well.
 
+To inspect a failed attempt after a successful retry, run
+`python3 scripts/reconcile-backend-runs.py --inspect RUN_ID --attempt 1`
+with the desired positive attempt number. This reads the attempt and its
+jobs directly. Missing or inconsistent attempt numbers leave the result
+unresolved. It never falls back to the latest job list. A successful retry
+does not establish what happened during the interruption. Compare the
+reported attempt with the current host receipts before taking action.
+The option is unavailable for skip checks and successor reconciliation.
+
 - On 001 compare the protected controller receipt, active isolated MCP
   revision and health. The receipt can precede isolated MCP convergence.
 - On Watchtower check the local supervisor, pending journal, retained claims,
