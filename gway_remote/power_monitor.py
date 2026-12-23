@@ -3,6 +3,7 @@ from collections import deque
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import stat
 import subprocess
@@ -42,8 +43,146 @@ def disk_delta(old, new, elapsed_ms):
     if min(delta[i] for i in (0, 3, 4, 7, 9)) < 0:
         return {}
     count = delta[0] + delta[4]
-    return dict(io_busy_permille=percent(delta[9], elapsed_ms),
+    if elapsed_ms <= 0:
+        return {}
+    return dict(read_mean_us=delta[3]*1000//delta[0] if delta[0] else None,
+                write_mean_us=delta[7]*1000//delta[4] if delta[4] else None,
+                queue_milli=delta[10]*1000//elapsed_ms if len(delta)>10 and delta[10]>=0 else None,
+                io_busy_permille=percent(delta[9], elapsed_ms),
                 io_mean_us=(delta[3] + delta[7]) * 1000 // count if count else None)
+
+
+# These fields stay on the canary. Do not change the relay or admission schema.
+def pressure():
+    try:
+        totals = {}
+        for line in Path("/proc/pressure/io").read_text().splitlines():
+            kind, *fields = line.split()
+            totals[kind] = int(dict(f.split("=") for f in fields)["total"])
+        return totals["some"], totals["full"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def process_snapshot(root=Path("/proc"), limit=512):
+    # Read only visible processes. Never collect argv, paths or environment.
+    visible = {}
+    skipped = scanned = 0
+    with os.scandir(root) as entries:
+        for entry in entries:
+            if not entry.name.isdecimal() or int(entry.name) == os.getpid():
+                continue
+            if scanned >= limit:
+                return visible, skipped, True
+            scanned += 1
+            base = root / entry.name
+            try:
+                # Field 22 disambiguates PID reuse. Read stat after the I/O counters.
+                first = (base / "stat").read_bytes().rsplit(b")", 1)[1].split()[19]
+                fields = dict(line.split(": ", 1) for line in (base / "io").read_text().splitlines())
+                raw, rest = (base / "stat").read_bytes().rsplit(b")", 1)
+                if first != rest.split()[19]:
+                    skipped += 1
+                    continue
+                comm = raw.partition(b"(")[2][:15].decode("ascii", "replace")
+                name = re.sub(r"[^a-zA-Z0-9._+-]", "_", comm)
+                visible[(int(entry.name), int(first), name)] = (
+                    int(fields["read_bytes"]), int(fields["write_bytes"]))
+            except (OSError, ValueError, IndexError, KeyError):
+                skipped += 1
+    return visible, skipped, False
+
+
+def top_io(old, new):
+    rows = []
+    for key in old.keys() & new.keys():
+        read, write = (a-b for a, b in zip(new[key], old[key]))
+        if min(read, write) >= 0 and read + write:
+            rows.append(dict(pid=key[0], start_ticks=key[1], comm=key[2],
+                             read_bytes=read, write_bytes=write))
+    return sorted(rows, key=lambda r: r["read_bytes"] + r["write_bytes"], reverse=True)[:5]
+
+
+DEVICE = re.compile(r"\b(?:mmc(?:blk)?0(?:p\d+)?|sdhci\w*)\b", re.I)
+FAULT = re.compile(r"error|fail|timeout|timed out|crc|reset|abort|corrupt|retry|retries", re.I)
+
+
+def mmc_events(start, end):
+    # Only completed seconds. Discard the raw kernel text immediately.
+    try:
+        result = subprocess.run(
+            ["/usr/bin/journalctl", "-q", "-k", "-b", "--no-pager", "-n", "65",
+             "-o", "short-unix", "--since=@" + str(start), "--until=@" + str(end-1) + ".999999"],
+            timeout=1.5, capture_output=True, check=True)
+        lines = result.stdout.decode("utf8", "replace").splitlines()
+        events = []
+        for line in lines[-64:]:
+            if DEVICE.search(line) and FAULT.search(line):
+                events.append(dict(epoch=int(line.split(".", 1)[0]),
+                                   kind=FAULT.search(line).group().lower()))
+        return dict(since=start, until=end, count=len(events),
+                    recent=events[-8:], truncated=len(lines) > 64)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return dict(since=start, until=end, count=None, recent=[], truncated=None)
+
+
+class IOObserver:
+    def __init__(self):
+        self.processes = self.psi = self.cpu = None
+        self.last = None
+        self.cursor = int(time.time())
+
+    def sample(self, now, epoch):
+        info = {}
+        current = pressure()
+        if current and self.psi and now > self.last:
+            elapsed = round((now-self.last)*1000000)
+            for name, a, b in zip(("some", "full"), current, self.psi):
+                if a >= b:
+                    info["psi_" + name + "_permille"] = percent(a-b, elapsed)
+        self.psi = current
+        info["psi_available"] = current is not None
+        try:
+            lines = Path("/proc/stat").read_text().splitlines()
+            ticks = list(map(int, lines[0].split()[1:9]))
+            total, wait = sum(ticks), ticks[4]
+            if self.cpu and wait >= self.cpu[1]:
+                info["iowait_permille"] = percent(wait-self.cpu[1], total-self.cpu[0])
+            self.cpu = total, wait
+            info["blocked"] = int(next(l for l in lines if l.startswith("procs_blocked ")).split()[1])
+        except (OSError, IndexError, ValueError, StopIteration):
+            self.cpu = None
+        self.last = now
+        if self.processes is None or now-self.process_time >= 10:
+            try:
+                snap, skipped, truncated = process_snapshot()
+                if self.processes is not None:
+                    info["process_io"] = dict(top=top_io(self.processes, snap),
+                        elapsed_ms=round((now-self.process_time)*1000),
+                        visible=len(snap), skipped=skipped, truncated=truncated)
+                self.processes, self.process_time = snap, now
+            except OSError:
+                self.processes = None
+        if epoch < self.cursor:
+            self.cursor = epoch
+        if epoch-self.cursor >= 30:
+            info["mmc"] = mmc_events(max(epoch-60, self.cursor), epoch)
+            self.cursor = epoch
+        return info
+
+
+def io_report(rows, boot):
+    peaks = {}
+    for key in ("io_busy_permille", "read_mean_us", "write_mean_us", "queue_milli",
+                "iowait_permille", "blocked", "psi_some_permille", "psi_full_permille"):
+        peak = max((r for r in rows if r.get(key) is not None), key=lambda r: r[key], default=None)
+        peaks[key] = dict(value=peak[key], epoch=peak["epoch"]) if peak else None
+    candidates = [dict(task, epoch=row["epoch"]) for row in rows
+                  for task in row.get("process_io", {}).get("top", [])]
+    return dict(boot=boot, epoch=rows[-1]["epoch"], peaks=peaks,
+                psi_available=rows[-1]["psi_available"],
+                top=sorted(candidates, key=lambda r: r["read_bytes"]+r["write_bytes"], reverse=True)[:5],
+                mmc=[r["mmc"] for r in rows if "mmc" in r])
 
 
 def counters():
@@ -112,6 +251,48 @@ def read_snapshot():
     return data
 
 
+def fault_reasons(row, previous_usb):
+    """Diagnostic capture thresholds only; never alter deployment admission."""
+    reasons = {}
+    for key, limit in (("read_mean_us", 1_000_000), ("write_mean_us", 1_000_000),
+                       ("io_mean_us", 1_000_000), ("gap_ms", 4500),
+                       ("iowait_permille", 500), ("blocked", 5),
+                       ("psi_full_permille", 200)):
+        value = row.get(key)
+        if type(value) is int and value >= limit:
+            reasons[key] = value
+    if row.get("uv") == 1:
+        reasons["uv"] = 1
+    if type(row.get("flags")) is int and row["flags"] & 0xf:
+        reasons["flags"] = row["flags"] & 0xf
+    if type(row.get("watchdog_s")) is int and row["watchdog_s"] <= 6:
+        reasons["watchdog_s"] = row["watchdog_s"]
+    for i in range(1, 5):
+        key = f"usb{i}"
+        old, new = previous_usb.get(key), row.get(key)
+        if type(old) is int and type(new) is int and new > old:
+            reasons[key] = new - old
+    mmc = row.get("mmc", {})
+    if type(mmc.get("count")) is int and mmc["count"] > 0:
+        reasons["mmc_count"] = mmc["count"]
+    return reasons
+
+
+class FaultGate:
+    """Log a new fault category promptly, with at most one reminder per minute."""
+    def __init__(self):
+        self.active = set()
+        self.last = None
+
+    def emit(self, reasons, now):
+        keys = set(reasons)
+        due = bool(keys) and (bool(keys - self.active) or self.last is None or now - self.last >= 60)
+        self.active = keys
+        if due:
+            self.last = now
+        return due
+
+
 def main():
     if socket.gethostname() != NODE:
         raise SystemExit("not the selected node")
@@ -122,8 +303,11 @@ def main():
         reset = None
     hw = {f.read_text().strip(): f.parent for f in Path("/sys/class/hwmon").glob("hwmon*/name")}
     rows = deque(maxlen=151)
-    prev_disk = prev_cpu = alarm = None
+    prev_disk = prev_cpu = None
+    gate = FaultGate()
+    previous_usb = {}
     last = cpu_due = temp_due = log_due = 0
+    observer = IOObserver()
     slow = {}
     while True:
         now = time.monotonic()
@@ -153,23 +337,29 @@ def main():
                 prev_disk = disk
             except (OSError, ValueError, IndexError):
                 prev_disk = None
+            epoch = int(time.time())
+            diagnostics = observer.sample(now, epoch)
             last = now
-            rows.append(dict(row, tick=now, epoch=int(time.time())))
+            rows.append(dict(row, tick=now, epoch=epoch, **diagnostics))
             while rows[0]["tick"] <= now-300:
                 rows.popleft()
             data = validate(summary(rows, boot, reset))
             save(runtime(), "summary.json", data)
             if now >= log_due:
                 save(runtime(), "window.json", list(rows))
-                print(json.dumps(data, sort_keys=True), flush=True)
+                report = io_report(rows, boot)
+                save(runtime(), "io.json", report)
                 log_due = now+60
-            state = (row["uv"], row["flags"], *(row["usb"+str(i)] for i in range(1, 5)),
-                     row["watchdog_s"] is not None and row["watchdog_s"] <= 4, gap > 4500)
-            if state != alarm:
-                print(json.dumps(dict(row, boot=boot, rsts=reset)), flush=True)
-                alarm = state
+            reasons = fault_reasons({**row, **diagnostics}, previous_usb)
+            previous_usb = {f"usb{i}": row.get(f"usb{i}") for i in range(1, 5)}
+            if gate.emit(reasons, now):
+                # journald's default SyslogLevelPrefix interprets <3> as error.
+                # The usual health window remains available only in /run.
+                print("<3>" + json.dumps(dict(boot=boot, epoch=epoch, monitor_fault=reasons),
+                                         separators=(",", ":")), flush=True)
         time.sleep(max(.05, 1 - (time.monotonic()-now)))
 
 
 if __name__ == "__main__":
     main()
+
