@@ -787,7 +787,8 @@ class MCPRuntimeStageTests(unittest.TestCase):
 
     def converge_fixture(self, target, verify):
         with patch.object(STAGE, "stop_local"), patch.object(
-                STAGE, "local_service", return_value={"ActiveState": "active"}), patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active", "MainPID": "123",
+                                                      "ControlPID": "0"}), patch.object(
                 STAGE, "verify_local", side_effect=verify):
             STAGE.local_converge(self.prefix, target)
 
@@ -982,6 +983,39 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 self.assertEqual((self.prefix / STAGE.JOURNAL).read_bytes(), journal)
                 self.assertEqual((self.prefix / "current").resolve(), original)
             manifest.write_bytes(raw)
+
+    def test_immediate_rollback_preserves_changed_journal(self):
+        original, candidate = self.staged_pair()
+        journal = self.prefix / STAGE.JOURNAL
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                raise RuntimeError("candidate unhealthy")
+            self.assertEqual(revision, original.name)
+            self.assertTrue(kwargs["legacy"])
+            record = STAGE.read_journal(prefix, local=True)
+            STAGE.write_journal(prefix, dict(record, token="a" * 32))
+
+        with self.assertRaisesRegex(RuntimeError, "rollback changed"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual(json.loads(journal.read_bytes())["token"], "a" * 32)
+
+    def test_immediate_rollback_requires_stable_service(self):
+        original, candidate = self.staged_pair()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                raise RuntimeError("candidate unhealthy")
+            self.assertEqual(revision, original.name)
+            active["MainPID"] = "456"
+
+        with patch.object(STAGE, "stop_local"), patch.object(
+                STAGE, "local_service", side_effect=lambda action: active.copy()), patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            with self.assertRaisesRegex(RuntimeError, "rollback changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+        self.assertEqual(STAGE.read_journal(self.prefix, local=True)["phase"], "local_rollback")
 
     def test_local_rollback_rejects_previous_drift_before_switch(self):
         original, candidate = self.staged_pair()

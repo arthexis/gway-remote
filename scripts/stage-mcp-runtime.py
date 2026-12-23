@@ -1185,11 +1185,21 @@ def resume_local_rollback(prefix, record):
             switch_pointer(prefix, previous)
         local_service("start")
         state = local_service("show")
+    finish_local_rollback(prefix, record, state)
+    raise RuntimeError("local rollback verified, candidate deployment failed")
+
+
+def finish_local_rollback(prefix, record, state, *, legacy=False):
+    """Clear rollback evidence only after stable restoration of the original."""
+    previous = record["previous"]
     if (current_revision(prefix) != previous or state.get("ActiveState") != "active"
             or state.get("ControlPID") != "0" or int(state.get("MainPID", "0")) <= 1):
         raise RuntimeError("ambiguous local rollback")
-    verify_local(prefix, previous)
-    require_local_release(prefix, previous, digest)
+    if legacy:
+        verify_local(prefix, previous, legacy=True)
+    else:
+        verify_local(prefix, previous)
+    require_local_release(prefix, previous, record["digests"][previous])
     final = local_service("show")
     if (final.get("ActiveState") != "active" or final.get("ControlPID") != "0"
             or final.get("MainPID") != state["MainPID"] or current_revision(prefix) != previous
@@ -1197,7 +1207,6 @@ def resume_local_rollback(prefix, record):
         raise RuntimeError("local rollback changed during recovery")
     (prefix / JOURNAL).unlink()
     sync_directory(prefix)
-    raise RuntimeError("local rollback verified, candidate deployment failed")
 
 
 def local_converge(prefix, revision):
@@ -1256,16 +1265,14 @@ def local_converge(prefix, revision):
             require_local_release(prefix, revision, record["digests"][revision])
         except Exception:
             # Persist the direction before any compensating service change.
-            write_journal(prefix, dict(record, phase="local_rollback"))
+            rollback = dict(record, phase="local_rollback")
+            write_journal(prefix, rollback)
             stop_local()
             previous = record["previous"]
             require_local_release(prefix, previous, record["digests"][previous])
             switch_pointer(prefix, previous)
             local_service("start")
-            verify_local(prefix, previous, legacy=True)
-            require_local_release(prefix, previous, record["digests"][previous])
-            (prefix / JOURNAL).unlink()
-            sync_directory(prefix)
+            finish_local_rollback(prefix, rollback, local_service("show"), legacy=True)
             raise
         finish_local(prefix, record)
 
