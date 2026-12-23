@@ -166,6 +166,35 @@ def monitor_federation(execution):
         return dict(pool.map(probe, sorted(transports)))
 
 
+def collect_power(execution):
+    """Only read a fresh, fixed summary from the eligible canary. Never run a job."""
+    import secrets
+    from .power_monitor import NODE, validate
+    if not execution.enabled or not execution.relay.enabled or NODE not in execution.relay.transport.transports:
+        return None
+    execution._current_eligibility(NODE)
+    transport = pinned_transport(execution.relay.transport, NODE)
+    rid = secrets.token_hex(16)
+    result = transport.invoke(dict(operation="power_summary", node=NODE, request_id=rid))
+    if (type(result) is not dict or set(result) != {"node", "request_id", "summary"}
+            or result["node"] != NODE or result["request_id"] != rid):
+        raise ValueError("invalid power receipt")
+    summary = validate(result["summary"])
+    if not -10 <= time.time() - summary["epoch"] <= 60:
+        raise ValueError("stale power receipt")
+    return summary
+
+
+def report_power(execution):
+    # Optional telemetry must not change probe results or emit remote error text.
+    try:
+        value = collect_power(execution)
+    except ERRORS + (AttributeError, OverflowError, RecursionError):
+        value = {"state": "unavailable"}
+    if value is not None:
+        print(json.dumps({"power_monitor": {"gway-001": value}}, sort_keys=True), flush=True)
+
+
 def main():
     import os
     import sys
@@ -176,6 +205,7 @@ def main():
     try:
         execution = load_service()
         result = run(execution)
+        report_power(execution)
         if execution.enabled and execution.relay.enabled:
             print(json.dumps({'federation': monitor_federation(execution)}, sort_keys=True))
     except ERRORS:

@@ -1,0 +1,22 @@
+[Unit]
+Description=GWay read-only power, watchdog and SD diagnostics
+ConditionHost=gway-001
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IB %h/.local/lib/gway-power-monitor/power_monitor.py
+RuntimeDirectory=gway-power-monitor
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+Nice=5
+CPUQuota=10%
+MemoryMax=48M
+LimitCORE=0
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
