@@ -54,7 +54,7 @@ class AeonDeploymentTests(unittest.TestCase):
         workflow=(ROOT/".github/workflows/aeon-score-deploy.yml").read_text()
         for text in ("workflow_dispatch:", "github.actor == 'arthexis'",
                      "github.ref == 'refs/heads/main'", "[self-hosted, Linux, ARM64, gway-001]",
-                     "timeout-minutes: 20", "persist-credentials: false",
+                     "timeout-minutes: 36", "persist-credentials: false",
                      "python3 -B scripts/deploy-aeon-score.py"):
             self.assertIn(text,workflow)
         self.assertNotIn("pull_request:",workflow)

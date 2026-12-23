@@ -9,6 +9,9 @@ test -f deploy.sh
 # The shell retains fd 9 through the final isolated MCP convergence.
 . scripts/operator-deploy-lock.sh
 operator_deploy_lock_acquire
+if [ "$(hostname -s)" = gway-001 ] || [ "${RUNNER_NAME:-}" = gway-001 ]; then
+  python3 -IB gway_remote/canary_deploy.py
+fi
 # Watchtower has its own supervised lock handoff, not the retained 001 path.
 if [ "${GWAY_REMOTE_SKIP_MCP:-0}" != "1" ] &&
    [ -f /etc/gway-mcp-gateway/link.env ] &&

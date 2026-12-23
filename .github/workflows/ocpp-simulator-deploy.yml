@@ -10,14 +10,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: ocpp-simulator-gway-001-auto-install
+  group: gway-001-deployment
   cancel-in-progress: false
+  queue: max
 
 jobs:
   install:
     if: github.repository == 'arthexis/gway-remote'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 45
+    timeout-minutes: 61
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,6 +27,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          source scripts/operator-deploy-lock.sh
+          operator_deploy_lock_acquire
+          python3 -IB gway_remote/canary_deploy.py
           # The existing arthe runner's gh authentication is node-local;
           # no new secret, token forwarding, runner or service is required.
           python3 scripts/auto-deploy-ocpp-simulator.py
