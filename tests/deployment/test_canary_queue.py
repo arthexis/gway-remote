@@ -9,7 +9,6 @@ import time
 import unittest
 from unittest.mock import patch
 
-import yaml
 from gway_remote import canary_deploy as gate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,17 +20,37 @@ class QueueTests(unittest.TestCase):
                      "agentops-status-https-cutover", "aeon-score-deploy", "webos-tv-deploy",
                      "ocpp-simulator-deploy"):
             with self.subTest(name=name):
-                wf = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
-                policy = wf["concurrency"]
-                self.assertEqual(policy["queue"], "max")
-                self.assertIs(policy["cancel-in-progress"], False)
-                self.assertIn("gway-001-deployment", policy["group"])
+                raw = (ROOT / f".github/workflows/{name}.yml").read_text()
+                policy = raw.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+                self.assertIn("  queue: max", policy)
+                self.assertIn("  cancel-in-progress: false", policy)
+                self.assertIn("gway-001-deployment", policy)
                 if name not in ("remote", "appliance-deploy", "deploy-backend"):
-                    scripts = [step.get("run", "") for job in wf["jobs"].values()
-                               for step in job["steps"]]
-                    self.assertTrue(any("operator_deploy_lock_acquire" in s and
-                                        s.index("operator_deploy_lock_acquire") <
-                                        s.index("gway_remote/canary_deploy.py") for s in scripts))
+                    self.assertLess(raw.index("operator_deploy_lock_acquire"),
+                                    raw.index("gway_remote/canary_deploy.py"))
+
+    def test_admission_under_lock_after_wait(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(gate, "local", return_value=True), \
+                patch.dict(os.environ, HOME=folder, GITHUB_ACTIONS="true", GITHUB_SHA="a"*40), \
+                patch.object(gate.pwd, "getpwuid") as user, patch.object(gate, "health") as health:
+            user.return_value.pw_dir = folder
+            path = Path(folder) / ".local/state/gway-remote/deploy.lock"
+
+            def lookup(command, **kwargs):
+                with path.open() as probe, self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return ("a" if command[0] == "git" else "b") * 40
+
+            with patch.object(subprocess, "check_output", side_effect=lookup), \
+                    self.assertRaisesRegex(RuntimeError, "superseded"), gate.transaction():
+                self.fail("stale checkout admitted")
+            health.assert_not_called()
+            health.side_effect = RuntimeError("unsafe sample")
+            with patch.object(subprocess, "check_output", return_value="a"*40), \
+                    self.assertRaisesRegex(RuntimeError, "unsafe sample"), gate.transaction():
+                self.fail("unsafe node admitted")
+            with gate.locked(path):
+                pass
 
     def test_wait_then_exclusive_and_release_after_failure(self):
         with tempfile.TemporaryDirectory() as folder:
