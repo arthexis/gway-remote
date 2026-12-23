@@ -23,6 +23,7 @@ HARDWARE = re.compile(
     r"|\bI/O error\b|\bEXT4-fs error\b|\bunder.?voltage detected\b"
     r"|\bwatchdog.{0,50}\b(?:did not stop|hard lockup|soft lockup)\b)", re.I)
 MONITOR = "gway-power-monitor.service"
+SYSTEM_OBSERVER = "gway-storage-observer.service"
 METRICS = {"write_mean_us": 1_000_000, "read_mean_us": 1_000_000,
            "io_mean_us": 1_000_000, "gap_ms": 4500}
 FIELDS = ("MESSAGE,_TRANSPORT,_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,"
@@ -79,6 +80,9 @@ def classify(entry):
         except ValueError:
             data = {}
         if isinstance(data, dict):
+            fault = data.get("monitor_fault")
+            if isinstance(fault, dict) and fault:
+                return [event("power-monitor", json.dumps(fault, sort_keys=True))]
             report = data.get("storage_io")
             if isinstance(report, dict):
                 peaks = report.get("peaks", {})
@@ -109,6 +113,13 @@ def classify(entry):
                 reasons["uv"] = 1
             if reasons:
                 return [event("power-monitor", json.dumps(reasons, sort_keys=True))]
+    if entry.get("_SYSTEMD_UNIT") == SYSTEM_OBSERVER:
+        try:
+            data = json.loads(message)
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("storage_observer_fault"), dict) and data["storage_observer_fault"]:
+            return [event("storage-observer", message)]
     if entry.get("_TRANSPORT") == "kernel" and HARDWARE.search(message):
         return [event("hardware", message)]
     if 0 <= priority <= 3:
