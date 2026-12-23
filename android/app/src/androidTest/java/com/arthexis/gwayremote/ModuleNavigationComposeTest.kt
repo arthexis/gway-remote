@@ -9,6 +9,8 @@ import com.arthexis.gwayremote.ui.components.ModulePage
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import com.arthexis.gwayremote.features.nfc.CsmsTabs
+import com.arthexis.gwayremote.features.nfc.NfcLaunch
+import com.arthexis.gwayremote.features.nfc.readNfcA
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,6 +22,26 @@ import org.junit.Test
 
 class ModuleNavigationComposeTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test fun coldAndWarmNfcLaunchShowFirstReadWithoutRetapping() {
+        val card = readNfcA(byteArrayOf(0, 1, 2, 3))
+        var pending by mutableStateOf<NfcLaunch?>(NfcLaunch(card))
+        rule.setContent {
+            MaterialTheme {
+                CsmsTabs(pending, { pending = null }) { Text("CSMS content") }
+            }
+        }
+        rule.onNodeWithText("00010203").assertExists()
+        rule.runOnIdle { assertEquals(null, pending) }
+        rule.onNodeWithText("Cargadores").performClick()
+        rule.onNodeWithText("00010203").assertDoesNotExist()
+        rule.runOnIdle { pending = NfcLaunch(card) }
+        rule.onNodeWithText("00010203").assertExists()
+        rule.runOnIdle { assertEquals(null, pending) }
+        rule.onNodeWithText("Cargadores").performClick()
+        rule.onNodeWithText("Lector NFC").performClick()
+        rule.onNodeWithText("00010203").assertDoesNotExist()
+    }
 
     @Test fun nfcTabReplacesChargerContentOnlyWhileSelected() {
         rule.setContent { MaterialTheme { CsmsTabs { Text("CSMS content") } } }
