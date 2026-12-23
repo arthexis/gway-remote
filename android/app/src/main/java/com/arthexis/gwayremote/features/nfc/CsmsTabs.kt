@@ -21,15 +21,25 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.arthexis.gwayremote.ui.components.ModulePage
 
 @Composable
-internal fun CsmsTabs(chargers: @Composable () -> Unit) {
-    var scanning by rememberSaveable { mutableStateOf(false) }
+internal fun CsmsTabs(
+    launch: NfcLaunch? = null,
+    onConsumed: (NfcLaunch) -> Unit = {},
+    chargers: @Composable () -> Unit
+) {
+    var selected by rememberSaveable { mutableStateOf(false) }
+    val scanning = launch != null || selected
     Column(Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = if (scanning) 1 else 0) {
-            Tab(selected = !scanning, onClick = { scanning = false }, text = { Text("Cargadores") })
-            Tab(selected = scanning, onClick = { scanning = true }, text = { Text("Lector NFC") })
+            Tab(selected = !scanning, onClick = { selected = false }, text = { Text("Cargadores") })
+            Tab(selected = scanning, onClick = { selected = true }, text = { Text("Lector NFC") })
         }
         Box(Modifier.weight(1f)) {
-            if (scanning) NfcPanel() else chargers()
+            if (scanning) {
+                NfcPanel(launch) {
+                    selected = true
+                    onConsumed(it)
+                }
+            } else chargers()
         }
     }
 }
@@ -41,12 +51,20 @@ private tailrec fun Context.hostActivity(): ComponentActivity? = when (this) {
 }
 
 @Composable
-private fun NfcPanel() {
+private fun NfcPanel(launch: NfcLaunch?, onConsumed: (NfcLaunch) -> Unit) {
     val activity = LocalContext.current.hostActivity()
     var status by remember { mutableStateOf("Lector NFC no disponible.") }
     var disabled by remember { mutableStateOf(false) }
     var reading by remember { mutableStateOf<NfcReading?>(null) }
     var count by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(launch) {
+        if (launch != null) {
+            reading = launch.reading
+            count++
+            onConsumed(launch)
+        }
+    }
 
     DisposableEffect(activity) {
         if (activity == null) return@DisposableEffect onDispose {}
