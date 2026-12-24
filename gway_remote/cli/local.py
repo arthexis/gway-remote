@@ -41,8 +41,11 @@ def register(subparsers, names, tasks):
 def dispatch(args, parser, *, run_task):
     if args.command == "run":
         from ..deployment_policy import require_local_deployment
-        require_local_deployment(args.repository)
         try:
+            # The system-health operation is read-only; its empty repository
+            # is not a deployment selector. The task still validates payload.
+            if args.task != "system-health":
+                require_local_deployment(args.repository)
             run_task(args.task, args.repository, args.sha)
         except (ValueError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             parser.exit(1, f"gway-remote: {exc}\n")
