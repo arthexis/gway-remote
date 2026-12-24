@@ -216,3 +216,64 @@ receipt must bind repository, installed 40-character revision, release path,
 manifest digest, timestamp and successful active-link verification. Until
 that separate adapter exists, report `installed_sha=unknown`; neither Git
 HEAD nor a `current` symlink establishes the installed release.
+
+## Reading progress on the existing deployment (#1232)
+
+Keep the original node, application and request_id. Call node_deploy_status
+after admission or an uncertain acknowledgement. Never replay a start to
+discover progress. A duplicate start is still subject to declaration drift
+checks. Only an owned, correlated status may report an absent node receipt.
+An inaccessible Watchtower ID is still denied.
+
+The additive progress object accompanies the legacy status/result. It reports
+repository (null for unmapped providers), authorized_revision, installed_revision,
+health, phase, outcome, reason, next_action, retry_eligible, mutated, timestamps
+and elapsed_ms. Times are UTC observations on one host. Elapsed time covers
+receipt creation through terminal publication, including cleanup and any delay
+until reconciliation. Polls recompute active age in memory. No percentage or
+installer-internal step is inferred.
+
+| Observation | Interpretation |
+| --- | --- |
+| queued / waiting_for_reservation | Accepted or awaiting owner admission. Continue polling. |
+| preflight / staging | Worker checks or preparation of the managed execution fence. |
+| activating / verifying | Fixed runner invocation or independent probe and cleanup. |
+| deferred | Capacity or reservation prevented execution. Wait for clearance and obtain admission for a fresh request. |
+| rejected | Review permission, policy or prerequisites before requesting admission. |
+| absent / unknown | Reconcile the same request. Lost connectivity, stale evidence and interrupted workers never authorize replay. |
+| failed | Inspect failure or verification mismatch before further action. |
+| verified | Successful runner, confirmed cleanup, matching full active SHA and positive probe within this deployment. |
+
+The durable state succeeded still denotes runner exit zero. Use progress.outcome
+for verification. A short release prefix, missing probe, moving pointer or
+legacy receipt cannot verify an exact SHA. Health is a snapshot at observed_at,
+not a live guarantee. For on-demand tools the probe checks executable readiness.
+A changed active pointer proves a mutation. Equal pointers cannot rule out
+other writes, so mutated remains null in that case. False means the installer
+did not start. Retry eligibility never overrides authorization or permits a
+second dispatch of the same ID.
+
+The node samples registered local evidence under existing locks. It skips
+the probe near the worker deadline. Progress uses the existing pending receipt
+only at phase changes. The first cleanup proof may finalize a receipt and the
+first terminal observation may advance the ledger. Further polls do neither.
+No new log, CI lookup, branch lookup or installation path is involved.
+
+The separate existing CLI deploy dispatch follows the exact Actions run ID.
+It cannot prove application installation. Appliance Deploy calls deploy-batch
+for manual targets. Each results row adds progress with workflow_run_id, node
+and repository, using synchronous installer return and the shared local probe.
+A staged Bastion remains staged. A workflow ID is never used as an MCP ID.
+The asynchronous manual_deploy_async library is not the node_deploy route.
+
+### Disposable comparison
+
+31 iterations per case, fresh SQLite ledger, mocked pinned transport with
+5 ms per exchange, no real nodes or installers. The baseline at 1d5b92a
+uses preview, submit, terminal status and one modeled follow-up inspection
+for combined revision/health or blocking cause. The new status includes that
+evidence. Median end-to-end gateway times in ms were 32.54 to 28.78 for
+normal and 35.19 to 24.44 for capacity deferral (4 to 3 exchanges each).
+The preview is internal, so caller requests go from 3 to 2. A client already
+reading only raw runner state saves no exchanges. These numbers exclude
+actual installer, local probe and network costs.

@@ -4,6 +4,7 @@ import fcntl
 from pathlib import Path
 
 from .canary_deploy import health as canary_health
+from .deployment_progress import batch_progress, failure, stamp
 from .deployment_sound import DeploymentSound, installation_finished
 from .attempt_policy import plan
 from .attempts import DEFAULT_DIR, attempted_shas, read_attempts, mark
@@ -61,14 +62,18 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                              if name == target or (target is None and name in approved))
             results = []
             for name, repo, sha in snapshot:
+                started = stamp()
+                invoked = False
                 try:
                     ci = ci_for_head(client, repo, sha)
                     if ci != "success":
                         results.append({"name": name, "sha": sha, "status": "blocked",
+                                        "progress": batch_progress(name, sha, started, "blocked", reason="dependency"),
                                         "reason": f"merged PR CI {ci}; successful merged PR CI required"})
                         continue
                     if main_head(client, repo).lower() != sha.lower():
                         results.append({"name": name, "sha": sha, "status": "blocked",
+                                        "progress": batch_progress(name, sha, started, "blocked", reason="revision_mismatch"),
                                         "reason": "main SHA changed during deployment"})
                         continue
                     canary_health()
@@ -78,6 +83,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                     notify("deploy-started")
                     try:
                         with capture_installation(directory, name, sha, filename):
+                            invoked = True
                             installers[name](sha)
                             if verify is not None:
                                 verify(name, sha)
@@ -88,14 +94,24 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                         if tail:
                             print(f"Installer failure tail for {name} ({filename}):\n{tail}", flush=True)
                         results.append({"name": name, "sha": sha, "status": "failed",
+                                        "progress": batch_progress(name, sha, started, "failed"),
                                         "log": filename, "reason": sanitize(str(exc))[:500]})
                         continue
-                    installation_finished(notify, name, sha)
+                    observed = installation_finished(notify, name, sha)
                     outcome = "staged" if name == "gway-bastion" else "installed"
                     mark(name, sha, outcome, directory, log=filename)
-                    results.append({"name": name, "sha": sha, "status": outcome, "log": filename})
+                    results.append({"name": name, "sha": sha, "status": outcome, "log": filename,
+                                    "progress": batch_progress(name, sha, started, outcome, observed)})
                 except Exception as exc:
+                    if invoked:
+                        # A receipt or diagnostic failure after invocation cannot
+                        # establish that the installer made no changes.
+                        results.append({"name": name, "sha": sha, "status": "failed",
+                                        "progress": batch_progress(name, sha, started, "unknown"),
+                                        "log": filename, "reason": "installation outcome unconfirmed"})
+                        continue
                     results.append({"name": name, "sha": sha, "status": "blocked",
+                                    "progress": batch_progress(name, sha, started, "blocked", reason=failure(exc)),
                                     "reason": f"preflight unavailable: {sanitize(str(exc))[:400]}"})
             unsuccessful = [row for row in results if row["status"] not in ("installed", "staged")]
             return {"decision": "partial" if unsuccessful else "completed",
@@ -117,6 +133,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
             return {"decision": decision.state, "reason": decision.reason, "results": []}
         results = []
         for name, sha in decision.pending:
+            started = stamp()
             if any(main_head(client, dict(TARGETS)[state.name]).lower() != state.sha.lower()
                    for state in snapshot):
                 return {"decision": "stale", "reason": "main revision changed",
@@ -136,12 +153,14 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                 notify("deploy-failed")
                 mark(name, sha, "failed", directory, error=exc, log=filename)
                 results.append({"name": name, "sha": sha, "status": "failed",
+                                "progress": batch_progress(name, sha, started, "failed"),
                                 "log": filename, "error": sanitize(str(exc))[:500]})
                 break
             else:
-                installation_finished(notify, name, sha)
+                observed = installation_finished(notify, name, sha)
                 mark(name, sha, "installed", directory, log=filename)
                 results.append({"name": name, "sha": sha, "status": "installed",
+                                "progress": batch_progress(name, sha, started, "installed", observed),
                                 "log": filename})
         return {"decision": "completed", "results": results}
 

@@ -90,7 +90,7 @@ DEPLOYMENT_NODE_ERRORS = frozenset({
     "deployment_not_enabled", "deployment_no_declaration",
     "deployment_declaration_invalid", "deployment_declaration_drift",
     "deployment_permission_denied", "deployment_request_not_found",
-    "deployment_node_protocol_unavailable",
+    "deployment_busy", "deployment_node_protocol_unavailable",
 })
 
 def deployment_error_code(exc):
@@ -100,6 +100,8 @@ def deployment_error_code(exc):
     if str(exc) in {"deployment revision changed since preview",
                     "request bound to another deployment revision"}:
         return "deployment_declaration_drift"
+    if str(exc) == "executor admission frozen":
+        return "deployment_busy"
     if str(exc) == "deployment request not found":
         return "deployment_request_not_found"
     if str(exc) == "invalid deployment application":
