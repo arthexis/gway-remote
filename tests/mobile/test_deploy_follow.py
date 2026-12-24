@@ -39,7 +39,8 @@ class FollowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             sha = "a" * 40
             filename = "20261021T120000000000Z-gway-bastion-" + sha[:12] + ".log"
-            Path(folder, filename).write_text("TASK [secret=PRIVATE]\\nPLAY RECAP\\n")
+            Path(folder, "failures").mkdir()
+            Path(folder, "failures", filename).write_text("TASK [secret=PRIVATE]\nPLAY RECAP\n")
             client = Mock()
             def get(path):
                 if path.endswith("/jobs?per_page=100"):
@@ -54,6 +55,7 @@ class FollowTests(unittest.TestCase):
             self.assertEqual(row["last_appliance_attempt"]["state"], "staged")
             self.assertFalse(row["last_appliance_attempt"]["associated_with_this_run"])
             self.assertIsNone(row["installed_sha"])
+            self.assertEqual(row["diagnostic_tail"], ["Ansible task", "Ansible recap"])
             self.assertNotIn("PRIVATE", str(result))
     def test_rejects_unauthorized_run_identity(self):
         client = Mock()

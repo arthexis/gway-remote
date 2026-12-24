@@ -1,12 +1,10 @@
 """Bounded, private installation logs and safe log export."""
-from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
-import sys
 
-from .attempts import DEFAULT_DIR
+from .attempts import DEFAULT_DIR, read_attempts
 from .reconcile import TARGETS
 
 MAX_LOG_BYTES = 2 * 1024 * 1024
@@ -21,7 +19,10 @@ _SECRET = [
 
 def sanitize(value):
     value = value.replace("\x00", "")
+    value = re.sub(r"""(?i)((?:token|password|secret|api[_-]?key)["']?\s*[:=]\s*)(["'])(.*?)\2""",
+                   r"\1\2[REDACTED]\2", value)
     value = _SECRET[0].sub(r"\1[REDACTED]", value)
+    value = re.sub(r"(?i)(\bBearer\s+)\S+", r"\1[REDACTED]", value)
     value = _SECRET[1].sub("[REDACTED]", value)
     value = _SECRET[2].sub(r"\1[REDACTED]", value)
     return _SECRET[3].sub(r"\1[REDACTED]@", value)
@@ -34,33 +35,13 @@ def log_filename(name, sha):
     return f"{stamp}-{name}-{sha[:12].lower()}.log"
 
 
-@contextmanager
-def capture_log(directory, filename):
-    """Capture subprocess stdout/stderr and Python output under the appliance lock.
-
-    Log files are private. A crash still leaves the file for investigation.
-    """
-    path = Path(directory) / "logs"
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(path, 0o700)
-    fd = os.open(path / filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    saved_out, saved_err = os.dup(1), os.dup(2)
-    try:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os.dup2(fd, 1)
-        os.dup2(fd, 2)
-        try:
-            yield
-        finally:
-            sys.stdout.flush()
-            sys.stderr.flush()
-            os.dup2(saved_out, 1)
-            os.dup2(saved_err, 2)
-    finally:
-        os.close(fd)
-        os.close(saved_out)
-        os.close(saved_err)
+def artifact(folder, filename):
+    """Resolve new bounded evidence or the original private file."""
+    folder = Path(folder)
+    recent = folder / "failures"
+    if not recent.is_symlink() and (recent / filename).is_file():
+        return recent / filename
+    return folder / filename
 
 
 def list_logs(directory=DEFAULT_DIR, name=None):
@@ -69,18 +50,55 @@ def list_logs(directory=DEFAULT_DIR, name=None):
     folder = Path(directory) / "logs"
     if not folder.is_dir():
         return []
+    folders = [folder]
+    recent = folder / "failures"
+    if recent.is_dir() and not recent.is_symlink():
+        folders.append(recent)
     return sorted(
-        (p for p in folder.iterdir()
+        (p for root in folders for p in root.iterdir()
          if p.is_file() and not p.is_symlink() and p.name.endswith(".log")
          and (name is None or f"-{name}-" in p.name)),
-        reverse=True,
+        key=lambda p: p.name, reverse=True,
     )
+
+
+def _receipts(directory, name=None):
+    try:
+        attempts = read_attempts(directory)
+    except (OSError, ValueError):
+        # Historical artifacts remain readable even if status reports corruption.
+        return {}
+    receipts = {}
+    for component, row in attempts.items():
+        if component not in NAMES or (name and name != component):
+            continue
+        filename = row.get("log")
+        sha = row["sha"]
+        if (isinstance(filename, str) and re.fullmatch(r"[a-f0-9]{40}", sha)
+                and re.fullmatch(r"[0-9]{8}T[0-9]{12}Z-" + re.escape(component)
+                                 + "-" + sha[:12] + r"\.log", filename)):
+            state = row.get("status", "unknown")
+            error = sanitize(str(row.get("error", "")))[:500]
+            receipts[filename] = f"{component} {sha} {state} {error}".rstrip()
+    return receipts
+
+
+def log_names(directory=DEFAULT_DIR):
+    return sorted({p.name for p in list_logs(directory)} | set(_receipts(directory)),
+                  reverse=True)
 
 
 def read_log(directory=DEFAULT_DIR, name=None, lines=100):
     if lines < 1 or lines > 10000:
         raise ValueError("lines must be between 1 and 10000")
     files = list_logs(directory, name)
+    receipts = _receipts(directory, name)
+    if receipts:
+        # Use the exact attempt even if the clock moved backwards on reboot.
+        filename = max(receipts)
+        files = [p for p in files if p.name == filename]
+        if not files or not files[0].stat().st_size:
+            return "\n".join(receipts[filename].splitlines()[-lines:])
     if not files:
         return None
     # Bounded reads even when the underlying installer produced excessive output.
@@ -89,7 +107,9 @@ def read_log(directory=DEFAULT_DIR, name=None, lines=100):
         size = handle.tell()
         handle.seek(max(0, size - MAX_LOG_BYTES))
         content = handle.read(MAX_LOG_BYTES).decode("utf-8", errors="replace")
-    return sanitize("\n".join(content.splitlines()[-lines:]))
+    if size > MAX_LOG_BYTES:
+        content = content.partition("\n")[2]
+    return "\n".join(sanitize(content).splitlines()[-lines:])
 
 
 def export_log(source, destination):
