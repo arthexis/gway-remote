@@ -9,7 +9,6 @@ import json
 import os
 import re
 import sqlite3
-import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -18,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .github_health import REPOSITORIES
-from .github_health_publish import publish
+from .github_health_publish import publish_document
 from .github_health_episodes import reconcile
 from .github_health_prs import reconcile_prs
 from .github_health_categories import reconcile_extra
@@ -274,17 +273,54 @@ def collect(api):
     return results
 
 
+def _stable_evidence(repository):
+    """Ignore only elapsed PR age derived from its unchanged source timestamp."""
+    evidence = dict(repository)
+    if "pr_evidence" in evidence:
+        evidence["pr_evidence"] = []
+        for row in repository["pr_evidence"]:
+            pr = dict(row)
+            if (type(pr.get("age_seconds")) in (int, float)
+                    and isinstance(pr.get("updated_at"), str)
+                    and pr["updated_at"]):
+                pr.pop("age_seconds")
+            evidence["pr_evidence"].append(pr)
+    return json.dumps(evidence, sort_keys=True, separators=(",", ":"))
+
+
 def store_observation(db_path, completed_at, repositories):
-    """SQLite is authoritative for observations; no fabricated alert clearances."""
+    """Persist changed evidence and alert transitions, not redundant surveys.
+
+    Classifiers still run at every successful observation (including time-based
+    threshold crossings). The freshly published snapshot records check freshness.
+    Existing historical observations are never removed.
+    """
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(db_path) as connection:
         connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("BEGIN IMMEDIATE")
         connection.execute(
             "CREATE TABLE IF NOT EXISTS observations ("
             "completed_at TEXT NOT NULL, repository TEXT NOT NULL, "
             "payload TEXT NOT NULL, PRIMARY KEY(completed_at, repository))")
+        # Index only the existing compact keys; avoid scanning the historical
+        # payloads on every poll. It is additive and rollback compatible.
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS observations_repository_time "
+            "ON observations(repository, completed_at DESC)")
         for repo in repositories:
+            previous = connection.execute(
+                "SELECT payload FROM observations WHERE repository=? "
+                "ORDER BY completed_at DESC LIMIT 1", (repo["name"],)).fetchone()
+            if previous is not None:
+                try:
+                    if _stable_evidence(json.loads(previous[0])) == _stable_evidence(repo):
+                        continue
+                except (ValueError, TypeError, KeyError):
+                    # Preserve malformed legacy evidence; do not mistake it
+                    # for an equivalent observation.
+                    pass
             connection.execute(
                 "INSERT INTO observations VALUES (?, ?, ?)",
                 (completed_at, repo["name"], json.dumps(repo, sort_keys=True)))
@@ -315,18 +351,7 @@ def check(api, db_path, snapshot_path):
     snapshot = {"schema_version": 1, "status": "available",
                 "completed_at": completed_at, "repositories": repositories,
                 "alerts": alerts, "classification_status": "partial_verified_checks"}
-    destination = Path(snapshot_path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8",
-                                         dir=destination.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            json.dump(snapshot, stream)
-        publish(temporary, destination)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    publish_document(snapshot, snapshot_path)
     return snapshot
 
 

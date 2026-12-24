@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from gway_remote.attempts import mark, read_attempts
-from gway_remote.logs import capture_log, log_filename, read_log, sanitize, list_logs
+from gway_remote.logs import log_filename, read_log, sanitize, list_logs
 from gway_remote.report_bundle import bundle
 
 
@@ -13,12 +13,10 @@ class LogTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def test_capture_and_read(self):
+    def test_read_legacy_capture(self):
         name = log_filename("ocpp-csms", "a" * 40)
-        with capture_log(self.root, name):
-            import os
-            os.write(1, b"installation output\n")
-            os.write(2, b"warning\n")
+        (self.root / "logs").mkdir()
+        (self.root / "logs" / name).write_text("installation output\nwarning\n")
         text = read_log(self.root, "ocpp-csms", lines=2)
         self.assertIn("installation output", text)
         self.assertIn("warning", text)
@@ -33,9 +31,8 @@ class LogTests(unittest.TestCase):
 
     def test_export_bundle(self):
         name = log_filename("ocpp-csms", "a" * 40)
-        with capture_log(self.root, name):
-            import os
-            os.write(1, b"token=supersecret\n")
+        (self.root / "logs").mkdir()
+        (self.root / "logs" / name).write_text("token=supersecret\n")
         mark("ocpp-csms", "a" * 40, "failed", self.root, log=name, error="token=private")
         output = self.root / "artifact"
         summary = bundle(output, self.root, probe=lambda _: None)

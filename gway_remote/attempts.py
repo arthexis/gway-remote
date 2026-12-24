@@ -52,10 +52,11 @@ def mark(name, sha, status, directory=DEFAULT_DIR, error=None, log=None):
     from .reconcile import _SHA
     if not _SHA.fullmatch(sha):
         raise ValueError("invalid revision")
+    from .logs import sanitize
     entries = read_attempts(directory)
     entries[name] = {"sha": sha.lower(), "status": status,
                      "at": datetime.now(timezone.utc).isoformat(),
-                     **({"error": str(error)[:500]} if error else {}),
+                     **({"error": sanitize(str(error))[:500]} if error else {}),
                      **({"log": log} if log else {})}
     _save(directory, entries)
 

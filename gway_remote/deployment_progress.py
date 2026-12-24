@@ -179,6 +179,8 @@ def progress(application, revision, receipt, *, code=None, synchronous=False):
             result, action = "deferred", "wait_for_" + reason
     else:
         reason = reason or ("interrupted" if receipt.get("recorded_state") else "unconfirmed")
+    if synchronous and result == "unknown":
+        action = "inspect_receipt"
     elapsed = None
     if start and (end or state in ("accepted", "running")):
         delta = ((end or datetime.now(timezone.utc)) - start).total_seconds()
@@ -231,8 +233,10 @@ def batch_progress(name, sha, started, status, observed=None, *, reason=None):
         record.update(state="failed", reason=reason or "installer")
     elif status == "installed":
         record.update(state="succeeded")
-    else:
+    elif status == "staged":
         record.update(state="staged", phase="staging")
+    else:
+        record.update(state="uncertain", phase="terminal")
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
     return {"node": "gway-001", "workflow_attempt": attempt if re.fullmatch(
         r"[1-9][0-9]{0,9}", attempt) else None, "workflow_run_id": run_id if re.fullmatch(

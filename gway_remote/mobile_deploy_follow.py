@@ -4,7 +4,7 @@ from .reconcile import TARGETS
 from .github_state import GitHub
 from .attempts import read_attempts
 from .status import installed_revision
-from .logs import sanitize
+from .logs import artifact, sanitize
 from pathlib import Path
 import re
 
@@ -95,13 +95,13 @@ def snapshot(arguments, *, observer=observe, client_factory=GitHub,
         # an unrelated latest log or follow a symlink.
         filename = record.get("log")
         if type(filename) is not str or not re.fullmatch(
-                r"[0-9TZ]+-" + re.escape(name) + r"-[0-9a-f]{12}\\.log", filename):
+                r"[0-9TZ]+-" + re.escape(name) + r"-[0-9a-f]{12}\.log", filename):
             continue
         if not filename.endswith("-" + sha[:12] + ".log"):
             continue
         from .attempts import DEFAULT_DIR
         folder = Path(log_root) if log_root is not None else DEFAULT_DIR / "logs"
-        log = folder / filename
+        log = artifact(folder, filename)
         if log.is_symlink() or not log.is_file():
             continue
         with log.open("rb") as stream:

@@ -141,10 +141,11 @@ separately, and interrupted attempts are not automatically retried.
 
 ## Installation logs and GitHub Actions artifacts
 
-Best-effort batch installations capture each component's installer stdout and
-stderr in a private file under `~/.local/state/gway-remote/logs/`. The
-journal records the log filename even if installation fails. Inspect logs
-from the same OS account as the deployment runner:
+Installations retain attempt identities and outcomes. Routine success has no
+separate output file. Failures and interruptions can retain bounded evidence
+under `~/.local/state/gway-remote/logs/failures/`. See the
+[output inventory and recovery limits](docs/operations/deployment-output.md).
+Inspect evidence from the same OS account as the deployment runner:
 
 ```sh
 gway-remote logs
@@ -152,8 +153,8 @@ gway-remote logs ocpp-csms
 gway-remote logs ocpp-reports --lines 100
 ```
 
-The listing command shows recent log filenames. Add `--lines` to display
-the latest matching log. Output is sanitized for common credential patterns.
+The listing command shows attempt IDs and retained log filenames. Add `--lines` to display
+the latest matching output or receipt. Output is sanitized for common credential patterns.
 The original private logs can still contain sensitive information; do not
 publish them directly.
 

@@ -9,7 +9,8 @@ from .deployment_sound import DeploymentSound, installation_finished
 from .attempt_policy import plan
 from .attempts import DEFAULT_DIR, attempted_shas, read_attempts, mark
 from .github_state import collect, main_head, ci_for_head
-from .logs import capture_log, log_filename, read_log
+from .installer_output import capture_installation
+from .logs import log_filename, read_log, sanitize
 from .reconcile import TARGETS
 
 LOCK_PATH = DEFAULT_DIR / "appliance.lock"
@@ -62,6 +63,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
             results = []
             for name, repo, sha in snapshot:
                 started = stamp()
+                invoked = False
                 try:
                     ci = ci_for_head(client, repo, sha)
                     if ci != "success":
@@ -80,7 +82,8 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                     notify = DeploymentSound(name, revision=sha)
                     notify("deploy-started")
                     try:
-                        with capture_log(directory, filename):
+                        with capture_installation(directory, name, sha, filename):
+                            invoked = True
                             installers[name](sha)
                             if verify is not None:
                                 verify(name, sha)
@@ -92,7 +95,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                             print(f"Installer failure tail for {name} ({filename}):\n{tail}", flush=True)
                         results.append({"name": name, "sha": sha, "status": "failed",
                                         "progress": batch_progress(name, sha, started, "failed"),
-                                        "log": filename, "reason": str(exc)[:500]})
+                                        "log": filename, "reason": sanitize(str(exc))[:500]})
                         continue
                     observed = installation_finished(notify, name, sha)
                     outcome = "staged" if name == "gway-bastion" else "installed"
@@ -100,9 +103,16 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                     results.append({"name": name, "sha": sha, "status": outcome, "log": filename,
                                     "progress": batch_progress(name, sha, started, outcome, observed)})
                 except Exception as exc:
+                    if invoked:
+                        # A receipt or diagnostic failure after invocation cannot
+                        # establish that the installer made no changes.
+                        results.append({"name": name, "sha": sha, "status": "failed",
+                                        "progress": batch_progress(name, sha, started, "unknown"),
+                                        "log": filename, "reason": "installation outcome unconfirmed"})
+                        continue
                     results.append({"name": name, "sha": sha, "status": "blocked",
                                     "progress": batch_progress(name, sha, started, "blocked", reason=failure(exc)),
-                                    "reason": f"preflight unavailable: {str(exc)[:400]}"})
+                                    "reason": f"preflight unavailable: {sanitize(str(exc))[:400]}"})
             unsuccessful = [row for row in results if row["status"] not in ("installed", "staged")]
             return {"decision": "partial" if unsuccessful else "completed",
                     "reason": (f"{len(unsuccessful)} of {len(results)} repositories not deployed"
@@ -135,7 +145,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
             notify = DeploymentSound(name, revision=sha)
             notify("deploy-started")
             try:
-                with capture_log(directory, filename):
+                with capture_installation(directory, name, sha, filename):
                     installers[name](sha)
                     if verify is not None:
                         verify(name, sha)
@@ -144,7 +154,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                 mark(name, sha, "failed", directory, error=exc, log=filename)
                 results.append({"name": name, "sha": sha, "status": "failed",
                                 "progress": batch_progress(name, sha, started, "failed"),
-                                "log": filename, "error": str(exc)[:500]})
+                                "log": filename, "error": sanitize(str(exc))[:500]})
                 break
             else:
                 observed = installation_finished(notify, name, sha)
@@ -189,7 +199,7 @@ def _run_locked_attempt(name, sha, installer, directory):
     notify = DeploymentSound(name, revision=sha)
     notify("deploy-started")
     try:
-        with capture_log(directory, filename):
+        with capture_installation(directory, name, sha, filename):
             installer(sha)
     except Exception as exc:
         notify("deploy-failed")

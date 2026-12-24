@@ -214,3 +214,24 @@ class ProgressTests(unittest.TestCase):
             result = evidence.observe(APP)
         self.assertIsNone(result["installed_revision"])
         self.assertIsNone(result["health"])
+
+    def test_failure_publishing_batch_receipt_cannot_claim_no_mutation(self):
+        from gway_remote import best_effort as batch
+
+        name = "ocpp-reports"
+        installer = Mock()
+        with patch("gway_remote.deployment_policy.require_local_deployment", return_value=[name]), \
+                patch.object(batch, "main_head", return_value=SHA), \
+                patch.object(batch, "ci_for_head", return_value="success"), \
+                patch.object(batch, "canary_health"), patch.object(batch, "DeploymentSound"), \
+                patch.object(batch, "installation_finished", return_value={}), \
+                patch.object(batch, "mark", side_effect=[None, OSError("/private")]):
+            result = batch.execute(None, None, {name: installer}, self.root,
+                                   deploy_all=True, target=name)
+        installer.assert_called_once_with(SHA)
+        row = result["results"][0]
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["progress"]["outcome"], "unknown")
+        self.assertIsNone(row["progress"]["mutated"])
+        self.assertFalse(row["progress"]["retry_eligible"])
+        self.assertNotIn("/private", json.dumps(row))
