@@ -287,21 +287,54 @@ class ReconciliationTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
             gh.assert_not_called()
 
-    def test_summary_routes_interrupted_jobs_only(self):
+    def summary(self, *, attempt="1", local="failure", verify="skipped", moved="", deploy="true",
+                parallel="skipped", sequential="success"):
         summary = WORKFLOW.split("\n  summary:\n", 1)[1]
         script = textwrap.dedent(summary.split("run: |\n", 1)[1])
-        for local, verify, moved, expected in (
-            ("failure", "skipped", "", "--inspect 123"),
-            ("success", "cancelled", "", "--inspect 123"),
-            ("success", "failure", "a" * 40, "123 SUCCESSOR_RUN_ID"),
-            ("success", "success", "", "Joint verification passed"),
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / "summary"
+            env = dict(MODE="false", PLAN="success", LOCAL=local, VERIFY=verify,
+                       SUPERSEDED_BY=moved, ADMISSION="success", DEPLOY=deploy,
+                       WATCHTOWER_DEPLOY=deploy, PARALLEL=parallel, SEQUENTIAL=sequential,
+                       GITHUB_RUN_ID="123", GITHUB_SHA="b" * 40, GITHUB_STEP_SUMMARY=str(out))
+            if attempt is not None:
+                env["GITHUB_RUN_ATTEMPT"] = attempt
+            subprocess.run(["bash", "-c", script], check=True, env=env)
+            return out.read_text()
+
+    def test_summary_pins_interrupted_attempt(self):
+        for attempt, local, verify in (("1", "failure", "skipped"), ("12", "success", "cancelled")):
+            with self.subTest(attempt=attempt):
+                report = self.summary(attempt=attempt, local=local, verify=verify)
+                self.assertIn(f"`python3 scripts/reconcile-backend-runs.py --inspect 123 --attempt {attempt}`",
+                              report)
+                self.assertIn("Do not replay", report)
+
+    def test_summary_pins_each_watchtower_lane_independently(self):
+        for lane in ("parallel", "sequential"):
+            for result in ("failure", "cancelled"):
+                with self.subTest(lane=lane, result=result):
+                    jobs = {"parallel": "skipped", "sequential": "skipped"}
+                    jobs[lane] = result
+                    report = self.summary(attempt="3", local="success", **jobs)
+                    self.assertIn("--inspect 123 --attempt 3`", report)
+                    self.assertIn("Do not replay", report)
+
+    def test_summary_cannot_redirect_to_latest_attempt(self):
+        for attempt in (None, "", "0", "01", "-1", "1 --check-skip", "bad\nvalue"):
+            with self.subTest(attempt=attempt):
+                report = self.summary(attempt=attempt)
+                self.assertIn("Do not replay", report)
+                self.assertNotIn("--inspect", report)
+                self.assertIn("Revision", report)
+
+    def test_summary_routes_interrupted_jobs_only(self):
+        for options, expected in (
+            (dict(local="success", verify="failure", moved="a" * 40), "123 SUCCESSOR_RUN_ID"),
+            (dict(local="success", verify="success"), "Joint verification passed"),
+            (dict(local="skipped", deploy="false"), "Impact skip"),
         ):
-            with tempfile.TemporaryDirectory() as root:
-                out = Path(root) / "summary"
-                subprocess.run(["bash", "-c", script], check=True, env=dict(
-                    MODE="false", PLAN="success", LOCAL=local, VERIFY=verify,
-                    SUPERSEDED_BY=moved, ADMISSION="success", DEPLOY="true",
-                    WATCHTOWER_DEPLOY="true", PARALLEL="skipped", SEQUENTIAL="success",
-                    GITHUB_RUN_ID="123", GITHUB_SHA="b" * 40, GITHUB_STEP_SUMMARY=str(out)))
-                self.assertIn(expected, out.read_text())
-                self.assertEqual("--inspect" in out.read_text(), "--inspect" in expected)
+            with self.subTest(expected=expected):
+                report = self.summary(**options)
+                self.assertIn(expected, report)
+                self.assertNotIn("--inspect", report)

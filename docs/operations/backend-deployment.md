@@ -168,6 +168,13 @@ does not establish what happened during the interruption. Compare the
 reported attempt with the current host receipts before taking action.
 The option is unavailable for skip checks and successor reconciliation.
 
+For an interrupted installer or verification job, the Actions summary
+includes the attempt number in the inspection command. Use that command
+even if a later retry has already finished. If the number is unavailable
+or malformed, the summary omits the command. Confirm the attempt in
+Actions before inspecting it. Cancellation can prevent the summary
+from running.
+
 - On 001 compare the protected controller receipt, active isolated MCP
   revision and health. The receipt can precede isolated MCP convergence.
 - On Watchtower check the local supervisor, pending journal, retained claims,
