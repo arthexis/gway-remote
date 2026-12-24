@@ -71,8 +71,6 @@ def reconcile_extra(connection, repositories, completed_at):
                     connection.execute("INSERT INTO github_pr_candidates VALUES (?, ?, ?)",
                                        (identity, completed_at, completed_at))
                     continue
-                connection.execute("UPDATE github_pr_candidates SET last_seen=? WHERE id=?",
-                                   (completed_at, identity))
                 if (now - _time(candidate[0])).total_seconds() < PERSISTENCE_SECONDS:
                     continue
                 stored = connection.execute(
@@ -85,6 +83,8 @@ def reconcile_extra(connection, repositories, completed_at):
                         "(id, repository, number, head_sha, category, state, opened_at, evidence_url) "
                         "VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)",
                         (identity, name, number, sha, category, completed_at, pr["url"]))
+                    connection.execute("UPDATE github_pr_candidates SET last_seen=? WHERE id=?",
+                                       (completed_at, identity))
                 alerts.append({"id": identity, "repository": name, "state": "ACTIVE",
                                "category": category, "title": "PR #" + str(number) + ": " + category,
                                "evidence_url": pr["url"], "next_action": reason})
