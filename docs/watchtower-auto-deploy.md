@@ -18,7 +18,8 @@ operations and credentials are unchanged.
 The local installer:
 
 - accepts exactly one full lower-case hexadecimal commit SHA and checks the
-  freshly cloned main revision against it;
+  admitted protected-workflow checkout against it; copies that exact revision
+  locally rather than querying or cloning a potentially newer main tip;
 - requires the already provisioned and enabled MCP link and gateway, the
   existing non-root `ubuntu` operator, and unattended Ansible sudo;
 - acquires the existing operator deployment lock and creates a disposable,

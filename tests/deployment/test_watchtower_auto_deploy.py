@@ -76,7 +76,10 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         self.assertIn("sudo -n true", script)
         self.assertIn("operator_deploy_lock_acquire", script)
         self.assertIn('state="$state_dir"', script)
-        self.assertIn("git clone --quiet --depth 1 --single-branch --branch main", script)
+        self.assertIn('git clone --quiet --no-local --no-checkout -- "$runner_source" "$tmp/source"', script)
+        self.assertNotIn("--branch main", script)
+        self.assertIn('"${GITHUB_SHA:-}" = "$sha"', script)
+        self.assertIn('"${GITHUB_REPOSITORY:-}" = arthexis/gway-remote', script)
         self.assertIn('observed=$(git -C "$tmp/source" rev-parse --verify HEAD)', script)
         self.assertIn('[ "$observed" = "$sha" ]', script)
         self.assertNotIn("ansible/playbooks/watchtower-mcp.yml", script)
@@ -97,6 +100,53 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
                           "gway-remote-deploy.service", "authorized_keys"):
             self.assertNotIn(forbidden, script)
         self.assertIn("rescue:", PLAYBOOK.read_text())
+
+    def test_disposable_source_uses_admitted_checkout_even_after_local_main_advances(self):
+        # Run only the pure source selection block in a hermetic repository.
+        # No host service, sudo, DNS or external network is involved.
+        script = SCRIPT.read_text()
+        block = script.split("# The protected workflow already delivered", 1)[1]
+        block = block[block.index("runner_source="):block.index("# Recheck the admitted local baseline")]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "runner"
+            source.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
+            git("init", "-q", "-b", "main")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            git("remote", "add", "origin", "https://github.com/arthexis/gway-remote.git")
+            (source / "file").write_text("approved")
+            git("add", "file")
+            git("commit", "-qm", "approved")
+            approved = git("rev-parse", "HEAD")
+            (source / "file").write_text("later")
+            git("commit", "-qam", "later")
+            git("checkout", "-q", "--detach", approved)
+            # Exercise the actual checkout@v4 shape too: shallow detached
+            # checkout, promoted SHA no longer at the upstream tip.
+            shallow = root / "shallow"
+            subprocess.run(["git", "clone", "-q", "--depth", "1", "--no-local", str(source), str(shallow)],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(shallow), "remote", "set-url", "origin",
+                            "https://github.com/arthexis/gway-remote.git"], check=True)
+            body = block.replace('runner_source="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"',
+                                 'runner_source="$RUNNER_SOURCE"')
+            for runner, sha, expected in ((source, approved, 0), (shallow, approved, 0),
+                                           (source, "a" * 40, 3)):
+                with self.subTest(sha=sha, runner=runner), tempfile.TemporaryDirectory(dir=root) as stage:
+                    result = subprocess.run(["sh", "-c", "set -eu\n" + body],
+                        env={"PATH": "/usr/bin:/bin", "GITHUB_ACTIONS": "true",
+                             "GITHUB_REPOSITORY": "arthexis/gway-remote",
+                             "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": sha,
+                             "sha": sha, "tmp": stage, "RUNNER_SOURCE": str(runner)},
+                        capture_output=True, text=True)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if expected == 0:
+                        self.assertEqual((Path(stage) / "source" / "file").read_text(), "approved")
+                    else:
+                        self.assertFalse((Path(stage) / "source").exists())
 
     def test_supervisor_handoff_excludes_competitors_and_fails_closed(self):
         # Use a real fd 9 and flock. All host paths and service actions

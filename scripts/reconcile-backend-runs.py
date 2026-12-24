@@ -72,7 +72,12 @@ def reconcile(previous, successor, get=read):
             and new["conclusion"] == "success" and later["verify"]["conclusion"] == "success")
     require(all(job["conclusion"] in ("success", "skipped") for job in later.values()))
     installed(later)
-    step(later["verify"], "Require current main revision", "success")
+    # Historical runs required live main; newer runs validate hosted admission.
+    # Exactly one recognized guard must have succeeded, never an ambiguous pair.
+    guards = [s["name"] for s in later["verify"]["steps"] if s["name"] in
+              ("Require current main revision", "Verify admitted local revision")]
+    require(len(guards) == 1)
+    step(later["verify"], guards[0], "success")
     step(later["verify"], "Run bash scripts/deploy-backend-verify.sh", "success")
     base, head = old["head_sha"], new["head_sha"]
     require(base != head)

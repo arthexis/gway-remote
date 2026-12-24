@@ -20,6 +20,8 @@ jobs:
     outputs:
       deploy: ${{ steps.impact.outputs.deploy }}
       watchtower_deploy: ${{ steps.impact.outputs.watchtower_deploy }}
+      admitted_sha: ${{ steps.authorize.outputs.sha }}
+      admitted_attempt: ${{ steps.authorize.outputs.attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,6 +34,19 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_SHA: ${{ github.sha }}
         run: python3 -m gway_remote.deploy_impact
+      - name: Authorize current protected main once for this deployment attempt
+        if: steps.impact.outputs.deploy == 'true' || steps.impact.outputs.watchtower_deploy == 'true'
+        id: authorize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+          printf 'sha=%s\nattempt=%s\n' "$TARGET_SHA" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   watchtower-baseline:
     needs: admission
@@ -41,18 +56,20 @@ jobs:
     outputs:
       healthy: ${{ steps.baseline.outputs.healthy }}
     steps:
-      - name: Require current main revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Verify admitted local revision
+        env:
+          ADMITTED_SHA: ${{ needs.admission.outputs.admitted_sha }}
+          ADMITTED_ATTEMPT: ${{ needs.admission.outputs.admitted_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ && "$ADMITTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
       - name: Check local Watchtower baseline
         id: baseline
         env:
@@ -74,19 +91,21 @@ jobs:
       parallel: ${{ steps.plan.outputs.parallel }}
       local_baseline: ${{ steps.plan.outputs.local_baseline }}
     steps:
-      - name: Require current main revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify admitted local revision
+        env:
+          ADMITTED_SHA: ${{ needs.admission.outputs.admitted_sha }}
+          ADMITTED_ATTEMPT: ${{ needs.admission.outputs.admitted_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ && "$ADMITTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
       - name: Determine safe deployment order
         id: plan
         env:
@@ -96,32 +115,32 @@ jobs:
         run: python3 scripts/deploy-backend-pair.py --plan
 
   deploy-local:
-    needs: plan
+    needs: [admission, plan]
     if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 56
     steps:
-      - name: Require current main revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify admitted local revision
+        env:
+          ADMITTED_SHA: ${{ needs.admission.outputs.admitted_sha }}
+          ADMITTED_ATTEMPT: ${{ needs.admission.outputs.admitted_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ && "$ADMITTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
       - name: Revalidate local admission
         env:
-          GH_TOKEN: ${{ github.token }}
           PUSH_BEFORE: ${{ github.event.before }}
           PARALLEL: ${{ needs.plan.outputs.parallel }}
         run: |
           set -euo pipefail
-          test "$GITHUB_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -c 'import runpy; assert not runpy.run_path("scripts/deploy-backend-pair.py")["first_activation"]()'
           if [[ "$PARALLEL" == true ]]; then
@@ -142,27 +161,27 @@ jobs:
     runs-on: [self-hosted, Linux, watchtower]
     timeout-minutes: 40
     steps:
-      - name: Require current main revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify admitted local revision
+        env:
+          ADMITTED_SHA: ${{ needs.admission.outputs.admitted_sha }}
+          ADMITTED_ATTEMPT: ${{ needs.admission.outputs.admitted_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ && "$ADMITTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
       - name: Revalidate Watchtower admission
         env:
-          GH_TOKEN: ${{ github.token }}
           PUSH_BEFORE: ${{ github.event.before }}
           PARALLEL: ${{ needs.plan.outputs.parallel }}
         run: |
           set -euo pipefail
-          test "$GITHUB_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           if [[ "$PARALLEL" == true ]]; then
             observed="$(readlink /opt/gway-mcp/current)"
@@ -179,27 +198,27 @@ jobs:
     runs-on: [self-hosted, Linux, watchtower]
     timeout-minutes: 40
     steps:
-      - name: Require current main revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify admitted local revision
+        env:
+          ADMITTED_SHA: ${{ needs.admission.outputs.admitted_sha }}
+          ADMITTED_ATTEMPT: ${{ needs.admission.outputs.admitted_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ && "$ADMITTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
       - name: Revalidate Watchtower admission
         env:
-          GH_TOKEN: ${{ github.token }}
           PUSH_BEFORE: ${{ github.event.before }}
           PARALLEL: ${{ needs.plan.outputs.parallel }}
         run: |
           set -euo pipefail
-          test "$GITHUB_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           if [[ "$PARALLEL" == true ]]; then
             observed="$(readlink /opt/gway-mcp/current)"
@@ -215,29 +234,22 @@ jobs:
     if: always() && !cancelled() && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true' && needs.deploy-local.result == 'success' && ((needs.plan.outputs.parallel == 'true' && needs.deploy-watchtower-parallel.result == 'success') || (needs.plan.outputs.parallel == 'false' && needs.deploy-watchtower-sequential.result == 'success'))
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 5
-    outputs:
-      superseded_by: ${{ steps.current.outputs.superseded_by }}
     steps:
-      - name: Require current main revision
-        id: current
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          observed="$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
-          [[ "$observed" =~ ^[0-9a-f]{40}$ ]]
-          if [[ "$TARGET_SHA" != "$observed" ]]; then
-            echo "superseded_by=$observed" >> "$GITHUB_OUTPUT"
-            echo "::error::Main advanced to $observed before joint verification. Do not replay this run."
-            exit 1
-          fi
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify admitted local revision
+        env:
+          ADMITTED_SHA: ${{ needs.admission.outputs.admitted_sha }}
+          ADMITTED_ATTEMPT: ${{ needs.admission.outputs.admitted_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ && "$ADMITTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
       - run: bash scripts/deploy-backend-verify.sh
 
   summary:
@@ -258,7 +270,6 @@ jobs:
           PARALLEL: ${{ needs.deploy-watchtower-parallel.result }}
           SEQUENTIAL: ${{ needs.deploy-watchtower-sequential.result }}
           VERIFY: ${{ needs.verify.result }}
-          SUPERSEDED_BY: ${{ needs.verify.outputs.superseded_by }}
           DEPLOY: ${{ needs.admission.outputs.deploy }}
           WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}
         shell: bash
@@ -271,10 +282,7 @@ jobs:
           esac
           {
             printf '## Deployment execution\n\n'
-            if [[ "$VERIFY" == failure && "$SUPERSEDED_BY" =~ ^[0-9a-f]{40}$ ]]; then
-              printf 'Installed, unverified. Main advanced to `%s`. Do not replay.\n\n' "$SUPERSEDED_BY"
-              printf 'Check a later backend run with `python3 scripts/reconcile-backend-runs.py %s SUCCESSOR_RUN_ID`.\n\n' "$GITHUB_RUN_ID"
-            elif [[ "$VERIFY" == success ]]; then
+            if [[ "$VERIFY" == success ]]; then
               printf 'Joint verification passed for this revision.\n\n'
             elif [[ "$ADMISSION" == success && "$DEPLOY" == false && "$WATCHTOWER_DEPLOY" == false ]]; then
               printf 'Impact skip. This run provides no evidence of prior deployment recovery.\n\n'

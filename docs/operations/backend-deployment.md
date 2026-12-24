@@ -22,9 +22,12 @@ then Watchtower, even if 001 failed). A node-only push never contacts Watchtower
 
 Joint verification runs only after both installers succeed and still checks the
 exact active 001 backend plus the authenticated public Feed. Separate Actions jobs expose local installation, Watchtower installation and
-joint verification. Each job checks that the requested SHA is still main
-before checkout. Retry failed jobs only while that SHA remains current;
-inspect pending recovery journals before retrying a failed transaction.
+joint verification. Hosted admission alone checks that the requested SHA is current main.
+All self-hosted jobs verify their exact local checkout and the admitted run
+attempt, without repeating a GitHub API query. A later branch movement is not
+evidence that the already-installed revision failed verification. A failed-job
+rerun cannot reuse an earlier attempt's authorization; inspect pending recovery
+journals and obtain fresh admission before retrying.
 The workflow-level concurrency group serializes main-push releases.
 Keep production changes serial unless mixed-version compatibility is proven;
 there is no operator override that bypasses this guard.
@@ -52,9 +55,12 @@ markers are diagnostic, not a successful deployment receipt.
 
 GitHub Actions is the exclusive production deployment authority. Manual deployments
 are not supported. The workflow concurrency group serializes automatic releases;
-existing installer locks and recovery journals remain authoritative. Admission is
-rechecked immediately before installation. Retry failed jobs only for current main;
-reuse existing verified controller receipts and idempotent Watchtower convergence.
+existing installer locks and recovery journals remain authoritative. The hosted admission binds the exact reviewed SHA to the workflow attempt;
+local installers and recovery checks retain their existing authorization,
+locking and health gates. The Watchtower installer copies the admitted, clean runner checkout locally
+into its disposable transaction tree, instead of cloning the current main tip.
+Existing root-side supervised exact-revision and manifest checks remain. Reuse existing
+verified controller receipts and idempotent Watchtower convergence.
 An active MCP revision alone does not prove that all follow-on playbooks completed.
 Joint acceptance independently checks both target revisions and service health.
 
@@ -122,8 +128,10 @@ The standalone operator script and its tests can ship independently.
 
 ## Reconcile a superseded backend run
 
-If main advances between installation and joint verification, the verification
-guard stops before checkout. The summary records the observed main revision.
+Historical runs before hosted-only admission stopped verification if main
+advanced between installation and joint verification. Their summary recorded
+the observed main revision. New runs independently verify the admitted
+installation rather than treating branch movement as a verification failure.
 A failed or malformed branch lookup cannot establish supersession. Preserve
 the failed run and its receipts. Never rerun a stale installer to obtain a
 green result.

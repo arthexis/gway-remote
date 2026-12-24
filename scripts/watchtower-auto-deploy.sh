@@ -56,15 +56,23 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# A disposable, pinned checkout avoids modifying a dirty operator checkout.
-# This is the reviewed public/private repo URL already used by the operator.
-git clone --quiet --depth 1 --single-branch --branch main \
-  https://github.com/arthexis/gway-remote.git "$tmp/source"
+# The protected workflow already delivered the exact reviewed checkout.
+# Copy locally to the disposable transaction tree; do not query mutable main.
+runner_source="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"
+[ "${GITHUB_ACTIONS:-}" = true ] &&
+  [ "${GITHUB_REPOSITORY:-}" = arthexis/gway-remote ] &&
+  [ "${GITHUB_REF:-}" = refs/heads/main ] &&
+  [ "${GITHUB_SHA:-}" = "$sha" ] || exit 2
+case "$(git -C "$runner_source" remote get-url origin)" in
+  https://github.com/arthexis/gway-remote|https://github.com/arthexis/gway-remote.git) ;;
+  *) echo "Unexpected reviewed checkout origin" >&2; exit 3 ;;
+esac
+[ "$(git -C "$runner_source" rev-parse --verify HEAD)" = "$sha" ] || exit 3
+[ -z "$(git -C "$runner_source" status --porcelain --untracked-files=all)" ] || exit 3
+git clone --quiet --no-local --no-checkout -- "$runner_source" "$tmp/source"
+git -C "$tmp/source" checkout --quiet --detach "$sha"
 observed=$(git -C "$tmp/source" rev-parse --verify HEAD)
-[ "$observed" = "$sha" ] || {
-  echo "Main advanced or does not match reviewed SHA; refusing deployment" >&2
-  exit 3
-}
+[ "$observed" = "$sha" ] || exit 3
 # Recheck the admitted local baseline under the ordinary deployment lock.
 if [ "${GWAY_DEPLOY_PARALLEL:-false}" = true ]; then
   baseline=$(readlink /opt/gway-mcp/current)
@@ -73,7 +81,6 @@ if [ "${GWAY_DEPLOY_PARALLEL:-false}" = true ]; then
       echo "Watchtower baseline changed after admission" >&2; exit 3;
     }
 fi
-git -C "$tmp/source" checkout --quiet --detach "$sha"
 [ -z "$(git -C "$tmp/source" status --porcelain)" ] || exit 3
 
 # Opt in only when the private source route is provisioned.

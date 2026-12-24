@@ -502,7 +502,7 @@ class PushImpactTests(unittest.TestCase):
         self.assertIn("needs.admission.outputs.deploy == 'true'", execution)
         self.assertIn("needs.admission.outputs.watchtower_deploy", execution)
         self.assertIn("needs: admission", execution)
-        self.assertIn("needs: plan", execution)
+        self.assertIn("needs: [admission, plan]", execution)
         self.assertIn("needs: [admission, watchtower-baseline]", execution)
         self.assertIn("needs.admission.result == 'success'", execution)
         self.assertIn("github.event.before", workflow)

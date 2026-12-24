@@ -1,6 +1,9 @@
 """Regression checks for the consolidated appliance deployment contract."""
 import pathlib
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -28,13 +31,38 @@ class DeploymentWorkflowTests(unittest.TestCase):
             with self.subTest(prohibited=prohibited):
                 self.assertNotIn(prohibited, self.workflow)
 
-    def test_stale_revision_skips_install(self):
-        self.assertEqual(self.workflow.count('test "$TARGET_SHA" = "$(gh api'), 5)
-        verify = self.workflow.split("\n  verify:\n", 1)[1].split("\n  summary:", 1)[0]
-        self.assertLess(verify.index("branches/main"), verify.index("actions/checkout"))
-        self.assertIn('if [[ "$TARGET_SHA" != "$observed" ]]', verify)
-        self.assertIn('superseded_by=$observed', verify)
-        self.assertLess(verify.index("exit 1"), verify.index("actions/checkout"))
+    def test_hosted_admission_is_only_mutable_main_lookup(self):
+        hosted, targets = self.workflow.split("\n  watchtower-baseline:\n", 1)
+        self.assertEqual(hosted.count("gh api"), 1)
+        self.assertIn('test "$TARGET_SHA" = "$(gh api', hosted)
+        self.assertIn("steps.authorize.outputs.sha", hosted)
+        self.assertIn("steps.authorize.outputs.attempt", hosted)
+        self.assertNotIn("gh api", targets)
+        self.assertNotIn("GH_TOKEN", targets)
+        self.assertEqual(targets.count("Verify admitted local revision"), 6)
+        self.assertEqual(targets.count('test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"'), 6)
+        self.assertEqual(targets.count('"$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT"'), 6)
+        verify = targets.split("\n  verify:\n", 1)[1].split("\n  summary:\n", 1)[0]
+        self.assertLess(verify.index("Verify admitted local revision"), verify.index("deploy-backend-verify.sh"))
+
+    def test_hosted_authorization_fails_closed_for_wrong_main_or_checkout(self):
+        hosted = self.workflow.split("  watchtower-baseline:", 1)[0]
+        body = textwrap.dedent(hosted.split("id: authorize", 1)[1].split("run: |\n", 1)[1])
+        sha = "a" * 40
+        for main, checkout, attempt, expected in (
+                (sha, sha, "1", 0), ("b" * 40, sha, "1", 1),
+                (sha, "b" * 40, "1", 1), ("", sha, "1", 1),
+                (sha, sha, "", 1)):
+            with self.subTest(main=main, checkout=checkout, attempt=attempt), tempfile.TemporaryDirectory() as directory:
+                output = pathlib.Path(directory) / "output"
+                output.touch()
+                result = subprocess.run(["bash", "-c",
+                    'git() { echo "$CHECKOUT"; }\ngh() { [ -n "$MAIN" ] && echo "$MAIN"; }\n' + body],
+                    env={"CHECKOUT": checkout, "MAIN": main, "TARGET_SHA": sha,
+                         "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_OUTPUT": str(output)},
+                    capture_output=True)
+                self.assertEqual(result.returncode, expected)
+                self.assertEqual(output.read_text(), f"sha={sha}\nattempt=1\n" if expected == 0 else "")
 
     def test_dedicated_runner_and_guarded_order(self):
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
@@ -44,7 +72,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("needs.admission.outputs.watchtower_deploy == 'true'", baseline)
         self.assertIn("deploy-backend-base.sh watchtower", baseline)
         self.assertIn("healthy=false", baseline)
-        self.assertLess(baseline.index("branches/main"), baseline.index("actions/checkout"))
+        self.assertLess(baseline.index("actions/checkout"), baseline.index("Verify admitted local revision"))
         self.assertIn("needs: [admission, watchtower-baseline]", jobs["plan"])
         self.assertIn("needs.watchtower-baseline.outputs.healthy", jobs["plan"])
         self.assertIn("always()", jobs["plan"])
@@ -72,7 +100,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         for name in ("deploy-local", "deploy-watchtower-parallel", "deploy-watchtower-sequential"):
             guard = jobs[name].split("Revalidate", 1)[1]
             self.assertIn('git rev-parse HEAD', guard)
-            self.assertIn('branches/main', guard)
+            self.assertNotIn('branches/main', guard)
             self.assertIn('releases/$PUSH_BEFORE', guard)
             self.assertIn('releases/$GITHUB_SHA', guard)
         remote = (ROOT / "scripts/watchtower-auto-deploy.sh").read_text()
