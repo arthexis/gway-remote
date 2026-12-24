@@ -126,6 +126,22 @@ class SatelliteRuntimeProfileTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             maint.require_node("gway-001", "gway-001")
 
+    def test_003_requires_independent_console_and_verified_gateway(self):
+        maint.require_node("gway-003", "gway-003")
+        with self.assertRaises(PermissionError):
+            maint.require_node("gway-003", "gway-002")
+        with self.assertRaises(PermissionError):
+            maint.require_node("gway-004", "gway-004")
+        wf = (ROOT / ".github/workflows/satellite-runtime-profile.yml").read_text()
+        admission, rest = wf.split("  satellite:\n")
+        satellite, gateway = rest.split("  gateway:\n")
+        self.assertIn('gway-003) [[ "$PHASE" == gateway-apply ]] || exit 2', admission)
+        self.assertIn("inputs.node != 'gway-003'", satellite)
+        self.assertIn('case "$NODE" in gway-002|gway-005)', satellite)
+        self.assertIn('gway-002|gway-005|gway-003)', gateway)
+        for name in ("satellite-receiver-ssh-dispatch.py", "provision-satellite-receiver-ssh.py"):
+            self.assertNotIn("gway-003", (ROOT / "scripts" / name).read_text())
+
     def test_wrong_capability_is_denied(self):
         request = maint.request_for("gway-005")
         reply = reply_for(request)
