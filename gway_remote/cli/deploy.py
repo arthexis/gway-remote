@@ -123,6 +123,12 @@ def dispatch(args, parser, *, deployers):
                             f"LCD Sound installed revision mismatch: expected {sha[:12]}, observed {installed or 'unknown'}"
                         )
             result = execute(GitHub(), datetime.now(timezone.utc), deployers, bypass_quiet=args.now, retry_failed=args.retry_failed, verify=verify_release, deploy_all=args.all, target=args.target)
+            # Keep the JSON shape, but never echo arbitrary installer exceptions.
+            for row in result["results"]:
+                if "progress" in row:
+                    for key in ("error", "reason"):
+                        if key in row:
+                            row[key] = row["progress"]["reason"]
             print(json.dumps(result, indent=2, sort_keys=True))
             if result["decision"] == "failed":
                 parser.exit(1, "gway-remote: installation failed: {} at {}\\n".format(result["failed_component"], result["failed_sha"]))

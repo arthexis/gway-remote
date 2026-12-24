@@ -211,7 +211,7 @@ def _provider_lock(state_dir):
         raise
 
 
-def _reconcile_pending(state_dir):
+def _reconcile_pending(state_dir, application, request_id):
     if not (state_dir / PENDING).exists() and not (state_dir / PENDING).is_symlink():
         return
     try:
@@ -219,7 +219,10 @@ def _reconcile_pending(state_dir):
     except BlockingIOError:
         return
     try:
-        _finalize_pending(state_dir)
+        pending = _read_pending(state_dir)
+        if (pending and pending["request_id"] == request_id
+                and pending["application"] == application):
+            _finalize_pending(state_dir)
     finally:
         os.close(fd)
 
@@ -435,9 +438,9 @@ def request_status(application, request_id, *, state_dir=STATE_DIR,
                    resolve=resolve_deployment, worker_claim=False):
     resolve(application)
     _private_state(state_dir)
-    if not worker_claim:
-        _reconcile_pending(state_dir)
     path = _request_path(request_id, state_dir)
+    if not worker_claim:
+        _reconcile_pending(state_dir, application, request_id)
     if path.is_symlink():
         raise PermissionError("symlink request receipt denied")
     if not path.exists():
@@ -641,6 +644,9 @@ def worker(application, request_id, *, state_dir=STATE_DIR,
         if receipt["state"] != "accepted":
             raise PermissionError("deployment worker already claimed")
         if receipt.get("declaration_sha256") != _declaration_digest(_eligible(application, resolve=resolve)):
+            _write_receipt(_request_path(request_id, state_dir), {
+                **receipt, "state": "failed", "phase": "terminal", "mutated": False,
+                "reason": "revision_mismatch", "exit_code": None, "finished_at": evidence.stamp()})
             raise PermissionError("deployment declaration changed since acceptance")
         receipt.update(state="running", worker_at=evidence.stamp(),
                        phase="waiting_for_reservation" if canary_deploy.local() else "preflight")

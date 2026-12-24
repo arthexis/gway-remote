@@ -365,8 +365,8 @@ class AuthorizedExecution:
                    revision="main", status=False):
         """Deployment status is restricted to its original authenticated request.
 
-        Execution remains disabled until the node-local asynchronous runner
-        can persist a receipt before acknowledging an SSH dispatch.
+        Node receipt evidence is projected only after the principal, transport,
+        request ID, application and immutable revision have been checked.
         """
         from .deployment_progress import progress, transport_code, public_receipt
         from .mcp_deployment_resolver import normalize_application, DEPLOYMENT_NODE_ERRORS
@@ -413,6 +413,8 @@ class AuthorizedExecution:
                 response = pinned.invoke({
                     "operation": "deployment_status", "node": node,
                     "request_id": request_id, "application": application})
+            except PermissionError:
+                raise PermissionError("deployment_permission_denied") from None
             except (OSError, subprocess.SubprocessError) as exc:
                 return unavailable(transport_code(exc))
             if (type(response) is dict and response.get("node") == node

@@ -158,3 +158,59 @@ class ProgressTests(unittest.TestCase):
             self.assertEqual(result["outcome"], "unknown")
             self.assertNotIn("secret", json.dumps([result, evidence.public_receipt(row)]))
         self.assertEqual(result["elapsed_ms"], 10000)
+
+    def test_lost_ack_then_status_without_second_dispatch(self):
+        def drop_ack(request):
+            self.exchange(request)
+            raise TimeoutError("/private")
+
+        self.pinned.invoke.side_effect = drop_ack
+        response = self.service.deployment(**ARGS)
+        self.assertEqual(response["status"], "uncertain")
+        self.assertEqual(response["progress"]["reason"], "timeout")
+        self.assertIsNone(response["progress"]["mutated"])
+        self.pinned.invoke.side_effect = self.exchange
+        self.assertEqual(self.poll()["phase"], "queued")
+        self.work()
+        with patch.object(broker, "_write_receipt") as write:
+            with self.assertRaises(ValueError):
+                broker.request_status(APP, "0"*32, **self.opts)
+            write.assert_not_called()
+        self.assertEqual(self.poll()["outcome"], "verified")
+        self.spawn.assert_called_once()
+
+    def test_denied_and_full_ledger_prevent_dispatch(self):
+        with patch.object(self.service, "_current_eligibility", side_effect=PermissionError("/private")):
+            with self.assertRaisesRegex(PermissionError, "^deployment_inventory_binding_denied$"):
+                self.service.deployment(**ARGS)
+        with patch("gway_remote.watchtower_exec_transport.MAX_RECORDS", 0):
+            with self.assertRaisesRegex(PermissionError, "^deployment_capacity$"):
+                self.service.deployment(**ARGS)
+        self.pinned.invoke.assert_not_called()
+
+    def test_drift_after_queue_is_recorded_without_mutation(self):
+        self.service.deployment(**ARGS)
+        declaration = self.opts["resolve"](APP)
+        self.opts["resolve"] = lambda _: {**declaration, "revision": "f"*40}
+        with self.assertRaises(PermissionError):
+            broker.worker(APP, RID, jobs=self.jobs, **self.opts)
+        result = self.poll()
+        self.assertEqual(result["reason"], "revision_mismatch")
+        self.assertFalse(result["mutated"])
+
+    def test_workflow_attempt_and_short_revision_are_not_full_verification(self):
+        start = evidence.stamp()
+        with patch.dict("os.environ", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2"):
+            for observed, health, outcome in ((SHA, True, "verified"), (SHA, False, "failed"),
+                                               (SHA[:12], True, "unknown"), (None, True, "unknown")):
+                result = evidence.batch_progress("ocpp-reports", SHA, start, "installed", {
+                    "installed_revision": observed, "health": health, "observed_at": evidence.stamp()})
+                self.assertEqual(result["outcome"], outcome)
+                self.assertEqual((result["workflow_run_id"], result["workflow_attempt"]), ("123", "2"))
+
+    def test_pointer_change_invalidates_probe(self):
+        with patch.object(evidence, "installed", side_effect=[SHA, "d"*40]), \
+                patch("gway_remote.health.component_health", return_value=True):
+            result = evidence.observe(APP)
+        self.assertIsNone(result["installed_revision"])
+        self.assertIsNone(result["health"])

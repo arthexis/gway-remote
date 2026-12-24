@@ -1,5 +1,6 @@
 """Bounded public projection of existing deployment evidence. No polling I/O."""
 from datetime import datetime, timezone
+import os
 import re
 import subprocess
 
@@ -14,6 +15,8 @@ _PHASES = ("queued", "preflight", "waiting_for_reservation", "staging",
 _REASONS = {
     "runner_timeout": "timeout", "runner_error": "installer",
     "worker_outcome_unconfirmed": "interrupted",
+    "deployment_invalid_application": "dependency",
+    "deployment_unknown_application": "dependency",
     "deployment_permission_denied": "permission",
     "deployment_declaration_drift": "revision_mismatch",
     "deployment_request_not_found": "receipt_absent",
@@ -133,6 +136,7 @@ def progress(application, revision, receipt, *, code=None, synchronous=False):
     if type(mutated) is not bool or state == "uncertain":
         mutated = None
     result, action = "unknown", "check_status"
+    # Includes the 900 s canary reservation, 1800 s runner and cleanup margin.
     if state == "running" and start and (datetime.now(timezone.utc) - start).total_seconds() > 2820:
         reason, action, mutated = "stale", "reconcile_request", None
     elif state in ("succeeded", "failed"):
@@ -149,12 +153,13 @@ def progress(application, revision, receipt, *, code=None, synchronous=False):
                   or not times.get("activation_at") or not times.get("verification_at")
                   or not start <= times["activation_at"] <= times["verification_at"] <= observed)):
             reason = "verification_missing"
-        elif actual and not (actual == revision or
-                             len(actual) == 12 and revision.startswith(actual)):
+        elif actual and revision and not (actual == revision or
+                                          len(actual) == 12 and revision.startswith(actual)):
             result, reason = "failed", "revision_mismatch"
         elif health is False:
             result, reason = "failed", "unhealthy"
-        elif actual == revision and health is True and not reason:
+        elif (actual and len(actual) == 40 and actual == revision and health is True
+              and raw is None and not reason and not receipt.get("cleanup_pending")):
             result, action = "verified", "none"
         else:
             reason = "verification_missing"
@@ -218,17 +223,18 @@ def public_receipt(receipt):
 
 def batch_progress(name, sha, started, status, observed=None, *, reason=None):
     """The synchronous appliance workflow uses its own run identity and owner lock."""
-    import os
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     record = {"started_at": started, "finished_at": stamp(), **(observed or {})}
     if status == "blocked":
         record.update(state="rejected", phase="preflight", reason=reason or "preflight", mutated=False)
     elif status == "failed":
-        record.update(state="failed")
+        record.update(state="failed", reason=reason or "installer")
     elif status == "installed":
         record.update(state="succeeded")
     else:
         record.update(state="staged", phase="staging")
-    return {"node": "gway-001", "workflow_run_id": run_id if re.fullmatch(
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    return {"node": "gway-001", "workflow_attempt": attempt if re.fullmatch(
+        r"[1-9][0-9]{0,9}", attempt) else None, "workflow_run_id": run_id if re.fullmatch(
         r"[1-9][0-9]{0,19}", run_id) else None,
         **progress(name, sha if status != "blocked" else None, record, synchronous=True)}
