@@ -30,7 +30,7 @@ The low-level `watchtower invite` action issues an invitation record, **not** th
 
 ## Enrollment is not deployment authorization
 
-A registered WireGuard node is not automatically an Ansible deployment target or an MCP executor. The canonical deployment inventory is `ansible/inventory/deployment.yml`; its `remote_managed_repositories` list controls repository scope. An empty list denies writes. The generic `deployment_policy.require_local_deployment` remains limited to `gway-001`. The distinct ABB broker path is described below.
+A registered WireGuard node is not automatically an Ansible deployment target or an MCP executor. The canonical deployment inventory is `ansible/inventory/deployment.yml`; its `remote_managed_repositories` list controls repository scope. An empty list denies writes. The generic `deployment_policy.require_local_deployment` remains limited to `gway-001`. The distinct ABB broker path is described below. For a registered `run` deployment operation, the exact catalog key (for example `gway-lcd-sound`) and its qualified repository (`arthexis/gway-lcd-sound`) identify the same authorized target. The workflow and local inventory reject other owners, unknown targets and task/repository mismatches; the normalized key does not add a grant.
 
 For `ocpp-abb-1`, #1021 adds a separate `abb_deployment_repositories` inventory of exactly `arthexis` and `ocpp-reports`. Generic `remote_managed_repositories` stays empty. This inventory is not itself authorization. The root-owned node policy and exact staged recipes are required; `deploy --all` must not bypass this separation. See [ABB scoped deployment eligibility](abb-scoped-deployment.md).
 
