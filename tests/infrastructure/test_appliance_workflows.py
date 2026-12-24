@@ -68,8 +68,8 @@ class ApplianceWorkflowTests(unittest.TestCase):
     def test_workflows_share_appliance_concurrency_lock(self):
         report = (WORKFLOWS / "appliance-report.yml").read_text()
         deploy = (WORKFLOWS / "appliance-deploy.yml").read_text()
-        self.assertIn("group: gway-001-appliance", report)
-        self.assertIn("group: gway-001-appliance", deploy)
+        self.assertIn("group: gway-001-deployment", report)
+        self.assertIn("group: gway-001-deployment", deploy)
 
 
 if __name__ == "__main__":

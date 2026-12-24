@@ -8,8 +8,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: gway-001-appliance-report
+  group: gway-001-deployment
   cancel-in-progress: false
+  queue: max
 
 jobs:
   admission:
@@ -98,7 +99,7 @@ jobs:
     needs: plan
     if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 40
+    timeout-minutes: 56
     steps:
       - name: Require current main revision
         env:

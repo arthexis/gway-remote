@@ -71,19 +71,18 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertEqual(len(set(schedules)), 6)
         self.assertEqual(sum(overlaps(s) for s in schedules), 4)
 
-    def test_groups_differ_and_backend_appliance_overlap_is_not_ruled_out(self):
+    def test_shared_group_excludes_backend_appliance_overlap(self):
         appliance_group = group(APPLIANCE)
         backend_group = group(BACKEND)
-        self.assertEqual(appliance_group, "gway-001-appliance")
-        self.assertEqual(backend_group, "gway-001-appliance-report")
-        self.assertNotEqual(appliance_group, backend_group)
+        self.assertEqual(appliance_group, "gway-001-deployment")
+        self.assertEqual(backend_group, "gway-001-deployment")
+        self.assertEqual(appliance_group, backend_group)
         schedules = tuple(ordered_interleavings())
         potential = [s for s in schedules
                      if overlaps(s) and allowed_schedule(
                          s, group_a=backend_group, group_b=appliance_group,
                          lock_a=None, lock_b="appliance.lock")]
-        self.assertEqual(len(potential), 4,
-                         "do not silently claim backend/appliance serialization")
+        self.assertEqual(potential, [])
         # This is a permissive resource model, not an observation of runners.
 
     def test_appliance_and_report_share_workflow_group(self):
@@ -139,8 +138,8 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertIn("needs: admission", backend)
         self.assertIn("scripts/deploy-backend-pair.py", backend)
         self.assertIn("needs.admission.outputs.deploy == 'true'", backend)
-        self.assertNotEqual(group(BACKEND), group(APPLIANCE))
-        self.assertTrue(any(
+        self.assertEqual(group(BACKEND), group(APPLIANCE))
+        self.assertFalse(any(
             overlaps(s) and allowed_schedule(
                 s, group_a=group(BACKEND), group_b=group(APPLIANCE),
                 lock_a="watchtower/deploy.lock", lock_b="appliance.lock")
@@ -154,28 +153,23 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertIn("if not _busy():", watcher)
         self.assertIn("_reserve_dispatch(", watcher)
         self.assertIn("dispatch(dispatched)", watcher)
-        # A serialized Appliance workflow can still coexist with Backend's
-        # different group; the reservation journal is not a shared lock.
-        self.assertTrue(any(overlaps(s) for s in ordered_interleavings()))
+        # The shared Actions queue handles backend contention after dispatch.
 
-    def test_manual_batch_and_backend_are_not_the_same_lock_domain(self):
-        schedules = tuple(ordered_interleavings())
+    def test_manual_batch_and_backend_use_same_operator_lock(self):
+        self.assertIn("with transaction(),", BEST_EFFORT.read_text())
+        admission = (ROOT / "gway_remote/canary_deploy.py").read_text()
+        self.assertIn(".local/state/gway-remote/deploy.lock", admission)
         self.assertFalse(any(
-            overlaps(s) and allowed_schedule(s, lock_a="appliance.lock",
-                                             lock_b="appliance.lock")
-            for s in schedules))
-        self.assertTrue(any(
-            overlaps(s) and allowed_schedule(s, lock_a="appliance.lock",
-                                             lock_b=None)
-            for s in schedules))
+            overlaps(s) and allowed_schedule(s, lock_a="deploy.lock", lock_b="deploy.lock")
+            for s in ordered_interleavings()))
 
     def test_no_live_exclusivity_or_new_permission_claim(self):
         backend = BACKEND.read_text()
         appliance = APPLIANCE.read_text()
         self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", backend)
         self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", appliance)
-        self.assertEqual(group(BACKEND), "gway-001-appliance-report")
-        self.assertEqual(group(APPLIANCE), "gway-001-appliance")
+        self.assertEqual(group(BACKEND), "gway-001-deployment")
+        self.assertEqual(group(APPLIANCE), "gway-001-deployment")
         # Sharing a label doesn't tell us the physical runner count. A P3/P4
         # admission change needs a separate runtime evidence gate.
 

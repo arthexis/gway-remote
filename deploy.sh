@@ -14,6 +14,9 @@ if [ "${GWAY_REMOTE_DEPLOY_LOCK_INHERITED:-0}" = "1" ]; then
   operator_deploy_lock_acquire inherited
 else
   operator_deploy_lock_acquire
+  if [ "$(hostname -s)" = gway-001 ] && [ "$deploy_mode" != preview ]; then
+    (cd "$ROOT" && /usr/bin/python3 -IB gway_remote/canary_deploy.py)
+  fi
 fi
 
 # --stage-release and read-only preview never activate Watchtower or publish hints.

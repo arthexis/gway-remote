@@ -10,13 +10,14 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: aeon-score-gway-001-deployment
+  group: gway-001-deployment
   cancel-in-progress: false
+  queue: max
 jobs:
   deploy:
     if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 20
+    timeout-minutes: 36
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,4 +25,10 @@ jobs:
       - name: Stage and activate exact Aeon Score main release
         env:
           AEON_TARGET_SHA: ${{ inputs.revision }}
-        run: python3 -B scripts/deploy-aeon-score.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/operator-deploy-lock.sh
+          operator_deploy_lock_acquire
+          python3 -IB gway_remote/canary_deploy.py
+          python3 -B scripts/deploy-aeon-score.py

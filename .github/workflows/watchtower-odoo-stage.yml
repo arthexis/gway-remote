@@ -14,7 +14,8 @@ run-name: Stage Watchtower Odoo · ${{ inputs.request_id }}
 permissions:
   contents: read
 concurrency:
-  group: gway-001-appliance-report
+  group: gway-001-deployment
+  queue: max
   cancel-in-progress: false
 jobs:
   stage:

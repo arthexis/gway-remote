@@ -94,7 +94,7 @@ class ApplianceGeneratorP2Tests(unittest.TestCase):
             old = skeleton.read_text()
             for before, after in (
                 ("  issues: write\n", "  issues: write\n  actions: write\n"),
-                ("  group: gway-001-appliance\n", "  group: elsewhere\n"),
+                ("  group: gway-001-deployment\n", "  group: elsewhere\n"),
                 ("  cancel-in-progress: false\n", "  cancel-in-progress: true\n"),
                 ("retention-days: 14", "retention-days: 30"),
                 ("gway-001-deploy-report-", "unreviewed-public-report-"),
@@ -145,13 +145,13 @@ class ApplianceGeneratorP2Tests(unittest.TestCase):
     def test_runner_secret_permissions_report_and_retention(self):
         text = render_workflow()
         self.assertIn("permissions:\n  contents: read\n  issues: write\n", text)
-        self.assertIn("concurrency:\n  group: gway-001-appliance\n  cancel-in-progress: false\n", text)
+        self.assertIn("concurrency:\n  group: gway-001-deployment\n  cancel-in-progress: false\n", text)
         self.assertIn("if os.environ['REQUEST_ACTOR'] != 'arthexis':", text)
         self.assertIn("if node != 'gway-001':", text)
         self.assertIn("require_local_deployment(", text)
         self.assertIn("inventory='ansible/inventory/deployment.yml'", text)
         self.assertEqual(text.count("runs-on: [self-hosted, Linux, ARM64, gway-001]"), 9)
-        self.assertEqual(text.count("timeout-minutes: 30"), 8)
+        self.assertEqual(text.count("timeout-minutes: 46"), 8)
         self.assertIn("timeout-minutes: 10", text)
         self.assertEqual(text.count("GH_TOKEN: ${{ secrets.GWAY_REMOTE_DISPATCH_TOKEN }}"), 8)
         self.assertIn("JOB_RESULTS: ${{ toJSON(needs) }}", text)

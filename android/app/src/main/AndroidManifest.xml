@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.NFC" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <application android:label="GWay Remote" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false" android:allowBackup="false">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -18,6 +18,16 @@
                 <data android:scheme="https" android:host="remote.arthexis.com" android:path="/oauth/android/callback"/>
             </intent-filter>
         </activity>
+        <!-- Only this NFC entry point is switched in Settings. -->
+        <activity-alias android:name=".NfcLaunch" android:targetActivity=".MainActivity"
+            android:enabled="true" android:exported="true">
+            <intent-filter>
+                <action android:name="android.nfc.action.TECH_DISCOVERED"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+            <meta-data android:name="android.nfc.action.TECH_DISCOVERED"
+                android:resource="@xml/nfc_tech_filter"/>
+        </activity-alias>
         <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
         <service android:name=".features.feed.FeedPushService" android:exported="false">
             <intent-filter>
