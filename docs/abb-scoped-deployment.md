@@ -82,6 +82,19 @@ receipt mutation occurs.
 Subsequent Arthexis main deployment stages its own new
 revision through the ordinary automatic workflow.
 
+For **OCPP Reports**, the owner-dispatched **Deploy OCPP to ABB** workflow
+takes an exact Reports main SHA with a successful latest main CI dispatch.
+The ABB job repeats admission before touching the host, stages only that
+Reports recipe and pin (preserving the independently authorized Arthexis
+pin), and uses the existing node-owned broker. No manual pin refresh,
+receiver reinstall, widened grant, or unchecked main deployment is needed.
+The deterministic request identity distinguishes an existing/reconciled
+deployment from a new revision; a failed or uncertain exact-target receipt
+requires reconciliation, not an automatic retry. Shared deployment locking,
+exact installed release, live dashboards, Collector/ingestion and the
+unchanged CSMS process are verified. A preview remains read-only. A merge
+of this workflow alone does not deploy any application.
+
 The financial evidence verification tool (Arthexis #756) uses the
 existing execute-scoped, owner-bound route. It accepts a source request
 ID only. Watchtower resolves the owned gway-001 execution ledger row,
