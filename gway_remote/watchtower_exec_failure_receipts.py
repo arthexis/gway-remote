@@ -9,8 +9,9 @@ import sqlite3
 import time
 
 REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
+from .node_exec_contract import PROFILE_NEGOTIATION_STAGES
 STAGES = frozenset(("auth_scope", "current_eligibility", "pinned_transport",
-                    "bridge_dispatch", "ssh_transport", "worker_readiness"))
+                    "bridge_dispatch", "ssh_transport", "worker_readiness")) | PROFILE_NEGOTIATION_STAGES
 OUTCOMES = frozenset(("failure", "blocked", "unknown"))
 TTL_SECONDS = 3600
 MAX_ENTRIES = 512
@@ -24,6 +25,22 @@ class ExecutionStageError(PermissionError):
             raise ValueError("invalid diagnostic stage")
         super().__init__("execution denied")
         self.stage = stage
+
+
+class ProfileNegotiationError(ExecutionStageError):
+    """A typed, pre-reservation denial of this attempted profile negotiation."""
+
+    def __init__(self, stage):
+        if stage not in PROFILE_NEGOTIATION_STAGES:
+            raise ValueError("invalid profile negotiation stage")
+        super().__init__(stage)
+
+    def receipt(self, node, request_id):
+        # This attempt made no dispatch; an independently racing request ID
+        # is still subject to normal owner-scoped receipt reconciliation.
+        return {"node": node, "request_id": request_id, "status": "blocked",
+                "reason": self.stage, "result_available": False,
+                "attempt_dispatched": False}
 
 
 class FailureReceipts:
@@ -81,6 +98,13 @@ class FailureReceipts:
                     from .watchtower_exec_transport import ALL_STATES
                     if owned[1] in ALL_STATES:
                         result["ledger_state"] = owned[1]
+                if owned is not None and owned[1] == "failed" and db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='request_runtime_rejection_detail'").fetchone():
+                    from .node_exec_contract import PROFILE_ADMISSION_DETAILS
+                    detail = db.execute("SELECT detail FROM request_runtime_rejection_detail WHERE request_id=?",
+                                        (request_id,)).fetchone()
+                    if detail is not None and detail[0] in PROFILE_ADMISSION_DETAILS:
+                        result.update(status="failure", reason="capacity_or_admission", admission_detail=detail[0])
                 if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                                   "AND name='execution_failure_receipts'").fetchone():
                     return result
@@ -88,7 +112,8 @@ class FailureReceipts:
                                  "FROM execution_failure_receipts "
                                  "WHERE request_id=? AND principal=?",
                                  (request_id, principal)).fetchone()
-                if (row is not None and row[0] in STAGES and row[1] in OUTCOMES
+                if ("admission_detail" not in result and row is not None
+                        and row[0] in STAGES and row[1] in OUTCOMES
                         and 0 <= self._clock() - row[2] < TTL_SECONDS):
                     result.update(stage=row[0], status=row[1])
                 return result

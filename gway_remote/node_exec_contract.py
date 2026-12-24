@@ -40,6 +40,19 @@ PROFILE_RPC_SECONDS = 15
 PROFILE_START_BRIDGE_SECONDS = 32
 PROFILE_START_WORK_SECONDS = 29
 EXPERIMENTAL_RUNTIME_PROFILES = {"standard": 300, "extended": 900}
+# Fixed evidence vocabulary: no exception text or resource inventory on the wire.
+PROFILE_ADMISSION_DETAILS = frozenset({
+    "node_profile_not_enabled", "maintenance_admission_closed",
+    "memory_controller_unavailable", "weighted_slots_exhausted",
+    "periodic_probe_reserve", "aggregate_memory_exhausted",
+    "history_capacity_exhausted",
+})
+PROFILE_NEGOTIATION_STAGES = frozenset({
+    "gateway_profile_not_enabled", "node_profile_not_enabled",
+    "profile_capability_unavailable", "profile_capability_invalid",
+    "node_profile_unavailable", "memory_controller_unavailable",
+    "profile_slot_capacity", "profile_memory_capacity",
+})
 SYSTEMD_RUNTIME_MARGIN_SECONDS = 10
 STALE_RUNTIME_MARGIN_SECONDS = 30
 SYSTEMD_STOP_GRACE_SECONDS = 2

@@ -157,3 +157,25 @@ Deployment requires the existing coordinated drain/activation path on both
 sides and verified effective cgroup limits, ordinary/probe headroom,
 aggregate admission rejection, timeout cleanup and receipt recovery.
 Do not treat CI fixtures as real installed-node acceptance.
+
+## Admission diagnostic details (#1215)
+
+An independently authenticated, correlated profiled rejection keeps the
+legacy `capacity_or_admission` receipt reason and records a fixed
+`admission_detail` (for example `weighted_slots_exhausted`,
+`aggregate_memory_exhausted`, `periodic_probe_reserve`,
+`maintenance_admission_closed`, `memory_controller_unavailable`, or
+`history_capacity_exhausted`). The detail is returned on start, result,
+cancel and owner-scoped diagnostic inspection. A legacy receiver's coarse
+reason remains coarse; an unrecognized or uncorrelated reply is uncertain.
+
+Pre-reservation capability negotiation separately reports a fixed reason
+for absent opt-in, unavailable or invalid capability, insufficient
+configured slot/memory capacity, or memory-controller delegation, where
+the correlated capability proves that distinction. A blocked attempt is not
+a command result; it does not claim that a separately racing request ID
+could never have dispatched. The failure diagnostic records advisory
+owner-scoped evidence and the existing request ownership/reconciliation
+rules still govern. The MCP response mirrors fixed guidance in visible
+text even when the connector does not render metadata. No diagnostic
+changes admission, profile policy, job budgets, or retry authority.

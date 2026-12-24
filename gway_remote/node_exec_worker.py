@@ -325,6 +325,17 @@ class ExecutorBusy(RuntimeError):
     """Admission reached a capacity guard before claiming a new job."""
 
 
+class ProfileAdmissionRejected(ExecutorBusy):
+    """A locally proved refusal before a profiled job reservation."""
+
+    def __init__(self, detail, message="executor busy"):
+        from .node_exec_contract import PROFILE_ADMISSION_DETAILS
+        if detail not in PROFILE_ADMISSION_DETAILS:
+            raise ValueError("invalid profile rejection detail")
+        super().__init__(message)
+        self.detail = detail
+
+
 class Jobs:
     def __init__(self, path=None, *, max_active=None):
         self.path = Path(path if path is not None else state_dir(selected_user()) / "jobs.sqlite3")
@@ -517,15 +528,17 @@ class Jobs:
                     raise ValueError("request ID conflict")
                 return job_id
             if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
+                if experimental_profile is not None:
+                    raise ProfileAdmissionRejected("maintenance_admission_closed", "executor admission closed")
                 raise RuntimeError("executor admission closed")
             if memory > DEFAULT_MEMORY_BYTES and not memory_delegated():
-                raise RuntimeError("executor admission closed")
+                raise ProfileAdmissionRejected("memory_controller_unavailable", "executor admission closed")
             active = self.active_slots(db)
             from .node_exec_contract import RELAY_ONLY_NODE
             managed = node != RELAY_ONLY_NODE
             if active + slots > self.max_active:
                 if experimental_profile is not None:
-                    raise RuntimeError("experimental runtime capacity exhausted")
+                    raise ProfileAdmissionRejected("weighted_slots_exhausted", "experimental runtime capacity exhausted")
                 if is_periodic and managed:
                     self._defer_periodic(db, periodic_slot, now_slot)
                 raise ExecutorBusy("executor busy")
@@ -539,6 +552,8 @@ class Jobs:
                               "WHERE j.status IN ('queued','running') LIMIT 1").fetchone():
                     self._defer_periodic(db, periodic_slot, now_slot)
             if not is_periodic and managed and active + slots == self.max_active and self._periodic_priority(db,time.time()):
+                if experimental_profile is not None:
+                    raise ProfileAdmissionRejected("periodic_probe_reserve")
                 raise ExecutorBusy("executor busy")
             # Charge queued, running and staged-but-not-cleaned jobs atomically.
             reserved, enlarged = db.execute(
@@ -550,6 +565,8 @@ class Jobs:
                 if reserved + memory + reserve > profile_memory_capacity():
                     if is_periodic and managed:
                         self._defer_periodic(db, periodic_slot, now_slot)
+                    if experimental_profile is not None:
+                        raise ProfileAdmissionRejected("aggregate_memory_exhausted")
                     raise ExecutorBusy("executor busy")
             count = db.execute("SELECT count(*) FROM jobs WHERE id NOT IN (SELECT id FROM periodic_health_jobs)").fetchone()[0]
             if not is_periodic and count >= MAX_HISTORY:
@@ -557,6 +574,8 @@ class Jobs:
                                     "('succeeded','failed','cancelled','timed_out','unknown') "
                                     "AND id NOT IN (SELECT id FROM periodic_health_jobs) ORDER BY created_at,id LIMIT 1").fetchone()
                 if oldest is None or db.execute("SELECT count(*) FROM job_tombstones").fetchone()[0] >= MAX_TOMBSTONES:
+                    if experimental_profile is not None:
+                        raise ProfileAdmissionRejected("history_capacity_exhausted", "job history capacity exceeded")
                     raise RuntimeError("job history capacity exceeded")
                 import hashlib
                 db.execute("INSERT INTO job_tombstones VALUES (?,?,?,?)", (oldest["id"], oldest["node"],
