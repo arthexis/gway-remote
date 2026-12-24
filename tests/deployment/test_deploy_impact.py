@@ -132,6 +132,11 @@ class PushImpactTests(unittest.TestCase):
         self.assertEqual(classify_paths(sorted(reviewed)), "skip")
         self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_deployment_broker.py"})), "deploy")
 
+    def test_explicit_runner_diagnostics_delivery_does_not_redeploy_backend(self):
+        reviewed = deploy_impact.RUNNER_DIAGNOSTICS_PATHS | POLICY_PATHS
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_http.py"})), "deploy")
+
     def test_standalone_mail_changes_do_not_redeploy_backend(self):
         reviewed = deploy_impact.GWAY_MAIL_DELIVERY_PATHS | POLICY_PATHS
         self.assertEqual(classify_paths(sorted(reviewed)), "skip")
