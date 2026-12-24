@@ -1,5 +1,5 @@
 ---
-# B2b-1: CPU-count default (max 8) or root-configured bounded override.
+# B2b-1: Memory-bounded default (max 8) or root-configured bounded override.
 - name: Validate optional bounded executor concurrency override
   ansible.builtin.assert:
     that:

@@ -132,11 +132,11 @@ class DurableRequestTests(unittest.TestCase):
                 self.submit(jobs, rid)
         self.assertFalse(self.launches)
 
-    def test_auto_slot_capacity_is_bounded_by_four_and_cpu_count(self):
+    def test_auto_slot_capacity_is_bounded_by_eight_and_memory(self):
         absent = self.root / "absent.json"
-        for cpu, expected in ((None, 1), (1, 1), (2, 2), (4, 4), (8, 4), (16, 4)):
-            with self.subTest(cpu=cpu), patch(
-                "gway_remote.node_exec_worker.os.cpu_count", return_value=cpu
+        for memory_mib, expected in ((0, 1), (64, 1), (128, 1), (256, 2), (512, 4), (1024, 8), (2048, 8)):
+            with self.subTest(memory_mib=memory_mib), patch(
+                "gway_remote.node_exec_worker.profile_memory_capacity", return_value=memory_mib * 2**20
             ):
                 self.assertEqual(configured_max_active(absent), expected)
 
@@ -156,8 +156,8 @@ class DurableRequestTests(unittest.TestCase):
             mock_lstat.side_effect = fixture_lstat
             self.assertEqual(configured_max_active(policy), 5)
             policy.write_text('{"max_active": "auto"}\n')
-            with patch("gway_remote.node_exec_worker.os.cpu_count", return_value=4):
-                self.assertEqual(configured_max_active(policy), 4)
+            with patch("gway_remote.node_exec_worker.profile_memory_capacity", return_value=1024 * 2**20):
+                self.assertEqual(configured_max_active(policy), 8)
             for bad in (0, 9, True, 1.5, "four"):
                 policy.write_text(json.dumps({"max_active": bad}))
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
