@@ -112,8 +112,8 @@ def launch_failure(exc):
 
 
 def configured_max_active(path=EXECUTOR_CONFIG):
-    """Use detected core count by default, with a safe root-controlled override."""
-    detected = min(4, max(1, os.cpu_count() or 1))
+    """Use up to eight weighted slots within the bounded physical memory budget."""
+    detected = min(MAX_ACTIVE_CEILING, max(1, profile_memory_capacity() // DEFAULT_MEMORY_BYTES))
     path = Path(path)
     try:
         info = path.lstat()

@@ -342,6 +342,33 @@ class NegotiatedProfiles981(unittest.TestCase):
         with self.jobs.connection() as db:
             self.assertEqual(self.jobs.active_slots(db),3)
 
+    def test_eight_weighted_slots_preserve_independent_memory_and_release(self):
+        self.jobs.max_active = 8
+        with patch.object(w, "configured_max_active", return_value=8):
+            self.assertEqual(self.start("1"*32, "extended")["status"], "dispatched")
+            self.assertEqual(self.start("2"*32, "standard")["status"], "dispatched")
+            for index in range(3, 6):
+                self.jobs.submit(self.node.node, "true", request_id=str(index)*32)
+            with self.jobs.connection() as db:
+                self.assertEqual(self.jobs.active_slots(db), 8)
+            with self.assertRaises(w.ExecutorBusy):
+                self.jobs.submit(self.node.node, "true", request_id="6"*32)
+            self.finish("1"*32)
+            self.assertEqual(self.start("7"*32, "standard")["status"], "dispatched")
+            with self.jobs.connection() as db:
+                self.assertEqual(self.jobs.active_slots(db), 7)
+
+    def test_eight_basic_jobs_without_special_slot_reservation(self):
+        self.jobs.max_active = 8
+        for index in range(1, 9):
+            self.jobs.submit(self.node.node, "true", request_id=str(index)*32)
+        with self.jobs.connection() as db:
+            self.assertEqual(self.jobs.active_slots(db), 8)
+        with self.assertRaises(w.ExecutorBusy):
+            self.jobs.submit(self.node.node, "true", request_id="9"*32)
+        self.finish("1"*32)
+        self.jobs.submit(self.node.node, "true", request_id="9"*32)
+
     def test_default_and_mixed_weighted_pool(self):
         for index in range(1,5):
             self.jobs.submit(self.node.node,"true",request_id=str(index)*32)

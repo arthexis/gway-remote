@@ -63,7 +63,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(row[0], "failed")
 
     def test_no_second_concurrent_job_with_one_slot_policy(self):
-        self.store.max_active = 1  # Explicit old-policy regression, auto is CPU-based.
+        self.store.max_active = 1  # Explicit old-policy regression, auto is memory-bounded.
         self.submit("sleep 10")
         with self.assertRaisesRegex(RuntimeError, "busy"):
             self.submit("echo another")
