@@ -16,8 +16,16 @@ SCOPES = frozenset({"gway:read", "gway:execute", "gway:lcd-sound", "gway:feed-pu
 REQUEST_SCOPES = frozenset({"gway:request-publish", "gway:feed-respond"})
 COMBINED_SCOPE = "gway:execute gway:read"  # Legacy wire/storage compatibility
 OPERATOR_SCOPE = "gway:execute"
+OBSERVER_SCOPE = "gway:observer"  # Internal storage only. Never advertise or delegate.
 PROBE_SCOPE = "gway:health-probe"
 PROBE_CLIENT = "gway-health-probe-001"
+
+
+def _verification_scope(stored, required):
+    # An observer authenticates reads but cannot mint descendants or link OAuth.
+    if stored == OBSERVER_SCOPE:
+        return required == "gway:read"
+    return _scope_grants(stored, required)
 
 
 def _scope_grants(stored, required):
@@ -232,6 +240,19 @@ class BearerRegistry:
         return credential
 
 
+    def issue_observer(self, *, lifetime, operator_approved=False):
+        """Keep service observers outside legacy human credential migration."""
+        if operator_approved is not True:
+            raise PermissionError("direct_administrator_approval_required")
+        if type(lifetime) is not int or not 8 * 86400 <= lifetime <= 89 * 86400:
+            raise ValueError("invalid_observer_lifetime")
+        key_id = secrets.token_hex(12)
+        secret = secrets.token_urlsafe(32)
+        with self._db() as con:
+            con.execute("INSERT INTO credentials VALUES (?, ?, ?, ?, NULL)",
+                        (key_id, _digest(secret), OBSERVER_SCOPE, int(time.time()) + lifetime))
+        return TOKEN_PREFIX + key_id + "_" + secret
+
     def issue_health_probe(self, *, lifetime=3600, operator_approved=False):
         """Dedicated issuance API only; not a generic grant or OAuth scope."""
         if operator_approved is not True:
@@ -369,7 +390,7 @@ class BearerRegistry:
         except (OSError, sqlite3.Error, ValueError):
             return False
         return bool(row and row[3] is None and row[2] > int(time.time())
-                    and _scope_grants(row[1], required_scope) and hmac.compare_digest(row[0], supplied))
+                    and _verification_scope(row[1], required_scope) and hmac.compare_digest(row[0], supplied))
 
     def revoke(self, key_id):
         if not isinstance(key_id, str) or len(key_id) != 24:
@@ -472,7 +493,7 @@ class BearerVerifier:
         except (UnicodeError, ValueError, OSError, sqlite3.Error):
             return False
         return bool(row and row[3] is None and row[2] > int(time.time())
-                    and _scope_grants(row[1], required_scope) and hmac.compare_digest(row[0], supplied))
+                    and _verification_scope(row[1], required_scope) and hmac.compare_digest(row[0], supplied))
 
     def lcd_sound_principal(self, credential):
         """Stable narrowly scoped source identity; never authorizes MCP tools."""
