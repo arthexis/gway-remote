@@ -37,6 +37,30 @@ on:
         default: "no"
         required: true
 
+      compose_suite:
+        description: "Allowlisted hermetic Compose test suite"
+        type: choice
+        options:
+          - baseline
+          - quotations
+          - opportunities
+        default: baseline
+        required: true
+
+      authorization_run_id:
+        description: "Trusted owner-dispatched acceptance run ID (automation only)"
+        type: string
+        default: ""
+      run_feed_tests:
+        description: "Run isolated Feed or Galaxy FCM acceptance (dedicated volumes required)"
+        type: choice
+        options:
+          - "no"
+          - "RUN_ISOLATED_FEED"
+          - "RUN_ISOLATED_FCM"
+        default: "no"
+        required: true
+
 permissions:
   contents: read
   actions: read
@@ -47,8 +71,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  authorize:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          AUTH: ${{ inputs.authorization_run_id }}
+          PR: ${{ inputs.pr_number }}
+          SHA: ${{ inputs.expected_sha }}
+          RESET: ${{ inputs.canary_reset }}
+          MODE: ${{ inputs.run_compose_tests }}
+          SUITE: ${{ inputs.compose_suite }}
+          FEED: ${{ inputs.run_feed_tests }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_ACTOR" == arthexis && -z "$AUTH" ]]; then exit 0; fi
+          [[ "$GITHUB_ACTOR" == 'github-actions[bot]' && "$AUTH" =~ ^[1-9][0-9]{0,11}$ && "$MODE" == RUN_HERMETIC_TESTS && "$SUITE" == baseline && "$FEED" == no ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$AUTH" | python3 -c 'import json,os,sys; r=json.load(sys.stdin); e=os.environ; assert r["path"]==".github/workflows/android-acceptance.yml" and r["event"]=="workflow_dispatch" and r["head_branch"]=="main" and r["actor"]["login"]=="arthexis" and r["triggering_actor"]["login"]=="arthexis" and r["status"]=="in_progress" and r["display_title"]=="Android acceptance accept PR #"+e["PR"]+" SHA "+e["SHA"]+" reset "+e["RESET"]'
   install:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'arthexis'
+    needs: authorize
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (github.actor == 'arthexis' || github.actor == 'github-actions[bot]')
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 12
     steps:
@@ -60,6 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr_number }}
+          FEED_MODE: ${{ inputs.run_feed_tests }}
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           ARTIFACT_RUN: ${{ inputs.artifact_run_id }}
           EXPECTED_DIGEST: ${{ inputs.apk_sha256 }}
@@ -69,13 +115,21 @@ jobs:
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
           [[ "$ARTIFACT_RUN" =~ ^[1-9][0-9]{0,11}$ ]] || exit 1
           [[ "$EXPECTED_DIGEST" =~ ^[0-9a-f]{64}$ ]] || exit 1
-          if [[ "${{ inputs.run_compose_tests }}" == "RUN_HERMETIC_TESTS" &&
-                "${{ inputs.canary_reset }}" != "RESET_CANARY_ONLY" ]]; then
-            echo "::error::Compose instrumentation requires explicit canary-only reset consent"
-            exit 1
+          if [[ "${{ inputs.run_feed_tests }}" == "RUN_ISOLATED_FEED" ]]; then
+            [[ "$PR_NUMBER" == "706" && "${{ inputs.canary_reset }}" == "no" &&
+               "${{ inputs.run_compose_tests }}" == "no" ]] || {
+              echo "::error::Feed mode requires PR 706, no reset, no other suite"; exit 1;
+            }
+          fi
+          if [[ "$FEED_MODE" == "RUN_ISOLATED_FCM" ]]; then
+            [[ "$PR_NUMBER" == "986" && "${{ inputs.canary_reset }}" == "no" &&
+               "${{ inputs.run_compose_tests }}" == "no" &&
+               "$GITHUB_ACTOR" == arthexis && "$GITHUB_TRIGGERING_ACTOR" == arthexis ]] || {
+              echo "::error::FCM lab requires owner, PR 986, no reset, no other suite"; exit 1;
+            }
           fi
           PR=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
-          printf '%s' "$PR" | python3 -c 'import json, os, sys; p=json.load(sys.stdin); assert p["state"] == "open" and p["head"]["repo"]["full_name"] == os.environ["GITHUB_REPOSITORY"] and p["head"]["sha"] == os.environ["EXPECTED_SHA"], "PR identity mismatch"'
+          printf '%s' "$PR" | python3 -c 'import json, os, sys; p=json.load(sys.stdin); assert (p["state"] == "open" or (os.environ["FEED_MODE"] in ("RUN_ISOLATED_FEED", "RUN_ISOLATED_FCM") and p["state"] == "closed" and p["merged"] is True)) and p["head"]["repo"]["full_name"] == os.environ["GITHUB_REPOSITORY"] and p["head"]["sha"] == os.environ["EXPECTED_SHA"], "PR identity mismatch"'
           SOURCE_RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN")
           printf '%s' "$SOURCE_RUN" | python3 -c 'import json, sys; r=json.load(sys.stdin); assert r["name"] == "Android Canary APK (manual)" and r["path"] == ".github/workflows/android-canary.yml" and r["event"] == "workflow_dispatch" and r["head_branch"] == "main" and r["conclusion"] == "success", "Source workflow mismatch"'
           ARTIFACT="android-canary-pr$PR_NUMBER-$(printf '%s' "$EXPECTED_SHA" | cut -c1-12)"
@@ -96,12 +150,18 @@ jobs:
           grep -Fxq "Package: com.arthexis.gwayremote.canary" "$DEST/PROVENANCE.txt"
           grep -Fxq "Canary-Overlay: package-and-label-v1" "$DEST/PROVENANCE.txt"
           grep -Fxq "Actions-Run: $ARTIFACT_RUN" "$DEST/PROVENANCE.txt"
+          if [[ "$FEED_MODE" == "RUN_ISOLATED_FCM" ]]; then
+            grep -Fxq "Firebase-Lab: true" "$DEST/PROVENANCE.txt"
+          elif grep -q '^Firebase-Lab:' "$DEST/PROVENANCE.txt"; then
+            echo "::error::The FCM artifact may only be installed in its isolated lab"; exit 1
+          fi
           echo "CANARY_APK=$DEST/gway-remote-canary.apk" >> "$GITHUB_ENV"
           echo "CANARY_SHA=$EXPECTED_SHA" >> "$GITHUB_ENV"
           echo "CANARY_DIGEST=$EXPECTED_DIGEST" >> "$GITHUB_ENV"
           echo "Verified pinned APK and provenance for PR #$PR_NUMBER"
 
       - name: Install ONLY isolated canary on one authorized USB Android
+        if: ${{ inputs.run_feed_tests == 'no' && inputs.run_compose_tests == 'no' }}
         shell: bash
         env:
           CANARY_RESET: ${{ inputs.canary_reset }}
@@ -121,7 +181,7 @@ jobs:
           echo "Production package path verified unchanged; no app launch or UI actions." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run pinned hermetic Compose tests on isolated USB canary
-        if: ${{ inputs.run_compose_tests == 'RUN_HERMETIC_TESTS' }}
+        if: ${{ inputs.run_feed_tests == 'no' && inputs.run_compose_tests == 'RUN_HERMETIC_TESTS' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -129,17 +189,73 @@ jobs:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           ARTIFACT_RUN: ${{ inputs.artifact_run_id }}
           CANARY_RESET: ${{ inputs.canary_reset }}
+          COMPOSE_SUITE: ${{ inputs.compose_suite }}
         run: |
           set -euo pipefail
-          # This is an extra, manual-only gate: test APK signature rotation is
-          # explicitly consented to. The field runner has its own provenance,
-          # USB, screen/lock, stay-awake restoration and canary-only checks.
-          [[ "$CANARY_RESET" == "RESET_CANARY_ONLY" ]] || {
-            echo "::error::Compose tests require explicit canary-only reset opt-in"; exit 1;
-          }
-          RESULT=$(python3 -m gway_remote.android_canary_field --pr "$PR_NUMBER" --install --allow-canary-reset --wake)
-          COUNT=$(printf '%s' "$RESULT" | python3 -c 'import json, os, sys; r=json.load(sys.stdin); assert r.get("status") == "passed" and r.get("source_sha") == os.environ["EXPECTED_SHA"] and str(r.get("run_id")) == os.environ["ARTIFACT_RUN"] and r.get("pr") == int(os.environ["PR_NUMBER"]), "Canary field receipt not accepted"; n=r.get("tests_passed"); assert type(n) is int and n >= 6, "Compose suite incomplete"; print(n)')
+          # Default preserves canary data; only the explicit reset selection
+          # permits package replacement after a recognized signature conflict.
+          case "$COMPOSE_SUITE" in baseline|quotations|opportunities) ;; *) exit 1 ;; esac
+          case "$CANARY_RESET" in
+            no) RESULT=$(python3 -m gway_remote.android_canary_field --pr "$PR_NUMBER" --install --wake --expected-run "$ARTIFACT_RUN" --suite "$COMPOSE_SUITE") ;;
+            RESET_CANARY_ONLY) RESULT=$(python3 -m gway_remote.android_canary_field --pr "$PR_NUMBER" --install --allow-canary-reset --wake --expected-run "$ARTIFACT_RUN" --suite "$COMPOSE_SUITE") ;;
+            *) exit 1 ;;
+          esac
+          COUNT=$(printf '%s' "$RESULT" | python3 -c 'import json, os, sys; r=json.load(sys.stdin); assert r.get("status") == "passed" and r.get("source_sha") == os.environ["EXPECTED_SHA"] and str(r.get("run_id")) == os.environ["ARTIFACT_RUN"] and r.get("pr") == int(os.environ["PR_NUMBER"]), "Canary field receipt not accepted"; n=r.get("tests_passed"); assert r.get("suite") == os.environ["COMPOSE_SUITE"], "Unexpected test suite"; assert type(n) is int and n >= {"baseline": 6, "quotations": 5, "opportunities": 2}[os.environ["COMPOSE_SUITE"]], "Compose suite incomplete"; print(n)')
+          mkdir -m 700 "$RUNNER_TEMP/android-physical-receipt-$GITHUB_RUN_ID"
+          printf '%s' "$RESULT" | python3 -c 'import json,os,sys; r=json.load(sys.stdin); assert r["production_package_unchanged"] is True; r["install_run_id"]=int(os.environ["GITHUB_RUN_ID"]); print(json.dumps(r))' > "$RUNNER_TEMP/android-physical-receipt-$GITHUB_RUN_ID/receipt.json"
           echo "### Physical Compose acceptance on gway-001" >> "$GITHUB_STEP_SUMMARY"
           echo "Source PR: #$PR_NUMBER; revision: $EXPECTED_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Suite: $COMPOSE_SUITE" >> "$GITHUB_STEP_SUMMARY"
           echo "Hermetic Compose tests passed: $COUNT" >> "$GITHUB_STEP_SUMMARY"
           echo "Scope: canary and canary.test only; not a full screen-by-screen visual audit." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload sanitized physical acceptance receipt
+        if: inputs.run_feed_tests == 'no' && inputs.run_compose_tests == 'RUN_HERMETIC_TESTS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-physical-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/android-physical-receipt-${{ github.run_id }}/receipt.json
+          if-no-files-found: error
+          retention-days: 14
+      # This mode executes reviewed main code only, never a PR checkout on
+      # the physical self-hosted node. Existing actor/ref/concurrency gates
+      # apply. No sudo, mount creation, production deploy or auto-reset.
+      - name: Run isolated Feed TLS and Compose acceptance
+        if: inputs.run_feed_tests == 'RUN_ISOLATED_FEED'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          ARTIFACT_RUN: ${{ inputs.artifact_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$(hostname -s)" == "gway-001" ]] || exit 1
+          RESULT=$(python3 -m gway_remote.android_feed_canary --pr "$PR_NUMBER" --sha "$EXPECTED_SHA" --run-id "$ARTIFACT_RUN" --artifact-dir "$(dirname "$CANARY_APK")")
+          printf '%s' "$RESULT" | python3 -c 'import json,os,sys; r=json.load(sys.stdin); assert r["status"]=="passed" and r["source_sha"]==os.environ["EXPECTED_SHA"] and str(r["run_id"])==os.environ["ARTIFACT_RUN"] and r["android_tls"]=="verified" and r["compose_tests_passed"]==1 and r["temporary_session"]=="removed" and r["production_package_unchanged"] is True'
+          echo "Feed TLS and Compose verified; temporary session removed; canary APK retained." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run single-device synthetic Firebase acceptance
+        if: inputs.run_feed_tests == 'RUN_ISOLATED_FCM'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          ARTIFACT_RUN: ${{ inputs.artifact_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$(hostname -s)" == "gway-001" && "$GITHUB_ACTOR" == arthexis && "$GITHUB_TRIGGERING_ACTOR" == arthexis ]]
+          dest="$RUNNER_TEMP/android-fcm-receipt-$GITHUB_RUN_ID"
+          mkdir -m 700 "$dest"
+          python3 -m gway_remote.android_push_lab --pr "$PR_NUMBER" --sha "$EXPECTED_SHA" --run-id "$ARTIFACT_RUN" --artifact-dir "$(dirname "$CANARY_APK")" > "$dest/receipt.json"
+          python3 -c 'import json,os,sys; r=json.load(open(sys.argv[1])); assert r["status"]=="passed" and r["mode"]=="synthetic-fcm-warm" and r["source_sha"]==os.environ["EXPECTED_SHA"] and str(r["run_id"])==os.environ["ARTIFACT_RUN"] and r["notification_visible"] is True and r["fcm_sends_accepted"]==1 and r["temporary_session"]=="removed" and r["production_package_unchanged"] is True' "$dest/receipt.json"
+          echo "Synthetic FCM/TLS/rendering passed on the isolated Galaxy package." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload synthetic Firebase acceptance receipt
+        if: inputs.run_feed_tests == 'RUN_ISOLATED_FCM'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-fcm-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/android-fcm-receipt-${{ github.run_id }}/receipt.json
+          if-no-files-found: error
+          retention-days: 14

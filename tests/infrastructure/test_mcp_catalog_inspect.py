@@ -23,7 +23,16 @@ class CatalogInspectTests(unittest.TestCase):
         self.assertIn("mcp_catalog_inspect", ALLOWED_TOOLS)
         tool = next(t for t in NODE_TOOLS if t["name"] == "mcp_catalog_inspect")
         self.assertTrue(tool["annotations"]["readOnlyHint"])
-        self.assertEqual(tool["inputSchema"]["properties"], {})
+        schema = tool["inputSchema"]
+        self.assertFalse(schema.get("required"))
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(set(schema["properties"]), {"client_tools", "schema_tools"})
+        for name, limit in (("client_tools", 512), ("schema_tools", 16)):
+            field = schema["properties"][name]
+            self.assertEqual(field["type"], "array")
+            self.assertEqual(field["maxItems"], limit)
+            self.assertTrue(field["uniqueItems"])
+            self.assertEqual(field["items"]["type"], "string")
 
     def test_namespaced_builtin_scope_matches_gateway_tools_list(self):
         result = inspect_federated_catalog(federation(), builtins=[

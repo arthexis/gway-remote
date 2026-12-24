@@ -1,0 +1,15 @@
+---
+- name: Verify node-local executor identity without migration
+  ansible.builtin.include_tasks: node-exec-converge.yml
+  when: (ansible_hostname | default('')) is match('^gway-[0-9]+$')
+
+- name: Provision private deployment state using selected executor identity
+  ansible.builtin.include_tasks: node-mcp-deploy.yml
+  when: (ansible_hostname | default('')) is match('^gway-[0-9]+$')
+
+# Not enabled by default; provision only with explicit, audited key.
+- name: Prepare restricted execution SSH bridge on enrolled nodes when opted in
+  ansible.builtin.include_tasks: node-exec-relay.yml
+  when:
+    - (ansible_hostname | default('')) is match('^gway-[0-9]+$')
+    - gway_exec_transport_prepare | default(false) | bool

@@ -5,6 +5,7 @@ import subprocess
 RELEASES = {
     "ocpp-csms": ".local/share/ocpp-csms/current",
     "ocpp-reports": ".local/share/ocpp-reports/current",
+    "gway-agent-ops": ".local/share/gway-agent-ops/current",
 }
 REVISION = re.compile(r"(?<![0-9a-f])([0-9a-f]{40}|[0-9a-f]{12})(?:-dev)?(?![0-9a-f])")
 

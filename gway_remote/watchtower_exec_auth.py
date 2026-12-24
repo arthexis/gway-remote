@@ -8,8 +8,11 @@ import re
 import secrets
 import sqlite3
 import subprocess
+import time
 
-from .node_exec_contract import validate_command
+from .node_exec_contract import (validate_command, PROFILE_PROTOCOL_VERSION,
+    experimental_runtime_seconds, RELAY_ONLY_NODE, PROFILE_START_WORK_SECONDS, PROFILE_RPC_SECONDS,
+    MEMORY_PROFILE_VERSION, DEFAULT_MEMORY_BYTES, MAX_PROFILE_MEMORY_CAPACITY, profile_memory_bytes, profile_wire_fields, PROFILE_SLOT_COSTS)
 from .node_exec_worker import validate_request_id
 from .watchtower_exec_transport import RequestLedger, DormantRelay, HEX_SHA256, pinned_transport
 from . import node_registry_inventory
@@ -48,13 +51,114 @@ class AuthorizedExecution:
                 rows[0]["address"] != pinned.wireguard_address):
             raise PermissionError("current enrolled execution eligibility denied")
 
-    def exec(self, *, principal, request_id, node, command, wait_seconds=10):
+    def _check_start_eligibility(self, node, request_id, principal):
+        try:
+            self._current_eligibility(node)
+        except PermissionError:
+            # Record the failed check at its origin, before the signed bridge
+            # can collapse the error. This is not a claim about SSH or dispatch.
+            from .watchtower_exec_failure_receipts import FailureReceipts
+            FailureReceipts(self.ledger).record(request_id, principal, "current_eligibility")
+            raise
+
+    def _negotiate_profile(self, node, choices, deadline):
+        from .node_exec_profile_policy import allowed_profiles
+        policy = {} if node == RELAY_ONLY_NODE else allowed_profiles(node)
+        candidates = [name for name in choices
+                      if policy.get(name) == experimental_runtime_seconds(name)]
+        if not candidates:
+            raise PermissionError("gateway runtime profile not enabled")
+        rid = secrets.token_hex(16)
+        # One reconnect for a read-only capability refresh, sharing the original budget.
+        for attempt in range(2):
+            if time.monotonic() >= deadline:
+                raise PermissionError("node runtime profile negotiation unavailable")
+            try:
+                reply = self.relay.transport.invoke({"operation":"runtime_profiles", "node":node, "request_id":rid},
+                                                    deadline=deadline)
+                break
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                transient = (isinstance(exc, (ConnectionError, TimeoutError, subprocess.TimeoutExpired))
+                             or isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 255)
+                if attempt or not transient:
+                    raise PermissionError("node runtime profile negotiation unavailable") from None
+        if (type(reply) is not dict or reply.get("node") != node or reply.get("request_id") != rid
+                or type(reply.get("profile_version")) is not int
+                or reply["profile_version"] != PROFILE_PROTOCOL_VERSION
+                or type(reply.get("profiles")) is not dict
+                or type(reply.get("concurrent_jobs_per_node")) is not int
+                or not 2 <= reply["concurrent_jobs_per_node"] <= 8):
+            raise PermissionError("node runtime profile not negotiated")
+        # Only absence from a valid capability map permits a larger choice.
+        # Never retry a rejected submit or reinterpret a malformed budget.
+        profile = next((name for name in candidates if name in reply["profiles"]), None)
+        if (profile is None or type(reply["profiles"][profile]) is not int
+                or reply["profiles"][profile] != experimental_runtime_seconds(profile)):
+            raise PermissionError("node runtime profile not negotiated")
+        memory = profile_memory_bytes(profile)
+        capacity = reply["concurrent_jobs_per_node"]
+        if (type(reply.get("slot_capacity")) is not int
+                or reply["slot_capacity"] != capacity
+                or reply.get("profile_slot_costs") != PROFILE_SLOT_COSTS
+                or any(type(v) is not int for v in reply["profile_slot_costs"].values())
+                or PROFILE_SLOT_COSTS[profile] > capacity):
+            raise PermissionError("node weighted slots not negotiated")
+        headroom = DEFAULT_MEMORY_BYTES if PROFILE_SLOT_COSTS[profile] < capacity else 0
+        if (type(reply.get("memory_profile_version")) is not int
+                or reply["memory_profile_version"] != MEMORY_PROFILE_VERSION
+                or type(reply.get("profile_memory_bytes")) is not dict
+                or type(reply["profile_memory_bytes"].get(profile)) is not int
+                or reply["profile_memory_bytes"][profile] != memory
+                or type(reply.get("memory_capacity_bytes")) is not int
+                or not memory + headroom <= reply["memory_capacity_bytes"] <= MAX_PROFILE_MEMORY_CAPACITY):
+            raise PermissionError("node memory profile not negotiated")
+        return profile, memory
+
+    def _bound_digest(self, request_id, node, command, principal, host_key, profile):
+        from .watchtower_exec_transport import _digest
+        binding = self.ledger.profile_binding(request_id)
+        if (binding["profile"] if binding else None) != profile:
+            raise PermissionError("request ID already bound to another job")
+        return _digest(node, command, principal, host_key, profile,
+                       binding.get("memory_max_bytes") if binding else None)
+
+    def _execution_start_receipt(self, request_id, node, status, profile):
+        response = {"request_id":request_id, "node":node, "status":status}
+        if profile is not None:
+            binding = self.ledger.profile_binding(request_id)
+            response.update(profile=profile, **profile_wire_fields(binding))
+        if profile is not None or status == "failed":
+            reason = self.ledger.profile_rejection(request_id)
+            if reason is not None:
+                response["reason"] = reason
+        return response
+
+    def exec(self, *, principal, request_id, node, command, wait_seconds=10, profile=None,
+             _profile_deadline=None, min_runtime_seconds=None, min_memory_mib=None):
         if type(wait_seconds) is not int or not 0 <= wait_seconds <= 10:
             raise ValueError("invalid inline wait")
         self._allow(principal)
         validate_request_id(request_id)
         validate_command(node, command)
-        self._current_eligibility(node)
+        # Reserve room for a full result RPC within the gateway response budget.
+        inline_cutoff = time.monotonic() + PROFILE_START_WORK_SECONDS - PROFILE_RPC_SECONDS
+        automatic = profile == "auto"
+        if automatic:
+            from .node_exec_contract import auto_candidates
+            choices = auto_candidates(min_runtime_seconds, min_memory_mib)
+            profile = choices[0]
+            wait_seconds = 0
+        else:
+            if min_runtime_seconds is not None or min_memory_mib is not None:
+                raise ValueError("resource minima require profile auto")
+            choices = (profile,)
+        deadline = _profile_deadline if automatic else None
+        if profile is not None:
+            experimental_runtime_seconds(profile)
+            deadline = time.monotonic() + PROFILE_START_WORK_SECONDS
+            if _profile_deadline is not None:
+                deadline = min(deadline, _profile_deadline)
+        self._check_start_eligibility(node, request_id, principal)
         # First insertion wins. Retrying an already known request ID never
         # redispatches, even when its status is uncertain or the process restarted.
         from datetime import timedelta
@@ -65,43 +169,80 @@ class AuthorizedExecution:
                 raise
             prior = None
         if prior is not None:
-            from .watchtower_exec_transport import _digest
+            if automatic and profile is not None:
+                binding = self.ledger.profile_binding(request_id)
+                if (not binding or binding["profile"] not in choices
+                        or binding.get("memory_max_bytes", DEFAULT_MEMORY_BYTES) < min_memory_mib * 2**20):
+                    raise PermissionError("request ID already bound to another job")
+                profile = binding["profile"]
             if (prior["node"] != node or prior["principal"] != principal or
                     prior["host_key_sha256"] != pinned_transport(self.relay.transport, node).node.host_key_sha256 or
-                    prior["command_sha256"] != _digest(node, command, principal,
-                        pinned_transport(self.relay.transport, node).node.host_key_sha256)):
+                    prior["command_sha256"] != self._bound_digest(request_id, node, command, principal,
+                        pinned_transport(self.relay.transport, node).node.host_key_sha256, profile)):
                 raise PermissionError("request ID already bound to another job")
-            return {"request_id": request_id, "node": node, "status": prior["state"]}
-        expiry = (_now() + timedelta(seconds=120)).isoformat()
+            if profile is not None and prior["state"] == "reserved":
+                self.ledger.expire_profile_reservation(request_id)
+                prior = self.ledger.get(request_id)
+            return self._execution_start_receipt(request_id, node, prior["state"], profile)
+        memory = None
+        if profile is not None:
+            # Do not negotiate/retry an existing ID. An old node must fail
+            # before a new reservation, never fall back to a v1 submit.
+            profile, memory = self._negotiate_profile(node, choices, deadline)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("profile negotiation deadline exhausted")
+        # Persist the original dispatch window for restart recovery.
+        remaining = 120 if deadline is None else min(120, deadline-time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError("profile negotiation deadline exhausted")
+        expiry = (_now() + timedelta(seconds=remaining)).isoformat()
         try:
             self.ledger.reserve(request_id=request_id, node=node, command=command,
                                 principal=principal,
                                 host_key_sha256=pinned_transport(self.relay.transport, node).node.host_key_sha256,
-                                expires_at=expiry)
+                                expires_at=expiry, **({"profile":profile, "memory_max_bytes":memory} if profile is not None else {}))
         except ValueError:
             # Another request with this ID may have won the atomic reservation.
             # Re-read and prove exact identity before returning; never redispatch.
-            from .watchtower_exec_transport import _digest
             existing = self.ledger.get(request_id)
             if (existing["node"] != node or existing["principal"] != principal
                     or existing["host_key_sha256"] != pinned_transport(self.relay.transport, node).node.host_key_sha256
-                    or existing["command_sha256"] != _digest(node, command, principal,
-                        pinned_transport(self.relay.transport, node).node.host_key_sha256)):
+                    or existing["command_sha256"] != self._bound_digest(request_id, node, command, principal,
+                        pinned_transport(self.relay.transport, node).node.host_key_sha256, profile)):
                 raise PermissionError("request ID already bound to another job")
-            return {"request_id": request_id, "node": node, "status": existing["state"]}
-        self._current_eligibility(node)
-        dispatched = self.relay.dispatch(request_id)
+            if profile is not None and existing["state"] == "reserved":
+                self.ledger.expire_profile_reservation(request_id)
+                existing = self.ledger.get(request_id)
+            return self._execution_start_receipt(request_id, node, existing["state"], profile)
+        self._check_start_eligibility(node, request_id, principal)
+        if profile is not None:
+            from .node_exec_profile_policy import allowed_profiles
+            if allowed_profiles(node).get(profile) != experimental_runtime_seconds(profile):
+                raise PermissionError("gateway runtime profile revoked")
+        if automatic and profile is None and deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("automatic start deadline exhausted")
+        dispatched = self.relay.dispatch(request_id, **(
+            {"deadline":deadline} if profile is not None and deadline is not None else {}))
         evidence = dispatched if type(dispatched) is dict else {}
         status = evidence.get("status") if evidence else dispatched
         response = {"request_id": request_id, "node": node, "status": status}
         if status == "uncertain" and evidence.get("failure_stage") in (
                 "ssh_transport", "worker_readiness"):
             response["failure_stage"] = evidence["failure_stage"]
+            from .watchtower_exec_failure_receipts import FailureReceipts
+            FailureReceipts(self.ledger).record(request_id, principal, evidence["failure_stage"])
+        if profile is not None:
+            # Profile calls are always asynchronous: negotiation and dispatch
+            # have separate bounded RPCs; no inline result RPC is started.
+            return self._execution_start_receipt(request_id, node, status, profile) | (
+                {"failure_stage":response["failure_stage"]} if "failure_stage" in response else {}) | (
+                {"reason":evidence["reason"]} if evidence.get("reason") == "dispatch_deadline_exhausted" else {})
+        if status == "failed" and evidence.get("reason") == "capacity_exhausted":
+            response["reason"] = evidence["reason"]
         if status != "dispatched" or wait_seconds == 0:
             return response
-        import time
-        deadline = time.monotonic() + wait_seconds
-        while True:
+        deadline = min(inline_cutoff, time.monotonic() + wait_seconds)
+        while time.monotonic() < deadline:
             result = self.relay.result(request_id)
             if result.get("status") in {"succeeded", "failed", "cancelled", "timed_out"}:
                 return result
@@ -111,12 +252,17 @@ class AuthorizedExecution:
             if remaining <= 0:
                 return response
             time.sleep(min(0.2, remaining))
+        return response
 
     def deployment_preview(self, *, node, application, revision="main"):
         """Read-only pinned preview with sanitized stage-specific failures."""
-        from .mcp_deployment_resolver import _APP
+        from .mcp_deployment_resolver import normalize_application
         from .watchtower_exec_transport import SSHTransportFailure
-        if type(node) is not str or type(application) is not str or not _APP.fullmatch(application) or revision != "main":
+        application = normalize_application(application)
+        if node == RELAY_ONLY_NODE:
+            from .node_exec_contract import validate_abb_deployment_application
+            validate_abb_deployment_application(application)
+        if type(node) is not str or revision != "main":
             raise ValueError("unsupported deployment revision or target")
         try:
             self._allow_preview_eligibility(node)
@@ -134,10 +280,18 @@ class AuthorizedExecution:
             response = pinned.invoke({
                 "operation": "deployment_preview", "node": node,
                 "request_id": request_id, "application": application})
+        except PermissionError:
+            raise PermissionError("deployment_permission_denied") from None
         except (SSHTransportFailure, OSError, subprocess.SubprocessError):
             raise PermissionError("deployment_ssh_unverified") from None
         except (ValueError, KeyError, TypeError):
             raise PermissionError("deployment_node_protocol_unavailable") from None
+        if (type(response) is dict and response.get("node") == node and
+                response.get("request_id") == request_id and response.get("error") in {
+                    "deployment_invalid_application", "deployment_unknown_application",
+                    "deployment_not_enabled", "deployment_no_declaration",
+                    "deployment_declaration_invalid", "deployment_permission_denied"}):
+            raise PermissionError(response["error"])
         if (type(response) is not dict or response.get("node") != node or
                 response.get("request_id") != request_id or
                 type(response.get("result")) is not dict):
@@ -153,6 +307,55 @@ class AuthorizedExecution:
                 "status": "eligible", "execution": "node-owned-operator",
                 "note": "read-only; execution revalidates installed provider"}
 
+    def deployment_discovery(self, *, node):
+        """Read the live node-owned declarations over its attested transport."""
+        import secrets
+        from .mcp_deployment_resolver import _APP, APPLICATION_ALIASES
+        from .watchtower_exec_transport import SSHTransportFailure
+        try:
+            self._allow_preview_eligibility(node)
+        except (PermissionError, ValueError, OSError):
+            if not self.enabled or not self.relay.enabled:
+                raise PermissionError("deployment_execution_disabled") from None
+            raise PermissionError("deployment_inventory_binding_denied") from None
+        try:
+            pinned = pinned_transport(self.relay.transport, node)
+        except (PermissionError, ValueError, AttributeError):
+            raise PermissionError("deployment_pinned_transport_unavailable") from None
+        request_id = secrets.token_hex(16)
+        try:
+            response = pinned.invoke({"operation": "deployment_discovery", "node": node,
+                                      "request_id": request_id})
+        except PermissionError:
+            raise PermissionError("deployment_permission_denied") from None
+        except (SSHTransportFailure, OSError, subprocess.SubprocessError):
+            raise PermissionError("deployment_ssh_unverified") from None
+        except (ValueError, KeyError, TypeError):
+            raise PermissionError("deployment_node_protocol_unavailable") from None
+        if (type(response) is dict and response.get("node") == node and
+                response.get("request_id") == request_id and
+                response.get("error") == "deployment_declaration_invalid"):
+            raise PermissionError("deployment_declaration_invalid")
+        if (type(response) is not dict or response.get("node") != node or
+                response.get("request_id") != request_id or
+                type(response.get("result")) is not list or len(response["result"]) > 32):
+            raise PermissionError("deployment_node_protocol_unavailable")
+        seen = set()
+        for row in response["result"]:
+            if (type(row) is not dict or set(row) != {"application", "alias", "revision", "status"}
+                    or type(row["application"]) is not str or not _APP.fullmatch(row["application"])
+                    or row["application"] in seen
+                    or row["alias"] != next((a for a, c in APPLICATION_ALIASES.items() if c == row["application"]), None)
+                    or row["status"] not in {"declared", "not_enabled", "no_declaration", "declaration_invalid"}
+                    or (row["status"] == "declared" and (type(row["revision"]) is not str or not re.fullmatch(r"[0-9a-f]{40}", row["revision"])))
+                    or (row["status"] != "declared" and row["revision"] is not None)):
+                raise PermissionError("deployment_node_protocol_unavailable")
+            if node == RELAY_ONLY_NODE:
+                from .node_exec_contract import validate_abb_deployment_application
+                validate_abb_deployment_application(row["application"])
+            seen.add(row["application"])
+        return {"node": node, "applications": response["result"]}
+
     def _allow_preview_eligibility(self, node):
         if not self.enabled or not self.relay.enabled:
             raise PermissionError("deployment execution is not enabled")
@@ -165,14 +368,17 @@ class AuthorizedExecution:
         Execution remains disabled until the node-local asynchronous runner
         can persist a receipt before acknowledging an SSH dispatch.
         """
-        from .mcp_deployment_resolver import _APP
+        from .mcp_deployment_resolver import normalize_application, DEPLOYMENT_NODE_ERRORS
         from .watchtower_exec_transport import _digest
+        application = normalize_application(application)
+        if node == RELAY_ONLY_NODE:
+            from .node_exec_contract import validate_abb_deployment_application
+            validate_abb_deployment_application(application)
         if type(status) is not bool:
             raise ValueError("invalid deployment status")
         self._allow(principal)
         validate_request_id(request_id)
-        if (type(application) is not str or not _APP.fullmatch(application)
-                or revision != "main"):
+        if (revision != "main"):
             raise ValueError("unsupported deployment target")
         self._current_eligibility(node)
         if status:
@@ -197,6 +403,10 @@ class AuthorizedExecution:
             response = pinned.invoke({
                 "operation": "deployment_status", "node": node,
                 "request_id": request_id, "application": application})
+            if (type(response) is dict and response.get("node") == node
+                    and response.get("request_id") == request_id
+                    and response.get("error") in DEPLOYMENT_NODE_ERRORS):
+                raise PermissionError(response["error"])
             if (type(response) is not dict or response.get("node") != node or
                     response.get("request_id") != request_id or
                     type(response.get("result")) is not dict):
@@ -211,6 +421,11 @@ class AuthorizedExecution:
                 raise PermissionError("invalid deployment receipt state")
             if state in {"succeeded", "failed"}:
                 self.ledger.record_result_state(request_id, state)
+                if row["state"] not in {"succeeded", "failed", "cancelled", "timed_out"}:
+                    # The node-owned receipt is correlated and durable BEFORE
+                    # any LCD/audio side effect. Do not replay on later polls.
+                    self._feed_deployment(application, node, request_id, state, stored[1])
+                    self._deployment_notice(application, node, request_id, state)
             elif row["state"] in {"succeeded", "failed", "cancelled", "timed_out"}:
                 raise PermissionError("node receipt contradicts terminal ledger")
             return {"node": node, "request_id": request_id,
@@ -247,10 +462,15 @@ class AuthorizedExecution:
         if not self.ledger.claim_dispatch(request_id):
             return {"node": node, "request_id": request_id, "application": application,
                     "status": self.ledger.get(request_id)["state"]}
+        node_error = None
         try:
             response = pinned.invoke({"operation": "deployment_run", "node": node,
                                       "request_id": request_id, "application": application,
                                       "expected_revision": pinned_revision})
+            if (type(response) is dict and response.get("node") == node
+                    and response.get("request_id") == request_id
+                    and response.get("error") in DEPLOYMENT_NODE_ERRORS):
+                node_error = response["error"]
             result = response.get("result") if type(response) is dict else None
             if (type(response) is not dict or response.get("node") != node
                     or response.get("request_id") != request_id
@@ -262,13 +482,45 @@ class AuthorizedExecution:
         except (OSError, ValueError, RuntimeError, PermissionError, subprocess.SubprocessError):
             # The request might have reached the node; never retry the claim.
             self.ledger.mark_dispatched(request_id, confirmed=False)
+            self._feed_deployment(application, node, request_id, "uncertain", pinned_revision)
             return {"node": node, "request_id": request_id, "application": application,
-                    "status": "uncertain"}
+                    "status": "uncertain", **({"code": node_error} if node_error else {})}
         self.ledger.mark_dispatched(request_id, confirmed=True)
+        self._feed_deployment(application, node, request_id, "running", pinned_revision)
         if result["state"] in {"succeeded", "failed"}:
             self.ledger.record_result_state(request_id, result["state"])
+            self._feed_deployment(application, node, request_id, result["state"], pinned_revision)
+            self._deployment_notice(application, node, request_id, result["state"])
+        elif result["state"] in {"accepted", "running"}:
+            self._deployment_notice(application, node, request_id, "running")
+        elif result["state"] == "uncertain":
+            self._feed_deployment(application, node, request_id, "uncertain", pinned_revision)
         return {"node": node, "request_id": request_id, "application": application,
                 "status": result["state"], "result": result}
+
+    def _feed_deployment(self, application, node, request_id, state, sha):
+        try:
+            from .activity_feed_hooks import broker, enabled
+            if not enabled():
+                return
+            row = self.ledger.get(request_id)
+            event_state = {"running": "started", "succeeded": "activated",
+                           "failed": "failed", "uncertain": "uncertain"}[state]
+            at = row["created_at"] if state == "running" else row["updated_at"]
+            broker(application, node, request_id, event_state, at, sha)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _deployment_notice(application, node, request_id, state):
+        """Optional trusted Watchtower notification, never deployment authority."""
+        try:
+            from .watchtower_deploy_notices import emit
+            emit(application, node, request_id, state)
+        except Exception:
+            # No notification failure may alter a persisted node receipt,
+            # repeat a recipe or fail an otherwise valid MCP status query.
+            pass
 
     def _owned(self, principal, request_id):
         self._allow(principal)

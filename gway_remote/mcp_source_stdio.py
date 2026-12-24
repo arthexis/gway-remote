@@ -122,24 +122,36 @@ def _provider_environment(registration):
 
 
 class _Session:
-    def __init__(self, registration, timeout):
+    def __init__(self, registration, timeout, *, verified_principal=None, authorized_scope=None):
         if not isinstance(registration, SourceRegistration) or not registration.enabled:
             raise SourceProtocolError("source not enabled")
-        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout <= 30:
+        from .android_execution_contract import STDIO_SECONDS
+        maximum = STDIO_SECONDS if registration.source_id == "android" else 30
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout <= maximum:
             raise ValueError("invalid timeout")
         self.registration = registration
         self.deadline = time.monotonic() + timeout
         self.buffer = bytearray()
         self.process = None
+        self.principal = verified_principal
+        self.scope = authorized_scope
+        if self.principal is not None:
+            from .mcp_principal_admission import owner_bound, validate_principal
+            if not owner_bound(registration.source_id) or self.scope not in ("read","execute"):
+                raise SourceProtocolError("invalid_provider_identity")
+            validate_principal(self.principal)
 
     def __enter__(self):
         # Caller must provision the trusted executable and restricted OS identity.
         # No shell, inherited credentials, network endpoint, or caller-supplied argv.
         if os.geteuid() == 0 or self.registration.run_as != _current_user():
             raise SourceProtocolError("source requires its dedicated non-root service identity")
+        env = _provider_environment(self.registration)
+        if self.principal is not None:
+            env.update(GWAY_PROVIDER_PRINCIPAL=self.principal, GWAY_PROVIDER_SCOPE=self.scope)
         self.process = subprocess.Popen(
             self.registration.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=_provider_environment(self.registration),
+            stderr=subprocess.DEVNULL, env=env,
             close_fds=True, start_new_session=True)
         return self
 
@@ -207,8 +219,14 @@ class _Session:
                     raise SourceProtocolError("source response too large")
 
     def request(self, request_id, method, params):
-        self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
-        return self.receive(request_id)
+        try:
+            self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+            return self.receive(request_id)
+        except SourceProtocolError as exc:
+            if exc.code in ("provider_timeout", "provider_unavailable"):
+                exc.stage = {"initialize": "initialize", "tools/list": "catalog",
+                             "tools/call": "call"}.get(method, "protocol")
+            raise
 
     def initialize(self):
         result = self.request(1, "initialize", {
@@ -235,35 +253,101 @@ def _check_tool_list(result):
     return tools
 
 
-def list_source_tools(registration, timeout=10):
+def list_source_tools(registration, timeout=10, *, requested_tool=None):
+    from .mcp_provider_selection import catalog_params
     with _Session(registration, timeout) as session:
         session.initialize()
-        return _check_tool_list(session.request(2, "tools/list", {}))
+        return _check_tool_list(session.request(2, "tools/list", catalog_params(registration, requested_tool)))
 
 
-def call_source_tool(registration, name, arguments, declared_tool, *, authorized_scope="read", timeout=10):
+def call_source_tool(registration, name, arguments, declared_tool, *, authorized_scope="read",
+                     timeout=10, invocation_id=None, verified_principal=None,
+                     live_catalog=False, expected_scope=None):
     """Execute only the currently declared tool under the caller's scope.
 
     Re-discovery in the same stdio session prevents a provider from changing
     its declaration between authorization and invocation.
     """
-    if type(name) is not str or type(arguments) is not dict or type(declared_tool) is not dict:
+    if (type(name) is not str or type(arguments) is not dict
+            or type(live_catalog) is not bool
+            or (expected_scope is not None
+                and (not live_catalog or expected_scope not in ("read", "execute")))
+            or (live_catalog and declared_tool is not None)
+            or (not live_catalog and type(declared_tool) is not dict)):
         raise SourceProtocolError("invalid tool call")
     if authorized_scope not in ("read", "execute"):
         raise SourceProtocolError("invalid caller scope")
-    if declared_tool.get("name") != name:
-        raise SourceProtocolError("tool declaration mismatch")
-    if required_scope(declared_tool) == "execute" and authorized_scope != "execute":
-        raise SourceProtocolError("permission_denied")
-    with _Session(registration, timeout) as session:
-        session.initialize()
-        current = _check_tool_list(session.request(2, "tools/list", {}))
-        matching = [tool for tool in current if tool.get("name") == name]
-        if len(matching) != 1 or matching[0] != declared_tool:
-            raise SourceProtocolError("tool_declaration_changed")
-        if required_scope(matching[0]) == "execute" and authorized_scope != "execute":
+    if not live_catalog:
+        if declared_tool.get("name") != name:
+            raise SourceProtocolError("tool declaration mismatch")
+        if required_scope(declared_tool) == "execute" and authorized_scope != "execute":
             raise SourceProtocolError("permission_denied")
-        result = session.request(3, "tools/call", {"name": name, "arguments": arguments})
+    from .mcp_principal_admission import owner_bound, validate_principal, validate_owner_arguments
+    if owner_bound(registration.source_id):
+        validate_principal(verified_principal)
+        validate_owner_arguments(arguments)
+    elif verified_principal is not None:
+        raise SourceProtocolError("unexpected_provider_identity")
+    rpc_id = 3
+    if invocation_id is not None:
+        from .agentops_invocation_trace import valid_id
+        if registration.source_id not in ("android", "agentops") or not valid_id(invocation_id):
+            raise SourceProtocolError("invalid invocation id")
+        rpc_id = invocation_id
+    if timeout > 30:
+        from .android_execution_contract import STDIO_SECONDS
+        if registration.source_id != "android" or name != "scenario_run" or timeout != STDIO_SECONDS:
+            raise SourceProtocolError("invalid tool timeout")
+    options = {}
+    if verified_principal is not None:
+        options = {"verified_principal": verified_principal, "authorized_scope": authorized_scope}
+    from . import android_path_timing as timing
+    measure = (expected_scope is not None or (registration.source_id == "agentops"
+               and name == "status" and authorized_scope == "read" and live_catalog
+               and not arguments))
+    started = time.monotonic_ns()
+    with _Session(registration, timeout, **options) as session:
+        session.initialize()
+        if measure:
+            timing.record("provider_initialize_ms", timing.elapsed(started))
+        started = time.monotonic_ns()
+        from .mcp_provider_selection import catalog_params
+        current = _check_tool_list(session.request(2, "tools/list", catalog_params(registration, name)))
+        if measure:
+            timing.record("provider_list_ms", timing.elapsed(started))
+        matching = [tool for tool in current if tool.get("name") == name]
+        if live_catalog:
+            # Validate the entire live catalog exactly as node discovery does.
+            # Authorization and dispatch share this one fresh process.
+            from .mcp_source_policy import classify_source_catalog
+            try:
+                classified = classify_source_catalog(registration, current)
+            except (TypeError, ValueError) as exc:
+                raise SourceProtocolError("invalid source tool declaration",
+                                          stage="discovery") from exc
+            matching = [tool for tool in classified["read"] + classified["execute_required"]
+                        if tool["name"] == name]
+            if len(matching) != 1:
+                raise SourceProtocolError("tool_not_found", stage="discovery")
+        elif len(matching) != 1 or matching[0] != declared_tool:
+            raise SourceProtocolError("tool_declaration_changed")
+        scope = required_scope(matching[0])
+        if scope == "execute" and authorized_scope != "execute":
+            raise SourceProtocolError("permission_denied")
+        if expected_scope is not None and scope != expected_scope:
+            raise SourceProtocolError("tool_declaration_changed")
+        started = time.monotonic_ns()
+        result = session.request(rpc_id, "tools/call", {"name": name, "arguments": arguments})
+        if registration.source_id == "android":
+            meta = result.get("_meta")
+            if type(meta) is dict and "gway.android_path_timing" in meta:
+                raw = meta.pop("gway.android_path_timing")
+                if not meta:
+                    result.pop("_meta")
+                if expected_scope is not None:
+                    timing.merge(raw, timing.USB_FIELDS)
+        if measure:
+            timing.record("provider_handler_ms", timing.elapsed(started))
         if type(result.get("content")) is not list:
             raise SourceProtocolError("invalid tool result")
         return result

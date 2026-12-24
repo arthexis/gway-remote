@@ -15,12 +15,15 @@ import threading
 from functools import wraps
 from urllib.parse import urlencode, urlsplit
 
-from .mcp_bearer import BearerRegistry, COMBINED_SCOPE
+from .mcp_bearer import BearerRegistry, OPERATOR_SCOPE
 
 MAX_PENDING = 1024
 
 RESOURCE = "https://remote.arthexis.com/mcp"
 ISSUER = "https://remote.arthexis.com"
+ANDROID_CLIENT = "gway-remote-android"
+ANDROID_REDIRECT = ISSUER + "/oauth/android/callback"
+ANDROID_CONNECT = "/connect/android"
 
 
 def _challenge(verifier):
@@ -62,10 +65,15 @@ OAUTH_PAGE_STYLE = ("<style>body{font:1rem system-ui;background:#111827;color:#f
             "border:0;border-radius:.5rem;cursor:pointer}</style>")
 
 
-def _html(form_token, *, requested_scope="gway:read", selectable=False):
+def _html(form_token, *, requested_scope="gway:read", selectable=False, connect_path="/connect",
+          unified=False):
     """Show the requested scope. Only missing client scope permits user selection."""
+    if connect_path not in ("/connect", ANDROID_CONNECT):
+        raise ValueError("invalid_connect_path")
     scope_text = escape(requested_scope, quote=True)
     scope_choice = (
+        "<p>Connect with your operator bearer. This authorizes ordinary GWay Remote operations.</p>"
+        if unified else
         "<p>Client requested: <strong>" + scope_text + "</strong>.</p>"
         "<fieldset><legend>Authorize this connection</legend>"
         "<label><input type='radio' name='scope' value='gway:read' checked>"
@@ -84,7 +92,7 @@ def _html(form_token, *, requested_scope="gway:read", selectable=False):
             "<main><h1>Connect GWA Remote</h1><p>Enter a GWay Remote bearer "
             "issued on Watchtower for the permission shown below. The proof is "
             "not stored in the browser session.</p>"
-            "<form method='post' action='/connect'>"
+            + "<form method='post' action='" + connect_path + "'>"
             + scope_choice
             + "<input type='hidden' name='csrf' value='" + escape(form_token, quote=True) + "'>"
             "<label for='bearer'>GWay Remote bearer token</label>"
@@ -101,9 +109,9 @@ def _connect_error(scope):
             "<title>GWA Remote connection denied</title>" + OAUTH_PAGE_STYLE
             + "</head><body><main><h1>Connection not authorized</h1>"
             "<p>The requested permission was <strong>" + requested + "</strong>. "
-            "Use a valid bearer with that scope. For command execution, reconnect "
-            "from ChatGPT requesting <code>gway:execute</code> and enter an "
-            "execute-scoped bearer issued on Watchtower.</p>"
+            "Use a valid Watchtower bearer for the connection. After operator migration, "
+            "use an operator bearer issued by the trusted administrator; legacy tokens "
+            "do not gain privileges.</p>"
             "<p>Start a new connection from ChatGPT; this form cannot be reused. "
             "No token information is displayed.</p></main></body></html>")
 
@@ -119,13 +127,17 @@ def _serialized(method):
 class LinkFlow:
     """Ephemeral browser state; no token retained in session state."""
     def __init__(self, registry, *, client_id, redirect_uri, resource=RESOURCE):
-        if not client_id or not _safe_redirect(redirect_uri, redirect_uri):
+        from .mcp_bearer import PROBE_CLIENT
+        if not client_id or client_id == PROBE_CLIENT or not _safe_redirect(redirect_uri, redirect_uri):
             raise ValueError("pre_registered_https_redirect_required")
         if resource != RESOURCE:
             raise ValueError("unexpected_resource")
         self.callback_origin = _callback_origin(redirect_uri)
         self.registry = registry
         self.client_id = client_id
+        if client_id == ANDROID_CLIENT and redirect_uri != ANDROID_REDIRECT:
+            raise ValueError("android_redirect_mismatch")
+        self.connect_path = ANDROID_CONNECT if client_id == ANDROID_CLIENT else "/connect"
         self.redirect_uri = redirect_uri
         self.resource = resource
         self._lock = threading.RLock()
@@ -144,8 +156,11 @@ class LinkFlow:
             raise ValueError("invalid_client")
         if resource != self.resource or response_type != "code" or code_challenge_method != "S256":
             raise ValueError("invalid_request")
-        if scope not in (None, "gway:read", "gway:execute") or not isinstance(code_challenge, str) or len(code_challenge) != 43:
-            raise ValueError("invalid_scope_or_pkce")
+        combined_request = scope in ("gway:read gway:execute", "gway:execute gway:read")
+        if scope not in (None, "gway:read", "gway:execute") and not combined_request:
+            raise ValueError("invalid_scope")
+        if not isinstance(code_challenge, str) or len(code_challenge) != 43:
+            raise ValueError("invalid_pkce")
         if any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for c in code_challenge):
             raise ValueError("invalid_pkce")
         if not isinstance(state, str) or not 8 <= len(state) <= 2048:
@@ -158,10 +173,13 @@ class LinkFlow:
         # Explicit operator consent can grant a broader scope than a read-only
         # client requested (RFC 6749 section 3.3). The token response carries
         # the actual scope; no implicit escalation is permitted.
-        selectable = scope in (None, "gway:read")
+        unified = self.registry.operator_identity() is not None
+        selectable = not unified and (scope in (None, "gway:read") or combined_request)
+        requested_scope = OPERATOR_SCOPE if unified else ("gway:read" if combined_request else scope or "gway:read")
         self.pending[session] = (csrf, code_challenge, state, time.monotonic() + 300,
-                                 scope or "gway:read", selectable)
-        return session, _html(csrf, requested_scope=scope or "gway:read", selectable=selectable)
+                                 requested_scope, selectable, unified)
+        return session, _html(csrf, requested_scope=scope or "gway:read", selectable=selectable,
+                              connect_path=self.connect_path, unified=unified)
 
     @_serialized
     def connect(self, session, csrf, bearer, *, selected_scope=None):
@@ -172,21 +190,24 @@ class LinkFlow:
             raise ValueError("expired_session")
         if not isinstance(csrf, str) or not hmac.compare_digest(csrf, pending[0]):
             raise ValueError("csrf_denied")
+        unified = self.registry.operator_identity() is not None
+        if unified != pending[6]:
+            # A consent page rendered before enrollment is not the new operator
+            # consent. Discard it rather than reinterpreting a legacy proof.
+            raise ValueError("session_unavailable")
         scope = pending[4]
         if selected_scope is not None:
             if not pending[5] or selected_scope not in ("gway:read", "gway:execute"):
                 raise ValueError("scope_selection_denied")
             scope = selected_scope
-        if not self.registry.verify(bearer, required_scope=scope):
+        if unified:
+            if not self.registry.is_operator_parent(bearer):
+                raise ValueError("invalid_bearer")
+        elif not self.registry.verify(bearer, required_scope=scope):
             raise ValueError("invalid_bearer")
-        # The UI explicitly labels execute as "Read and execute". A combined
-        # parent may grant BOTH on that selection; old execute-only parents
-        # retain their former execute-only semantics. Never exceed the parent.
-        if (scope == "gway:execute" and
-                self.registry.verify(bearer, required_scope="gway:read")):
-            scope = COMBINED_SCOPE
         code = secrets.token_urlsafe(40)
-        self.codes[hashlib.sha256(code.encode()).digest()] = (pending[1], time.monotonic() + 60, bearer.split("_", 2)[1], scope)
+        self.codes[hashlib.sha256(code.encode()).digest()] = (
+            pending[1], time.monotonic() + 60, bearer.split("_", 2)[1], scope, unified)
         return self.redirect_uri + ("&" if "?" in self.redirect_uri else "?") + urlencode(
             {"code": code, "state": pending[2], "iss": ISSUER})
 
@@ -216,14 +237,18 @@ class LinkFlow:
         stored = self.codes.pop(hashlib.sha256(code.encode()).digest(), None)
         if stored is None or time.monotonic() > stored[1] or not hmac.compare_digest(stored[0], _challenge(code_verifier) or ""):
             raise ValueError("invalid_grant")
+        if stored[4] != (self.registry.operator_identity() is not None):
+            raise ValueError("invalid_grant")
         # The requested scope must match the pre-issued operator credential.
         # The derived credential cannot outlive or exceed its parent.
         return self.registry.issue_oauth_pair(
-            parent_id=stored[2], scope=stored[3], client_id=client_id)
+            parent_id=stored[2], scope=stored[3], client_id=client_id,
+            expected_operator_mode=stored[4])
 
     @_serialized
     def refresh(self, *, client_id, refresh_token, grant_type, resource=None):
-        if (client_id != self.client_id or resource not in (None, self.resource)
+        from .mcp_bearer import PROBE_CLIENT
+        if (client_id not in (self.client_id, PROBE_CLIENT) or resource not in (None, self.resource)
                 or grant_type != "refresh_token"):
             raise ValueError("invalid_grant")
         return self.registry.rotate_oauth_refresh(

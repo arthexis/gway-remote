@@ -15,7 +15,7 @@ PACKAGE = "com.arthexis.gwayremote"
 ORIGIN_PREFIX = "android:apk-key-hash:"
 
 
-def render(fingerprint):
+def render(fingerprint, *, app_links_only=False):
     if type(fingerprint) is not str:
         raise ValueError("invalid_certificate_fingerprint")
     hex_value = fingerprint.replace(":", "").upper()
@@ -25,7 +25,8 @@ def render(fingerprint):
     canonical = ":".join(hex_value[i:i+2] for i in range(0, 64, 2))
     origin = ORIGIN_PREFIX + base64.urlsafe_b64encode(cert).decode("ascii").rstrip("=")
     statements = [{
-        "relation": ["delegate_permission/common.get_login_creds"],
+        "relation": ["delegate_permission/common.handle_all_urls" if app_links_only
+                     else "delegate_permission/common.get_login_creds"],
         "target": {
             "namespace": "android_app",
             "package_name": PACKAGE,
@@ -38,16 +39,19 @@ def render(fingerprint):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--signing-cert-sha256", required=True)
+    parser.add_argument("--app-links-only", action="store_true",
+                        help="Render only the Android OAuth callback association, not passkeys")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    data, origin = render(args.signing_cert_sha256)
-    if args.output.exists() and args.output.is_symlink():
+    data, origin = render(args.signing_cert_sha256, app_links_only=args.app_links_only)
+    if args.output.is_symlink():
         raise ValueError("unsafe_output_path")
     args.output.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     args.output.write_text(data, encoding="utf-8")
     args.output.chmod(0o644)
     # Public signing certificate identity, never a secret or bearer.
-    print("Pinned Watchtower GWAY_WEBAUTHN_ANDROID_ORIGIN=" + origin)
+    if not args.app_links_only:
+        print("Pinned Watchtower GWAY_WEBAUTHN_ANDROID_ORIGIN=" + origin)
     print("Generated public Digital Asset Links at " + str(args.output))
     print("No service or route has been enabled.")
 

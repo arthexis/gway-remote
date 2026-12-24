@@ -1,28 +1,27 @@
-name: webOS TV automatic deployment
+name: webOS TV on-demand deployment
 on:
-  # Activate the new CI-gated webOS revision once the Remote backend
-  # (and its local retry timer) has successfully converged on gway-001.
-  workflow_run:
-    workflows: [Deploy GWay Remote backend]
-    types: [completed]
-  schedule:
-    - cron: '*/5 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: webos-tv-gway-001
+  group: gway-001-deployment
   cancel-in-progress: false
+  queue: max
 jobs:
   deploy:
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     name: Verify webOS main CI and deploy via gway-001
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 25
+    timeout-minutes: 41
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Deploy verified main and update TV when online
         shell: bash
-        run: bash scripts/deploy-webos-tv.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/operator-deploy-lock.sh
+          operator_deploy_lock_acquire
+          python3 -IB gway_remote/canary_deploy.py
+          bash scripts/deploy-webos-tv.sh

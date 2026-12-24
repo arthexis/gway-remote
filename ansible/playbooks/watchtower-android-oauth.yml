@@ -1,0 +1,247 @@
+---
+# Scope: the existing Watchtower TLS gateway and its isolated OAuth link service.
+- name: Activate existing Watchtower Android OAuth without adding credentials
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: true
+  vars:
+    snippet: /etc/nginx/snippets/gway-remote-locations.conf
+    site: /etc/nginx/sites-enabled/remote.arthexis.com
+    assoc_dir: /var/lib/gway-mcp-android
+    assoc: /var/lib/gway-mcp-android/public/assetlinks.json
+    override_dir: /etc/systemd/system/gway-mcp-link.service.d
+    override: /etc/systemd/system/gway-mcp-link.service.d/70-android-oauth.conf
+    issuer: https://remote.arthexis.com
+    signer: ead21dc9471b403e1331a87d5a67f1e86a2a52a3ae2a5d40ffd8c468d3afc7ce
+    marker: '# {mark} GWAY ANDROID OAUTH'
+    enable_contents: "[Service]\nEnvironment=GWAY_MCP_ANDROID_OAUTH_ENABLED=1\n"
+  tasks:
+    - name: Check existing root-managed configuration
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - "{{ snippet }}"
+        - "{{ assoc_dir }}"
+        - "{{ assoc_dir }}/public"
+        - "{{ assoc }}"
+        - "{{ override_dir }}"
+        - "{{ override }}"
+      register: paths
+    - name: Require safe paths in the existing gateway
+      ansible.builtin.assert:
+        that:
+          - paths.results[0].stat.isreg | default(false)
+          - paths.results[0].stat.uid == 0
+          - not paths.results[0].stat.wgrp and not paths.results[0].stat.woth
+          - not item.stat.exists or (item.stat.uid == 0 and not item.stat.islnk
+            and not item.stat.wgrp and not item.stat.woth
+            and ((item.item in [assoc, override] and item.stat.isreg)
+            or (item.item not in [assoc, override] and item.stat.isdir)))
+      loop: "{{ paths.results[1:] }}"
+      no_log: true
+    - name: Save exact existing site and snippet
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: ["{{ site }}", "{{ snippet }}"]
+      register: snapshots
+      no_log: true
+    - name: Read existing managed assets only when present
+      ansible.builtin.slurp:
+        src: "{{ item.item }}"
+      loop: ["{{ paths.results[3] }}", "{{ paths.results[5] }}"]
+      when: item.stat.exists
+      register: originals
+      no_log: true
+    - name: Require existing TLS include and one provider of Android paths
+      ansible.builtin.assert:
+        that:
+          - "'include /etc/nginx/snippets/gway-remote-locations.conf;' in (snapshots.results[0].content | b64decode)"
+          - "'location = /api/v1/health {' in (snapshots.results[1].content | b64decode)"
+          - >-
+            '# BEGIN GWAY ANDROID OAUTH' in (snapshots.results[1].content | b64decode)
+            or not ((snapshots.results[1].content | b64decode)
+            is search('location[^\n]*(/connect/android|/oauth/android/callback|assetlinks\.json)'))
+      no_log: true
+    - name: Check public association before taking ownership
+      become: false
+      ansible.builtin.uri:
+        url: "{{ issuer }}/.well-known/assetlinks.json"
+        status_code: [200, 404]
+        follow_redirects: none
+        use_proxy: false
+        timeout: 8
+      register: live_before
+    - name: Refuse an existing unmanaged external association
+      ansible.builtin.assert:
+        that:
+          - live_before.status == 404 or '# BEGIN GWAY ANDROID OAUTH' in (snapshots.results[1].content | b64decode)
+    - name: Prepare verified public signer with no passkey association
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -B
+          - -c
+          - >-
+            import runpy,sys;
+            s=runpy.run_path(sys.argv[1]); print(s['render'](sys.argv[2],app_links_only=True)[0],end='')
+          - "{{ playbook_dir }}/../../scripts/render-passkey-assetlinks.py"
+          - "{{ signer }}"
+      register: asset
+      changed_when: false
+    - name: Preserve pre-existing associations and flags
+      ansible.builtin.assert:
+        that:
+          - not paths.results[3].stat.exists or (originals.results[0].content | b64decode | from_json) == (asset.stdout | from_json)
+          - not paths.results[5].stat.exists or (originals.results[1].content | b64decode) == enable_contents
+      no_log: true
+    - name: Validate existing full Nginx configuration
+      ansible.builtin.command: nginx -t
+      changed_when: false
+    - name: Require existing OAuth service before any edit
+      ansible.builtin.command: systemctl is-active --quiet gway-mcp-link.service
+      changed_when: false
+    - name: Activate only the isolated Android OAuth client and routes
+      block:
+        - name: Ensure dedicated directories only
+          ansible.builtin.file:
+            path: "{{ item.item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+          loop: ["{{ paths.results[1] }}", "{{ paths.results[2] }}", "{{ paths.results[4] }}"]
+          when: not item.stat.exists
+        - name: Publish exact Android application association
+          ansible.builtin.copy:
+            dest: "{{ assoc }}"
+            owner: root
+            group: root
+            mode: '0644'
+            content: "{{ asset.stdout }}\n"
+          when: not paths.results[3].stat.exists
+        - name: Enable only the existing link service's Android client
+          ansible.builtin.copy:
+            dest: "{{ override }}"
+            owner: root
+            group: root
+            mode: '0644'
+            content: "{{ enable_contents }}"
+          register: client_enable
+          when: not paths.results[5].stat.exists
+        - name: Add only exact managed Android paths to existing TLS vhost
+          ansible.builtin.blockinfile:
+            path: "{{ snippet }}"
+            create: false
+            marker: "{{ marker }}"
+            block: "{{ lookup('ansible.builtin.file', playbook_dir + '/../../deploy/mcp-bearer/nginx-android-oauth.conf.disabled') }}"
+          register: route_enable
+        - name: Reject conflicting Nginx route before reloading
+          ansible.builtin.command: nginx -t
+          changed_when: false
+        - name: Restart only the isolated OAuth link service with the opt-in
+          ansible.builtin.systemd:
+            name: gway-mcp-link.service
+            daemon_reload: true
+            state: restarted
+          when: client_enable.changed
+        - name: Reload HTTPS gateway only when routes changed
+          ansible.builtin.systemd:
+            name: nginx.service
+            state: reloaded
+          when: route_enable.changed
+        - name: Verify exact public certificate association
+          become: false
+          ansible.builtin.uri:
+            url: "{{ issuer }}/.well-known/assetlinks.json"
+            return_content: true
+            follow_redirects: none
+            use_proxy: false
+            timeout: 8
+          register: live_asset
+          # nginx reload acknowledges the signal before new workers accept TLS.
+          # Require both the status and the exact JSON; old-worker HTML is never parsed.
+          until: live_asset.status | default(0) == 200 and (live_asset.json | default([])) == (asset.stdout | from_json)
+          retries: 5
+          delay: 2
+          no_log: true
+        - name: Verify callback is only a no-store fallback
+          become: false
+          ansible.builtin.uri:
+            url: "{{ issuer }}/oauth/android/callback"
+            follow_redirects: none
+            use_proxy: false
+            timeout: 8
+          register: live_callback
+          until: live_callback.status | default(0) == 200 and 'no-store' in (live_callback.cache_control | default(''))
+          retries: 4
+          delay: 2
+        - name: Verify legacy OAuth metadata and PKCE still respond
+          become: false
+          ansible.builtin.uri:
+            url: "{{ issuer }}/.well-known/oauth-authorization-server"
+            follow_redirects: none
+            use_proxy: false
+            timeout: 8
+          register: original_oauth
+          failed_when: original_oauth.json.issuer != issuer or 'S256' not in original_oauth.json.code_challenge_methods_supported
+      rescue:
+        - name: Diagnose the local TLS vhost without exposing response bodies
+          become: false
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/curl
+              - --noproxy
+              - '*'
+              - --silent
+              - --show-error
+              - --max-time
+              - '4'
+              - --resolve
+              - remote.arthexis.com:443:127.0.0.1
+              - --output
+              - /dev/null
+              - --write-out
+              - '%{http_code}'
+              - "{{ issuer }}/.well-known/assetlinks.json"
+          register: origin_status
+          changed_when: false
+          failed_when: false
+        - name: Report only bounded activation diagnostics
+          ansible.builtin.debug:
+            msg:
+              asset_status: "{{ (live_asset | default({})).status | default('unavailable') }}"
+              callback_status: "{{ (live_callback | default({})).status | default('unavailable') }}"
+              origin_asset_status: "{{ origin_status.stdout | default('unavailable') }}"
+        - name: Restore exact existing proxy snippet
+          ansible.builtin.copy:
+            dest: "{{ snippet }}"
+            content: "{{ snapshots.results[1].content | b64decode }}"
+            owner: root
+            group: root
+            mode: "{{ paths.results[0].stat.mode }}"
+          no_log: true
+        - name: Remove only the files newly created by this activation
+          ansible.builtin.file:
+            path: "{{ item.item }}"
+            state: absent
+          loop: ["{{ paths.results[3] }}", "{{ paths.results[5] }}"]
+          when: not item.stat.exists
+        - name: Validate restored Nginx config before reload
+          ansible.builtin.command: nginx -t
+          changed_when: false
+        - name: Restore existing OAuth link service
+          ansible.builtin.systemd:
+            name: gway-mcp-link.service
+            daemon_reload: true
+            state: restarted
+          when: client_enable.changed | default(false)
+        - name: Restore existing HTTPS configuration
+          ansible.builtin.systemd:
+            name: nginx.service
+            state: reloaded
+          when: route_enable.changed | default(false)
+        - name: Do not claim partial activation
+          ansible.builtin.fail:
+            msg: Android OAuth activation failed and previous configuration was restored.

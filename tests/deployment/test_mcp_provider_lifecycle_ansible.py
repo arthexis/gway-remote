@@ -20,7 +20,7 @@ from gway_remote.mcp_source_stdio import list_source_tools
 class MCPProviderLifecycleAnsibleTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-core unavailable")
     def test_ansible_fixture_lifecycle(self):
-        playbook = Path(__file__).resolve().parents[2] / "ansible/playbooks/test-mcp-provider-lifecycle.yml"
+        playbook = Path(__file__).resolve().parents[2] / "tests/deployment/fixtures/test-mcp-provider-lifecycle.yml"
         with tempfile.TemporaryDirectory(prefix="gway474-", dir="/tmp") as temporary:
             root = Path(temporary)
             directory = root / "providers"

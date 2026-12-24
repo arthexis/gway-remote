@@ -1,0 +1,67 @@
+---
+- name: Classify the complete rollback outcome
+  ansible.builtin.set_fact:
+    mcp_rollback_result: >-
+      {{ 'rollback_healthy' if
+         not (mcp_rollback_pointer.failed | default(true)) and
+         not (mcp_rollback_pointer.skipped | default(false)) and
+         not (mcp_rollback_oauth_unit.failed | default(true)) and
+         not (mcp_rollback_gateway_unit.failed | default(true)) and
+         not (mcp_rollback_reload.failed | default(true)) and
+         not (mcp_rollback_gateway_restart.failed | default(false)) and
+         not (mcp_rollback_oauth_restart.failed | default(false)) and
+         (mcp_rollback_gateway_check.status | default(0) == 405) and
+         (mcp_rollback_oauth_check.status | default(0) == 200) and
+         (mcp_rollback_oauth_check.json.issuer | default('') == 'https://remote.arthexis.com') and
+         (mcp_rollback_oauth_check.json.authorization_response_iss_parameter_supported | default(false) | bool) and
+         ((mcp_rollback_oauth_check.json.code_challenge_methods_supported | default([]) | type_debug) == 'list') and
+         ('S256' in (mcp_rollback_oauth_check.json.code_challenge_methods_supported | default([])))
+         else 'rollback_unhealthy' }}
+
+- name: Record private post-rollback diagnostics
+  become: true
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - "{{ mcp_source }}/scripts/mcp-deployment-receipt.py"
+      - --correlation-id
+      - "{{ mcp_correlation.stdout }}"
+      - --stage
+      - rollback
+      - --rollback
+      - "{{ mcp_rollback_result }}"
+  register: mcp_rollback_receipt
+  failed_when: false
+  changed_when: false
+  no_log: true
+
+- name: Reopen gateway admission only after verified rollback
+  become: true
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+      - --operation
+      - finish
+      - --revision
+      - "{{ mcp_original_target.stdout.split('/')[1] }}"
+      - --token
+      - "{{ mcp_correlation.stdout }}"
+      - --verified
+  changed_when: true
+  when: mcp_rollback_result == 'rollback_healthy'
+
+- name: Stop on failed MCP release activation
+  ansible.builtin.fail:
+    msg: >-
+      MCP release activation failed; complete rollback result:
+      {{ mcp_rollback_result }};
+      gateway HTTP health: {{ 'healthy' if mcp_rollback_gateway_check.status | default(0) == 405 else 'unhealthy' }};
+      OAuth HTTP health: {{ 'healthy' if mcp_rollback_oauth_check.status | default(0) == 200 and
+        mcp_rollback_oauth_check.json.issuer | default('') == 'https://remote.arthexis.com' and
+        mcp_rollback_oauth_check.json.authorization_response_iss_parameter_supported | default(false) | bool and
+        (mcp_rollback_oauth_check.json.code_challenge_methods_supported | default([]) | type_debug) == 'list' and
+        'S256' in (mcp_rollback_oauth_check.json.code_challenge_methods_supported | default([])) else 'unhealthy' }};
+      receipt: {{ 'written' if mcp_rollback_receipt.rc | default(1) == 0 else 'unavailable' }};
+      correlation: {{ mcp_correlation.stdout }}.

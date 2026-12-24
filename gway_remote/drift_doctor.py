@@ -30,6 +30,21 @@ _SOURCE_FILES = ("ansible/roles/gway_remote/tasks/main.yml",
                  "ansible/roles/gway_remote/tasks/node-mcp-deploy.yml",
                  "ansible/playbooks/watchtower-mcp.yml",
                  "ansible/playbooks/watchtower-enrollment-refresh.yml")
+# P3.1: the ordinary role now composes fixed, unconditional sibling phases.
+# These names are a read-only source review allowlist, not a role dispatcher.
+_ROLE_PHASES = frozenset((
+    "receiver-preflight.yml", "core-prepare.yml", "receiver-policy.yml",
+    "core-package.yml", "receiver-preactivation.yml", "controller-policy.yml",
+    "provider-policy.yml", "receiver-activate.yml", "core-cli.yml", "core-verify.yml",
+    "controller-agentops-policy.yml", "auxiliary-sound.yml", "auxiliary-github-health.yml",
+    "auxiliary-runner-watchdog.yml", "auxiliary-webos.yml",
+))
+_WATCHTOWER_PHASES = frozenset("tasks/watchtower/" + name for name in (
+    "mcp-preflight.yml", "mcp-unit-snapshot.yml", "mcp-activate.yml",
+    "mcp-inventory.yml", "mcp-units.yml", "mcp-gateway-http.yml",
+    "mcp-oauth-http.yml", "mcp-restore.yml", "mcp-rollback-http.yml",
+    "mcp-rollback-receipt.yml", "mcp-finish.yml",
+))
 _ORIGINS = ("https://github.com/arthexis/gway-remote",
             "https://github.com/arthexis/gway-remote.git",
             "git@github.com:arthexis/gway-remote.git")
@@ -156,6 +171,33 @@ def _bounded_command_output(argv, *, maximum, env, timeout=5):
                 proc.wait(timeout=2)
 
 
+def _expanded_role_source(main, read_phase, *, phases=_ROLE_PHASES):
+    """Scan the bounded, fixed profile imports without parsing or running YAML."""
+    seen = set()
+
+    def expand(source):
+        chunks = [source]
+        for line in source.splitlines():
+            match = re.fullmatch(r"\s*ansible\.builtin\.import_tasks:\s*(.*?)\s*", line)
+            if match:
+                name = match.group(1)
+                if name not in phases:
+                    raise ValueError("unreviewed_role_phase")
+            elif phases == _ROLE_PHASES and re.fullmatch(r"\s*ansible\.builtin\.include_tasks:\s*appliance-auxiliary\.yml\s*", line):
+                # Health units were separated from main earlier. Scan the
+                # fixed auxiliary recipe, not arbitrary dynamic includes.
+                name = "appliance-auxiliary.yml"
+            else:
+                continue
+            if name in seen:
+                raise ValueError("repeated_role_phase")
+            seen.add(name)
+            chunks.append(expand(read_phase(name)))
+        return "\n".join(chunks)
+
+    return expand(main)
+
+
 def _git_source(checkout, *, run=subprocess.run):
     """Read one local, operator-selected Git checkout; never fetch remote HEAD."""
     unknown = {"state": "unknown", "revision": None, "inventory_digest": None,
@@ -191,6 +233,14 @@ def _git_source(checkout, *, run=subprocess.run):
         # Fetch only checked-in fixed Ansible sources. None is executed.
         files = [get("show", "HEAD:" + path, maximum=_MAX_SOURCE).decode("utf-8")
                  for path in _SOURCE_FILES]
+        files[0] = _expanded_role_source(
+            files[0], lambda name: get(
+                "show", "HEAD:ansible/roles/gway_remote/tasks/" + name,
+                maximum=_MAX_SOURCE).decode("utf-8"))
+        files[2] = _expanded_role_source(
+            files[2], lambda name: get(
+                "show", "HEAD:ansible/playbooks/" + name,
+                maximum=_MAX_SOURCE).decode("utf-8"), phases=_WATCHTOWER_PHASES)
         rule_scan = _retired_rules(files)
         return {"state": "local_checkout", "revision": sha,
                 "inventory_digest": hashlib.sha256(inventory).hexdigest(),

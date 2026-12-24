@@ -60,6 +60,38 @@ def selected_user(path=IDENTITY_CONFIG, *, hostname=None):
     return user
 
 
+def required_selected_user(path=IDENTITY_CONFIG):
+    """Read explicit protected policy for deployment verification, no fallback.
+
+    Missing policy must force provisioning instead of certifying a legacy
+    receiver. Runtime selected_user retains its existing compatibility behavior.
+    """
+    config = Path(path)
+    directory = os.open(config.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise PermissionError("unsafe executor identity directory")
+        fd = os.open(config.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise PermissionError("unsafe executor identity policy")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                raw = stream.read(1025)
+            if len(raw) > 1024:
+                raise ValueError("oversized executor identity policy")
+            payload = json.loads(raw)
+            if type(payload) is not dict or set(payload) != {"user"}:
+                raise ValueError("invalid executor identity policy")
+            return validated_account(payload["user"]).pw_name
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
 def state_dir(user):
     if user == DEFAULT_USER:
         return DEFAULT_STATE_DIR
@@ -88,3 +120,35 @@ def command_environment(user=None):
         except FileNotFoundError:
             pass
     return env
+
+
+def require_account(user=None):
+    """Only the root-configured per-node account may run the protocol."""
+    chosen = selected_user()
+    if user is not None and user != chosen:
+        raise PermissionError("executor identity mismatch")
+    if os.geteuid() != pwd.getpwnam(chosen).pw_uid:
+        raise PermissionError("executor effective user mismatch")
+
+
+def read_identity_transition(path, *, expected_uid=0):
+    """Read a protected transition journal without acquiring or changing fences."""
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd) as stream:
+        info=os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=expected_uid or info.st_mode&0o077 or info.st_size>4096:
+            raise PermissionError("unsafe identity transition journal")
+        data=json.load(stream)
+    if (type(data) is not dict or set(data)!={"previous","target","token","phase","selected"}
+            or data["phase"] not in ("pending","complete","rolled_back")
+            or not isinstance(data["token"],str) or not re.fullmatch("[0-9a-f]{32}",data["token"])
+            or data["selected"] not in (data["previous"],data["target"])
+            or data["previous"]==data["target"]):
+        raise ValueError("invalid identity transition journal")
+    for user in (data["previous"],data["target"]):
+        validated_account(user)
+    return data
+

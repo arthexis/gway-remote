@@ -33,25 +33,22 @@ data class FeatureSpec(
 }
 
 object FeatureRegistry {
-    // MCP Access is a local, inert entry until Watchtower announces gated
-    // WebAuthn issuer availability; this does not grant local token authority.
     private val homeOperationIds = setOf("system", "agent-ops")
     private val registered = OperationRegistry.operations.filter { it.visibility == OperationVisibility.PALETTE }.map { operation ->
         FeatureSpec(operation.id, operation.label, operation.icon, operation.keywords,
             FeatureKind.OPERATION, operation,
             if (operation.id in homeOperationIds) FeatureGroup.HOME else FeatureGroup.TOOLS)
     } + listOf(
+        FeatureSpec("odoo-opportunities", "Oportunidades", "file-text",
+            setOf("odoo", "crm", "oportunidades", "pendientes", "consentimiento", "ventas"),
+            FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
         FeatureSpec("odoo-quotations", "Cotizaciones", "file-text",
             setOf("odoo", "cotizaciones", "presupuesto", "pdf", "ventas"),
             FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
-        FeatureSpec("deployments", "Deployments", "rocket",
+        FeatureSpec("deployments", "Despliegues", "rocket",
             setOf("deploy", "repositories", "follow", "release"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
-        FeatureSpec("mcp-access", "MCP Access", "key-round",
-            setOf("passkey", "webauthn", "bearer", "token", "revoke"), FeatureKind.LOCAL_PANEL,
-            group = FeatureGroup.HOME),
-        FeatureSpec("github-health", "GitHub Health", "github",
-            setOf("github", "ci", "alerts", "watch"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.HOME),
-        FeatureSpec("app-update", "App update", "update",
+        FeatureSpec("liturgia", "Liturgia", "file-text", setOf("biblia", "lecturas", "misal"), FeatureKind.LOCAL_PANEL),
+        FeatureSpec("app-update", "Actualizaciones de la app", "update",
             setOf("apk", "release", "install", "upgrade"), FeatureKind.LOCAL_PANEL, group = FeatureGroup.SETTINGS)
     )
 

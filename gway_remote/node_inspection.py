@@ -69,8 +69,8 @@ def snapshot_from_path(path):
                     }
                     rotation = db.execute(
                         "SELECT previous_host_public_key,next_host_public_key,created_at "
-                        "FROM host_identity_rotations WHERE device=? AND state='committed' "
-                        "ORDER BY created_at DESC LIMIT 1", (device,)
+                        "FROM host_identity_rotations WHERE device=? AND state='committed' AND created_at>=? "
+                        "AND next_host_public_key=? ORDER BY created_at DESC LIMIT 1", (device, created, host)
                     ).fetchone()
                     if rotation:
                         node["host_identity"]["rotation"] = {

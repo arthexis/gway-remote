@@ -1,0 +1,89 @@
+---
+# Runs only after the existing guarded application activation.
+- name: Install private Drive socket units
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - arthexis-drive.socket
+    - arthexis-drive@.service
+  register: drive_units
+  when: not (arthexis_provider_only | default(false) | bool)
+- name: Ensure the private Drive socket is active
+  ansible.builtin.systemd:
+    name: arthexis-drive.socket
+    enabled: true
+    daemon_reload: true
+    state: "{{ 'restarted' if drive_units.changed else 'started' }}"
+  when: not (arthexis_provider_only | default(false) | bool)
+- name: Check active socket and exact fixed release entrypoint
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import os, pathlib, stat, subprocess, sys
+        source = pathlib.Path(sys.argv[1])
+        assert pathlib.Path("/opt/arthexis/current").resolve(strict=True) == source
+        assert subprocess.run(["systemctl", "is-active", "--quiet", "arthexis-drive.socket"],
+                              timeout=5).returncode == 0
+        assert not os.path.lexists("/opt/arthexis/.activation-pending")
+        p = source / "scripts/drive-provider-bridge.py"
+        s = p.lstat()
+        assert stat.S_ISREG(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o022
+        assert s.st_mode & 0o111
+        s = pathlib.Path("/run/arthexis-drive.sock").lstat()
+        assert stat.S_ISSOCK(s.st_mode) and s.st_uid == 0 and stat.S_IMODE(s.st_mode) == 0o660
+      - "{{ source }}"
+  changed_when: false
+- name: Verify actual private socket discovery before advertising Drive
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import json, subprocess, sys
+        bridge = sys.argv[1]
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                        "clientInfo": {"name": "deployment-discovery", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        ]
+        raw = "".join(json.dumps(r) + chr(10) for r in requests)
+        result = subprocess.run(
+            ["/usr/sbin/runuser", "-u", "ubuntu", "--", "/usr/bin/env", "-i",
+             "PATH=/usr/bin:/bin", bridge], input=raw, text=True,
+            capture_output=True, check=True, timeout=20)
+        first, second = map(json.loads, result.stdout.splitlines())
+        assert first["id"] == 1 and first["result"]["protocolVersion"] == "2025-03-26"
+        assert second["id"] == 2
+        import re
+        tools = second["result"]["tools"]
+        assert type(tools) is list and len(tools) <= 64
+        names = set()
+        for tool in tools:
+            assert type(tool) is dict
+            name = tool["name"]
+            assert type(name) is str and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name)
+            assert name not in names
+            names.add(name)
+            schema = tool["inputSchema"]
+            assert type(schema) is dict and schema.get("type") == "object"
+            annotations = tool.get("annotations", {})
+            assert type(annotations) is dict
+            for key in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
+                assert key not in annotations or type(annotations[key]) is bool
+      - "{{ source }}/scripts/drive-provider-bridge.py"
+  changed_when: false
+- name: Publish exact owner-bound provider manifest atomically
+  ansible.builtin.copy:
+    dest: /etc/gway-mcp-providers/arthexis.json
+    owner: root
+    group: root
+    mode: '0644'
+    content: "{{ {'source_id': 'arthexis', 'revision': arthexis_revision, 'executable': source + '/scripts/drive-provider-bridge.py', 'argv': [source + '/scripts/drive-provider-bridge.py']} | to_json }}\n"

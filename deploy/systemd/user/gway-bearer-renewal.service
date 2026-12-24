@@ -1,0 +1,12 @@
+[Unit]
+Description=Check configured GWAY credential renewals
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/local/bin/gway-remote bearer-renewal run
+TimeoutStartSec=600
+NoNewPrivileges=yes
+PrivateTmp=yes

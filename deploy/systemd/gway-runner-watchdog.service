@@ -1,0 +1,20 @@
+[Unit]
+Description=GWay Remote alert-only Actions runner watchdog
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ gway_remote_runner_user }}
+Group={{ gway_remote_runner_user }}
+Environment=HOME={{ gway_remote_runner_passwd.ansible_facts.getent_passwd[gway_remote_runner_user][4] }}
+Environment=PYTHONPATH=/opt/gway-remote
+EnvironmentFile={{ gway_remote_runner_passwd.ansible_facts.getent_passwd[gway_remote_runner_user][4] }}/.config/gway-remote/github-health.env
+ExecStart=/usr/bin/python3 -m gway_remote.runner_recovery
+TimeoutStartSec=50
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths={{ gway_remote_runner_passwd.ansible_facts.getent_passwd[gway_remote_runner_user][4] }}/.local/state/gway-remote

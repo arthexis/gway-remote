@@ -132,3 +132,23 @@ def test_existing_device_rejected(e):
         db.execute("INSERT INTO devices VALUES('gway-014','active')")
     with pytest.raises(PreparationRejected):
         ledger.prepare("gway-014",pub)
+
+
+def test_prepared_card_uses_current_watchtower_ledger(tmp_path):
+    from gway_remote.watchtower_enrollment_ledger import EnrollmentRejected, Ledger
+
+    path = tmp_path / "enrollment.db"
+    watchtower = Ledger(path, network="10.8.0.0/24", gateway="10.8.0.1")
+    cards = DeferredPreparations(path, sealing_key=Fernet.generate_key())
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    ident = cards.prepare("gway-014", base64.urlsafe_b64encode(public).decode().rstrip("="))["id"]
+    claim = cards.claim(ident, *sign(cards, key, ident))
+    secret = claim["bootstrap_url"].rsplit("/", 1)[-1]
+    session = watchtower.bootstrap_session(secret)
+    assert session["device"] == "gway-014"
+    assert not session["replace"]
+    assert not session["repair_host_identity"]
+    cards.revoke(ident)
+    with pytest.raises(EnrollmentRejected):
+        watchtower.bootstrap_session(secret)

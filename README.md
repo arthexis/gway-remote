@@ -196,8 +196,15 @@ sudo -v
 
 Do not install the `ansible` metapackage on Jammy: it can replace the distro
 `ansible-core` package with Ansible 2.10, which cannot parse this role. Run
-`deploy.sh` as the ordinary operator after the `sudo -v` credential check; the
+deploy.sh as the ordinary operator after the sudo credential check; the
 playbook retains its existing non-root invocation and privilege escalation.
+The wrapper accepts the documented staging, local preview/list modes and
+explicit provisioning variables (JSON object or a single key=value). It
+rejects inventory/connection and partial-task overrides; use a separately
+reviewed direct Ansible invocation for advanced provisioning. Preview modes
+never start Watchtower's supervised activation. An ordinary no-argument
+deployment verifies the committed installed CLI and receiver bytes before
+certifying a same-revision deployment; this is not a mobile/API health receipt.
 
 From the repository checkout, with a trusted inventory containing a
 `gway_remote` host group and a configured SSH connection:
@@ -256,31 +263,37 @@ that attempt is marked installed.
 
 The appliance batch includes `arthexis/gway-agent-ops` as a fourth trusted repository. Manual `Appliance Deploy` calls `deploy-batch --now` and can install a green, merged Agent Ops main revision. The installer verifies the exact Git SHA, creates an isolated versioned Python environment under `~/.local/share/gway-agent-ops/releases/`, checks `agent --help`, and atomically updates `~/.local/bin/agent`. It does **not** adopt Codex credentials, execute GitHub issues, or start a daemon. `--now` bypasses only the quiet period, not SHA/CI verification or one-attempt policy. A separate Remote-to-Agent Ops interface and field verification are required before the mobile surface can assign the LCD Sound test issue.
 
-## Immutable backend migration — increment 1 (staging only)
+## Canonical immutable CLI staging (optional)
 
-An explicit operator command stages a versioned CLI zipapp **without activating
-it**:
+An explicit operator command prepares the committed CLI artifact **without
+activating it**:
 
 ```sh
 ./deploy.sh --stage-release
 ```
 
-The non-root operator retains an owner lock while Ansible builds a verified
-root-owned `/opt/gway-remote/releases/<full-git-SHA>/gway-remote.pyz`
-and `REVISION` marker. The staged artifact passes its independent `--help`
-probe. Repeating the same stage command checks the existing immutable release.
-Modified/untracked package sources and unsafe symlinked release directories
-are refused.
+The non-root operator retains the existing owner deployment lock. Ansible
+delegates staging to the same immutable artifact helper used by receiver and
+CLI installation. It writes a root-owned release at
+`/opt/gway-remote/releases/<full-git-SHA>/`, containing `gway-remote.pyz`,
+`REVISION`, `SOURCE.json` and `CLI_SHA256`. The exact committed file set,
+revision, hashes, executable envelope and independent `--help` probe are verified before
+publication. Repeating the command revalidates the stage without rewriting it.
+Modified/untracked package sources, unsafe paths and altered stages are refused.
 
-The normal `./deploy.sh`, `/usr/local/bin/gway-remote`, existing deployment
-workflow, Mobile API user service, WireGuard configuration, bearer tokens,
-runtime data, and deployed-commit marker are **unchanged**. This increment
-does not activate, restart, rollback or prune. A staged release is not proof
-that the Mobile API is serving it.
+The ordinary reviewed deployment remains the only activation path. If it
+installs the exact receiver revision and a matching, protected CLI stage with
+complete source and executable digest evidence exists, the normal CLI installer
+may reuse its verified bytes. A
+missing, legacy or invalid stage is not an activation prerequisite: the CLI
+is rebuilt from the verified receiver manifest, without changing or executing
+the rejected stage. Explicit legacy watch repair never consults staging.
 
-Later increments will introduce health-gated `current`/`previous` cutover,
-rollback and finally `--prune`. Do not manually replace the live executable
-with a staged zipapp.
+Staging itself does not change the installed CLI, receiver or MCP pointer,
+Mobile API service, Watchtower, credentials, runtime data or deployment
+receipts. It neither activates nor prunes releases and is not evidence that
+the Mobile API serves the staged revision. Do not manually replace the live
+executable with a staged zipapp.
 
 ### Inline MCP execution results
 
@@ -295,3 +308,30 @@ output bounds and durable request IDs remain unchanged.
 ## Pending PR integration (draft only)
 
 The `integration/pending-prs` branch is a staging branch based on `main`, not a deployable release. Its integration PR tracks #534, #535, #536, #537, #538, #539, #506, #459, #427 and #405 individually. Changes are admitted one at a time only after their source HEAD, exact patches, overlap, tests and security implications are checked. In particular, #506 enables scheduled production convergence and must not be activated by an integration merge without separate approval. Preserve source PRs as Draft where applicable; never assume CI from their earlier HEADs applies to the integrated tree. No deploy, automatic merge or production activation is authorized by this document.
+
+### Android notifications
+
+On a provisioned Activity Feed producer:
+
+```sh
+gway-remote notify "Build completed" --message "Protected CI is green" --severity success
+```
+
+The command durably queues a `notification.requested` CloudEvent in the existing feed outbox. Its category is `notification`; the normal feed flusher delivers it to Watchtower. A pending receipt is not proof of phone delivery. For deterministic retries use the same `--id` and `--time` with an identical message. Existing publisher grants are intentionally unchanged: an operator must explicitly review and add the exact `notification.requested` type to the intended producer's existing grant on Watchtower before sending. Do not widen node, repository, or source grants. An unauthorized event is dead-lettered by the existing publisher policy.
+
+The production Android app shows the receipt in Home Activity Feed and posts a private native notification through the dedicated GWay notifications channel. Enable Android notification permission/channel in system settings. Existing WorkManager performs a check when the app opens and periodically (15-minute minimum; Android may delay work due to battery, network or force-stop). This is **not real-time push**. No new cloud service, Firebase credentials or network listener is installed. Native alerts are limited to new receipts received in the last 24 hours and the newest 400 feed receipts per check; older entries remain in the retained feed. The USB canary remains isolated. Notification content is private on the lock screen. A tap opens the app; it does not execute commands. See #842.
+
+
+For the two explicitly reviewed notification producers, use the existing interactive Watchtower root console. Extend the existing 001 grant without rotating credentials:
+
+```sh
+gway-remote feed-provision gway-001 --enable-notifications
+```
+
+After installing the managed CLI and verifying the pinned installation-user route on ABB, provision a new notification-only publisher:
+
+```sh
+gway-remote feed-provision ocpp-abb-1 --notifications
+```
+
+Neither operation grants execute access. If a producer already exists, use the existing-grant extension rather than attempting to replace its policy. Both commands require the existing operator confirmation and console access.

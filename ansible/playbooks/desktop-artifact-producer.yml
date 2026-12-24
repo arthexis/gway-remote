@@ -1,0 +1,131 @@
+---
+# Independent receiver-side staging; no gateway deployment or capture grant.
+- name: Stage desktop artifact producer on approved canary
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+  vars:
+    artifact_source_files:
+      - artifact_store.py
+      - desktop_capture.py
+      - desktop_artifact.py
+    artifact_release: "/opt/gway-desktop-artifacts/{{ gway_artifact_revision }}"
+  tasks:
+    - name: Require explicit canary approval and pinned source
+      ansible.builtin.assert:
+        that:
+          - ansible_hostname == 'gway-001'
+          - gway_artifact_authorize | default(false) | bool
+          - gway_artifact_revision | default('') is match('^[0-9a-f]{40}$')
+          - artifact_release == '/opt/gway-desktop-artifacts/' + gway_artifact_revision
+          - artifact_source_files == ['artifact_store.py', 'desktop_capture.py', 'desktop_artifact.py']
+    - name: Verify committed revision
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}/../..", rev-parse, HEAD]
+      register: artifact_head
+      changed_when: false
+      failed_when: artifact_head.rc != 0 or artifact_head.stdout != gway_artifact_revision
+    - name: Verify reviewed source and playbook unchanged
+      ansible.builtin.command:
+        argv: "{{ ['git', '-C', playbook_dir + '/../..', 'status', '--porcelain', '--untracked-files=all', '--', 'ansible/playbooks/desktop-artifact-producer.yml'] + (artifact_source_files | map('regex_replace', '^', 'gway_remote/') | list) }}"
+      register: artifact_status
+      changed_when: false
+      failed_when: artifact_status.rc != 0 or artifact_status.stdout != ''
+    - name: Inspect managed directories
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /opt
+        - /opt/gway-desktop-artifacts
+        - "{{ artifact_release }}"
+        - "{{ artifact_release }}/gway_remote"
+        - /etc/gway-mcp-providers
+      register: artifact_dirs
+    - name: Refuse unsafe directories
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists or (item.stat.isdir and not item.stat.islnk and item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth)
+      loop: "{{ artifact_dirs.results }}"
+    - name: Stage root-owned release directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /opt/gway-desktop-artifacts
+        - "{{ artifact_release }}"
+        - "{{ artifact_release }}/gway_remote"
+        - /etc/gway-mcp-providers
+    - name: Inspect release file destinations
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop: "{{ [artifact_release + '/desktop-artifact-mcp', artifact_release + '/gway_remote/__init__.py', '/etc/gway-mcp-providers/desktop_artifact.json'] + (artifact_source_files | map('regex_replace', '^', artifact_release + '/gway_remote/') | list) }}"
+      register: artifact_files
+    - name: Refuse unsafe existing release files
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists or (item.stat.isreg and not item.stat.islnk and item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth)
+      loop: "{{ artifact_files.results }}"
+    - name: Inspect private spool
+      ansible.builtin.stat:
+        path: /var/lib/gway-desktop-artifacts
+        follow: false
+      register: artifact_spool
+    - name: Refuse unsafe existing spool
+      ansible.builtin.assert:
+        that:
+          - not artifact_spool.stat.exists or (artifact_spool.stat.isdir and not artifact_spool.stat.islnk and artifact_spool.stat.pw_name == 'arthe' and artifact_spool.stat.mode == '0700')
+    - name: Provision private spool for existing installer identity
+      ansible.builtin.file:
+        path: /var/lib/gway-desktop-artifacts
+        state: directory
+        owner: arthe
+        mode: '0700'
+    - name: Copy pinned modules
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../gway_remote/{{ item }}"
+        dest: "{{ artifact_release }}/gway_remote/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop: "{{ artifact_source_files }}"
+    - name: Install minimal package initializer
+      ansible.builtin.copy:
+        content: '"""Pinned desktop artifact producer."""'
+        dest: "{{ artifact_release }}/gway_remote/__init__.py"
+        owner: root
+        group: root
+        mode: '0644'
+    - name: Install fixed entrypoint
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          cd {{ artifact_release }} || exit 1
+          exec /usr/bin/python3 -E -s -m gway_remote.desktop_artifact
+        dest: "{{ artifact_release }}/desktop-artifact-mcp"
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Verify declarations without capture
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -E
+          - -s
+          - -c
+          - "from gway_remote.desktop_artifact import declarations; assert len(declarations()) == 4 and all(not t['annotations']['readOnlyHint'] for t in declarations())"
+      args:
+        chdir: "{{ artifact_release }}"
+      changed_when: false
+    - name: Publish internal provider only
+      ansible.builtin.copy:
+        content: "{{ {'source_id': 'desktop_artifact', 'revision': gway_artifact_revision, 'executable': artifact_release + '/desktop-artifact-mcp', 'argv': [artifact_release + '/desktop-artifact-mcp']} | to_json }}\n"
+        dest: /etc/gway-mcp-providers/desktop_artifact.json
+        owner: root
+        group: root
+        mode: '0644'

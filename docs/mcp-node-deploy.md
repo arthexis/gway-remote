@@ -11,6 +11,11 @@ are both required. The provider's trusted manifest supplies the application,
 checkout, runner and pinned 40-character revision; the MCP caller supplies
 **none** of those filesystem paths or commands.
 
+- `node_deploy_discovery` (`gway:read`): reads the live provider declarations
+  on the attested node, returning only canonical source IDs, fixed aliases,
+  pinned target revisions and declaration status. `declared` does not prove
+  runner availability or an installed application revision. Enrollment
+  capability inventory is separate and is not live deployment discovery.
 - `node_deploy_preview` (`gway:read`): verifies current Watchtower eligibility,
   pinned SSH node identity and a correlated node declaration. The caller's
   optional `revision` is `main` only. The response returns the installed
@@ -26,6 +31,13 @@ checkout, runner and pinned 40-character revision; the MCP caller supplies
   correlated node receipt. A caller may not use another principal's ID, change
   the application/revision, or treat an unverified response as success.
 
+The code-owned aliases `gway-lcd-sound` and `gway-agent-ops` normalize to
+`lcd_sound` and `agentops` before preview, request binding and status checks.
+The provider installation revision and declared deployment target are distinct.
+`main` selects the already installed target pin; it does not fetch or refresh it.
+A provider-owned provisioning workflow must refresh and publish a verified pin
+before a new request. Existing requests stay bound to their original pin.
+
 The request carries `node`, `application`, optional `revision="main"`,
 and a server-reconciled `request_id` for start/status. It carries no shell
 arguments, sudo target, systemd unit, checkout path or arbitrary SHA. The old
@@ -39,6 +51,118 @@ states and Git checkout HEAD must not be presented as proof that a particular
 application release is installed. The integration does not implement a general
 rollback of application releases; its Ansible executor identity cutover has a
 separate verified atomic SSH/sudoers/identity compensation path.
+
+## Managed deployment cleanup (#1043)
+
+The existing typed deployment broker launches its exact pinned worker in a
+transient unit under the configured non-root systemd user manager. The runner's
+existing 1800-second deadline is unchanged; the unit has the existing stop
+grace and runtime margin. Generic node_exec retains its ordinary 60-second
+budget. Do not use generic node_exec or the retired local unmanaged broker
+run command to install providers.
+
+Before invoking the declaration, the worker durably binds the request,
+declaration digest, kernel boot, cgroup and mount namespace under the provider
+lock. Runner exit or timeout is only a staged outcome. The next status poll
+or deployment admission reconciles that exact binding using the same independent
+kernel cleanup check as node_exec. Only verified empty/removed cgroup (or a
+verified changed boot) allows terminal publication and removal of the durable
+provider fence. Missing or ambiguous evidence retains the fence. A timed-out
+runner remains running with cleanup_pending and runner_timeout until that
+proof exists; the terminal outcome is failed with no invented exit code.
+A crash without a staged outcome remains uncertain even after verified cleanup.
+A different request cannot invoke a runner while cleanup is pending; the same
+ID never replays. An unresolved legacy running aggregate without a kernel
+binding requires operator review and is not automatically retired.
+
+This proves cleanup only for the bound unit under the trusted recipe contract,
+not arbitrary privileged work deliberately moved outside its cgroup. The
+existing user manager cannot necessarily signal sudo/Ansible descendants
+(confirmed by gway-001 incident requests a2162026121402120000000000000044
+and a2202026121400040000000000000012). A surviving privileged process
+therefore blocks further broker deployments rather than releasing the fence.
+No new sudo grant, privileged helper, daemon, or claim of guaranteed privileged
+termination is introduced. Provider recipes remain responsible for service
+activation and application rollback; runtime health never substitutes for
+cleanup proof or retroactively changes a timeout to success.
+
+Rollout requires independently draining legacy deployment workers and checking
+the existing selected user's systemd manager and cgroup-v2 identity on each
+eligible node (including the ABB deployment-only receiver). If unavailable,
+stop rather than fall back to detached or privileged execution. This PR's
+disposable fixtures do not certify a live privileged termination or ABB
+manager availability; those operational gates remain separately authorized.
+
+### Package replacement admission
+
+Ordinary compatible updates do not freeze admission. Each process resolves
+its package directory at import, and both generic executor workers and typed
+deployment workers start from that exact immutable release. Installed release
+directories are retained, so a queued launch, running worker or rollback does
+not depend on the mutable package pointer.
+
+A matching positive `LIVE_PACKAGE_COMPATIBILITY` declaration in the two
+immutable releases is the reviewed contract for concurrent ledger readers and
+writers. Do not retain this value across an incompatible SQLite, receipt or
+authorization-contract change. Compatible replacement uses the existing
+installer lock, atomic pointer switch, import verification and rollback.
+Watchtower keeps its release/rollback journal and checks primary gate ownership
+without opening or freezing the auxiliary coordination ledgers. Existing explicit fences and unfinished journals must
+not be overwritten or cleared by an ordinary update.
+
+The typed broker still serializes its claim with the existing node admission
+gate when exceptional maintenance is in progress. It retains the provider
+lock, per-request lock, exact declaration and revision checks, durable staged
+outcome and independent cgroup cleanup evidence. A pending deployment cleanup
+prevents a conflicting deployment, not compatible package replacement.
+Historical receipts remain unchanged, and duplicate requests never replay.
+
+The first installation of a release declaring live compatibility, and
+unmarked or incompatible legacy transitions, require explicit owner maintenance authorization (`--maintenance-transition`
+on the existing installer/stager, or `gway_remote_maintenance_transition=true` /
+`mcp_maintenance_transition=true` on the respective Ansible play). Ordinary
+updates refuse these transitions before acquiring a gate or switching the
+pointer. After that one-time adoption, matching epochs take the compatible path.
+The reviewed forward memory-admission adoption (epoch 1/capability 3 to
+epoch 2/capability 4, gateway profile ledger 2 to 3) is also handled by the
+ordinary exact-revision installer. It is not a live-compatible update:
+the node uses its existing local admission fence and bounded drain, and
+Watchtower uses only its primary execution ledger fence. AgentOps coordination
+and canary coordination ledgers are not opened or frozen. Existing ownership,
+drain, verification, rollback and receipt checks remain in force; reverse
+and unrecognized transitions still require explicit maintenance. The ordinary gway-001 backend pair refuses to automatically
+transition a pre-v3 broker: use the existing operator-owned maintenance
+boundary after independently quiescing legacy ingress and direct deployment
+routes. No cross-host freeze/thaw choreography is performed by the ordinary
+backend pair. A failed transition must be reconciled against the existing
+journal and its exact ownership; do not retry deployment or force thaw.
+The ABB receiver remains separately operated. No new service, privilege,
+maintenance database or timeout is introduced.
+
+## Provider ownership and applicability (#724)
+
+The gway-001 audit identifies three currently authorized broker applications:
+`repo` (existing), `lcd_sound` and `agentops`. The latter two register
+their runner via root-controlled provider publication from clean detached
+full-SHA checkouts owned by the existing installation user. No client-supplied
+paths or fresh credentials are involved. Their provider repositories document
+the staging and pin-refresh procedure. Existing declaration targets are retained
+on ordinary provider republication; an explicit approved pin refresh is
+required to change the desired target. Do not prune a referenced checkout.
+
+`android` is part of GWay Remote's deployment, not a separate independently
+authorized broker application. `ocpp` and `odoo` have separate service
+deployment ownership and live operational constraints; `webos` has its
+own device deployment flow. All four remain without broker declarations until
+a separately reviewed revision-pinned runner and node authorization exist.
+Runtime sidecars (for example AgentOps runtime metadata) are not applications.
+Inventory and provider presence alone never confer deployment eligibility.
+
+Sanitized failures include invalid/unknown application, disabled provider,
+missing/invalid declaration, declaration drift, permission denied, missing
+request and transport/protocol unavailability. A correlated run error is
+reported without releasing or retrying an uncertain dispatch claim. Preview
+and discovery do not change node state.
 
 ## Read-only workspace inspection (integration #538)
 

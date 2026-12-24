@@ -1,0 +1,33 @@
+---
+- name: Verify gateway health independently after rollback
+  ansible.builtin.uri:
+    url: http://127.0.0.1:19010/mcp
+    method: GET
+    follow_redirects: none
+    use_proxy: false
+    status_code: 405
+    timeout: 3
+  register: mcp_rollback_gateway_check
+  retries: 10
+  delay: 2
+  until: mcp_rollback_gateway_check.status | default(0) == 405
+  failed_when: false
+  changed_when: false
+  no_log: true
+
+- name: Verify OAuth health independently after rollback
+  ansible.builtin.uri:
+    url: http://127.0.0.1:19012/.well-known/oauth-authorization-server
+    method: GET
+    follow_redirects: none
+    use_proxy: false
+    status_code: 200
+    return_content: true
+    timeout: 3
+  register: mcp_rollback_oauth_check
+  retries: 10
+  delay: 2
+  until: mcp_rollback_oauth_check.status | default(0) == 200
+  failed_when: false
+  changed_when: false
+  no_log: true

@@ -56,7 +56,7 @@ class LinkFlowTests(unittest.TestCase):
     def test_operator_execute_proof_links_without_per_command_approval(self):
         with tempfile.TemporaryDirectory() as d:
             registry = BearerRegistry(Path(d) / "tokens.db")
-            read_proof = registry.issue()
+            read_proof = registry.issue(scope="gway:feed-publish", operator_approved=True)
             execute_proof = registry.issue(scope="gway:execute", operator_approved=True)
             flow = LinkFlow(registry, client_id=CLIENT, redirect_uri=URI)
             verifier = "x" * 43
@@ -79,14 +79,14 @@ class LinkFlowTests(unittest.TestCase):
             self.assertEqual(token["scope"], "gway:execute")
             self.assertTrue(BearerVerifier(registry.path).verify(
                 token["access_token"], required_scope="gway:execute"))
-            self.assertFalse(BearerVerifier(registry.path).verify(token["access_token"]))
+            self.assertTrue(BearerVerifier(registry.path).verify(token["access_token"]))
             self.assertEqual(BearerVerifier(registry.path).execution_principal(
                 token["access_token"]), execute_proof.split("_", 2)[1])
 
     def test_omitted_scope_requires_explicit_operator_choice_for_execute(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = BearerRegistry(Path(directory) / "tokens.db")
-            read_proof = registry.issue()
+            read_proof = registry.issue(scope="gway:feed-publish", operator_approved=True)
             execute_proof = registry.issue(scope="gway:execute", operator_approved=True)
             flow = LinkFlow(registry, client_id=CLIENT, redirect_uri=URI)
             verifier = "x" * 43
@@ -101,7 +101,7 @@ class LinkFlowTests(unittest.TestCase):
             self.assertIn("value='gway:read' checked", page)
             self.assertIn("value='gway:execute'", page)
             with self.assertRaisesRegex(ValueError, "^invalid_bearer$"):
-                flow.connect(session, flow.pending[session][0], execute_proof)
+                flow.connect(session, flow.pending[session][0], read_proof)
             session, _ = flow.begin(**params)
             from urllib.parse import parse_qs, urlsplit
             dest = flow.connect(session, flow.pending[session][0], execute_proof,
@@ -113,7 +113,7 @@ class LinkFlowTests(unittest.TestCase):
             self.assertEqual(token["scope"], "gway:execute")
             self.assertTrue(BearerVerifier(registry.path).verify(
                 token["access_token"], required_scope="gway:execute"))
-            self.assertFalse(BearerVerifier(registry.path).verify(token["access_token"]))
+            self.assertTrue(BearerVerifier(registry.path).verify(token["access_token"]))
             session, _ = flow.begin(**params)
             with self.assertRaisesRegex(ValueError, "^invalid_bearer$"):
                 flow.connect(session, flow.pending[session][0], read_proof,
@@ -122,7 +122,7 @@ class LinkFlowTests(unittest.TestCase):
     def test_explicit_read_scope_requires_consent_and_valid_execute_proof(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = BearerRegistry(Path(directory) / "tokens.db")
-            read_proof = registry.issue()
+            read_proof = registry.issue(scope="gway:feed-publish", operator_approved=True)
             execute_proof = registry.issue(scope="gway:execute", operator_approved=True)
             flow = LinkFlow(registry, client_id=CLIENT, redirect_uri=URI)
             verifier = "x" * 43

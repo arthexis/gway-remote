@@ -1,0 +1,45 @@
+name: Watchtower-local Odoo read opt-in
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [prepare, reconcile, verify, upgrade, upgrade-vehicles, verify-vehicles, upgrade-quotes, verify-quotes, upgrade-blog, verify-blog, upgrade-preview, verify-preview]
+        required: true
+      odoo_revision:
+        description: Exact staged Odoo revision, required for upgrade
+        type: string
+        required: false
+      request_id:
+        type: string
+        required: true
+run-name: Watchtower Odoo read · ${{ inputs.phase }} · ${{ inputs.request_id }}
+permissions:
+  contents: read
+concurrency:
+  group: gway-001-deployment
+  queue: max
+  cancel-in-progress: false
+jobs:
+  optin:
+    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare or verify only the approved local opportunity read
+        shell: bash
+        env:
+          ODOO_REVISION: ${{ inputs.odoo_revision }}
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(id -un)" = arthe
+          if [ "$PHASE" = upgrade ] || [ "$PHASE" = upgrade-vehicles ] || [ "$PHASE" = upgrade-quotes ] || [ "$PHASE" = upgrade-blog ] || [ "$PHASE" = upgrade-preview ]; then
+            /usr/bin/timeout -k 5 110 /usr/bin/python3 -I scripts/watchtower-odoo-local-optin.py "$PHASE" "$ODOO_REVISION"
+          else
+            /usr/bin/timeout -k 5 110 /usr/bin/python3 -I scripts/watchtower-odoo-local-optin.py "$PHASE"
+          fi

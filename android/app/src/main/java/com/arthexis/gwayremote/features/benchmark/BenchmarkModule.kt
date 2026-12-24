@@ -41,7 +41,7 @@ internal fun BenchmarkModule(endpoint: String, token: String) {
     DisposableEffect(Unit) { onDispose { benchmarkStop.set(true) } }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ModuleHeader("Benchmark", "Authenticated echo and read-only status · connected node")
+            ModuleHeader("Medir rendimiento", "Eco autenticado y consulta de estado de solo lectura")
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (mode in BenchmarkMode.entries) {
                     FilterChip(selected = benchmarkMode == mode, onClick = { benchmarkInput = benchmarkInput.copy(mode = mode) },

@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import fcntl
 from pathlib import Path
 
+from .canary_deploy import health as canary_health
 from .deployment_sound import DeploymentSound, installation_finished
 from .attempt_policy import plan
 from .attempts import DEFAULT_DIR, attempted_shas, read_attempts, mark
@@ -27,7 +28,8 @@ INSTALLERS = {
 def appliance_lock(path=LOCK_PATH):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+") as handle:
+    from .canary_deploy import transaction
+    with transaction(), path.open("a+") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -68,6 +70,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                         results.append({"name": name, "sha": sha, "status": "blocked",
                                         "reason": "main SHA changed during deployment"})
                         continue
+                    canary_health()
                     filename = log_filename(name, sha)
                     mark(name, sha, "started", directory, log=filename)
                     notify = DeploymentSound(name, revision=sha)
@@ -117,6 +120,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                    for state in snapshot):
                 return {"decision": "stale", "reason": "main revision changed",
                         "results": results}
+            canary_health()
             filename = log_filename(name, sha)
             # Persist before running; an interrupted attempt is never auto-retried.
             mark(name, sha, "started", directory, log=filename)
@@ -162,18 +166,26 @@ def manual_execute(client, name, sha, installer, directory=DEFAULT_DIR):
             raise ValueError("manual SHA requires successful main CI")
         if attempted_shas(directory).get(name, "").lower() == sha.lower():
             return {"decision": "idle", "reason": "SHA already attempted"}
-        filename = log_filename(name, sha)
-        mark(name, sha, "started", directory, log=filename)
-        notify = DeploymentSound(name, revision=sha)
-        notify("deploy-started")
-        try:
-            with capture_log(directory, filename):
-                installer(sha)
-        except Exception as exc:
-            notify("deploy-failed")
-            mark(name, sha, "failed", directory, error=exc, log=filename)
-            raise
-        installation_finished(notify, name, sha)
-        outcome = "staged" if name == "gway-bastion" else "installed"
-        mark(name, sha, outcome, directory, log=filename)
-        return {"decision": "completed", "name": name, "sha": sha, "status": outcome}
+        if main_head(client, repo).lower() != sha.lower():
+            raise ValueError("manual SHA changed during CI check")
+        return _run_locked_attempt(name, sha, installer, directory)
+
+
+def _run_locked_attempt(name, sha, installer, directory):
+    """Persist one exact installation attempt under the existing appliance lock."""
+    canary_health()
+    filename = log_filename(name, sha)
+    mark(name, sha, "started", directory, log=filename)
+    notify = DeploymentSound(name, revision=sha)
+    notify("deploy-started")
+    try:
+        with capture_log(directory, filename):
+            installer(sha)
+    except Exception as exc:
+        notify("deploy-failed")
+        mark(name, sha, "failed", directory, error=exc, log=filename)
+        raise
+    installation_finished(notify, name, sha)
+    outcome = "staged" if name == "gway-bastion" else "installed"
+    mark(name, sha, outcome, directory, log=filename)
+    return {"decision": "completed", "name": name, "sha": sha, "status": outcome}

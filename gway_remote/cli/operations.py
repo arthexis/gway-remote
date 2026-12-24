@@ -13,9 +13,17 @@ def register(subparsers, targets, names):
     if "hardware" in names:
         hardware_parser = subparsers.add_parser("hardware", help="Read-only optional local RTC and ambient thermometer")
         hardware_parser.add_argument("--json", action="store_true")
+        hardware_parser.add_argument("--extended", action="store_true",
+                                     help="Include additional host telemetry")
+        hardware_parser.add_argument("--filesystem", action="append", default=[],
+                                     metavar="PATH", help="Inspect an additional absolute path (repeatable)")
     if "network" in names:
         network_parser = subparsers.add_parser("network", help="Read-only eth0/wlan0/wlan1 network snapshot")
         network_parser.add_argument("--json", action="store_true")
+        network_parser.add_argument("--topology", action="store_true",
+                                    help="Include physical carrier and IPv4 default route")
+        network_parser.add_argument("--interface", action="append", default=[],
+                                    metavar="NAME", help="Include an additional interface (repeatable)")
     if "mcp" in names:
         mcp = subparsers.add_parser("mcp", help="Read-only node-owned MCP diagnostics")
         sections = mcp.add_subparsers(dest="mcp_section", required=True)
@@ -40,7 +48,10 @@ def register(subparsers, targets, names):
         plan.add_argument("--json", action="store_true")
     if "doctor" in names:
         drift = subparsers.add_parser("doctor", help="Read-only local Git/inventory/runtime drift diagnosis")
-        drift.add_argument("--checkout", metavar="PATH",
+        source = drift.add_mutually_exclusive_group()
+        source.add_argument("--from-stdin", action="store_true",
+                            help="Diagnose a public node_list, node_capabilities or node_inspect JSON snapshot")
+        source.add_argument("--checkout", metavar="PATH",
                            help="Optional local Git checkout on main (never fetches GitHub)")
         drift.add_argument("--json", action="store_true")
     if "logs" in names:
@@ -50,6 +61,17 @@ def register(subparsers, targets, names):
 
 def dispatch(args, parser):
     if args.command == "doctor":
+        if args.from_stdin:
+            import sys
+            from ..snapshot_doctor import from_stream, render
+            try:
+                report = from_stream(sys.stdin.buffer)
+            except (ValueError, OSError, RecursionError):
+                parser.exit(2, "gway-remote: invalid doctor snapshot\n")
+            print(json.dumps(report, sort_keys=True) if args.json else render(report))
+            if report.get("attention", 1):
+                parser.exit(1)
+            return True
         from ..drift_doctor import doctor, format_report
         try:
             report = doctor(checkout=args.checkout)
@@ -118,13 +140,27 @@ def dispatch(args, parser):
         return True
     if args.command == "network":
         from ..network_diagnostics import inspect, format_network
-        result = inspect()
+        try:
+            extra = getattr(args, "interface", [])
+            topology = getattr(args, "topology", False)
+            result = inspect(extra_interfaces=extra, topology=topology) if extra or topology else inspect()
+        except ValueError as exc:
+            parser.error(str(exc))
         print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_network(result))
         return True
     if args.command == "hardware":
-        from ..hardware_diagnostics import inspect, format_hardware
-        result = inspect()
-        print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_hardware(result))
+        paths = getattr(args, "filesystem", [])
+        if paths or getattr(args, "extended", False):
+            from ..hardware_extended import inspect_extended, format_extended
+            try:
+                result = inspect_extended(paths)
+            except ValueError as exc:
+                parser.error(str(exc))
+            print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_extended(result))
+        else:
+            from ..hardware_diagnostics import inspect, format_hardware
+            result = inspect()
+            print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_hardware(result))
         return True
     if args.command == "logs":
         from ..logs import list_logs, read_log

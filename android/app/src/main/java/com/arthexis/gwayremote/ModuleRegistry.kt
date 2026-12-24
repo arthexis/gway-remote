@@ -75,6 +75,13 @@ object ModuleRegistry {
     }
 
     val modules: List<AppModule> get() = registered
+    val drawerModules: List<AppModule> get() = registered.filter { parentOf(it.id) == null }
+
+    fun parentOf(id: String): String? = when (id) {
+        "app-update" -> HOME
+        "benchmark" -> SETTINGS
+        else -> null
+    }
     fun get(id: String): AppModule? = registered.firstOrNull { it.id == id }
 }
 

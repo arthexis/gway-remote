@@ -18,6 +18,10 @@ class MemoryWireGuard(WireGuard):
     def has_peer(self, public_key, address):
         return self.confirm and self.peers.get(public_key) == address
 
+    def peer_addresses(self, public_key):
+        address = self.peers.get(public_key)
+        return {address} if address is not None else None
+
     def remove_peer(self, public_key):
         if self.refuse_removal:
             raise AssertionError("fail-forward must not remove peers")

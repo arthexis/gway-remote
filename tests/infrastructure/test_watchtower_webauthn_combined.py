@@ -66,17 +66,17 @@ class CombinedIssuerTests(unittest.TestCase):
             self.assertTrue(verifier.verify(token["bearer"], required_scope=scope))
             self.assertTrue(self.registry.verify(token["bearer"], required_scope=scope))
         self.assertTrue(verifier.verify(previous_read, required_scope="gway:read"))
-        self.assertFalse(verifier.verify(previous_read, required_scope="gway:execute"))
+        self.assertTrue(verifier.verify(previous_read, required_scope="gway:execute"))
         self.assertTrue(verifier.verify(previous_exec, required_scope="gway:execute"))
-        self.assertFalse(verifier.verify(previous_exec, required_scope="gway:read"))
+        self.assertTrue(verifier.verify(previous_exec, required_scope="gway:read"))
 
-        # Combined parents can delegate either SINGLE requested scope, never more.
+        # Legacy requested scopes resolve to the canonical operator grant.
         parent_id = token["bearer_id"]
         for scope in BOTH:
             pair = self.registry.issue_oauth_pair(
                 parent_id=parent_id, scope=scope, client_id="chatgpt")
             self.assertTrue(verifier.verify(pair["access_token"], required_scope=scope))
-            self.assertFalse(verifier.verify(
+            self.assertTrue(verifier.verify(
                 pair["access_token"], required_scope=(BOTH[1] if scope == BOTH[0] else BOTH[0])))
             rotated = self.registry.rotate_oauth_refresh(
                 token=pair["refresh_token"], client_id="chatgpt")
@@ -85,6 +85,42 @@ class CombinedIssuerTests(unittest.TestCase):
         self.assertNotIn(token["bearer"].encode(), self.registry.path.read_bytes())
         self.assertNotIn(token["bearer"].encode(), self.receipts.path.read_bytes())
         self.assertNotIn(token["bearer"].encode(), self.ledger.path.read_bytes())
+
+    def test_signed_operator_issuance_preserves_enrolled_identity(self):
+        anchor = self.registry.issue(scope="gway:execute", operator_approved=True)
+        root = anchor.split("_", 2)[1]
+        self.registry.initialize_operator(principal=root, passkey_principal="admin",
+                                          operator_approved=True)
+        first, second = self.signed_issue(), self.signed_issue()
+        verifier = BearerVerifier(self.registry.path)
+        self.assertNotEqual(first["bearer_id"], second["bearer_id"])
+        for token in (first, second):
+            self.assertEqual(token["scopes"], BOTH)
+            self.assertEqual(verifier.execution_principal(token["bearer"]), root)
+            self.assertEqual(verifier.federated_principal(token["bearer"], scope="read"), root)
+        self.registry.revoke(first["bearer_id"])
+        self.assertFalse(verifier.verify(first["bearer"]))
+        self.assertTrue(verifier.verify(second["bearer"]))
+        self.assertEqual(verifier.execution_principal(second["bearer"]), root)
+        with sqlite3.connect(self.receipts.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM receipts").fetchone()[0], 2)
+        # An allowlisted administrator who is not the enrolled operator cannot
+        # start the unified issuer ceremony.
+        self.issuer.admins = frozenset({"admin", "other"})
+        with self.assertRaises(PermissionError):
+            self.issuer.begin_combined(principal="other", intent=self.intent())
+
+    def test_console_initialization_does_not_require_passkey_but_existing_signed_issuer_works(self):
+        console = self.registry.issue_operator(operator_approved=True)
+        stable = BearerVerifier(self.registry.path).execution_principal(console)
+        self.assertEqual(self.registry.operator_identity(), (stable, ""))
+        self.issuer.admins = frozenset({"admin", "other"})
+        with self.assertRaises(PermissionError):
+            self.issuer.begin_combined(principal="admin", intent=self.intent())
+        self.issuer.admins = frozenset({"admin"})
+        signed = self.signed_issue()
+        self.assertEqual(BearerVerifier(self.registry.path).execution_principal(signed["bearer"]), stable)
+        self.assertEqual(self.registry.operator_identity(), (stable, "admin"))
 
     def test_wrong_intent_and_replay_never_mint(self):
         intent = self.intent()
@@ -189,7 +225,7 @@ class CombinedIssuerTests(unittest.TestCase):
         tokens = flow.redeem(
             client_id="chatgpt", code=code, redirect_uri=flow.redirect_uri,
             code_verifier=verifier, grant_type="authorization_code", resource=RESOURCE)
-        self.assertEqual(tokens["scope"], "gway:execute gway:read")
+        self.assertEqual(tokens["scope"], "gway:execute")
         for scope in BOTH:
             self.assertTrue(self.registry.verify(tokens["access_token"], required_scope=scope))
         rotated = flow.refresh(
@@ -204,14 +240,9 @@ class CombinedIssuerTests(unittest.TestCase):
             resource=RESOURCE, response_type="code",
             code_challenge=challenge, code_challenge_method="S256",
             state="valid-state-legacy", scope="gway:execute")
-        callback = flow.connect(session, flow.pending[session][0], legacy)
-        code = parse_qs(urlsplit(callback).query)["code"][0]
-        old_tokens = flow.redeem(
-            client_id="chatgpt", code=code, redirect_uri=flow.redirect_uri,
-            code_verifier=verifier, grant_type="authorization_code", resource=RESOURCE)
-        self.assertEqual(old_tokens["scope"], "gway:execute")
-        self.assertFalse(self.registry.verify(old_tokens["access_token"],
-                                              required_scope="gway:read"))
+        with self.assertRaises(ValueError):
+            flow.connect(session, flow.pending[session][0], legacy)
+        self.assertTrue(self.registry.verify(legacy, required_scope="gway:read"))
 
     def test_explicit_signed_revoke_is_single_use_and_bound_to_id(self):
         issued = self.signed_issue()

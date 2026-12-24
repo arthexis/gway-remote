@@ -6,10 +6,8 @@ imports no SSH, subprocess, os.system or execution service and makes no writes.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-import hashlib
 import json
 import re
-import secrets
 
 SCHEMA_VERSION = 1
 MAX_COMMAND_BYTES = 4096
@@ -25,18 +23,204 @@ DEFAULT_LIMITS = {
     "tasks_max": 32,
     "concurrent_jobs_per_node": 1,
 }
+# Candidate profiles require independent, explicit gateway and node opt-in.
+# The ordinary v1 operation and its 60-second default remain unchanged.
+PROFILE_PROTOCOL_VERSION = 2
+MEMORY_PROFILE_VERSION = 3
+PROFILE_SLOT_COSTS = {"default": 1, "standard": 2, "extended": 3}
+PROFILE_MEMORY_BYTES = {"standard": 512 * 2**20, "extended": 2**30}
+DEFAULT_MEMORY_BYTES = DEFAULT_LIMITS["memory_max_bytes"]
+MAX_PROFILE_MEMORY_CAPACITY = 2 * 2**30
+PROFILE_SUBMIT_OPERATION = "submit_profile"
+PROFILE_CAPABILITIES_OPERATION = "runtime_profiles"
+PROFILE_POLICY = "/etc/gway-remote/experimental-runtime-profiles.json"
+PROFILE_RPC_SECONDS = 15
+# /mcp's deployed upstream inactivity budget is 35s. Keep experimental
+# start replies below it; neither budget is a job runtime deadline.
+PROFILE_START_BRIDGE_SECONDS = 32
+PROFILE_START_WORK_SECONDS = 29
+EXPERIMENTAL_RUNTIME_PROFILES = {"standard": 300, "extended": 900}
+SYSTEMD_RUNTIME_MARGIN_SECONDS = 10
+STALE_RUNTIME_MARGIN_SECONDS = 30
+SYSTEMD_STOP_GRACE_SECONDS = 2
+LAUNCH_ACK_SECONDS = 10
+UNIT_PROBE_SECONDS = 5
+
+
+def experimental_runtime_seconds(profile):
+    if type(profile) is not str or profile not in EXPERIMENTAL_RUNTIME_PROFILES:
+        raise ValueError("unsupported experimental runtime profile")
+    return EXPERIMENTAL_RUNTIME_PROFILES[profile]
+
+
+def profile_memory_bytes(profile):
+    experimental_runtime_seconds(profile)
+    return PROFILE_MEMORY_BYTES[profile]
+
+
+def auto_candidates(runtime_seconds, memory_mib):
+    """Ordered concrete profiles. None is the existing ordinary v1 contract."""
+    if (type(runtime_seconds) is not int or runtime_seconds < 1
+            or type(memory_mib) is not int or memory_mib < 1):
+        raise ValueError("auto requires positive integer runtime and memory minima")
+    memory = memory_mib * 2**20
+    if runtime_seconds <= DEFAULT_LIMITS["job_timeout_seconds"] and memory <= DEFAULT_MEMORY_BYTES:
+        return (None,)
+    choices = tuple(name for name in ("standard", "extended")
+                    if runtime_seconds <= experimental_runtime_seconds(name)
+                    and memory <= profile_memory_bytes(name))
+    if not choices:
+        raise ValueError("requirements exceed supported profiles")
+    return choices
+
+
+def validate_profile_request(args):
+    """Reject incomplete auto declarations and never ignore explicit requirements."""
+    keys = {"min_runtime_seconds", "min_memory_mib"}
+    if args.get("profile") == "auto":
+        auto_candidates(args.get("min_runtime_seconds"), args.get("min_memory_mib"))
+    elif keys.intersection(args):
+        raise ValueError("resource minima require profile auto")
+    elif "profile" in args:
+        experimental_runtime_seconds(args["profile"])
+
+
+def validate_profile_memory(seconds, memory):
+    # v2 receipts retain the historical 128 MiB limit.
+    expected = {300: PROFILE_MEMORY_BYTES["standard"], 900: PROFILE_MEMORY_BYTES["extended"]}
+    if type(seconds) is not int or seconds not in expected or type(memory) is not int or memory not in (DEFAULT_MEMORY_BYTES, expected[seconds]):
+        raise ValueError("invalid profile memory binding")
+    return memory
+
+
+def profile_wire_fields(binding):
+    memory = binding.get("memory_max_bytes", DEFAULT_MEMORY_BYTES)
+    fields = {"runtime_seconds": binding["seconds"], "profile_version": PROFILE_PROTOCOL_VERSION}
+    if memory != DEFAULT_MEMORY_BYTES:
+        fields.update(profile_version=MEMORY_PROFILE_VERSION, memory_max_bytes=memory)
+    return fields
+
+
+def runtime_drain_budget(seconds):
+    if type(seconds) is not int or seconds not in (60, 300, 900):
+        raise ValueError("unsupported runtime budget")
+    # Independent administrative upper bound, including launch/reconcile margin.
+    return seconds + 40
+
+
 STATES = frozenset({"queued", "running", "succeeded", "failed", "cancelled", "timed_out", "unknown"})
 TERMINAL = frozenset({"succeeded", "failed", "cancelled", "timed_out", "unknown"})
 TRANSITIONS = {
     "queued": frozenset({"running", "cancelled", "timed_out", "unknown"}),
     "running": frozenset({"succeeded", "failed", "cancelled", "timed_out", "unknown"}),
 }
-_NODE = re.compile(r"gway-[0-9]{3,}$")
+RELAY_ONLY_NODE = "ocpp-abb-1"
+RELAY_ONLY_OPERATIONS = frozenset({"submit", "result", "cancel", "limits", "periodic_health_submit", "periodic_health_result",
+                                   "feed_provision_status", "feed_provision_install"})
+# ABB retains its relay-only boundary except for explicit deployment-only opt-ins.
+# Only the existing root-console, feed-only credential delivery is admitted.
+# ABB remains a restricted relay: opt in to installed providers and a maximum
+# scope, not to the names of their tools. The owning node validates the live
+# declaration again before invoking it. No generic execute grant for ABB.
+ABB_PROVIDER_READ_OPERATIONS = frozenset({"provider_list", "provider_read"})
+ABB_PROVIDER_GRANTS = {"ocpp": ("read", False), "arthexis": ("execute", True)}
+ABB_ARTHEXIS_TRANSIENT_ERRORS = frozenset({"provider_unavailable", "provider_timeout"})
+
+
+def abb_provider_scope_allowed(provider, tool, scope, *, owner_bound):
+    if type(provider) is not str or type(tool) is not str or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", tool):
+        return False
+    grant = ABB_PROVIDER_GRANTS.get(provider)
+    return (grant is not None and scope in ("read", "execute")
+            and grant[1] is owner_bound
+            and (scope == "read" or grant[0] == "execute"))
+
+
+def abb_drive_registration(registration):
+    if registration.source_id != "arthexis" or not registration.enabled:
+        return False
+    executable = ("/opt/arthexis/releases/" + registration.revision
+                  + "/source/scripts/drive-provider-bridge.py")
+    return (registration.executable == executable
+            and registration.argv == (executable,) and registration.deployment is None)
+
+
+def abb_provider_catalog_allowed(provider):
+    """Apply provider-level scope ceilings to a fresh, authenticated catalog."""
+    if type(provider) is not dict or type(provider.get("provider")) is not str:
+        return False
+    grant = ABB_PROVIDER_GRANTS.get(provider["provider"])
+    tools = provider.get("tools")
+    if grant is None or type(tools) is not list or len(tools) > 64:
+        return False
+    if provider.get("status") == "unavailable":
+        return not tools
+    if provider.get("status") != "available" or provider.get("supports_provider_read") is not True:
+        return False
+    from .mcp_catalog import compose_catalog, ToolCatalogError
+    from .mcp_tool_scope import required_scope
+    try:
+        compose_catalog(tools)
+        return all(abb_provider_scope_allowed(provider["provider"], t["name"],
+                   required_scope(t), owner_bound=grant[1]) for t in tools)
+    except (ToolCatalogError, TypeError, ValueError):
+        return False
+
+
+ABB_DEPLOYMENT_APPLICATIONS = frozenset({"arthexis", "ocpp_reports"})
+ABB_DEPLOYMENT_OPERATIONS = frozenset({"deployment_discovery", "deployment_preview",
+                                       "deployment_status", "deployment_run"})
+
+
+def validate_abb_deployment_application(application):
+    if type(application) is not str or application not in ABB_DEPLOYMENT_APPLICATIONS:
+        raise PermissionError("deployment_permission_denied")
+
+
+def validate_abb_relay_request(request):
+    op = request["operation"]
+    if op in ABB_DEPLOYMENT_OPERATIONS:
+        if op != "deployment_discovery":
+            validate_abb_deployment_application(request.get("application"))
+        return
+    if op in RELAY_ONLY_OPERATIONS or op == "provider_list":
+        return
+    if (op == "provider_read" and abb_provider_scope_allowed(
+            request.get("provider"), request.get("tool"), "read", owner_bound=False)
+            and type(request.get("arguments")) is dict):
+        return
+    if (op in ("provider_owner_read", "provider_owner_execute")
+            and abb_provider_scope_allowed(request.get("provider"), request.get("tool"),
+                                  op.removeprefix("provider_owner_"), owner_bound=True)
+            and type(request.get("arguments")) is dict):
+        return
+    raise PermissionError("relay-only node operation denied")
+
+
+def abb_ocpp_registration(registration):
+    """Only the root-owned, immutable CSMS v1 read manifest opts ABB in."""
+    if registration.source_id != "ocpp" or not registration.enabled:
+        return False
+    executable = ("/home/ubuntu/.local/share/ocpp-csms/releases/"
+                  + registration.revision[:12] + "/venv/bin/ocpp-csms-mcp")
+    return (registration.executable == executable
+            and registration.argv == (executable, "--data-dir",
+                                     "/home/ubuntu/ocpp-csms-data/schemas/8")
+            and registration.deployment is None)
+
+
+def abb_ocpp_catalog_allowed(provider):
+    return (type(provider) is dict and provider.get("provider") == "ocpp"
+            and abb_provider_catalog_allowed(provider))
+
+
+_NODE = re.compile(r"(?:gway-[0-9]{3,}|ocpp-abb-1)\Z")
 _REQUEST = re.compile(r"[a-f0-9]{32}$")
 
 
 def command_digest(node: str, command: str, identity: str) -> str:
     """Unambiguous digest of request data, not a grant of permission."""
+    import hashlib
     encoded = json.dumps([SCHEMA_VERSION, node, command, identity],
                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -70,6 +254,7 @@ def preview(node, command, inventory, *, effective_concurrency=1):
         raise ValueError("invalid reported executor concurrency")
     # A preview is information, not a dispatch permit.
     # Its nonce must never be used as an execution request ID.
+    import secrets
     now = datetime.now(timezone.utc)
     return {
         "schema": SCHEMA_VERSION,
@@ -128,3 +313,10 @@ def validate_result(result):
             except (TypeError, ValueError):
                 raise ValueError("invalid result timestamp") from None
     return result
+
+
+def validate_request_id(request_id):
+    if (type(request_id) is not str or len(request_id) != 32
+            or any(c not in "0123456789abcdef" for c in request_id)):
+        raise ValueError("invalid request ID")
+    return request_id

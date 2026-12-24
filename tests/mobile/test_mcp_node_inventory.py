@@ -92,10 +92,10 @@ class GatewayNodeInventoryTests(unittest.TestCase):
                 status, result = self.rpc("tools/list", version=version)
                 self.assertEqual(status, 200)
                 tools = result["result"]["tools"]
-                self.assertEqual(len(tools), 7)
+                self.assertEqual(len(tools), 8)
                 self.assertNotIn("github_workflow_runs", {x["name"] for x in tools})
                 self.assertTrue({"node_list", "node_capabilities", "node_file_download",
-                                 "node_exec_preview", "node_deploy_preview",
+                                 "node_exec_preview", "node_deploy_preview", "node_deploy_discovery",
                                  "workspace_inspect"} <= {x["name"] for x in tools})
                 self.assertTrue(all(x["annotations"]["readOnlyHint"] for x in tools))
                 self.assertNotIn("agent_submit", {x["name"] for x in tools})
@@ -134,6 +134,24 @@ class GatewayNodeInventoryTests(unittest.TestCase):
                 self.assertEqual(by_name["mcp_catalog_inspect"]["origin"], "builtin")
                 self.assertNotIn("private-backend-secret", json.dumps(diagnostic))
 
+    def test_local_deployment_diagnostics_preserve_only_fixed_codes(self):
+        from unittest.mock import Mock
+        self.gateway.execution = Mock()
+        for tool, method, args, fallback in (
+            ("node_deploy_preview", "deployment_preview", {"node": "gway-001", "application": "unknown"}, "deployment_preview_unavailable"),
+            ("node_deploy_discovery", "deployment_discovery", {"node": "gway-001"}, "deployment_node_protocol_unavailable"),
+        ):
+            for error, expected in ((PermissionError("deployment_no_declaration"), "deployment_no_declaration"),
+                                    (ValueError("deployment_invalid_application"), "deployment_invalid_application"),
+                                    (PermissionError("/private/credential"), fallback)):
+                with self.subTest(tool=tool, expected=expected):
+                    getattr(self.gateway.execution, method).side_effect = error
+                    status, response = self.rpc("tools/call", {"name": tool, "arguments": args})
+                    self.assertEqual(status, 200)
+                    self.assertTrue(response["result"]["isError"])
+                    self.assertEqual(json.loads(response["result"]["content"][0]["text"])["code"], expected)
+                    self.assertNotIn("/private/credential", json.dumps(response))
+
     def test_node_list_excludes_private_ip_and_never_claims_reachability(self):
         status, response = self.rpc("tools/call",
                                     {"name": "node_list", "arguments": {}})
@@ -144,6 +162,46 @@ class GatewayNodeInventoryTests(unittest.TestCase):
         self.assertEqual(result["nodes"][0]["reachable"], "unknown")
         self.assertEqual(result["nodes"][0]["execution_health"], "unverified")
         self.assertIs(result["nodes"][0]["execute_available"], False)
+
+    def test_doctor_is_opt_in_and_matches_public_snapshot(self):
+        from gway_remote.snapshot_doctor import diagnose
+        for tool, args in (("node_list", {}), ("node_capabilities", {"node": "gway-001"})):
+            for enabled in (False, True):
+                status, response = self.rpc("tools/call", {"name": tool,
+                    "arguments": dict(args, doctor=True) if enabled else args})
+                self.assertEqual(status, 200)
+                data = json.loads(response["result"]["content"][0]["text"])
+                if tool == "node_capabilities":
+                    self.assertTrue(data["registered"])
+                if enabled:
+                    self.assertEqual(data.pop("doctor"), diagnose(data))
+                else:
+                    self.assertNotIn("doctor", data)
+
+    def test_operational_metadata_is_same_in_both_read_tools(self):
+        from datetime import datetime, timezone
+        declared = {"status":"owner-declared", "source":"watchtower-owner-declaration",
+                    "updated_at":datetime.now(timezone.utc).isoformat(),
+                    "environment":"production", "roles":["charging"],
+                    "purpose":"Production charging", "location":"Example site",
+                    "maintenance_policy":"production-protected"}
+        row = self.snapshot["nodes"][0]
+        for version in ("2025-03-26", "2026-07-28"):
+            for metadata in (None, declared):
+                row["operational_metadata"] = metadata
+                status, listed = self.rpc("tools/call", {"name":"node_list", "arguments":{}}, version=version)
+                self.assertEqual(status, 200)
+                status, capability = self.rpc("tools/call", {"name":"node_capabilities",
+                    "arguments":{"node":"gway-001"}}, version=version)
+                self.assertEqual(status, 200)
+                one = json.loads(listed["result"]["content"][0]["text"])["nodes"][0]
+                two = json.loads(capability["result"]["content"][0]["text"])
+                self.assertEqual(one["operational_metadata"], two["operational_metadata"])
+                self.assertEqual(one["operational_metadata"]["status"], "owner-declared" if metadata else "unclassified")
+                self.assertFalse(one["execute_available"])
+                self.assertFalse(two["execute_available"])
+                self.assertEqual(two["readiness"]["status"], "ineligible")
+                self.assertIn(two["readiness"]["authorization"], {"execute_scope", "read_only"})
 
     def test_capability_and_unknown_node_fail_closed(self):
         status, response = self.rpc("tools/call",

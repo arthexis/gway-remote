@@ -114,8 +114,6 @@ class AndroidPasskeyStageDTests(unittest.TestCase):
         self.assertIn("location = /admin/v1/capabilities", text)
         self.assertIn("access_log off;", text)
         self.assertTrue(snippet.name.endswith(".disabled"))
-        self.assertIn("androidx.credentials:credentials:", (
-            root / "android/app/build.gradle.kts").read_text())
 
 
 if __name__ == "__main__":

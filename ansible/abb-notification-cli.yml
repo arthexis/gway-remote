@@ -1,0 +1,150 @@
+---
+# Explicit root-local upgrade of the already enrolled ABB relay and CLI.
+# No appliance role, broker declaration, new accounts, or SSH/network changes.
+- name: Install ABB notification CLI and matching private receiver
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  become: true
+  vars:
+    abb_package_root: /opt/gway-remote
+    abb_cli_path: /usr/local/bin/gway-remote
+    abb_receipt_path: /var/lib/gway-abb-notification-cli.json
+  tasks:
+    - name: Require exact approved host and protected revision
+      ansible.builtin.assert:
+        that:
+          - ansible_hostname == 'ocpp-abb-1'
+          - gway_abb_notification_authorize | default(false) | bool
+          - gway_abb_expected_revision | default('') is match('^[a-f0-9]{40}$')
+          - abb_package_root == '/opt/gway-remote'
+          - abb_cli_path == '/usr/local/bin/gway-remote'
+          - abb_receipt_path == '/var/lib/gway-abb-notification-cli.json'
+    - name: Read staged commit
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}/..", rev-parse, --verify, HEAD]
+      register: revision
+      changed_when: false
+    - name: Require the exact reviewed commit and clean checkout
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}/..", status, --porcelain, --untracked-files=all]
+      register: dirty
+      changed_when: false
+      failed_when: revision.stdout != gway_abb_expected_revision or dirty.rc != 0 or dirty.stdout | trim != ''
+    - name: Verify existing relay identity without modifying it
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, "{{ playbook_dir }}/../scripts/verify-exec-relay-policy.py", --user, ubuntu]
+      changed_when: false
+    - name: Check root-owned existing package pointer
+      ansible.builtin.stat:
+        path: "{{ abb_package_root }}/gway_remote"
+        follow: false
+      register: prior_package
+    - name: Require an existing managed immutable release
+      ansible.builtin.assert:
+        that:
+          - prior_package.stat.islnk | default(false)
+          - prior_package.stat.uid == 0
+          - prior_package.stat.lnk_source is match('^/opt/gway-remote/\\.package-releases/[a-f0-9]{64}/gway_remote$')
+    - name: Check existing CLI and installation receipt
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+        checksum_algorithm: sha256
+      loop:
+        - "{{ abb_cli_path }}"
+        - "{{ abb_receipt_path }}"
+      register: prior_files
+    - name: Require a fresh install or a root-owned completed receipt
+      ansible.builtin.assert:
+        that:
+          - prior_files.results[0].stat.exists == prior_files.results[1].stat.exists
+          - not prior_files.results[0].stat.exists or (prior_files.results[0].stat.isreg and prior_files.results[0].stat.uid == 0 and prior_files.results[0].stat.mode == '0755')
+          - not prior_files.results[1].stat.exists or (prior_files.results[1].stat.isreg and prior_files.results[1].stat.uid == 0 and prior_files.results[1].stat.mode == '0600')
+    - name: Read previous receipt
+      ansible.builtin.slurp:
+        src: "{{ abb_receipt_path }}"
+      register: prior_receipt
+      when: prior_files.results[1].stat.exists
+    - name: Verify completed same-revision install before skipping
+      when: prior_files.results[1].stat.exists
+      block:
+        - name: Require exact CLI, package and revision binding
+          ansible.builtin.assert:
+            that:
+              - (prior_receipt.content | b64decode | from_json).state == 'complete'
+              - (prior_receipt.content | b64decode | from_json).revision == revision.stdout
+              - (prior_receipt.content | b64decode | from_json).cli_sha256 == prior_files.results[0].stat.checksum
+              - (prior_receipt.content | b64decode | from_json).package == prior_package.stat.lnk_source
+        - name: Verify the installed CLI as its normal caller
+          become_user: ubuntu
+          ansible.builtin.command:
+            argv: ["{{ abb_cli_path }}", notify, --help]
+          changed_when: false
+        - name: End verified idempotent rerun
+          ansible.builtin.meta: end_play
+    - name: Record pending installation before package or CLI changes
+      ansible.builtin.copy:
+        dest: "{{ abb_receipt_path }}"
+        owner: root
+        group: root
+        mode: '0600'
+        content: '{{ {"state":"pending","revision":revision.stdout,"previous_package":prior_package.stat.lnk_source} | to_json }}'
+    - name: Converge committed package and global CLI only
+      block:
+        - name: Install immutable receiver package with existing installer
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, "{{ playbook_dir }}/../scripts/install-package-archive.py", --source, "{{ playbook_dir }}/..", --root, "{{ abb_package_root }}"]
+          register: package
+          changed_when: (package.stdout | from_json).changed | bool
+        - name: Install existing global zipapp
+          ansible.builtin.command:
+            argv: [sh, "{{ playbook_dir }}/../scripts/install-cli.sh"]
+        - name: Verify notify help as installation user
+          become_user: ubuntu
+          ansible.builtin.command:
+            argv: ["{{ abb_cli_path }}", notify, --help]
+          changed_when: false
+        - name: Verify existing forced-command policy again
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, "{{ playbook_dir }}/../scripts/verify-exec-relay-policy.py", --user, ubuntu]
+          changed_when: false
+        - name: Read installed CLI and receiver identities
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            follow: false
+            checksum_algorithm: sha256
+          loop:
+            - "{{ abb_cli_path }}"
+            - "{{ abb_package_root }}/gway_remote"
+          register: installed
+        - name: Require the installed immutable package and executable
+          ansible.builtin.assert:
+            that:
+              - installed.results[0].stat.isreg
+              - installed.results[0].stat.uid == 0
+              - installed.results[0].stat.mode == '0755'
+              - installed.results[1].stat.islnk
+              - installed.results[1].stat.lnk_source == abb_package_root + '/.package-releases/' + (package.stdout | from_json).sha256 + '/gway_remote'
+        - name: Persist exact installed receipt
+          ansible.builtin.copy:
+            dest: "{{ abb_receipt_path }}"
+            owner: root
+            group: root
+            mode: '0600'
+            content: '{{ {"state":"complete","revision":revision.stdout,"package":installed.results[1].stat.lnk_source,"cli_sha256":installed.results[0].stat.checksum} | to_json }}'
+      rescue:
+        - name: Restore previous package link atomically
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -c
+              - "import os, sys; from pathlib import Path; p=Path('/opt/gway-remote/gway_remote'); q=p.with_name('.abb-notify-rollback'); q.symlink_to(sys.argv[1]); os.replace(q,p)"
+              - "{{ prior_package.stat.lnk_source }}"
+        - name: Remove CLI created by this previously absent install
+          ansible.builtin.file:
+            path: "{{ abb_cli_path }}"
+            state: absent
+        - name: Require operator reconciliation of pending receipt
+          ansible.builtin.fail:
+            msg: Notification CLI installation failed; previous receiver restored, pending receipt retained. Reconcile before retry.

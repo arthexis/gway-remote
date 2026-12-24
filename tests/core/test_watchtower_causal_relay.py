@@ -11,6 +11,7 @@ class CausalRelayTests(unittest.TestCase):
     def setUp(self):
         self.request_id = "a" * 32
         self.ledger = Mock()
+        self.ledger.profile_binding.return_value = None
         self.ledger.get.return_value = {
             "node": "gway-001", "host_key_sha256": "b" * 64,
             "state": "reserved", "command": "true",

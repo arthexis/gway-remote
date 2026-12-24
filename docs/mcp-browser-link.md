@@ -1,13 +1,20 @@
-# M2.1 browser bearer linking — Classic-style UX
+# Browser bearer linking — legacy compatibility and unified operator
+
+The unified operator contract in [MCP authentication](mcp-authentication.md)
+supersedes the legacy screen after the first unified operator issuance. The new
+screen accepts one operator bearer and Connect, with no scope selector. The
+legacy flow below remains available before first operator issuance; existing legacy OAuth
+refreshes never acquire broader scopes. The wire scope names remain compatible.
 
 When the ChatGPT private connector supports pre-registered OAuth authorization
 code with PKCE S256, selecting **Connect** can redirect the browser to
 `https://remote.arthexis.com/oauth/authorize`. That endpoint displays a
 password-masked **GWA Remote bearer token** field, analogous to Classic GWAY.
 
-The operator creates the original read-only bearer using
-`sudo gway-remote bearer issue` **on the Watchtower console**, and pastes it into
-the one-time HTTPS linking screen. No API or MCP scope can call issuance.
+Before explicit migration, the compatibility-only read bearer is issued using
+`sudo gway-remote bearer issue --scope gway:read` **on the Watchtower console**.
+After migration the ordinary `bearer issue` command issues the unified operator
+credential instead. No API or MCP scope can call console issuance.
 
 After verification and CSRF validation, the browser receives a one-time
 authorization code, then ChatGPT exchanges it for a separate, one-hour,
@@ -86,6 +93,16 @@ ID, callback, resource URL or exception text is recorded. Output is capped to
 A reproduced optional-parameter failure is evidence of an interoperability
 defect, not proof of why a particular ChatGPT attempt failed. Use the safe
 phase/reason diagnostics from a new real attempt to establish that boundary.
+Authorization diagnostics distinguish `invalid_scope` from `invalid_pkce`
+without recording either value. A malformed PKCE challenge produces the OAuth
+`invalid_request` error; an unsupported scope produces `invalid_scope`.
+Older releases recorded both cases as `invalid_scope_or_pkce`, which cannot be
+disambiguated retrospectively.
+The authorization endpoint accepts both advertised GWAY scopes in either
+order. The consent screen defaults to read-only; execute still requires an
+explicit selection and a parent credential that grants execute. Diagnostic
+booleans identify the presence of the two known scopes and unknown scope
+tokens without recording requested scope values.
 
 Reference: https://www.rfc-editor.org/rfc/rfc6749.html#section-3.1
 

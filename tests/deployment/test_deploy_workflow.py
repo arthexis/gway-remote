@@ -12,7 +12,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workflow = DEPLOY.read_text()
-        cls.legacy = LEGACY.read_text()
+        cls.local = (ROOT / "scripts/deploy-backend-local.sh").read_text()
 
     def test_deploy_runs_on_main_and_never_repeats_pr_suite(self):
         for required in (
@@ -20,8 +20,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
             "    branches: [main]",
             "github.ref == 'refs/heads/main'",
             'ref: ${{ github.sha }}',
-            "Check deployment prerequisites",
-            "Transactional install, restart and authenticated health",
+            "scripts/deploy-backend-pair.py",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, self.workflow)
@@ -30,32 +29,96 @@ class DeploymentWorkflowTests(unittest.TestCase):
                 self.assertNotIn(prohibited, self.workflow)
 
     def test_stale_revision_skips_install(self):
-        self.assertIn('if [[ "$TARGET_SHA" != "$CURRENT_SHA" ]]', self.workflow)
-        self.assertIn('echo "skip=true" >> "$GITHUB_ENV"', self.workflow)
-        self.assertGreaterEqual(self.workflow.count("if: env.skip != 'true'"), 3)
+        self.assertEqual(self.workflow.count('test "$TARGET_SHA" = "$(gh api'), 5)
+        verify = self.workflow.split("\n  verify:\n", 1)[1].split("\n  summary:", 1)[0]
+        self.assertLess(verify.index("branches/main"), verify.index("actions/checkout"))
+        self.assertIn('if [[ "$TARGET_SHA" != "$observed" ]]', verify)
+        self.assertIn('superseded_by=$observed', verify)
+        self.assertLess(verify.index("exit 1"), verify.index("actions/checkout"))
+
+    def test_dedicated_runner_and_guarded_order(self):
+        jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
+        baseline = jobs["watchtower-baseline"]
+        self.assertIn("needs: admission", baseline)
+        self.assertIn("runs-on: [self-hosted, Linux, watchtower]", baseline)
+        self.assertIn("needs.admission.outputs.watchtower_deploy == 'true'", baseline)
+        self.assertIn("deploy-backend-base.sh watchtower", baseline)
+        self.assertIn("healthy=false", baseline)
+        self.assertLess(baseline.index("branches/main"), baseline.index("actions/checkout"))
+        self.assertIn("needs: [admission, watchtower-baseline]", jobs["plan"])
+        self.assertIn("needs.watchtower-baseline.outputs.healthy", jobs["plan"])
+        self.assertIn("always()", jobs["plan"])
+        parallel = jobs["deploy-watchtower-parallel"]
+        sequential = jobs["deploy-watchtower-sequential"]
+        self.assertIn("runs-on: [self-hosted, Linux, watchtower]", parallel)
+        self.assertIn("runs-on: [self-hosted, Linux, watchtower]", sequential)
+        self.assertNotIn("deploy-local", parallel.split("    if:", 1)[0])
+        self.assertIn("deploy-local", sequential.split("    if:", 1)[0])
+        self.assertIn("parallel == 'true'", parallel)
+        self.assertIn("parallel == 'false'", sequential)
+        self.assertIn("needs.plan.result == 'success'", sequential)
+        for job in (parallel, sequential):
+            self.assertIn("bash scripts/deploy-backend-watchtower.sh", job)
+            self.assertIn("GWAY_DEPLOY_PARALLEL:", job)
+            self.assertNotIn("GWAY_WATCHTOWER_LOCAL", job)
+        verify = jobs["verify"]
+        for name in ("deploy-local", "deploy-watchtower-parallel", "deploy-watchtower-sequential"):
+            self.assertIn(name, verify.split("    if:", 1)[0])
+            self.assertIn(f"needs.{name}.result == 'success'", verify)
+        self.assertIn("scripts/deploy-backend-pair.py --plan", self.workflow)
+
+    def test_installers_revalidate_admitted_revision(self):
+        jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
+        for name in ("deploy-local", "deploy-watchtower-parallel", "deploy-watchtower-sequential"):
+            guard = jobs[name].split("Revalidate", 1)[1]
+            self.assertIn('git rev-parse HEAD', guard)
+            self.assertIn('branches/main', guard)
+            self.assertIn('releases/$PUSH_BEFORE', guard)
+            self.assertIn('releases/$GITHUB_SHA', guard)
+        remote = (ROOT / "scripts/watchtower-auto-deploy.sh").read_text()
+        self.assertLess(remote.index("operator_deploy_lock_acquire\n"), remote.index("Watchtower baseline changed after admission"))
+        self.assertLess(remote.index("Watchtower baseline changed after admission"), remote.index('watchtower_mcp_transaction "$tmp/source" "$sha"'))
+
+    def test_joint_acceptance_checks_watchtower_again(self):
+        verify = (ROOT / "scripts/deploy-backend-verify.sh").read_text()
+        self.assertIn('StrictHostKeyChecking=yes', verify)
+        self.assertIn('gway-mcp-link.service', verify)
+        self.assertIn('gway-mcp-gateway.service', verify)
+        self.assertIn('releases/$EXPECTED_SHA', verify)
+
+    def test_summary_is_hosted_and_reports_all_outcomes(self):
+        summary = self.workflow.split("\n  summary:\n", 1)[1]
+        self.assertIn("runs-on: ubuntu-latest", summary)
+        self.assertIn("if: always()", summary)
+        self.assertNotIn("actions/checkout", summary)
+        for job in ("admission", "watchtower-baseline", "plan", "deploy-local",
+                    "deploy-watchtower-parallel", "deploy-watchtower-sequential", "verify"):
+            self.assertIn(job, summary.split("    if:", 1)[0])
+        for field in ("LOCAL_BASELINE", "REMOTE_BASELINE", "GITHUB_STEP_SUMMARY", "GITHUB_SHA"):
+            self.assertIn(field, summary)
 
     def test_local_credential_reused(self):
         self.assertNotIn('secrets.GWAY_REMOTE_API_TOKEN', self.workflow)
-        self.assertIn("token=local_api_token()", self.workflow)
+        self.assertIn("token=local_api_token()", self.local)
 
     def test_transactional_deployment_module_is_invoked(self):
-        self.assertIn("from gway_remote.deployment import deploy", self.workflow)
-        self.assertIn("deploy(", self.workflow)
+        self.assertIn("from gway_remote.deployment import deploy", self.local)
+        self.assertIn("deploy(", self.local)
         # The installer callback now returns whether a deployment changed the
         # installed release. A verified no-op must still pass the health probe
         # while skipping the Mobile API restart.
-        self.assertIn("def install():", self.workflow)
-        self.assertIn('env["GWAY_REMOTE_DEPLOY_NOOP_FILE"] = str(marker)', self.workflow)
-        self.assertIn('subprocess.run(["sh", "deploy.sh"], check=True, env=env)', self.workflow)
+        self.assertIn("def install():", self.local)
+        self.assertIn('env["GWAY_REMOTE_DEPLOY_NOOP_FILE"] = str(marker)', self.local)
+        self.assertIn('subprocess.run(["sh", "deploy.sh"], check=True, env=env, pass_fds=(9,))', self.local)
         self.assertIn('return not (marker.is_file() and marker.read_text().strip() == "skipped")',
-                      self.workflow)
-        self.assertIn('deploy(token=local_api_token(), install=install, revision=os.environ.get("GITHUB_SHA"))', self.workflow)
-        self.assertNotIn("systemctl enable", self.workflow)
+                      self.local)
+        self.assertIn('deploy(token=local_api_token(), install=install, revision=os.environ.get("GITHUB_SHA"),', self.local)
+        self.assertIn("record_verified=lambda revision, digest: record_verified_deployment(", self.local)
+        self.assertNotIn("systemctl enable", self.local)
 
     def test_one_automatic_deployer(self):
-        self.assertNotIn('  push:', self.legacy)
-        self.assertIn('if: ${{ false }}', self.legacy)
-        self.assertIn('group: gway-001-appliance-report', self.workflow)
+        self.assertFalse(LEGACY.exists())
+        self.assertIn('group: gway-001-deployment', self.workflow)
 
 
 if __name__ == "__main__":

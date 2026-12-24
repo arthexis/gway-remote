@@ -7,6 +7,7 @@ import re
 
 from .mcp_catalog import compose_catalog
 from .mcp_tool_scope import required_scope
+from .node_exec_contract import RELAY_ONLY_NODE, abb_provider_catalog_allowed, abb_provider_scope_allowed
 
 _NODE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 _PROVIDER = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
@@ -44,6 +45,12 @@ def catalog_from_nodes(builtins, node_catalogs):
             if ("supports_provider_read" in provider and
                     type(provider["supports_provider_read"]) is not bool):
                 raise FederationError("invalid_provider_capability")
+            if ("supports_provider_select" in provider and
+                    type(provider["supports_provider_select"]) is not bool):
+                raise FederationError("invalid_provider_capability")
+            if ("supports_provider_select_tool" in provider and
+                    type(provider["supports_provider_select_tool"]) is not bool):
+                raise FederationError("invalid_provider_capability")
             source = provider["provider"]
             if type(source) is not str or not _PROVIDER.fullmatch(source):
                 raise FederationError("invalid_provider")
@@ -55,6 +62,10 @@ def catalog_from_nodes(builtins, node_catalogs):
             public_source = source if node == "gway-001" else node.replace("-", "_") + "_" + source
             if not _PROVIDER.fullmatch(public_source):
                 raise FederationError("invalid_public_provider")
+            if node == RELAY_ONLY_NODE and not abb_provider_catalog_allowed(provider):
+                # Malformed ABB declarations cannot widen the exact allowed
+                # source/tool scopes or withdraw healthy node routes.
+                continue
             if provider["status"] != "available":
                 continue
             for tool in provider["tools"]:
@@ -72,7 +83,8 @@ def catalog_from_nodes(builtins, node_catalogs):
     return compose_catalog(builtins, declarations), routes
 
 
-def route_provider_call(routes, name, arguments, *, authorized_scope, invoke):
+def route_provider_call(routes, name, arguments, *, authorized_scope, invoke,
+                        verified_principal=None, invoke_principal=None):
     """Invoke a trusted transport callback with node-owned provider identity.
 
     invoke(node, request, trusted_scope=...) must authenticate its node peer;
@@ -80,7 +92,8 @@ def route_provider_call(routes, name, arguments, *, authorized_scope, invoke):
     """
     if type(arguments) is not dict or name not in routes:
         raise FederationError("invalid_provider_call")
-    route = routes[name]
+    from .mcp_node_routing import selected_route
+    route, arguments = selected_route(routes[name], name, arguments)
     node, provider, tool, scope = route[:4]
     if scope == "execute" and authorized_scope != "execute":
         raise PermissionError("mcp_execute_scope_required")
@@ -89,6 +102,31 @@ def route_provider_call(routes, name, arguments, *, authorized_scope, invoke):
     # Reject unsupported reads instead of downgrading to an execute-shaped RPC.
     if authorized_scope == "read" and not (len(route) > 4 and route[4] is True):
         raise FederationError("provider_read_receiver_unsupported")
+    if node == RELAY_ONLY_NODE:
+        from .mcp_principal_admission import owner_bound
+        bound = owner_bound(provider)
+        if not abb_provider_scope_allowed(provider, tool, scope, owner_bound=bound):
+            raise PermissionError("ABB provider route denied")
+        if not bound:
+            if (scope != "read" or len(route) < 5 or route[4] is not True
+                    or verified_principal is not None):
+                raise PermissionError("ABB provider route denied")
+            # An execute credential still uses the read-only wire for a
+            # read-only provider. The receiver checks its live declaration.
+            return invoke(node, {"operation": "provider_read", "provider": provider,
+                                 "tool": tool, "arguments": arguments}, trusted_scope="read")
+    from .mcp_principal_admission import owner_bound, validate_principal, validate_owner_arguments
+    if owner_bound(provider):
+        principal = validate_principal(verified_principal)
+        validate_owner_arguments(arguments)
+        if not callable(invoke_principal):
+            raise FederationError("principal_bound_transport_unavailable")
+        return invoke_principal(node, {"provider": provider, "tool": tool,
+                                       "arguments": arguments},
+                                trusted_scope=authorized_scope,
+                                verified_principal=principal)
+    if verified_principal is not None:
+        raise FederationError("unexpected_provider_principal")
     operation = "provider_read" if authorized_scope == "read" else "provider_call"
     return invoke(node, {"operation": operation, "provider": provider,
                          "tool": tool, "arguments": arguments},

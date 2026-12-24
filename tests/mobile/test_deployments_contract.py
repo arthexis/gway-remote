@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from gway_remote import mobile_deployments
 from gway_remote.mobile import commands, execute
@@ -35,6 +35,24 @@ class MobileDeploymentsContractTests(unittest.TestCase):
         self.assertIsNone(bastion["installed_sha"])
         self.assertIsNone(output["controller"]["last_successful_update"])
         self.assertEqual(len(output["targets"]), len(TARGETS))
+
+    @patch("gway_remote.deployment_policy.require_local_deployment", return_value=("ocpp-reports",))
+    def test_destination_projection_uses_existing_local_policy_and_scope(self, policy):
+        client = Mock()
+        client.get.return_value = {"sha": "a"*40, "commit": {"committer": {"date": "2026-12-03T08:00:00Z"}}}
+        deps = dict(revision=lambda app: "b"*40, auto_active=lambda: True, client=client)
+        args = {"target": "ocpp-reports"}
+        read = mobile_deployments.destination_view(args, "read", host=lambda: "gway-001", **deps)
+        execute_result = mobile_deployments.destination_view(args, "execute", host=lambda: "gway-001", **deps)
+        self.assertEqual(read["available_sha"], "a"*40)
+        self.assertEqual(read["nodes"], [{"node": "gway-001", "installed_sha": "b"*40,
+                                         "eligible": False, "automatic": True}])
+        self.assertTrue(execute_result["nodes"][0]["eligible"])
+        self.assertEqual(mobile_deployments.destination_view(
+            args, "execute", host=lambda: "gway-002", **deps)["nodes"], [])
+        policy.side_effect = RuntimeError("Denied")
+        self.assertEqual(mobile_deployments.destination_view(
+            args, "execute", host=lambda: "gway-001", **deps)["nodes"], [])
 
     def test_progress_is_explicitly_unknown_until_run_tracking_exists(self):
         self.assertEqual(execute("deployments-progress", {})["state"], "unknown")

@@ -1,0 +1,69 @@
+---
+# Prepare the existing Watchtower gateway's private storage; never restart it.
+- name: Stage private artifact storage on existing Watchtower
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Require exact reviewed revision and explicit storage approval
+      ansible.builtin.assert:
+        that:
+          - gway_artifact_authorize | default(false) | bool
+          - gway_artifact_revision | default('') is match('^[0-9a-f]{40}$')
+    - name: Verify exact source revision
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}/../..", rev-parse, HEAD]
+      register: artifact_head
+      changed_when: false
+      failed_when: artifact_head.rc != 0 or artifact_head.stdout != gway_artifact_revision
+    - name: Require pre-existing private gateway deployment
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /etc/systemd/system/gway-mcp-gateway.service
+        - /var/lib/gway-mcp-exec
+        - /var/lib/gway-mcp-exec/artifacts
+      register: artifact_paths
+    - name: Refuse new gateway setup or unsafe writable directory
+      ansible.builtin.assert:
+        that:
+          - artifact_paths.results[0].stat.isreg | default(false)
+          - not (artifact_paths.results[0].stat.islnk | default(false))
+          - artifact_paths.results[0].stat.uid | default(-1) == 0
+          - not (artifact_paths.results[0].stat.wgrp | default(true))
+          - not (artifact_paths.results[0].stat.woth | default(true))
+          - artifact_paths.results[1].stat.isdir | default(false)
+          - not (artifact_paths.results[1].stat.islnk | default(false))
+          - artifact_paths.results[1].stat.pw_name | default('') == 'gway-mcp-gateway'
+          - artifact_paths.results[1].stat.mode | default('') == '0700'
+          - not artifact_paths.results[2].stat.exists or (artifact_paths.results[2].stat.isdir and not artifact_paths.results[2].stat.islnk and artifact_paths.results[2].stat.pw_name == 'gway-mcp-gateway' and artifact_paths.results[2].stat.mode == '0700')
+    - name: Verify existing preview runtime without package or credential changes
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -c, "from PIL import Image; assert 'JPEG' in Image.registered_extensions().values()"]
+      changed_when: false
+    - name: Create dedicated storage within existing writable sandbox
+      ansible.builtin.file:
+        path: /var/lib/gway-mcp-exec/artifacts
+        state: directory
+        owner: gway-mcp-gateway
+        group: gway-mcp-read
+        mode: '0700'
+    - name: Inspect optional dedicated artifact switch
+      ansible.builtin.stat:
+        path: /etc/gway-mcp-gateway/artifacts.env
+        follow: false
+      register: artifact_switch
+    - name: Refuse unsafe activation switch
+      ansible.builtin.assert:
+        that:
+          - not artifact_switch.stat.exists or (artifact_switch.stat.isreg and not artifact_switch.stat.islnk and artifact_switch.stat.uid == 0 and not artifact_switch.stat.wgrp and not artifact_switch.stat.woth)
+    - name: Stage explicitly approved activation flag (does not restart gateway)
+      ansible.builtin.copy:
+        content: "GWAY_ARTIFACT_STORE_ENABLED=1\n"
+        dest: /etc/gway-mcp-gateway/artifacts.env
+        owner: root
+        group: root
+        mode: '0644'
+      when: gway_artifact_activate | default(false) | bool

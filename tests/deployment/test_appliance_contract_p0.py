@@ -188,7 +188,7 @@ class ApplianceContractP0Tests(unittest.TestCase):
         self.assertIn("workflow_dispatch:", head)
         self.assertNotIn("schedule:", head)
         self.assertIn("permissions:\n  contents: read\n  issues: write\n", head)
-        self.assertIn("concurrency:\n  group: gway-001-appliance\n  cancel-in-progress: false\n", head)
+        self.assertIn("concurrency:\n  group: gway-001-deployment\n  cancel-in-progress: false\n", head)
         admission = blocks["admission"]
         self.assertIn("REQUEST_ACTOR", admission)
         self.assertIn("require_local_deployment(", admission)
@@ -221,7 +221,11 @@ class ApplianceContractP0Tests(unittest.TestCase):
         self.assertNotIn("odoo-gelectriic", dispatchable)
         self.assertNotIn("ocpp-simulator", approved)
         remainder = inventory.split("\n    quality:", 1)[1]
-        self.assertEqual(remainder.count("remote_managed_repositories: []"), 4)
+        self.assertEqual(remainder.count("remote_managed_repositories: []"), 5)
+        abb = remainder.split("        ocpp-abb-1:\n", 1)[1]
+        self.assertIn("remote_managed_repositories: []", abb)
+        self.assertEqual(re.findall(r"(?m)^            - ([a-z0-9-]+)$", abb),
+                         ["arthexis", "ocpp-reports"])
         self.assertEqual(str(INVENTORY), "/etc/gway-remote/deployment.yml")
 
     def test_complete_guard_conditions_reject_short_circuits_and_drift(self):

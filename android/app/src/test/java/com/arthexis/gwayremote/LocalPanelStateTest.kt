@@ -5,12 +5,12 @@ import org.junit.Test
 
 class LocalPanelStateTest {
     @Test fun localPanelsOpenCloseAndReorder() {
-        val opened = LocalPanelState().open("deployments").open("github-health")
-        assertEquals(listOf("github-health", "deployments"), opened.openIds)
-        assertEquals(listOf("deployments", "github-health"),
+        val opened = LocalPanelState().open("deployments").open("odoo-quotations")
+        assertEquals(listOf("odoo-quotations", "deployments"), opened.openIds)
+        assertEquals(listOf("deployments", "odoo-quotations"),
             opened.move("deployments", 0).openIds)
-        assertEquals(listOf("github-health"), opened.close("deployments").openIds)
-        assertEquals(opened, opened.open("github-health"))
+        assertEquals(listOf("odoo-quotations"), opened.close("deployments").openIds)
+        assertEquals(opened, opened.open("odoo-quotations"))
     }
 
     @Test fun updateActionIsNotAPanel() {

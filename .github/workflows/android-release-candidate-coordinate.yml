@@ -1,0 +1,116 @@
+name: Android release candidate (owner continuation)
+run-name: Coordinate Android RC ${{ inputs.version_code }} ${{ inputs.mode }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        required: true
+        type: string
+      source_tree:
+        required: true
+        type: string
+      version_code:
+        required: true
+        type: string
+      mode:
+        required: true
+        type: choice
+        options: [PLAN_ONLY, PREPARE_SIGNED_APK, PREPARE_AND_PUBLISH_APK]
+        default: PLAN_ONLY
+permissions:
+  contents: read
+concurrency:
+  group: android-release-candidate-coordinate
+  cancel-in-progress: false
+jobs:
+  coordinate:
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1'
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Advance existing allocated candidate to owner review
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_TREE: ${{ inputs.source_tree }}
+          VERSION: ${{ inputs.version_code }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(hostname -s)" == gway-001 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$VERSION" =~ ^[1-9][0-9]{0,9}$ ]]
+          STATE="$HOME/.local/state/gway-android-rc"
+          [[ -d "$STATE" && ! -L "$STATE" && "$(stat -c '%a:%U' "$STATE")" == "700:$(id -un)" ]]
+          # The installation owner's existing CLI session is the dispatch identity.
+          # Never use the Actions token or copy credentials into environment variables.
+          [[ "$(env -u GH_TOKEN -u GITHUB_TOKEN gh api user --jq .login)" == arthexis ]]
+          case "$MODE" in
+            PLAN_ONLY) EXECUTE=() ;;
+            PREPARE_SIGNED_APK|PREPARE_AND_PUBLISH_APK) EXECUTE=(--execute --review-only --wait-seconds 420 --require-review-ready) ;;
+            *) exit 2 ;;
+          esac
+          env -u GH_TOKEN -u GITHUB_TOKEN python3 -B -m gway_remote.android_rc_coordinator \
+            --ledger "$STATE/ledger.sqlite" --artifact-dir "$STATE/artifacts" \
+            --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
+            --revision "$GITHUB_SHA" "${EXECUTE[@]}"
+
+  publish:
+    needs: coordinate
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1' && inputs.mode == 'PREPARE_AND_PUBLISH_APK' && needs.coordinate.result == 'success' }}
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 4
+    outputs:
+      status: ${{ steps.dispatch.outputs.status }}
+      run_id: ${{ steps.dispatch.outputs.run_id }}
+      digest: ${{ steps.dispatch.outputs.digest }}
+      sign_run: ${{ steps.dispatch.outputs.sign_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reserve and dispatch exact owner-authorized promotion
+        id: dispatch
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_TREE: ${{ inputs.source_tree }}
+          VERSION: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(hostname -s)" == gway-001 && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          env -u GH_TOKEN -u GITHUB_TOKEN python3 -B -m gway_remote.android_rc_auto_publish dispatch \
+            --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
+            --revision "$GITHUB_SHA" --parent-run "$GITHUB_RUN_ID" --output "$GITHUB_OUTPUT"
+  verify_publication:
+    needs: publish
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.run_attempt == '1' && inputs.mode == 'PREPARE_AND_PUBLISH_APK' && needs.publish.result == 'success' && needs.publish.outputs.status == 'publishing' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Observe exact promotion and verify public release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_TREE: ${{ inputs.source_tree }}
+          VERSION: ${{ inputs.version_code }}
+          RUN_ID: ${{ needs.publish.outputs.run_id }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          SIGN_RUN: ${{ needs.publish.outputs.sign_run }}
+        run: |
+          set -euo pipefail
+          python3 -B -m gway_remote.android_rc_auto_publish verify \
+            --sha "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" \
+            --revision "$GITHUB_SHA" --run-id "$RUN_ID" --digest "$DIGEST" --sign-run "$SIGN_RUN"

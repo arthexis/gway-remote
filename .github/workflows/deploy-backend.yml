@@ -8,8 +8,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: gway-001-appliance-report
+  group: gway-001-deployment
   cancel-in-progress: false
+  queue: max
 
 jobs:
   admission:
@@ -18,6 +19,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       deploy: ${{ steps.impact.outputs.deploy }}
+      watchtower_deploy: ${{ steps.impact.outputs.watchtower_deploy }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,166 +33,265 @@ jobs:
           PUSH_SHA: ${{ github.sha }}
         run: python3 -m gway_remote.deploy_impact
 
-  deploy:
+  watchtower-baseline:
     needs: admission
-    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.result == 'success' && needs.admission.outputs.deploy == 'true'
-    runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 15
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true'
+    runs-on: [self-hosted, Linux, watchtower]
+    timeout-minutes: 5
+    outputs:
+      healthy: ${{ steps.baseline.outputs.healthy }}
     steps:
-      - name: Confirm requested revision is still current main
+      - name: Require current main revision
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          CURRENT_SHA="$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
-          if [[ "$TARGET_SHA" != "$CURRENT_SHA" ]]; then
-            echo "::notice::Skipping superseded main revision $TARGET_SHA (main is $CURRENT_SHA)"
-            echo "skip=true" >> "$GITHUB_ENV"
-          fi
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
       - uses: actions/checkout@v4
-        if: env.skip != 'true'
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      # Full validation belongs to the PR CI gate, not the deployment runner.
-      - name: Check deployment prerequisites
-        if: env.skip != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          command -v ansible-playbook
-          command -v sudo
-          test -f deploy.sh
-      - name: Transactional install, restart and authenticated health
-        if: env.skip != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-          python3 - <<'PY'
-          import os
-          import pathlib
-          import subprocess
-          import tempfile
-          from gway_remote.deployment import deploy, local_api_token
-
-          def install():
-              with tempfile.TemporaryDirectory() as temp:
-                  marker = pathlib.Path(temp) / "no-op"
-                  env = os.environ.copy()
-                  env["GWAY_REMOTE_DEPLOY_NOOP_FILE"] = str(marker)
-                  subprocess.run(["sh", "deploy.sh"], check=True, env=env)
-                  return not (marker.is_file() and marker.read_text().strip() == "skipped")
-
-          deploy(token=local_api_token(), install=install, revision=os.environ.get("GITHUB_SHA"))
-          PY
-          /usr/local/bin/gway-remote status --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["schema"] == "gway-remote/status/v1"'
-      - name: Converge isolated gway-001 MCP runtime through Ansible
-        if: env.skip != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-          ansible-playbook ansible/playbooks/gway001-mcp-runtime.yml -i localhost, -c local \
-            -e "mcp_target_sha=${GITHUB_SHA}"
-      - name: Deployment summary
-        if: env.skip != 'true'
+      - name: Check local Watchtower baseline
+        id: baseline
         env:
-          TARGET_SHA: ${{ github.sha }}
-        run: echo "Processed GWay Remote deployment for $TARGET_SHA on gway-001" >> "$GITHUB_STEP_SUMMARY"
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if bash scripts/deploy-backend-base.sh watchtower; then
+            echo "healthy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "healthy=false" >> "$GITHUB_OUTPUT"
+          fi
 
-  watchtower:
-    name: Deploy Watchtower MCP
-    # Keep the one trusted ARM64 runner as the dispatch origin. The existing
-    # pinned operator SSH route is the only remote hop; no new runner or secret.
-    # Attempt Watchtower even if the gway-001 deployment failed.
-    needs: [admission, deploy]
-    if: ${{ always() && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.result == 'success' && needs.admission.outputs.deploy == 'true' }}
+  plan:
+    name: Verify deployment compatibility
+    needs: [admission, watchtower-baseline]
+    if: always() && !cancelled() && needs.admission.result == 'success' && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.deploy == 'true'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      parallel: ${{ steps.plan.outputs.parallel }}
+      local_baseline: ${{ steps.plan.outputs.local_baseline }}
     steps:
-      - name: Reject superseded main revision
-        id: revision
+      - name: Require current main revision
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          CURRENT_SHA="$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
-          if [[ "$TARGET_SHA" != "$CURRENT_SHA" ]]; then
-            echo "::notice::Skipping superseded Watchtower revision $TARGET_SHA"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
       - uses: actions/checkout@v4
-        if: steps.revision.outputs.skip != 'true'
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Converge reviewed Watchtower MCP release over existing operator SSH
-        if: steps.revision.outputs.skip != 'true'
+      - name: Determine safe deployment order
+        id: plan
         env:
-          TARGET_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -f scripts/watchtower-auto-deploy.sh
-          # Never forward a GH token, OAuth bearer, arbitrary shell command,
-          # unreviewed path, or user-supplied target to Watchtower.
-          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o ConnectTimeout=8 -o ServerAliveInterval=20 \
-            -o ServerAliveCountMax=2 gelectriic.com \
-            "sh -s -- $TARGET_SHA" < scripts/watchtower-auto-deploy.sh
-      - name: Verify live gway-001 MCP upstream excludes retired AgentOps tools
-        if: steps.revision.outputs.skip != 'true'
-        shell: bash
-        env:
-          EXPECTED_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          # Watchtower's private bridge terminates at this node on 127.0.0.1:8770.
-          # Inspect the *running* immutable backend, not the checkout or the
-          # Watchtower gateway release; neither proves effective tool discovery.
-          python3 - <<'PY'
-          from pathlib import Path
-          import subprocess
-          import os
+          PUSH_BEFORE: ${{ github.event.before }}
+          WATCHTOWER_BASELINE: ${{ needs.watchtower-baseline.outputs.healthy }}
+          WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}
+        run: python3 scripts/deploy-backend-pair.py --plan
 
-          processes = subprocess.check_output(
-              ["ps", "-eo", "args="], text=True).splitlines()
-          candidates = []
-          for line in processes:
-              parts = line.split()
-              if (len(parts) >= 4 and parts[0] == "/usr/bin/python3"
-                      and parts[1] == "-I" and parts[-1] == "mcp_http"
-                      and parts[2].startswith("/opt/gway-mcp/")
-                      and parts[2].endswith("/run.py")):
-                  candidates.append(Path(parts[2]).resolve(strict=True))
-          if len(candidates) != 1:
-              raise SystemExit(
-                  f"Expected exactly one active isolated gway-001 MCP backend; found {len(candidates)}")
-          release = candidates[0].parent
-          if release.parent != Path("/opt/gway-mcp/releases"):
-              raise SystemExit("Active MCP backend launcher resolves outside immutable releases")
-          if release.name != os.environ["EXPECTED_SHA"]:
-              raise SystemExit(f"Active MCP revision drift: {release.name}")
-          legacy = ("agent_list_issues", "agent_status", "agent_preview",
-                    "agent_submit", "agent_observe")
-          for module_name in ("mcp_agent.py", "mcp_bearer_gateway.py"):
-              module = release / "gway_remote" / module_name
-              if not module.is_file():
-                  raise SystemExit(f"Missing active MCP module: {module}")
-              source = module.read_text()
-              if any(f'"name": "{name}"' in source for name in legacy):
-                  raise SystemExit(f"Retired AgentOps tool still advertised by {module}")
-          print("Active gway-001 MCP backend has expected revision and no retired AgentOps tools")
-          PY
-      - name: Watchtower deployment summary
-        if: steps.revision.outputs.skip != 'true'
+  deploy-local:
+    needs: plan
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 56
+    steps:
+      - name: Require current main revision
         env:
+          GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.sha }}
-        run: echo "Converged Watchtower MCP release $TARGET_SHA through existing Ansible rollback path" >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Revalidate local admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PARALLEL: ${{ needs.plan.outputs.parallel }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -c 'import runpy; assert not runpy.run_path("scripts/deploy-backend-pair.py")["first_activation"]()'
+          if [[ "$PARALLEL" == true ]]; then
+            observed="$(readlink /opt/gway-mcp/current)"
+            [[ "$observed" == "releases/$PUSH_BEFORE" || "$observed" == "releases/$GITHUB_SHA" ]]
+          fi
+      - run: bash scripts/deploy-backend-local.sh
+      - name: Report optional fleet LCD release alignment
+        shell: bash
+        run: |
+          if ! /usr/bin/python3 -I -B scripts/check-fleet-lcd-release.py; then
+            echo "::warning::Review 001 fleet LCD unit files and loaded command per docs/operations/backend-deployment.md before any separate repair."
+          fi
+
+  deploy-watchtower-parallel:
+    needs: [admission, plan]
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true' && needs.plan.outputs.parallel == 'true'
+    runs-on: [self-hosted, Linux, watchtower]
+    timeout-minutes: 40
+    steps:
+      - name: Require current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Revalidate Watchtower admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PARALLEL: ${{ needs.plan.outputs.parallel }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$PARALLEL" == true ]]; then
+            observed="$(readlink /opt/gway-mcp/current)"
+            [[ "$observed" == "releases/$PUSH_BEFORE" || "$observed" == "releases/$GITHUB_SHA" ]]
+          fi
+      - run: bash scripts/deploy-backend-watchtower.sh
+        env:
+          GWAY_DEPLOY_PARALLEL: ${{ needs.plan.outputs.parallel }}
+          PUSH_BEFORE: ${{ github.event.before }}
+
+  deploy-watchtower-sequential:
+    needs: [admission, plan, deploy-local]
+    if: always() && !cancelled() && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true' && needs.plan.result == 'success' && needs.plan.outputs.parallel == 'false' && (needs.deploy-local.result == 'success' || needs.deploy-local.result == 'failure')
+    runs-on: [self-hosted, Linux, watchtower]
+    timeout-minutes: 40
+    steps:
+      - name: Require current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Revalidate Watchtower admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PARALLEL: ${{ needs.plan.outputs.parallel }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$PARALLEL" == true ]]; then
+            observed="$(readlink /opt/gway-mcp/current)"
+            [[ "$observed" == "releases/$PUSH_BEFORE" || "$observed" == "releases/$GITHUB_SHA" ]]
+          fi
+      - run: bash scripts/deploy-backend-watchtower.sh
+        env:
+          GWAY_DEPLOY_PARALLEL: ${{ needs.plan.outputs.parallel }}
+          PUSH_BEFORE: ${{ github.event.before }}
+
+  verify:
+    needs: [admission, plan, deploy-local, deploy-watchtower-parallel, deploy-watchtower-sequential]
+    if: always() && !cancelled() && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true' && needs.deploy-local.result == 'success' && ((needs.plan.outputs.parallel == 'true' && needs.deploy-watchtower-parallel.result == 'success') || (needs.plan.outputs.parallel == 'false' && needs.deploy-watchtower-sequential.result == 'success'))
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 5
+    outputs:
+      superseded_by: ${{ steps.current.outputs.superseded_by }}
+    steps:
+      - name: Require current main revision
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          observed="$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+          [[ "$observed" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$TARGET_SHA" != "$observed" ]]; then
+            echo "superseded_by=$observed" >> "$GITHUB_OUTPUT"
+            echo "::error::Main advanced to $observed before joint verification. Do not replay this run."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/deploy-backend-verify.sh
+
+  summary:
+    name: Deployment execution summary
+    needs: [admission, watchtower-baseline, plan, deploy-local, deploy-watchtower-parallel, deploy-watchtower-sequential, verify]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish deployment outcomes
+        env:
+          MODE: ${{ needs.plan.outputs.parallel }}
+          LOCAL_BASELINE: ${{ needs.plan.outputs.local_baseline }}
+          REMOTE_BASELINE: ${{ needs.watchtower-baseline.outputs.healthy }}
+          ADMISSION: ${{ needs.admission.result }}
+          PLAN: ${{ needs.plan.result }}
+          LOCAL: ${{ needs.deploy-local.result }}
+          PARALLEL: ${{ needs.deploy-watchtower-parallel.result }}
+          SEQUENTIAL: ${{ needs.deploy-watchtower-sequential.result }}
+          VERIFY: ${{ needs.verify.result }}
+          SUPERSEDED_BY: ${{ needs.verify.outputs.superseded_by }}
+          DEPLOY: ${{ needs.admission.outputs.deploy }}
+          WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            true) mode=parallel ;;
+            false) mode=sequential ;;
+            *) mode=not-selected ;;
+          esac
+          {
+            printf '## Deployment execution\n\n'
+            if [[ "$VERIFY" == failure && "$SUPERSEDED_BY" =~ ^[0-9a-f]{40}$ ]]; then
+              printf 'Installed, unverified. Main advanced to `%s`. Do not replay.\n\n' "$SUPERSEDED_BY"
+              printf 'Check a later backend run with `python3 scripts/reconcile-backend-runs.py %s SUCCESSOR_RUN_ID`.\n\n' "$GITHUB_RUN_ID"
+            elif [[ "$VERIFY" == success ]]; then
+              printf 'Joint verification passed for this revision.\n\n'
+            elif [[ "$ADMISSION" == success && "$DEPLOY" == false && "$WATCHTOWER_DEPLOY" == false ]]; then
+              printf 'Impact skip. This run provides no evidence of prior deployment recovery.\n\n'
+            elif [[ "$LOCAL $PARALLEL $SEQUENTIAL $VERIFY" =~ failure|cancelled ]]; then
+              printf 'No joint acceptance. Do not replay. After completion inspect `python3 scripts/reconcile-backend-runs.py --inspect %s`.\n\n' "$GITHUB_RUN_ID"
+            else
+              printf 'No joint acceptance. Inspect individual jobs and receipts before taking action.\n\n'
+            fi
+            printf 'Revision: `%s`\n\n' "$GITHUB_SHA"
+            printf 'Mode: %s\n\n' "$mode"
+            printf '| Phase | Result |\n| --- | --- |\n'
+            printf '| Admission | %s |\n' "$ADMISSION"
+            printf '| Local baseline | %s |\n' "${LOCAL_BASELINE:-not-checked}"
+            printf '| Watchtower baseline | %s |\n' "${REMOTE_BASELINE:-not-checked}"
+            printf '| Planning | %s |\n' "$PLAN"
+            printf '| gway-001 | %s |\n' "$LOCAL"
+            printf '| Watchtower parallel | %s |\n' "$PARALLEL"
+            printf '| Watchtower sequential | %s |\n' "$SEQUENTIAL"
+            printf '| Joint acceptance | %s |\n' "$VERIFY"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -48,7 +48,10 @@ object OperationRequests {
                 if (!Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}").matches(idValue)) return null
                 args["task_id"] = idValue
             }
-            "csms-view" -> args["view"] = inputs["view"] ?: "status"
+            "csms-view" -> {
+                args["view"] = inputs["view"] ?: "status"
+                if (inputs["format"] == "cards") args["format"] = "cards"
+            }
             "sound" -> {
                 args["sound"] = inputs["sound"] ?: "notice"
                 inputs["motif"]?.takeIf(String::isNotBlank)?.let { args["motif"] = it }

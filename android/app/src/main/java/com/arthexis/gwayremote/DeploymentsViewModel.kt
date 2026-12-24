@@ -81,14 +81,14 @@ internal class DeploymentsViewModel(
     }
 
     /** A failed HTTP response is ambiguous: never dispatch the same request again. */
-    fun dispatch(target: String, id: String, onSubmitted: (String) -> Unit) {
+    fun dispatch(target: String, node: String, id: String, onSubmitted: (String) -> Unit) {
         if (busy || requestId.isNotBlank() || endpoint.isBlank() || token.isBlank()) return
         busy = true
         requestId = id
         onSubmitted(id)
         dispatchJob = viewModelScope.launch {
             try {
-                repository.dispatch(endpoint, token, target, id)
+                repository.dispatch(endpoint, token, target, node, id)
                 error = null
             } catch (e: Exception) {
                 error = e.message ?: "Submission unconfirmed; check Follow"

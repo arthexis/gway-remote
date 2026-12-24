@@ -1,0 +1,42 @@
+name: Manage ABB CSMS read receiver
+run-name: ABB receiver package ${{ inputs.mode }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verify or switch only the already enrolled ABB receiver package
+        required: true
+        type: choice
+        default: plan
+        options: [plan, apply, rollback]
+      reviewed_revision:
+        description: Exact validated main revision used for the package
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: ocpp-abb-1-deployment
+  cancel-in-progress: false
+jobs:
+  receiver:
+    if: ${{ github.actor == 'arthexis' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and switch only the pinned ABB package
+        shell: bash
+        env:
+          REQUESTED_REVISION: ${{ inputs.reviewed_revision }}
+          RECEIVER_MODE: ${{ inputs.mode }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(hostname -s)" = gway-001
+          test "$REQUESTED_REVISION" = "$GITHUB_SHA"
+          test "$(gh api repos/arthexis/gway-remote/branches/main --jq .commit.sha)" = "$GITHUB_SHA"
+          bash -n scripts/abb-csms-relay-owner-workflow.sh
+          env -u GH_TOKEN bash scripts/abb-csms-relay-owner-workflow.sh "$RECEIVER_MODE" "$REQUESTED_REVISION"

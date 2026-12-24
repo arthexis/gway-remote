@@ -119,9 +119,19 @@ class WatchtowerBearerIssuer:
         self.receipts = receipts
         self.admins = admins
 
+    def _operator_admin(self, principal):
+        identity = self.registry.operator_identity()
+        if principal not in self.admins:
+            return False
+        if identity is not None and identity[1]:
+            return principal == identity[1]
+        # No separate passkey enrollment is required for the console. Optional
+        # first signed issuance uses the existing singleton admin allowlist.
+        return len(self.admins) == 1
+
     def begin_combined(self, *, principal, intent):
         """Challenge the exact, canonical action parameters; no token yet."""
-        if principal not in self.admins:
+        if not self._operator_admin(principal):
             raise PermissionError("administrator_required")
         canonical_admin_intent(intent)
         if intent["action"] != "issue_mcp_bearer":
@@ -134,7 +144,7 @@ class WatchtowerBearerIssuer:
 
     def issue_combined(self, *, principal, intent, challenge, credential):
         """Signed UV assertion bound to *all* requested token parameters."""
-        if principal not in self.admins:
+        if not self._operator_admin(principal):
             raise PermissionError("administrator_required")
         canonical_admin_intent(intent)
         if intent["action"] != "issue_mcp_bearer":
@@ -149,8 +159,9 @@ class WatchtowerBearerIssuer:
         receipt_id = self.receipts.reserve_combined(
             principal=principal, credential_id=assertion.credential_id,
             request_id=intent["request_id"])
-        bearer = self.registry.issue_combined(
-            lifetime=intent["lifetime_seconds"], operator_approved=True)
+        bearer = self.registry.issue_operator(
+            lifetime=intent["lifetime_seconds"], operator_approved=True,
+            passkey_principal=principal)
         key_id = bearer.split("_", 2)[1]
         try:
             self.receipts.record(receipt_id=receipt_id, bearer_id=key_id)

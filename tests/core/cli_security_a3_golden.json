@@ -1,12 +1,12 @@
 {
   "--help": {
     "code": 0,
-    "stdout_sha256": "b8bd6694ce4c85dc1dbdd523f1dbad4d7bc469613e56da2648314b306892d73f",
+    "stdout_sha256": "bb5b3f9ee4012dba49bfd6e2c62d2f57cea4b92a49bf794293597b719fab136a",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "bearer --help": {
     "code": 0,
-    "stdout_sha256": "330cbeedd73b80a3bf7174d35d4d30424ba3c54292b40b05b650673560be45e4",
+    "stdout_sha256": "e4c7cafe3f0664e6c5d8531faea2640bddc7f19f34667cde3831987aa5e65708",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "exec --help": {
@@ -36,7 +36,7 @@
   },
   "register --help": {
     "code": 0,
-    "stdout_sha256": "25ea797c52a75627d3bffc077a56c79b87e58d556439fc483d2362489a00508d",
+    "stdout_sha256": "9098e8b696d5b52afaa9516f12aef09a4e316e4bb50956a01d49ba493f80a52c",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "watchtower --help": {
@@ -46,7 +46,7 @@
   },
   "bearer issue --help": {
     "code": 0,
-    "stdout_sha256": "7574ed94302227352419f8452d52e1779f363ebebcbf94e72947f1eae49e564b",
+    "stdout_sha256": "4ac67498604fa8c5a01d810a646c828b222711fd724799c8c06ac78e64945a5b",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "bearer revoke --help": {
@@ -82,16 +82,21 @@
   "register": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "776585ee8ce3ef3501efbec1b3029a4d1b114a1ef9eddaef07abf5ee74bb91c9"
+    "stderr_sha256": "ab7dbd5d1516986cf3bcb42bb3f918cc0cfb1c58c43e4b7c66aa72d36435cfbc"
   },
   "bearer issue --days oops": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "58b9418bf5739f1c12c3f5b6c32f0ba57e47b6ea412fe84ac5c649480282ae53"
+    "stderr_sha256": "b38e4c88865120972c63b82ca5c365df72b998b808e8494f0094e5563ceb2621"
   },
   "exec status": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "stderr_sha256": "6d20f706625beddccb715e4e14908119a9fe5fad95154089068ac764b756f649"
+  },
+  "bearer install-observer --help": {
+    "code": 0,
+    "stdout_sha256": "01ed5fa8547de6b9eaeeade7a52987a8f8a1e8b097f62256dbd224d6daec0e7b",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   }
 }

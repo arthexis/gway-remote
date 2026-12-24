@@ -1,0 +1,39 @@
+---
+# #1125 P3.2: resolve once, before writes; ordinary deployment cannot cut over.
+- name: Resolve node-local executor identity before provisioning
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -B
+      - "{{ playbook_dir }}/../scripts/resolve-executor-user.py"
+      - --ordinary-plan
+      - --root
+      - "{{ gway_remote_install_root }}"
+      - --installer
+      - "{{ gway_remote_runner_user }}"
+      - --override
+      - "{{ gway_remote_executor_override }}"
+  changed_when: false
+  check_mode: false
+  register: gway_remote_executor_selection
+  when: (ansible_hostname | default('')) is match('^gway-[0-9]+$')
+
+- name: Bind persistent executor selection for existing guarded installer
+  ansible.builtin.set_fact:
+    gway_remote_executor_plan: "{{ gway_remote_executor_selection.stdout | from_json }}"
+    gway_remote_exec_run_user: "{{ (gway_remote_executor_selection.stdout | from_json).user }}"
+    gway_remote_resolved_executor_user: "{{ (gway_remote_executor_selection.stdout | from_json).user }}"
+  when: (ansible_hostname | default('')) is match('^gway-[0-9]+$')
+
+- name: Verify any existing restricted relay already matches the selected executor
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - "{{ playbook_dir }}/../scripts/verify-exec-relay-policy.py"
+      - --user
+      - "{{ gway_remote_exec_run_user }}"
+  changed_when: false
+  check_mode: false
+  when:
+    - (ansible_hostname | default('')) is match('^gway-[0-9]+$')
+    - gway_remote_executor_plan.relay_present | bool

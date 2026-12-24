@@ -1,6 +1,7 @@
 """Ansible B2a installation gate: no live executor or implied activation."""
 from pathlib import Path
 import unittest
+from tests.helpers.ansible_task_source import role_source
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULTS = ROOT / "ansible/roles/gway_remote/defaults/main.yml"
@@ -12,7 +13,7 @@ WORKER = ROOT / "gway_remote/node_exec_worker.py"
 class ExecutorPreparationTests(unittest.TestCase):
     def test_managed_node_converges_without_user_flags(self):
         defaults = DEFAULTS.read_text()
-        main = MAIN.read_text()
+        main = role_source(MAIN)
         self.assertNotIn("exec_prepare:", defaults)
         self.assertNotIn("exec_enable:", defaults)
         self.assertIn("node-exec-prepare.yml", main)
@@ -54,7 +55,9 @@ class ExecutorPreparationTests(unittest.TestCase):
 
     def test_worker_imports_from_root_owned_install_tree(self):
         worker = WORKER.read_text()
-        self.assertIn("--setenv=PYTHONPATH=/opt/gway-remote", worker)
+        self.assertNotIn("--setenv=PYTHONPATH=/opt/gway-remote", worker)
+        self.assertIn('python, "-I", "-B", "-c", bootstrap, str(PACKAGE_DIRECTORY.parent)', worker)
+        self.assertIn("runpy.run_module('gway_remote.node_exec_worker'", worker)
         # The default account retains its established directory, while the
         # explicitly configured operator uses separate private job storage.
         self.assertIn('"--working-directory=" +', worker)

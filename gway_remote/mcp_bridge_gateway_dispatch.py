@@ -15,6 +15,7 @@ OPERATIONS = {
     "workspace_inspect": ("workspace.inspect", "gway:read"),
     "node_capabilities": ("inventory.capabilities", "gway:read"),
     "node_exec_preview": ("execution.preview", "gway:read"),
+    "node_deploy_discovery": ("deployment.discovery", "gway:read"),
     "node_deploy_preview": ("deployment.preview", "gway:read"),
     "node_exec": ("execution.start", "gway:execute"),
     "node_result": ("execution.result", "gway:execute"),
@@ -80,8 +81,20 @@ def dispatch_node_tool(*, socket_path, key, session_id, audience, principal,
         "issued_at": now, "expires_at": now + 30,
         "arguments": arguments,
     }
+    # The signed bridge must outlast the bounded SSH operation(s). A start
+    # can perform a 15s submit, a 10s inline wait and one final 15s read.
+    # The envelope TTL is checked at ingress, not extended by this budget.
+    # Never retry a start when the response is lost.
+    reply_budget = {"node_exec": 45, "node_result": 20, "node_cancel": 20}
+    options = {"timeout": reply_budget[name]} if name in reply_budget else {}
+    if name == "node_exec":
+        from .node_exec_contract import validate_profile_request, PROFILE_START_BRIDGE_SECONDS
+        validate_profile_request(arguments)
+    if name == "node_exec" and "profile" in arguments:
+        options = {"timeout": PROFILE_START_BRIDGE_SECONDS,
+                   "total_timeout": PROFILE_START_BRIDGE_SECONDS}
     result = call_unix(socket_path, key, envelope, session_id=session_id,
-                       require_signed_reply=name in {"node_exec", "node_result", "node_cancel", "workspace_inspect", "node_deploy_preview", "node_file_download", "node_deploy", "node_deploy_status"})
+                       **options, require_signed_reply=name in {"node_exec", "node_result", "node_cancel", "workspace_inspect", "node_deploy_preview", "node_deploy_discovery", "node_file_download", "node_deploy", "node_deploy_status"})
     if name in {"node_exec", "node_deploy", "node_deploy_status"}:
         if (type(result) is not dict or
                 result.get("request_id") != arguments["request_id"] or

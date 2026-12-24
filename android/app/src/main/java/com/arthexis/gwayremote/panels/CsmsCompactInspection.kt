@@ -8,6 +8,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.json.JSONObject
+import java.time.OffsetDateTime
+import java.time.temporal.ChronoUnit
 
 /**
  * Presentation-only adapter for the CSMS CLI output. The authoritative CLI text
@@ -39,12 +42,12 @@ internal fun CsmsCompactInspection(view: String, output: String) {
     var showRaw by remember(output, view) { mutableStateOf(false) }
     val rows = remember(output) { output.lineSequence().filter { it.isNotBlank() }.map(CsmsLine::parse).toList() }
     if (rows.isEmpty()) {
-        Text("No inspection output returned", style = MaterialTheme.typography.bodySmall)
+        Text("No hay datos para esta consulta", style = MaterialTheme.typography.bodySmall)
         return
     }
-    // Only status/charger-related text is shown as compact rows; other views
-    // remain in their original form until dedicated parsers are available.
-    if (view in setOf("status", "chargers", "charge-points")) {
+    // Remaining CLI views have no stable JSON format. Keep their text as
+    // expandable cards, and preserve the unmodified source as an escape hatch.
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("${view.replace('-', ' ').replaceFirstChar { it.uppercase() }}", style = MaterialTheme.typography.titleSmall)
         rows.forEachIndexed { index, row ->
             var expanded by remember(output, index) { mutableStateOf(false) }
@@ -68,9 +71,61 @@ internal fun CsmsCompactInspection(view: String, output: String) {
             }
             HorizontalDivider()
         }
-    } else {
-        Text(output, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
     }
-    TextButton(onClick = { showRaw = !showRaw }) { Text(if (showRaw) "Hide raw CSMS output" else "Show raw CSMS output") }
+    TextButton(onClick = { showRaw = !showRaw }) { Text(if (showRaw) "Ocultar salida original" else "Ver salida original") }
     if (showRaw) Text(output, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+}
+
+internal fun csmsReceiveTime(iso: String): String =
+    runCatching { OffsetDateTime.parse(iso).truncatedTo(ChronoUnit.SECONDS).toString() }.getOrDefault(iso)
+
+@Composable
+internal fun CsmsStructuredInspection(view: String, payload: JSONObject) {
+    val data = payload.optJSONObject("data") ?: return
+    val schema = payload.optString("schema")
+    val key = when (schema) {
+        "ocpp-csms/status/v1" -> "chargers"
+        "ocpp-csms/events/v1" -> "events"
+        "ocpp-csms/alert/v1" -> "alerts"
+        else -> return
+    }
+    if (schema == "ocpp-csms/status/v1" && view == "status") {
+        data.optJSONObject("server")?.let { server ->
+            Text("Servidor · " + (server.opt("state") as? String ?: "Sin datos"),
+                style = MaterialTheme.typography.titleSmall)
+        }
+    }
+    val rows = data.optJSONArray(key)
+    if (rows == null || rows.length() == 0) Text("No hay datos para esta consulta")
+    for (index in 0 until (rows?.length() ?: 0)) {
+        val row = rows?.optJSONObject(index) ?: continue
+        fun field(name: String): String? = (row.opt(name) as? String)?.takeIf(String::isNotBlank)
+        val title = if (key == "chargers") field("id") else field("action") ?: field("kind") ?: field("category")
+        val time = field("at")
+        val summary = listOfNotNull(
+            field("charger_id").takeIf { key != "chargers" },
+            field("derived_status") ?: field("status"),
+            field("severity"), field("error_code"), field("direction")
+        ).distinct().joinToString(" · ")
+        var expanded by remember(payload, index) { mutableStateOf(false) }
+        OutlinedCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title ?: if (key == "alerts") "Alerta" else "Registro",
+                    style = MaterialTheme.typography.titleSmall)
+                time?.let { Text("Recibido: " + csmsReceiveTime(it), style = MaterialTheme.typography.labelSmall) }
+                if (summary.isNotBlank()) Text(summary)
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "Ocultar detalle" else "Ver detalle")
+                }
+                if (expanded) GenericResultRenderer(row.toString(2))
+            }
+        }
+    }
+    if (schema == "ocpp-csms/status/v1" && view == "status") {
+        var diagnostics by remember(payload) { mutableStateOf(false) }
+        TextButton(onClick = { diagnostics = !diagnostics }) {
+            Text(if (diagnostics) "Ocultar diagnóstico" else "Ver diagnóstico")
+        }
+        if (diagnostics) GenericResultRenderer(data.toString(2))
+    }
 }

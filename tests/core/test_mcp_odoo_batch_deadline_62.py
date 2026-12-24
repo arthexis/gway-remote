@@ -43,7 +43,8 @@ class OdooBatchDeadlineTests(unittest.TestCase):
             self.assertEqual(invoke.call_args.kwargs, {"authorized_scope": "execute"})
             provider_call([REG], provider="odoo", tool="customer_search",
                           arguments={"query": "synthetic"}, authorized_scope="read")
-            self.assertEqual(invoke.call_args.kwargs, {"authorized_scope": "read"})
+            self.assertEqual(invoke.call_args.kwargs,
+                             {"authorized_scope": "read", "live_catalog": True})
 
     def test_batch_still_requires_authenticated_execute_scope(self):
         with patch("gway_remote.mcp_node_providers._node_registration",

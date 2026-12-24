@@ -1,0 +1,17 @@
+---
+# Controller AgentOps policy is independently opted in by the committed
+# gway-001 inventory. No generic provider request selects an AgentOps host.
+- name: Reject AgentOps runtime policy outside its approved controller
+  ansible.builtin.assert:
+    that:
+      - (ansible_hostname | default('')) in gway_remote_controller_hosts
+    fail_msg: AgentOps runtime policy is approved only on gway-001.
+  when: gway_agent_allowed_repos is defined or gway_agent_mcp_workspace is defined or gway_agent_mcp_executable is defined
+
+- name: Converge controller AgentOps policy
+  ansible.builtin.import_tasks: controller-agentops-policy.yml
+
+# Explicit opt-in: generic MCP provider policy staging, never auto-enroll sources.
+- name: Stage explicitly approved MCP provider registrations
+  ansible.builtin.include_tasks: mcp-source-provision.yml
+  when: gway_mcp_sources is defined

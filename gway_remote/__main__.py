@@ -127,7 +127,7 @@ def deploy_reports(sha: str) -> None:
         subprocess.run(["bash", "./deploy.sh", "--" + role], cwd=source, check=True, timeout=900)
 
 
-def deploy_agent_ops(sha: str) -> None:
+def deploy_agent_ops(sha: str, *, before_install=None, verify_live=False) -> str | None:
     """Deploy pinned Agent Ops through its canonical, owner-managed wrapper.
 
     Remote does not build virtualenvs or switch the agent executable. The owner
@@ -147,16 +147,49 @@ def deploy_agent_ops(sha: str) -> None:
             raise ValueError("Agent Ops checkout SHA mismatch")
         if not (source / "deploy.sh").is_file():
             raise RuntimeError("Agent Ops canonical deploy.sh unavailable")
-        subprocess.run(["sh", "./deploy.sh", "--expected-sha", sha.lower()],
-                       cwd=source, check=True, timeout=600)
-        entry = Path.home() / ".local/bin/agent"
-        prefix = Path.home() / ".local/share/gway-agent-ops/releases"
-        expected = prefix / sha.lower() / "bin/agent"
-        if not entry.is_symlink() or entry.resolve(strict=True) != expected:
-            raise RuntimeError("Agent Ops installed command does not match approved SHA")
+        if before_install is not None:
+            before_install()
+        command = ["sh", "./deploy.sh", "--expected-sha", sha.lower()]
+        if verify_live:
+            evidence = subprocess.run(command + ["--verify-live-mcp"], cwd=source,
+                                      check=True, timeout=600, stdout=subprocess.PIPE, text=True)
+            try:
+                receipt = json.loads(evidence.stdout)
+                if (not isinstance(receipt, dict) or receipt.get("installed_sha") != sha.lower()
+                        or receipt.get("live_mcp_sha") != sha.lower()):
+                    raise ValueError("wrong release")
+            except ValueError as exc:
+                raise RuntimeError("AgentOps MCP active revision not verified") from exc
+        else:
+            subprocess.run(command, cwd=source, check=True, timeout=600)
+        entry = _verify_agent_ops_release(sha, Path.home())
         for option in ("--help", "--version"):
             subprocess.run([str(entry), option], check=True, timeout=30,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        return sha.lower() if verify_live else None
+
+def _verify_agent_ops_release(sha: str, home: Path) -> Path:
+    """Check owner-managed activation without changing either release pointer."""
+    root = home / ".local/share/gway-agent-ops"
+    active = root / "current"
+    release = root / "releases" / sha.lower()
+    entry = home / ".local/bin/agent"
+    try:
+        if release.is_symlink() or not release.is_dir():
+            raise RuntimeError("Agent Ops approved release is not an immutable directory")
+        if not active.is_symlink() or active.resolve(strict=True) != release:
+            raise RuntimeError("Agent Ops active release does not match approved SHA")
+        if not entry.is_symlink() or entry.resolve(strict=True) != release / "bin/agent":
+            raise RuntimeError("Agent Ops installed command does not match approved SHA")
+        for name in ("agent", "agent-mcp"):
+            exe = active / "bin" / name
+            if (exe.is_symlink() or not exe.is_file() or not os.access(exe, os.X_OK)
+                    or exe.resolve(strict=True) != release / "bin" / name):
+                raise RuntimeError("Agent Ops active release lacks a verified executable")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("Agent Ops active release could not be verified") from exc
+    return entry
 
 
 def deploy_ap_kiosk(sha: str) -> None:
@@ -261,6 +294,8 @@ def deploy_lcd_sound(sha: str) -> None:
 
     Keep the existing observer in shadow mode; do not enable or start it.
     """
+    validate("lcd-sound-deploy", LCD_REPOSITORY, sha)
+    sha = sha.lower()
     with tempfile.TemporaryDirectory(prefix="lcd-sound-deploy-") as directory:
         source = Path(directory) / "source"
         subprocess.run(["git", "clone", "--quiet", "--no-checkout",
@@ -280,20 +315,48 @@ def deploy_lcd_sound(sha: str) -> None:
             raise ValueError("LCD Sound observer unit must remain shadow-only")
         env = {**os.environ, "PYTHONPATH": str(source / "scripts/gway")}
         subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/"],
-                       cwd=source, env=env, check=True, timeout=300)
-        subprocess.run(["bash", "scripts/deploy/install.sh", "install", "--no-restart"],
-                       cwd=source, check=True, timeout=120)
-        subprocess.run(["bash", "scripts/deploy/install.sh", "verify"],
-                       cwd=source, check=True, timeout=60)
-        from gway_remote.public_sound import promote
-        checksum = promote(sha)
-        print(f"Public sound player: sha256={checksum} release={sha}")
-        subprocess.run(["systemctl", "--user", "daemon-reload"],
-                       env=user_systemd_env(), check=True, timeout=20)
+                       cwd=source, env=env, check=True, timeout=600)
+        from .lcd_sound_deploy import converge
+        converge(source, sha, user_systemd_env())
 
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["agentops-status-channel"]:
+        from .agentops_status_channel import worker_main
+        raise SystemExit(worker_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["observer-renew"]:
+        from .observer_provision import main as observer_renew
+        raise SystemExit(observer_renew(sys.argv[2:]))
+    if sys.argv[1:2] == ["lcd-renew-prepare"]:
+        from .lcd_renew_prepare import main as lcd_renew_prepare
+        raise SystemExit(lcd_renew_prepare(sys.argv[2:]))
+    if sys.argv[1:2] == ["bearer-renewal"]:
+        from .bearer_renewal_execute import cli
+        raise SystemExit(cli(sys.argv[2:]))
+    if sys.argv[1:2] == ['probe-provision']:
+        from .probe_provision import main as provision_main
+        raise SystemExit(provision_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["request"]:
+        from .operator_requests_cli import main as request_main
+        raise SystemExit(request_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["request-mcp"]:
+        from .operator_requests_mcp import main as request_mcp
+        raise SystemExit(request_mcp(sys.argv[2:]))
+    if sys.argv[1:2] == ["notify"]:
+        from .notify_cli import main as notify_main
+        raise SystemExit(notify_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["feed-provision"]:
+        from .activity_feed_provision import main as provision_main
+        raise SystemExit(provision_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["feed-maintenance"]:
+        from .activity_feed_maintenance import main as maintenance_main
+        raise SystemExit(maintenance_main(sys.argv[2:]))
+    # Standalone alias and explicit subcommand share the same implementation.
+    if Path(sys.argv[0]).name == "feed" or sys.argv[1:2] == ["feed"]:
+        from .activity_feed_cli import main as feed_main
+        argv = sys.argv[1:] if Path(sys.argv[0]).name == "feed" else sys.argv[2:]
+        raise SystemExit(feed_main(argv))
     # Internal restricted adapter; intentionally not part of public argparse help.
     if len(sys.argv) >= 3 and sys.argv[1] == "--lcd-sound-bridge":
         from .lcd_sound_bridge import main as bridge_main

@@ -17,7 +17,7 @@ class GatewayExecuteHTTPTests(unittest.TestCase):
     def test_only_execute_scope_can_dispatch_without_approval(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = BearerRegistry(Path(directory) / "credentials.db")
-            read_token = registry.issue()
+            read_token = registry.issue(scope="gway:feed-publish", operator_approved=True)
             parent = registry.issue(scope="gway:execute", operator_approved=True)
             execute_token = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
             mock_execution = Mock()
@@ -42,9 +42,8 @@ class GatewayExecuteHTTPTests(unittest.TestCase):
                             exc.close()
                             return code, None
                     denied_status, denied = call(read_token)
-                    self.assertEqual(denied_status, 200)
-                    self.assertTrue(denied["result"]["isError"])
-                    self.assertIn("mcp/www_authenticate", denied["result"]["_meta"])
+                    self.assertEqual(denied_status, 401)
+                    self.assertIsNone(denied)
                     mock_execution.exec.assert_not_called()
                     code, result = call(execute_token)
                     self.assertEqual(code, 200)
@@ -52,6 +51,19 @@ class GatewayExecuteHTTPTests(unittest.TestCase):
                     mock_execution.exec.assert_called_once_with(
                         principal=parent.split("_", 2)[1],
                         node="gway-001", command="uptime", request_id="a"*32)
+                    mock_execution.exec.return_value = {
+                        "node": "gway-001", "request_id": "a"*32, "status": "uncertain",
+                        "failure_stage": "ssh_transport"}
+                    mock_execution.ledger = None
+                    receipt = call(execute_token)[1]["result"]
+                    self.assertNotIn("recovery", json.loads(receipt["content"][0]["text"]))
+                    recovered = receipt["_meta"]["gway/recovery"]
+                    self.assertEqual(recovered["reason"], "ssh_transport")
+                    self.assertIsNone(recovered["dispatched"])
+                    mock_execution.exec.side_effect = PermissionError("private detail")
+                    rejected = call(execute_token)[1]["result"]
+                    self.assertNotIn("private detail", json.dumps(rejected))
+                    self.assertFalse(rejected["_meta"]["gway/recovery"]["retryable"])
                     self.assertTrue(registry.revoke(parent.split("_", 2)[1]))
                     self.assertEqual(call(execute_token)[0], 401)
                 finally:
@@ -119,18 +131,18 @@ class GatewayFederationRoutesHTTPTests(unittest.TestCase):
                     self.assertEqual(call("odoo__lookup", read_token), 200)
                     self.assertEqual(
                         [x[1]["operation"] for x in transport.calls],
-                        ["provider_list", "provider_read"])
-                    self.assertEqual(transport.calls[-1][2], "read")
+                        ["provider_list", "provider_call"])
+                    self.assertEqual(transport.calls[-1][2], "execute")
 
-                    self.assertEqual(call("odoo__update", read_token), 401)
+                    self.assertEqual(call("odoo__update", read_token), 200)
                     self.assertEqual(
                         [x[1]["operation"] for x in transport.calls],
-                        ["provider_list", "provider_read", "provider_list"])
+                        ["provider_list", "provider_call", "provider_list", "provider_call"])
 
                     self.assertEqual(call("odoo__update", execute_token), 200)
                     self.assertEqual(
                         [x[1]["operation"] for x in transport.calls],
-                        ["provider_list", "provider_read", "provider_list",
+                        ["provider_list", "provider_call", "provider_list", "provider_call",
                          "provider_list", "provider_call"])
                     self.assertEqual(transport.calls[-1][2], "execute")
 
@@ -197,11 +209,11 @@ class GatewayFederationRoutesHTTPTests(unittest.TestCase):
                     self.assertEqual(status("odoo__lookup", read_token), 200)
                     self.assertEqual(node.calls,
                                      [("provider_list", "read"),
-                                      ("provider_read", "read")])
+                                      ("provider_call", "execute")])
 
-                    self.assertEqual(status("odoo__update", read_token), 401)
-                    self.assertEqual(node.calls[-1], ("provider_list", "read"))
-                    self.assertEqual(len(node.calls), 3)
+                    self.assertEqual(status("odoo__update", read_token), 200)
+                    self.assertEqual(node.calls[-1], ("provider_call", "execute"))
+                    self.assertEqual(len(node.calls), 4)
 
                     self.assertEqual(status("odoo__update", execute_token), 200)
                     self.assertEqual(node.calls[-2:],

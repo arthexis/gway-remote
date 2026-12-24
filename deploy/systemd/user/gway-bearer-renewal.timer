@@ -1,0 +1,10 @@
+[Unit]
+Description=Check GWAY credential renewals when Bastion may be available
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Unit=gway-bearer-renewal.service
+
+[Install]
+WantedBy=timers.target

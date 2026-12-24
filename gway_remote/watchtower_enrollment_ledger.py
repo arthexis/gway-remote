@@ -6,6 +6,8 @@ attestations, addresses and operation states. Importing it has no side effects.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -15,6 +17,13 @@ from ipaddress import IPv4Address, IPv4Network, ip_network
 from pathlib import Path
 from typing import Iterable
 
+from .bootstrap_script import (
+    COLLECTOR_CONTINUATIONS, REMOTE_ONLY_PROFILE, SATELLITE_PROFILE,
+    SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, SATELLITE_PROFILES,
+    is_remote_only_device, remote_revision,
+)
+
+MANAGED_FRESH_PROFILES = (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, REMOTE_ONLY_PROFILE)
 from .wireguard_enrollment_contract import DEVICE
 
 
@@ -28,6 +37,14 @@ def _digest(token: str) -> str:
 
 class EnrollmentRejected(Exception):
     """Public-safe rejection.  Messages must not interpolate request fields."""
+
+
+class RegistrationLifecycleError(ValueError):
+    """Static operator-safe lifecycle diagnostic, never includes request values."""
+
+
+class FreshDeviceRequired(ValueError):
+    """Full-profile issuance requires a clean, authorized enrollment."""
 
 
 class EnrollmentFailure(Exception):
@@ -54,7 +71,13 @@ CREATE TABLE IF NOT EXISTS bootstrap_sessions (
     device TEXT NOT NULL,
     expires_at TEXT NOT NULL,
     consumed_at TEXT,
-    revoked_at TEXT
+    revoked_at TEXT,
+    profile TEXT,
+    installer_revision TEXT,
+    client_sha256 TEXT,
+    runtime_verified_at TEXT,
+    runtime_binding TEXT,
+    transport_verified_at TEXT
 );
 CREATE TABLE IF NOT EXISTS devices (
     device TEXT PRIMARY KEY,
@@ -83,6 +106,16 @@ CREATE TABLE IF NOT EXISTS host_identity_rotations (
     created_at TEXT NOT NULL,
     state TEXT NOT NULL CHECK(state IN ('committed','revoked'))
 );
+CREATE TABLE IF NOT EXISTS provisioning_resets (
+    id TEXT PRIMARY KEY,
+    device TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','completed')),
+    prior_state TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending_reset
+    ON provisioning_resets(device) WHERE state='pending';
 CREATE TABLE IF NOT EXISTS operations (
     id TEXT PRIMARY KEY,
     device TEXT NOT NULL,
@@ -135,6 +168,12 @@ class Ledger:
                 )
             if "replace_authorized" not in columns:
                 connection.execute("ALTER TABLE invitations ADD COLUMN replace_authorized INTEGER NOT NULL DEFAULT 0")
+            session_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bootstrap_sessions)')}
+            # Additive migration; historical profiles retain their exact behavior.
+            for column in ("profile", "installer_revision", "client_sha256",
+                           "runtime_verified_at", "runtime_binding", "transport_verified_at"):
+                if column not in session_columns:
+                    connection.execute(f"ALTER TABLE bootstrap_sessions ADD COLUMN {column} TEXT")
         self.path.chmod(0o600)
 
     def _connect(self) -> sqlite3.Connection:
@@ -159,39 +198,48 @@ class Ledger:
             else:
                 connection.execute("COMMIT")
 
-    def invite(self, device: str, *, minutes: int = 15,
-               purpose: str = "enroll", replace: bool = False, supersede_pending: bool = False) -> dict:
+    @staticmethod
+    def _check_reset(db, device):
+        if db.execute("SELECT 1 FROM provisioning_resets WHERE device=? AND state='pending'",
+                      (device,)).fetchone():
+            raise RegistrationLifecycleError("provisioning reset pending; repeat register reset NODE")
+
+    def _invite_locked(self, db, device, *, minutes=15, purpose="enroll",
+                       replace=False, supersede_pending=False, fresh_only=False):
         if not isinstance(device, str) or not DEVICE.fullmatch(device):
             raise ValueError("invalid Watchtower device")
         if not 1 <= minutes <= 60:
             raise ValueError("invitation lifetime must be between 1 and 60 minutes")
         if purpose not in {"enroll", "host_identity_repair"}:
             raise ValueError("invalid Watchtower invitation purpose")
+        self._check_reset(db, device)
+        if fresh_only and db.execute("SELECT 1 FROM devices WHERE device=?", (device,)).fetchone():
+            raise FreshDeviceRequired("profile bootstrap requires a fresh device; review existing registration")
         token = secrets.token_urlsafe(32)
         ident = secrets.token_hex(16)
         expires = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
-        with self._transaction() as connection:
-            if supersede_pending:
-                # Reissuing a bootstrap URL invalidates the previous unused URL and
-                # invitation atomically; an enrolled device is never modified.
-                connection.execute(
-                    "UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
-                    "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
-                connection.execute(
-                    "UPDATE invitations SET revoked_at=? WHERE device=? "
-                    "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
-            connection.execute("UPDATE invitations SET revoked_at=? WHERE device=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at<=?", (_now(), device, _now()))
-            connection.execute(
-                "INSERT INTO invitations(id,device,token_hash,expires_at,purpose,replace_authorized) VALUES(?,?,?,?,?,?)",
-                (ident, device, _digest(token), expires, purpose, int(replace)),
-            )
+        now = _now()
+        if supersede_pending:
+            db.execute("UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
+                       "AND consumed_at IS NULL AND revoked_at IS NULL", (now, device))
+            db.execute("UPDATE invitations SET revoked_at=? WHERE device=? "
+                       "AND consumed_at IS NULL AND revoked_at IS NULL", (now, device))
+        db.execute("UPDATE invitations SET revoked_at=? WHERE device=? AND consumed_at IS NULL "
+                   "AND revoked_at IS NULL AND expires_at<=?", (now, device, now))
+        db.execute("INSERT INTO invitations(id,device,token_hash,expires_at,purpose,replace_authorized) "
+                   "VALUES(?,?,?,?,?,?)", (ident, device, _digest(token), expires, purpose, int(replace)))
         return {"id": ident, "device": device, "token": token, "expires_at": expires}
 
-    def register(self, device: str, *, minutes: int = 15, public_url: str,
-                 repair_host_identity: bool = False, replace: bool = False) -> dict:
-        """Create one short-lived URL bearer; underlying invitation token stays private."""
-        from urllib.parse import urlsplit
+    def invite(self, device: str, *, minutes: int = 15, purpose: str = "enroll",
+               replace: bool = False, supersede_pending: bool = False,
+               fresh_only: bool = False) -> dict:
+        with self._transaction() as db:
+            return self._invite_locked(db, device, minutes=minutes, purpose=purpose,
+                replace=replace, supersede_pending=supersede_pending, fresh_only=fresh_only)
 
+    def _register_locked(self, db, device, *, minutes, public_url,
+                         repair_host_identity=False, replace=False, profile=None):
+        from urllib.parse import urlsplit
         origin = urlsplit(public_url)
         if (origin.scheme != "https" or origin.hostname != "register.gelectriic.com"
                 or origin.username or origin.password or origin.query or origin.fragment
@@ -199,23 +247,263 @@ class Ledger:
             raise ValueError("invalid approved registration origin")
         if repair_host_identity and replace:
             raise ValueError("replacement and host identity repair are mutually exclusive")
-        invitation = self.invite(
-            device, minutes=minutes,
-            purpose="host_identity_repair" if repair_host_identity else "enroll", replace=replace,
-            supersede_pending=True,
-        )
+        installer_revision = client_sha256 = None
+        if profile is not None:
+            if repair_host_identity or replace:
+                raise ValueError("unsupported bootstrap profile or purpose")
+            if profile == REMOTE_ONLY_PROFILE:
+                if not is_remote_only_device(device):
+                    raise ValueError("unsupported remote-only device")
+                installer_revision = remote_revision(profile)
+                # Only the canonical standalone client shipped with this trusted
+                # runtime may be selected. Never accept an operator/request path.
+                client_sha256 = hashlib.sha256(Path(__file__).with_name(
+                    "wireguard_satellite.py").read_bytes()).hexdigest()
+            elif (profile not in SATELLITE_PROFILES
+                    or device not in ("gway-003", "gway-006")
+                    or (profile == SATELLITE_PROFILE and device != "gway-003")):
+                raise ValueError("unsupported bootstrap profile or purpose")
+        invitation = self._invite_locked(db, device, minutes=minutes,
+            purpose="host_identity_repair" if repair_host_identity else "enroll",
+            replace=replace, supersede_pending=True, fresh_only=bool(profile))
         secret = secrets.token_urlsafe(32)
         session_id = secrets.token_hex(16)
-        with self._transaction() as connection:
-            connection.execute(
-                "INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at) VALUES(?,?,?,?,?)",
-                (session_id, _digest(secret), invitation["id"], device, invitation["expires_at"]),
-            )
-        return {"id": session_id, "device": device,
-                "repair_host_identity": repair_host_identity,
+        db.execute("INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at,profile,"
+                   "installer_revision,client_sha256) VALUES(?,?,?,?,?,?,?,?)",
+                   (session_id, _digest(secret), invitation["id"], device, invitation["expires_at"],
+                    profile, installer_revision, client_sha256))
+        return {"id": session_id, "device": device, "repair_host_identity": repair_host_identity,
                 "replace": replace,
-                "url": f"https://register.gelectriic.com/v1/bootstrap/{secret}" + ("?replace=true" if replace else ""),
+                "url": "https://register.gelectriic.com/v1/bootstrap/" + secret + ("?replace=true" if replace else ""),
                 "expires_at": invitation["expires_at"]}
+
+    def register(self, device: str, *, minutes: int = 15, public_url: str,
+                 repair_host_identity: bool = False, replace: bool = False,
+                 profile: str | None = None) -> dict:
+        """Atomically supersede and issue one short-lived bootstrap URL."""
+        with self._transaction() as db:
+            return self._register_locked(db, device, minutes=minutes, public_url=public_url,
+                repair_host_identity=repair_host_identity, replace=replace, profile=profile)
+
+    def _register_collector_locked(self, db, device: str, *, minutes: int, public_url: str,
+                                        profile: str = "ocpp-satellite-collector-v1") -> dict:
+        """Issue a credential-only session bound to the existing committed peer."""
+        if (device not in ("gway-003", "gway-006") or not 1 <= minutes <= 60
+                or public_url.rstrip("/") != "https://register.gelectriic.com"
+                or profile not in ("ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2")):
+            raise ValueError("unsupported Collector continuation")
+        secret = secrets.token_urlsafe(32)
+        ident = secrets.token_hex(16)
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+        self._check_reset(db, device)
+        row = db.execute(
+            "SELECT i.id FROM devices d JOIN operations o ON o.id=d.operation_id "
+            "JOIN invitations i ON i.token_hash=o.token_hash "
+            "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
+            "WHERE d.device=? AND d.state='active' AND o.state='committed' "
+            "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
+            "AND h.state='active' AND h.valid_until>?", (device, _now())).fetchone()
+        if row is None:
+            raise ValueError("active attested enrollment required")
+        db.execute("UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
+                   "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
+        db.execute("INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at,profile) VALUES(?,?,?,?,?,?)",
+                   (ident, _digest(secret), row["id"], device, expires, profile))
+        return {"id": ident, "device": device, "expires_at": expires,
+                "url": "https://register.gelectriic.com/v1/bootstrap/" + secret}
+
+    def register_collector_continuation(self, device: str, *, minutes: int, public_url: str,
+                                        profile: str = "ocpp-satellite-collector-v1") -> dict:
+        with self._transaction() as db:
+            return self._register_collector_locked(db, device, minutes=minutes,
+                                                    public_url=public_url, profile=profile)
+
+    def renew_bootstrap(self, device, *, minutes, public_url):
+        """Reissue only the latest unconsumed, unrevoked authorization and its exact profile."""
+        if not DEVICE.fullmatch(device):
+            raise ValueError("invalid Watchtower device")
+        with self._transaction() as db:
+            self._check_reset(db, device)
+            row = db.execute(
+                "SELECT s.*,i.purpose,i.replace_authorized,i.revoked_at AS invitation_revoked,"
+                "i.consumed_at AS invitation_consumed FROM bootstrap_sessions s "
+                "JOIN invitations i ON i.id=s.invitation_id WHERE s.device=? "
+                "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND i.revoked_at IS NULL "
+                "ORDER BY s.expires_at DESC,s.id DESC LIMIT 1", (device,)).fetchone()
+            if (row is None or row["consumed_at"] or row["revoked_at"] or row["invitation_revoked"]
+                    or row["purpose"] != "enroll" or row["replace_authorized"]):
+                raise RegistrationLifecycleError("no renewable bootstrap; inspect history and explicitly register the node")
+            profile = row["profile"]
+            if profile in COLLECTOR_CONTINUATIONS:
+                return self._register_collector_locked(db, device, minutes=minutes,
+                    public_url=public_url, profile=profile)
+            if row["invitation_consumed"]:
+                raise RegistrationLifecycleError("enrollment already committed; use authorized Collector continuation or inspect status")
+            if profile == REMOTE_ONLY_PROFILE:
+                current_digest = hashlib.sha256(Path(__file__).with_name(
+                    "wireguard_satellite.py").read_bytes()).hexdigest()
+                if (row["installer_revision"] != remote_revision(profile)
+                        or row["client_sha256"] != current_digest):
+                    raise RegistrationLifecycleError("remote-only recipe changed; explicitly register a new session")
+            return self._register_locked(db, device, minutes=minutes, public_url=public_url, profile=profile)
+
+    @staticmethod
+    def _revoke_node_locked(db, device, *, reset=False):
+        now = _now()
+        if reset:
+            # A reset explicitly ends all outstanding enrollment authorizations.
+            db.execute("UPDATE invitations SET revoked_at=? WHERE device=? "
+                       "AND consumed_at IS NULL AND revoked_at IS NULL", (now, device))
+        else:
+            # URL revocation is narrower: an independent invitation may authorize
+            # host rotation, and must not be cancelled by an unrelated URL revoke.
+            db.execute("UPDATE invitations SET revoked_at=? WHERE device=? "
+                       "AND consumed_at IS NULL AND revoked_at IS NULL AND id IN "
+                       "(SELECT invitation_id FROM bootstrap_sessions WHERE device=? "
+                       "AND consumed_at IS NULL AND revoked_at IS NULL)", (now, device, device))
+        return db.execute("UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
+                          "AND consumed_at IS NULL AND revoked_at IS NULL", (now, device)).rowcount
+
+    def revoke_node_bootstraps(self, device):
+        if not DEVICE.fullmatch(device):
+            raise ValueError("invalid Watchtower device")
+        with self._transaction() as db:
+            return self._revoke_node_locked(db, device)
+
+    def _reset_plan_locked(self, db, device):
+        if not DEVICE.fullmatch(device):
+            raise ValueError("invalid Watchtower device")
+        pending = db.execute("SELECT * FROM provisioning_resets WHERE device=? AND state='pending'",
+                             (device,)).fetchone()
+        if pending:
+            return pending["id"], json.loads(pending["prior_state"])
+        def get(table):
+            row = db.execute("SELECT * FROM " + table + " WHERE device=?", (device,)).fetchone()
+            return dict(row) if row else None
+        peer, host = get("devices"), get("host_identities")
+        grant = get("execution_eligibility") if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_eligibility'").fetchone() else None
+        if (peer and peer["state"] != "active") or (host and host["state"] != "active"):
+            raise RegistrationLifecycleError("pending or revoked identity requires separate operator review")
+        if grant and not grant["enabled"]:
+            raise RegistrationLifecycleError("explicit execution hold; reset cannot clear it")
+        if db.execute("SELECT 1 FROM operations WHERE device=? AND state NOT IN ('committed','rolled_back')",
+                      (device,)).fetchone():
+            raise RegistrationLifecycleError("incomplete enrollment operation; reconcile before reset")
+        if not peer and (host or grant):
+            raise RegistrationLifecycleError("orphaned security authority; operator review required")
+        return None, {"peer": peer, "host": host, "grant": grant}
+
+    def reset_plan(self, device):
+        with self._connect() as db:
+            db.execute("BEGIN")
+            return self._reset_plan_locked(db, device)
+
+    def reset_unenrolled(self, device):
+        """Revoke all outstanding authorization when no managed identity exists."""
+        with self._transaction() as db:
+            ident, prior = self._reset_plan_locked(db, device)
+            if ident or prior["peer"] is not None:
+                raise RegistrationLifecycleError("reset authority changed; inspect and retry")
+            return self._revoke_node_locked(db, device, reset=True)
+
+    def begin_reset(self, device, expected):
+        with self._transaction() as db:
+            ident, prior = self._reset_plan_locked(db, device)
+            if prior != expected:
+                raise RegistrationLifecycleError("reset authority changed; inspect and retry")
+            if ident:
+                return ident
+            ident = secrets.token_hex(16)
+            self._revoke_node_locked(db, device, reset=True)
+            db.execute("INSERT INTO provisioning_resets(id,device,state,prior_state,created_at) "
+                       "VALUES(?,?,'pending',?,?)", (ident, device, json.dumps(prior), _now()))
+            # Remove the node from newly generated inventory before touching its peer.
+            db.execute("UPDATE devices SET state='revoked' WHERE device=?", (device,))
+            return ident
+
+    def finish_reset(self, device, ident):
+        with self._transaction() as db:
+            pending = db.execute("SELECT prior_state FROM provisioning_resets WHERE id=? AND device=? "
+                                 "AND state='pending'", (ident, device)).fetchone()
+            if not pending:
+                raise RegistrationLifecycleError("reset journal unavailable")
+            prior = json.loads(pending["prior_state"])
+            if prior["peer"] is not None:
+                current = db.execute("SELECT * FROM devices WHERE device=?", (device,)).fetchone()
+                if not current or dict(current) != {**prior["peer"], "state": "revoked"}:
+                    raise RegistrationLifecycleError("reset identity changed; operator review required")
+            host = db.execute("SELECT * FROM host_identities WHERE device=?", (device,)).fetchone()
+            if (dict(host) if host else None) != prior["host"]:
+                raise RegistrationLifecycleError("reset host authority changed; operator review required")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_eligibility'").fetchone():
+                grant = db.execute("SELECT * FROM execution_eligibility WHERE device=?", (device,)).fetchone()
+                if (dict(grant) if grant else None) != prior["grant"]:
+                    raise RegistrationLifecycleError("reset execution authority changed; operator review required")
+            # Preserve every former authority in the journal and every operation/invitation receipt.
+            if prior["grant"] is not None:
+                db.execute("DELETE FROM execution_eligibility WHERE device=?", (device,))
+            db.execute("DELETE FROM host_identities WHERE device=?", (device,))
+            db.execute("DELETE FROM devices WHERE device=? AND state='revoked'", (device,))
+            db.execute("UPDATE provisioning_resets SET state='completed',completed_at=? WHERE id=?",
+                       (_now(), ident))
+
+    def _remote_only_session_row(self, db, secret, device, public_key):
+        """Resolve only a live, issuance-bound, committed and attested peer."""
+        if not is_remote_only_device(device):
+            raise EnrollmentRejected("remote-only completion rejected")
+        row = db.execute(
+            "SELECT s.*,h.host_public_key FROM bootstrap_sessions s "
+            "JOIN invitations i ON i.id=s.invitation_id "
+            "JOIN devices d ON d.device=s.device "
+            "JOIN operations o ON o.id=d.operation_id AND o.token_hash=i.token_hash "
+            "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
+            "WHERE s.session_hash=? AND s.device=? AND d.public_key=? AND s.profile=? "
+            "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>? "
+            "AND i.device=s.device AND i.purpose='enroll' AND i.replace_authorized=0 "
+            "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
+            "AND d.state='active' AND o.state='committed' AND h.state='active' AND h.valid_until>?",
+            (_digest(secret), device, public_key, REMOTE_ONLY_PROFILE, _now(), _now())).fetchone()
+        if (row is None or row["installer_revision"] != remote_revision(REMOTE_ONLY_PROFILE)
+                or not isinstance(row["client_sha256"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", row["client_sha256"])):
+            raise EnrollmentRejected("remote-only completion rejected")
+        return row
+
+    def remote_only_session_identity(self, secret: str, device: str, public_key: str) -> str:
+        with self._connect() as db:
+            return self._remote_only_session_row(db, secret, device, public_key)["host_public_key"]
+
+    def record_remote_only_runtime(self, secret, device, public_key, host_key):
+        """Record a verified local-runtime proof, not transport or eligibility."""
+        with self._transaction() as db:
+            row = self._remote_only_session_row(db, secret, device, public_key)
+            if row["host_public_key"] != host_key:
+                raise EnrollmentRejected("remote-only completion rejected")
+            binding = _digest(public_key + "\n" + host_key)
+            if row["runtime_binding"] not in (None, binding):
+                raise EnrollmentRejected("remote-only completion identity changed")
+            db.execute("UPDATE bootstrap_sessions SET runtime_verified_at=COALESCE(runtime_verified_at,?),"
+                       "runtime_binding=? WHERE id=?", (_now(), binding, row["id"]))
+
+    def collector_session_identity(self, secret: str, device: str, public_key: str) -> str:
+        """Return the attested public host key only for a live, bound session."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT h.host_public_key FROM bootstrap_sessions s "
+                "JOIN invitations i ON i.id=s.invitation_id "
+                "JOIN devices d ON d.device=s.device "
+                "JOIN operations o ON o.id=d.operation_id AND o.token_hash=i.token_hash "
+                "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
+                "WHERE s.session_hash=? AND s.device=? AND d.public_key=? "
+                "AND s.profile IN ('ocpp-satellite-v2','ocpp-satellite-v3','ocpp-satellite-v4','ocpp-satellite-v5','ocpp-satellite-collector-v1','ocpp-satellite-collector-v2') "
+                "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>? "
+                "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
+                "AND d.state='active' AND o.state='committed' AND h.state='active' AND h.valid_until>?",
+                (_digest(secret), device, public_key, _now(), _now())).fetchone()
+        if row is None or device not in ("gway-003", "gway-006"):
+            raise EnrollmentRejected("Collector provisioning rejected")
+        return row["host_public_key"]
 
     def bootstrap_session(self, secret: str) -> dict:
         """Inspect a URL bearer without exposing an invitation or changing state."""
@@ -231,17 +519,31 @@ class Ledger:
                 row["invitation_revoked"] or
                 row["expires_at"] <= _now()):
             raise EnrollmentRejected("bootstrap rejected")
-        return {"id": row["id"], "device": row["device"], "expires_at": row["expires_at"],
-                "repair_host_identity": row["purpose"] == "host_identity_repair",
-                "replace": bool(row["replace_authorized"])}
+        result = {"id": row["id"], "device": row["device"], "expires_at": row["expires_at"],
+                  "repair_host_identity": row["purpose"] == "host_identity_repair",
+                  "replace": bool(row["replace_authorized"]),
+                  **({"profile": row["profile"]} if "profile" in row.keys() and row["profile"] else {})}
+        if result.get("profile") == REMOTE_ONLY_PROFILE:
+            if (row["installer_revision"] != remote_revision(REMOTE_ONLY_PROFILE)
+                    or not isinstance(row["client_sha256"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", row["client_sha256"])):
+                raise EnrollmentRejected("remote-only recipe unavailable")
+            result.update(installer_revision=row["installer_revision"], client_sha256=row["client_sha256"])
+        return result
 
-    def complete_bootstrap(self, secret: str, device: str, public_key: str) -> bool:
+    def complete_bootstrap(self, secret: str, device: str, public_key: str, *,
+                           profile: str | None = None, managed_host_key: str | None = None) -> bool:
         """Consume URL after client confirms local installation and startup."""
+        from .bootstrap_script import MANAGED_SATELLITE_PROFILES
+        managed = profile in (*MANAGED_SATELLITE_PROFILES, REMOTE_ONLY_PROFILE)
+        if profile == REMOTE_ONLY_PROFILE and (managed_host_key is None or not is_remote_only_device(device)):
+            raise EnrollmentRejected("remote-only completion rejected")
         with self._transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM bootstrap_sessions WHERE session_hash=?", (_digest(secret),),
             ).fetchone()
-            if row is None or row["device"] != device or row["revoked_at"]:
+            if (row is None or row["device"] != device or row["revoked_at"]
+                    or row["profile"] != profile):
                 raise EnrollmentRejected("bootstrap rejected")
             peer = connection.execute(
                 "SELECT 1 FROM devices WHERE device=? AND public_key=? AND state='active'",
@@ -249,10 +551,51 @@ class Ledger:
             ).fetchone()
             if peer is None:
                 raise EnrollmentRejected("bootstrap rejected")
+            if profile is not None:
+                binding = connection.execute(
+                    "SELECT 1 FROM devices d JOIN operations o ON o.id=d.operation_id "
+                    "JOIN invitations i ON i.token_hash=o.token_hash "
+                    "WHERE d.device=? AND i.id=? AND o.state='committed' "
+                    "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL",
+                    (device, row["invitation_id"]),
+                ).fetchone()
+                if binding is None:
+                    raise EnrollmentRejected("bootstrap rejected")
+            if profile == REMOTE_ONLY_PROFILE:
+                bound = self._remote_only_session_row(connection, secret, device, public_key)
+                if (bound["host_public_key"] != managed_host_key or not bound["runtime_verified_at"]
+                        or bound["runtime_binding"] != _digest(public_key + "\n" + managed_host_key)):
+                    raise EnrollmentRejected("remote-only runtime proof required")
             if row["consumed_at"]:
                 return False
+            if managed and row["expires_at"] <= _now():
+                raise EnrollmentRejected("bootstrap rejected")
+            if managed:
+                # Completion is a privileged issuance-bound management admission,
+                # not a general-purpose grant. Commit with the session atomically.
+                from .watchtower_exec_eligibility import DDL
+                identity = connection.execute(
+                    "SELECT host_public_key FROM host_identities WHERE device=? AND wireguard_identity=? "
+                    "AND state='active' AND valid_until>?", (device, public_key, _now())).fetchone()
+                if (managed_host_key is None or identity is None
+                        or identity["host_public_key"] != managed_host_key):
+                    raise EnrollmentRejected("managed bootstrap identity unavailable")
+                connection.execute(DDL)
+                grant = connection.execute("SELECT enabled,host_public_key FROM execution_eligibility WHERE device=?",
+                                           (device,)).fetchone()
+                # An emergency revoke is a hold; an outstanding URL cannot clear it.
+                if grant is not None and (grant["enabled"] != 1 or grant["host_public_key"] != managed_host_key):
+                    raise EnrollmentRejected("managed bootstrap held or identity changed")
+                if grant is None:
+                    connection.execute(
+                        "INSERT INTO execution_eligibility(device,host_public_key,enabled,updated_at,updated_by) VALUES(?,?,1,?,?)",
+                        (device, managed_host_key, _now(), "managed-bootstrap"))
+            completed_at = _now()
+            if profile == REMOTE_ONLY_PROFILE:
+                connection.execute("UPDATE bootstrap_sessions SET transport_verified_at=? WHERE id=?",
+                                   (completed_at, row["id"]))
             connection.execute(
-                "UPDATE bootstrap_sessions SET consumed_at=? WHERE id=?", (_now(), row["id"]),
+                "UPDATE bootstrap_sessions SET consumed_at=? WHERE id=?", (completed_at, row["id"]),
             )
             return True
 
@@ -271,14 +614,121 @@ class Ledger:
                                (now, row["invitation_id"]))
         return True
 
-    def bootstrap_status(self) -> list[dict]:
-        """Metadata only: no invitation tokens, bearer values, or their hashes."""
+    def bootstrap_status(self, device: str | None = None, *, all_rows: bool = False) -> list[dict]:
+        """Metadata only; the legacy no-argument JSON contract is unchanged."""
+        if device is not None and not DEVICE.fullmatch(device):
+            raise ValueError("invalid Watchtower device")
+        sql = "SELECT * FROM bootstrap_sessions"
+        params = ()
+        if device is not None:
+            sql += " WHERE device=?"
+            params = (device,)
+        sql += " ORDER BY expires_at DESC, id DESC"
+        if not all_rows:
+            sql += " LIMIT 100"
         with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT id,device,expires_at,consumed_at,revoked_at FROM bootstrap_sessions "
-                "ORDER BY expires_at DESC LIMIT 100"
-            )
-            return [dict(row) for row in rows]
+            rows = connection.execute(sql, params)
+            result = []
+            for row in rows:
+                receipt = {k: row[k] for k in ("id", "device", "expires_at", "consumed_at", "revoked_at")}
+                if row["profile"] is not None:
+                    receipt["profile"] = row["profile"]
+                if row["profile"] == REMOTE_ONLY_PROFILE:
+                    enrolled = connection.execute(
+                        "SELECT o.updated_at FROM operations o JOIN invitations i ON o.token_hash=i.token_hash "
+                        "WHERE i.id=? AND o.device=? AND o.state='committed'",
+                        (row["invitation_id"], row["device"])).fetchone()
+                    receipt.update(installer_revision=row["installer_revision"], client_sha256=row["client_sha256"],
+                                   wireguard_enrolled_at=enrolled[0] if enrolled else None,
+                                   runtime_configured_at=row["runtime_verified_at"],
+                                   transport_verified_at=row["transport_verified_at"],
+                                   eligibility_admitted_at=row["consumed_at"],
+                                   execution_terminal="unverified")
+                result.append(receipt)
+            return result
+
+    def registration_status(self, device: str | None = None) -> list[dict]:
+        """Consistent, secret-free enrollment and bootstrap overview.
+
+        Ledger state is not a live network or execution-eligibility probe.
+        """
+        if device is not None and not DEVICE.fullmatch(device):
+            raise ValueError("invalid Watchtower device")
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            nodes = ([device] if device is not None else [
+                row[0] for row in connection.execute(
+                    "SELECT device FROM devices UNION SELECT device FROM bootstrap_sessions UNION SELECT device FROM provisioning_resets ORDER BY device"
+                )
+            ])
+            now = _now()
+            result = []
+            has_grants = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_eligibility'"
+            ).fetchone() is not None
+            for node in nodes:
+                enrollment = connection.execute(
+                    "SELECT state FROM devices WHERE device=?", (node,)
+                ).fetchone()
+                host = connection.execute(
+                    "SELECT state,valid_until FROM host_identities WHERE device=?", (node,)
+                ).fetchone()
+                sessions = connection.execute(
+                    "SELECT s.expires_at,s.profile,s.consumed_at,s.revoked_at,"
+                    "i.revoked_at AS invitation_revoked,i.consumed_at AS invitation_consumed,"
+                    "i.expires_at AS invitation_expires "
+                    "FROM bootstrap_sessions s JOIN invitations i ON i.id=s.invitation_id "
+                    "WHERE s.device=? ORDER BY s.expires_at DESC,s.id DESC", (node,)
+                ).fetchall()
+                def state(row):
+                    if row["consumed_at"]:
+                        return "consumed"
+                    if row["revoked_at"] or row["invitation_revoked"]:
+                        return "revoked"
+                    if row["expires_at"] <= now or (
+                        not row["invitation_consumed"] and row["invitation_expires"] <= now
+                    ):
+                        return "expired"
+                    return "available"
+                current = next((row for row in sessions if state(row) == "available"),
+                               sessions[0] if sessions else None)
+                host_state = host["state"] if host else "absent"
+                if host_state == "active" and host["valid_until"] <= now:
+                    host_state = "expired"
+                reset = connection.execute("SELECT state FROM provisioning_resets WHERE device=? ORDER BY created_at DESC,id DESC LIMIT 1", (node,)).fetchone()
+                eligible = "unknown"
+                if enrollment and enrollment["state"] == "active":
+                    eligible = "not eligible"
+                    if host_state == "active" and has_grants:
+                        match = connection.execute("SELECT 1 FROM execution_eligibility e JOIN host_identities h ON h.device=e.device JOIN devices d ON d.device=e.device WHERE e.device=? AND e.enabled=1 AND e.host_public_key=h.host_public_key AND h.wireguard_identity=d.public_key", (node,)).fetchone()
+                        if match:
+                            eligible = "eligible"
+                hold = has_grants and connection.execute(
+                    "SELECT 1 FROM execution_eligibility WHERE device=? AND enabled=0", (node,)
+                ).fetchone() is not None
+                unresolved = connection.execute(
+                    "SELECT 1 FROM operations WHERE device=? AND state NOT IN ('committed','rolled_back') LIMIT 1",
+                    (node,),
+                ).fetchone() is not None
+                result.append({
+                    "execution_hold": hold,
+                    "operation_unresolved": unresolved,
+                    "bootstrap_incomplete": bool(current and current["invitation_consumed"]
+                                                 and not current["consumed_at"]
+                                                 and state(current) != "revoked"),
+                    "reset": reset["state"] if reset else "absent",
+                    "device": node,
+                    "enrollment": enrollment["state"] if enrollment else "absent",
+                    "host_attestation": host_state,
+                    "reachability": "unknown",
+                    "execution_eligibility": eligible,
+                    "bootstrap": state(current) if current else "absent",
+                    "profile": current["profile"] if current else None,
+                    "expires_at": current["expires_at"] if current else None,
+                    "historical_count": max(0, len(sessions) - 1),
+                })
+            connection.execute("COMMIT")
+        return result
 
     def revoke(self, invitation_id: str) -> bool:
         with self._transaction() as connection:
@@ -294,7 +744,7 @@ class Ledger:
                 continue
             if item.version == 4:
                 reserved.update(item.hosts() if item.prefixlen < 32 else [item.network_address])
-        reserved.update(IPv4Address(row[0].split("/", 1)[0]) for row in connection.execute("SELECT address FROM devices WHERE state != 'revoked'"))
+        reserved.update(IPv4Address(row[0].split("/", 1)[0]) for row in connection.execute("SELECT address FROM devices"))
         for candidate in self.network.hosts():
             if candidate not in reserved:
                 return f"{candidate}/32"
@@ -307,24 +757,42 @@ class Ledger:
         now = _now()
         token_hash = _digest(token)
         with self._transaction() as connection:
+            try:
+                self._check_reset(connection, device)
+            except ValueError:
+                raise EnrollmentRejected("enrollment rejected") from None
             invitation = connection.execute("SELECT * FROM invitations WHERE token_hash=?", (token_hash,)).fetchone()
+            managed_fresh = False
             if invitation is None:
                 session = connection.execute(
                     "SELECT * FROM bootstrap_sessions WHERE session_hash=?", (token_hash,),
                 ).fetchone()
                 if (session is None or session["device"] != device or session["revoked_at"]
-                        or session["consumed_at"] or session["expires_at"] <= now):
+                        or session["consumed_at"] or session["expires_at"] <= now
+                        or session["profile"] in COLLECTOR_CONTINUATIONS):
                     raise EnrollmentRejected("enrollment rejected")
                 invitation = connection.execute(
                     "SELECT * FROM invitations WHERE id=?", (session["invitation_id"],),
                 ).fetchone()
                 token_hash = invitation["token_hash"]
+                managed_fresh = session["profile"] in MANAGED_FRESH_PROFILES
             if invitation is None or invitation["revoked_at"]:
                 raise EnrollmentRejected("enrollment rejected")
             if invitation["device"] != device:
                 raise EnrollmentRejected("enrollment rejected")
             if invitation["purpose"] != "enroll":
                 raise EnrollmentRejected("enrollment rejected")
+            if managed_fresh:
+                if ssh_host_key is None:
+                    raise EnrollmentRejected("enrollment rejected")
+                reset = connection.execute(
+                    "SELECT prior_state FROM provisioning_resets WHERE device=? AND state='completed' "
+                    "ORDER BY completed_at DESC, id DESC LIMIT 1", (device,)).fetchone()
+                if reset:
+                    prior = json.loads(reset["prior_state"])
+                    if (prior["peer"] and prior["peer"]["public_key"] != public_key
+                            or prior["host"] and prior["host"]["host_public_key"] != ssh_host_key):
+                        raise EnrollmentRejected("enrollment rejected")
             existing = connection.execute("SELECT * FROM devices WHERE device=?", (device,)).fetchone()
             if existing is not None:
                 if existing["public_key"] != public_key or existing["state"] == "revoked":
@@ -333,6 +801,8 @@ class Ledger:
                 if ssh_host_key is not None and (identity is None or identity["host_public_key"] != ssh_host_key):
                     raise EnrollmentRejected("enrollment rejected")
                 operation = connection.execute("SELECT * FROM operations WHERE id=?", (existing["operation_id"],)).fetchone()
+                if managed_fresh and (not operation or operation["token_hash"] != token_hash):
+                    raise EnrollmentRejected("enrollment rejected")
                 if operation and operation["state"] == "committed":
                     return Enrollment(operation["id"], device, public_key, existing["address"], True)
                 return Enrollment(existing["operation_id"], device, public_key, existing["address"])
@@ -444,6 +914,7 @@ class Ledger:
         if not isinstance(device, str) or not DEVICE.fullmatch(device):
             raise ValueError("invalid device")
         with self._transaction() as db:
+            self._check_reset(db, device)
             result = db.execute(
                 "UPDATE host_identities SET state='revoked' "
                 "WHERE device=? AND state='active'", (device,))

@@ -1,0 +1,14 @@
+---
+- name: Verify gateway is reachable only on its existing loopback listener
+  ansible.builtin.uri:
+    url: http://127.0.0.1:19010/mcp
+    method: GET
+    follow_redirects: none
+    use_proxy: false
+    status_code: 405
+    timeout: 8
+  register: mcp_gateway_check
+  retries: 5
+  delay: 1
+  until: mcp_gateway_check.status == 405
+  changed_when: false

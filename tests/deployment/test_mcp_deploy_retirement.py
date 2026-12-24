@@ -1,6 +1,7 @@
 """Static contract for removing only the obsolete dedicated deployment privilege path."""
 from pathlib import Path
 import unittest
+from tests.helpers.ansible_task_source import role_source
 
 ROLE = Path("ansible/roles/gway_remote/tasks/node-mcp-deploy.yml")
 MAIN = Path("ansible/roles/gway_remote/tasks/main.yml")
@@ -9,6 +10,12 @@ SELECT = Path("ansible/roles/gway_remote/tasks/node-exec-select.yml")
 
 
 class LegacyDeployRetirementTests(unittest.TestCase):
+    def test_retired_source_artifacts_are_absent_but_cleanup_stays(self):
+        for path in ("scripts/gway-remote-deploy", "scripts/gway-remote-deploy-receipt.py",
+                     "deploy/systemd/gway-remote-deploy.service"):
+            self.assertFalse(Path(path).exists(), path)
+        self.assertIn("state: absent", ROLE.read_text())
+
     def test_retirement_is_idempotent_and_does_not_grant_privilege(self):
         text = ROLE.read_text()
         self.assertIn("ansible.builtin.service_facts:", text)
@@ -27,7 +34,9 @@ class LegacyDeployRetirementTests(unittest.TestCase):
         self.assertIn("gway_remote_exec_user: gway-exec", defaults)
         self.assertIn('gway_remote_executor_override: ""', defaults)
         self.assertNotIn("gway-001", defaults)
-        select = SELECT.read_text()
+        selection = SELECT.read_text()
+        self.assertIn("include_tasks: node-exec-selected-prerequisites.yml", selection)
+        select = role_source(SELECT.with_name("node-exec-selected-prerequisites.yml")) + selection
         self.assertIn("gway_remote_exec_run_user == gway_remote_resolved_executor_user", select)
         self.assertIn("gway_remote_exec_run_user != 'root'", select)
         self.assertIn("gway_remote_exec_run_user != 'root'", select)
@@ -105,12 +114,13 @@ class LegacyDeployRetirementTests(unittest.TestCase):
         # Document the acceptance gap, not a fictitious rollback guarantee.
         deploy = Path("deploy.sh").read_text()
         self.assertIn('ansible-playbook "$ROOT/ansible/playbook.yml"', deploy)
-        self.assertIn('mv -f "$tmp" "$marker"', deploy)
+        self.assertIn('deploy_helper record "$revision"', deploy)
+        self.assertIn("os.replace(name, marker)", Path("gway_remote/deploy_entrypoint.py").read_text())
         self.assertNotIn("rollback-release.yml", deploy)
 
     def test_private_receipts_and_worker_share_selected_identity(self):
         role = ROLE.read_text()
-        main = MAIN.read_text()
+        main = role_source(MAIN)
         self.assertIn('key: "{{ gway_remote_exec_run_user }}"', role)
         self.assertIn('owner: "{{ gway_remote_exec_run_user }}"', role)
         self.assertIn('group: "{{ getent_passwd[gway_remote_exec_run_user][2] }}"', role)
@@ -122,14 +132,15 @@ class LegacyDeployRetirementTests(unittest.TestCase):
         self.assertNotIn("state: started", role)
 
     def test_runner_paths_use_passwd_home_not_name_concatenation(self):
-        main = MAIN.read_text()
+        main = role_source(MAIN)
         self.assertIn("register: gway_remote_runner_passwd", main)
-        self.assertIn("gway_remote_runner_passwd.ansible_facts.getent_passwd[gway_remote_runner_user][4]", main)
-        self.assertNotIn("/home/{{ gway_remote_runner_user }}", main)
+        auxiliary = role_source(MAIN.with_name("appliance-auxiliary.yml"))
+        self.assertIn("gway_remote_runner_passwd.ansible_facts.getent_passwd[gway_remote_runner_user][4]", auxiliary)
+        self.assertNotIn("/home/{{ gway_remote_runner_user }}", main + auxiliary)
 
     def test_executor_selected_before_private_receipts(self):
-        text = MAIN.read_text()
-        self.assertLess(text.index("node-exec-select.yml"), text.index("node-mcp-deploy.yml"))
+        text = role_source(MAIN)
+        self.assertLess(text.index("node-exec-converge.yml"), text.index("node-mcp-deploy.yml"))
 
 
 if __name__ == "__main__":

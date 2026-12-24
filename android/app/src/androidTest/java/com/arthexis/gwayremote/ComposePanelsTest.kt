@@ -1,7 +1,7 @@
 package com.arthexis.gwayremote
 
 import com.arthexis.gwayremote.features.operations.ModuleOperationViewModel
-import com.arthexis.gwayremote.features.operations.ModuleSystemContent
+import com.arthexis.gwayremote.features.operations.ModuleNodeContent
 import com.arthexis.gwayremote.features.operations.ModuleNotificationsContent
 
 import androidx.compose.material3.MaterialTheme
@@ -54,24 +54,35 @@ class ComposePanelsTest {
                 )
             }
         }
-        rule.onNodeWithText("LCD message").performClick()
-        rule.runOnIdle { assertTrue(executions.isEmpty()) }
-        rule.onNodeWithText("Sound").performClick()
-        rule.runOnIdle { assertTrue(executions.isEmpty()) }
+        val lcd = rule.onNodeWithText("LCD message")
+        val sound = rule.onNodeWithText("Sound")
+        fun assertPanel(tab: SemanticsNodeInteraction, action: String) {
+            val bottom = tab.assertIsSelected().fetchSemanticsNode().boundsInRoot.bottom
+            val button = rule.onNodeWithText(action).assertIsDisplayed()
+            assertTrue(button.fetchSemanticsNode().boundsInRoot.top >= bottom)
+            rule.runOnIdle {
+                assertTrue(inputs.isEmpty())
+                assertTrue(executions.isEmpty())
+            }
+        }
+        assertPanel(sound, "Play sound")
+        lcd.performTouchInput { click() }
+        assertPanel(lcd, "Show on LCD")
+        sound.performTouchInput { click() }
+        assertPanel(sound, "Play sound")
     }
 
     @Test fun systemChecksDoNotRequireLegacyPanelChrome() {
         rule.setContent {
             MaterialTheme {
-                ModuleSystemContent(
-                    api = ModuleOperationViewModel.SystemCheck(output = """{"result":{"healthy":true}}"""),
-                    status = ModuleOperationViewModel.SystemCheck(),
-                    refresh = {}
+                ModuleNodeContent(
+                    ModuleOperationViewModel.SystemCheck(output = """{"result":{"node":"gway-001","mobile_access":"read"}}""")
                 )
             }
         }
-        rule.onNodeWithText("API Health").performClick()
-        rule.onNodeWithText("API health").assertExists()
+        rule.onNodeWithText("gway-001").assertExists()
+        rule.onNodeWithText("Permisos en la API móvil: Solo lectura").assertExists()
+        rule.onNodeWithText("API Health").assertDoesNotExist()
         rule.onNodeWithText("Close panel").assertDoesNotExist()
     }
 }

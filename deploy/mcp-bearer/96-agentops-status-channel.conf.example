@@ -1,0 +1,4 @@
+# Only an explicit Watchtower operator rollout copies this example to the
+# gateway's systemd drop-in directory. No defaults are changed by deployment.
+[Service]
+EnvironmentFile=/etc/gway-agentops-status-channel/watchtower.env
