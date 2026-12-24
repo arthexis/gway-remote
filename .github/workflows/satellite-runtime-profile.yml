@@ -12,7 +12,7 @@ on:
       node:
         description: Explicitly approved satellite
         type: choice
-        options: [gway-005, gway-002]
+        options: [gway-005, gway-002, gway-003]
         required: true
       reviewed_revision:
         description: Exact reviewed GWay Remote main revision
@@ -47,7 +47,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          case "$NODE" in gway-002|gway-005) ;; *) exit 2 ;; esac
+          case "$NODE" in
+            gway-002|gway-005) ;;
+            gway-003) [[ "$PHASE" == gateway-apply ]] || exit 2 ;;
+            *) exit 2 ;;
+          esac
           case "$PHASE" in node-plan|node-apply|gateway-apply) ;; *) exit 2 ;; esac
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$REVISION" == "$GITHUB_SHA" ]]
           [[ "$(gh api repos/arthexis/gway-remote/branches/main --jq .commit.sha)" == "$REVISION" ]]
@@ -67,7 +71,7 @@ jobs:
           fi
   satellite:
     needs: admission
-    if: needs.admission.result == 'success' && (inputs.phase == 'node-plan' || inputs.phase == 'node-apply')
+    if: needs.admission.result == 'success' && inputs.node != 'gway-003' && (inputs.phase == 'node-plan' || inputs.phase == 'node-apply')
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 25
     steps:
@@ -123,7 +127,7 @@ jobs:
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$REVISION" ]]
           [[ "$(gh api repos/arthexis/gway-remote/branches/main --jq .commit.sha)" == "$REVISION" ]]
-          case "$NODE" in gway-002|gway-005) ;; *) exit 2 ;; esac
+          case "$NODE" in gway-002|gway-005|gway-003) ;; *) exit 2 ;; esac
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
           env -u GH_TOKEN sudo -n /bin/bash scripts/satellite-runtime-profile-root.sh gateway-apply "$NODE" "$REVISION"
 

@@ -1,6 +1,6 @@
 # Receiver-only standard runtime profile rollout (#1121)
 
-The approved targets are gway-005 and gway-002, in that order. This is
+The SSH targets are gway-005 and gway-002, in that order. The local console path also supports gway-003. This is
 maintenance of GWay Remote itself, not appliance/application deployment.
 The ordinary 60 s/128 MiB path remains unchanged. No extended opt-in is
 added; existing entries for other nodes and scopes remain unchanged.
@@ -83,6 +83,28 @@ inspect, then node-apply; the fixed wrapper requires the exact node and
 main SHA. After successful local apply, use the same gateway workflow
 step. Never use the wrapper through node_exec. No root-owned key, config,
 or source path is supplied by the requester.
+
+## gway-003 console procedure
+
+Keep the SSH targets unchanged. For gway-003 the workflow accepts only
+`gateway-apply`. Use an independent operator console on the Pi for both
+node phases. Check the effective memory controller and delegation first
+as described below. Keep boot changes and reboots separately approved.
+Use the reviewed root-owned wrapper at the exact current main revision.
+
+```sh
+sudo /bin/bash scripts/satellite-runtime-profile-root.sh node-plan gway-003 "$REVISION"
+```
+
+Inspect the plan and confirm the charging station remains idle before running
+
+```sh
+sudo /bin/bash scripts/satellite-runtime-profile-root.sh node-apply gway-003 "$REVISION"
+```
+
+Follow steps 3 and 4 for gway-003. Keep the 300-second deployments separate
+from passive OCPP reconnection checks. The 1 GiB extended budget exceeds
+half the observed RAM on this Pi. Do not change the memory guard.
 
 ## Failure and recovery
 
