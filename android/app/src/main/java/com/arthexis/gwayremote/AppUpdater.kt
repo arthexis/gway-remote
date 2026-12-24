@@ -104,6 +104,13 @@ object AppUpdater {
             Uri.parse("package:${context.packageName}"))
     }
 
+    // Android 9 and 10 only collect archive certificates when GET_SIGNATURES
+    // is set. Still require the current SigningInfo signers on API 28+.
+    @Suppress("DEPRECATION")
+    internal fun archiveFlags(sdk: Int): Int =
+        if (sdk >= 28) PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        else PackageManager.GET_SIGNATURES
+
     fun verifyDownloadedApk(context: Context, apk: File, update: AvailableUpdate) {
         AppUpdateChannel.requireStableUpdates(context.packageName)
         require(apk.isFile && apk.canRead()) { "Downloaded APK is missing; download it again" }
@@ -128,7 +135,7 @@ object AppUpdater {
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
                     else PackageManager.GET_SIGNATURES
         @Suppress("DEPRECATION")
-        val archive = manager.getPackageArchiveInfo(apk.absolutePath, flags)
+        val archive = manager.getPackageArchiveInfo(apk.absolutePath, archiveFlags(Build.VERSION.SDK_INT))
         require(archive != null && archive.packageName == context.packageName) {
             "Downloaded APK is not a GWay Remote installation package"
         }
@@ -142,12 +149,15 @@ object AppUpdater {
             "APK version does not match the selected upgrade"
         }
         val sameSigner = if (Build.VERSION.SDK_INT >= 28) {
-            val incoming = archive.signingInfo
-            val current = installed.signingInfo
-            incoming != null && current != null &&
-                incoming.apkContentsSigners.isNotEmpty() &&
-                incoming.apkContentsSigners.map { it.toCharsString() }.toSet() ==
-                    current.apkContentsSigners.map { it.toCharsString() }.toSet()
+            val incoming = archive.signingInfo?.apkContentsSigners
+            val current = installed.signingInfo?.apkContentsSigners
+            require(!incoming.isNullOrEmpty()) {
+                "Android could not read the downloaded APK signing certificate"
+            }
+            require(!current.isNullOrEmpty()) {
+                "Android could not read the installed app signing certificate"
+            }
+            incoming.toSet() == current.toSet()
         } else {
             @Suppress("DEPRECATION")
             val incoming = archive.signatures?.map { it.toCharsString() }?.toSet()
