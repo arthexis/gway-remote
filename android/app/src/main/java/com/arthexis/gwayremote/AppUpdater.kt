@@ -104,6 +104,13 @@ object AppUpdater {
             Uri.parse("package:${context.packageName}"))
     }
 
+    // Android 9 and 10 only collect archive certificates when GET_SIGNATURES
+    // is set. Still require the current SigningInfo signers on API 28+.
+    @Suppress("DEPRECATION")
+    internal fun archiveFlags(sdk: Int): Int =
+        if (sdk >= 28) PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        else PackageManager.GET_SIGNATURES
+
     fun verifyDownloadedApk(context: Context, apk: File, update: AvailableUpdate) {
         AppUpdateChannel.requireStableUpdates(context.packageName)
         require(apk.isFile && apk.canRead()) { "Downloaded APK is missing; download it again" }
@@ -128,7 +135,7 @@ object AppUpdater {
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
                     else PackageManager.GET_SIGNATURES
         @Suppress("DEPRECATION")
-        val archive = manager.getPackageArchiveInfo(apk.absolutePath, flags)
+        val archive = manager.getPackageArchiveInfo(apk.absolutePath, archiveFlags(Build.VERSION.SDK_INT))
         require(archive != null && archive.packageName == context.packageName) {
             "Downloaded APK is not a GWay Remote installation package"
         }
