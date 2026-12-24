@@ -264,17 +264,24 @@ def _tree_path(gate, revision, *parts):
 # Last release that required a mirrored app directory in Remote. Historical
 # sign/install/publish checks keep comparing the two trees at their original SHAs.
 LAST_MIRRORED_VERSION = 823
-# Production build inputs reviewed at Android 1afe8436. App code and UI resources
+# Production build inputs at Android 19007d4 (825+). App code and UI resources
 # are independently reviewed on protected Android main, bound by the approved
 # candidate's root tree, artifact ID and digest. Policy changes require review here.
 DELIVERY_INPUTS = {
     ".github/workflows/android-release-candidate.yml": "14e85079885abe020e94fc09d631f8fd5ebfe182",
     "scripts/rc_manifest.py": "3a1eee4497bab2fbd7c75d72b18c5ddcb0556a4a",
     "app/build.gradle.kts": "cad8302dd69dc399c040ca1ccf4846758ada5601",
-    "app/src/main/AndroidManifest.xml": "8fb2b469ce0954d39fe6133bd3ac374bd9d3a280",
+    "app/src/main/AndroidManifest.xml": "31cc2112d8b12c709fe1acb3aa117ad9dc004e7a",
     "build.gradle.kts": "1b4481acf060315324230e9286ded1ced3deaaf4",
     "settings.gradle.kts": "6d42cd75af01c64a1ddadaa44df37132e3a6fe09",
     "gradle.properties": "a972a66cb3735b539e473c5e93f835a55713c0e3",
+}
+
+
+# b9fe1a6 shipped the reader before the NFC launch alias was introduced.
+DELIVERY_INPUTS_824 = {
+    **DELIVERY_INPUTS,
+    "app/src/main/AndroidManifest.xml": "63e734ea42667e64c7ca162d92c323dc71d6484d",
 }
 
 
@@ -285,6 +292,7 @@ def require_delivery_inputs(external, candidate, backend, revision):
                 _tree_path(backend, revision, "android", "app"),
                 "external_application_compatibility_unverified")
         return
+    pins = DELIVERY_INPUTS_824 if candidate.version_code == 824 else DELIVERY_INPUTS
     root = candidate.source_tree
     listing = external.api(f"git/trees/{root}?recursive=1")
     require(listing.get("truncated") is False and listing.get("sha") == root
@@ -298,15 +306,15 @@ def require_delivery_inputs(external, candidate, backend, revision):
             continue
         require(entry.get("type") == "blob" and entry.get("mode") in ("100644", "100755"),
                 "external_delivery_entry_invalid")
-        if path in DELIVERY_INPUTS:
-            require(entry["mode"] == "100644" and entry.get("sha") == DELIVERY_INPUTS[path],
+        if path in pins:
+            require(entry["mode"] == "100644" and entry.get("sha") == pins[path],
                     "external_delivery_input_changed")
         else:
             require(not (path.endswith((".gradle", ".gradle.kts", "/gradle.properties",
                                         "/AndroidManifest.xml", ".versions.toml"))
                          or path.startswith(("buildSrc/", "build-logic/", "app/src/release/"))),
                     "external_delivery_input_unreviewed")
-    require(DELIVERY_INPUTS.keys() <= {e["path"] for e in listing["tree"] if e["type"] == "blob"},
+    require(pins.keys() <= {e["path"] for e in listing["tree"] if e["type"] == "blob"},
             "external_delivery_input_missing")
 
 

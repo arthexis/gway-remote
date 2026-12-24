@@ -57,6 +57,9 @@ Through 823, compatibility checks read the original Remote revision and compare
 its Android subtree to the extracted app. From 824, all four boundaries
 (dispatch, signing, installation and promotion) use the exact reviewed Android
 tree and the build inputs pinned in `android_rc_external.DELIVERY_INPUTS`.
+Version 824 uses the reader manifest from Android b9fe1a6 via
+`DELIVERY_INPUTS_824`. From 825 the manifest includes the optional NFC launch
+alias from 19007d4. The two manifest hashes are mutually exclusive.
 A normal Kotlin or resource change no longer needs a mirror PR. Changes to
 the production manifest, build policy or release manifest generator need an
 explicit pin review. The pins check compatibility, not the safety of arbitrary

@@ -188,7 +188,7 @@ class ApplianceContractP0Tests(unittest.TestCase):
         self.assertIn("workflow_dispatch:", head)
         self.assertNotIn("schedule:", head)
         self.assertIn("permissions:\n  contents: read\n  issues: write\n", head)
-        self.assertIn("concurrency:\n  group: gway-001-appliance\n  cancel-in-progress: false\n", head)
+        self.assertIn("concurrency:\n  group: gway-001-deployment\n  cancel-in-progress: false\n", head)
         admission = blocks["admission"]
         self.assertIn("REQUEST_ACTOR", admission)
         self.assertIn("require_local_deployment(", admission)

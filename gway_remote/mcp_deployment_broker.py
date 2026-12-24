@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone, timedelta
 
+from . import canary_deploy
 from . import PACKAGE_DIRECTORY, LIVE_PACKAGE_COMPATIBILITY
 from .mcp_deployment_resolver import resolve_deployment
 from .node_exec_worker import (_capture_cgroup, _cleanup_evidence, unit_name,
@@ -492,7 +493,8 @@ def _launch_worker(argv, **kwargs):
     rid = argv[-1]
     command = ["systemd-run", "--user", "--collect",
                "--unit=" + unit_name(_cleanup_id(rid)),
-               "--property=RuntimeMaxSec=" + str(DEPLOYMENT_SECONDS + SYSTEMD_RUNTIME_MARGIN_SECONDS),
+               "--property=RuntimeMaxSec=" + str(DEPLOYMENT_SECONDS + SYSTEMD_RUNTIME_MARGIN_SECONDS
+                                               + (canary_deploy.WAIT_SECONDS + 10 if canary_deploy.local() else 0)),
                "--property=KillMode=control-group",
                "--property=TimeoutStopSec=" + str(SYSTEMD_STOP_GRACE_SECONDS) + "s",
                "--property=Restart=no",
@@ -622,9 +624,10 @@ def worker(application, request_id, *, state_dir=STATE_DIR,
         receipt["state"] = "running"
         _write_receipt(_request_path(request_id, state_dir), receipt)
         try:
-            result = run(application, request_id=request_id, state_dir=state_dir, resolve=resolve,
-                         expected_revision=receipt["revision"],
-                         expected_declaration_sha256=receipt["declaration_sha256"], jobs=jobs)
+            with canary_deploy.transaction():
+                result = run(application, request_id=request_id, state_dir=state_dir, resolve=resolve,
+                             expected_revision=receipt["revision"],
+                             expected_declaration_sha256=receipt["declaration_sha256"], jobs=jobs)
             if result.get("cleanup_pending"):
                 return result
             receipt["state"] = result["state"]

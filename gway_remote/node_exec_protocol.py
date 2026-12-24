@@ -35,6 +35,7 @@ OPERATIONS = {
     "feed_provision_install": frozenset({"operation","node","request_id","principal","credential"}),
     "lcd_sound_event": frozenset({"operation", "node", "request_id", "event"}),
     "submit": frozenset({"operation", "node", "request_id", "command"}),
+    "power_summary": frozenset({"operation", "node", "request_id"}),
     "runtime_profiles": frozenset({"operation", "node", "request_id"}),
     "submit_profile": frozenset({"operation", "node", "request_id", "command", "profile", "runtime_seconds", "profile_version"}),
     "result_profile": frozenset({"operation", "node", "request_id", "cursor", "runtime_seconds", "profile_version"}),
@@ -110,6 +111,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         if op in (ABB_PROVIDER_READ_OPERATIONS | ABB_DEPLOYMENT_OPERATIONS) and trusted_relay is not True:
             raise PermissionError("ABB provider read requires trusted relay")
     rid = validate_request_id(req["request_id"])
+    if op == "power_summary":
+        if host != "gway-001" or trusted_relay is not True:
+            raise PermissionError("power summary requires pinned canary relay")
+        from .power_monitor import read_snapshot
+        return {"node": host, "request_id": rid, "summary": read_snapshot()}
     if op in ("submit", "result", "cancel", "submit_profile", "result_profile", "cancel_profile"):
         from .periodic_health_contract import slot_for
         if slot_for(host, rid) is not None:

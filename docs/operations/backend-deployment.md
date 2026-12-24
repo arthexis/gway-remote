@@ -105,6 +105,21 @@ The [Ansible deployment profiles](../ansible-deployment-profiles.md) describe
 the common CLI, managed receiver, controller, Watchtower and ABB entrypoints
 and their preflight, activation and verification boundaries.
 
+## Confirm a skipped backend push
+
+Run `python3 scripts/reconcile-backend-runs.py --check-skip RUN_ID` from
+a reviewed checkout with authenticated GitHub CLI. Two read-only GitHub
+requests check the completed main push and its attempt-specific jobs.
+Exit 0 with `backend_jobs_skipped` requires successful hosted admission
+and summary steps and all six remaining jobs skipped without steps.
+Reruns, changed job sets, partial installations and incomplete evidence
+return unresolved (exit 1). Inspect those attempts separately.
+
+This checks job outcomes only. For the classifier decision read the
+admission log. Exclude skips from rollout measurements. They cannot
+verify a host, establish current health or reconcile a previous failure.
+The standalone operator script and its tests can ship independently.
+
 ## Reconcile a superseded backend run
 
 If main advances between installation and joint verification, the verification
@@ -143,6 +158,15 @@ only for that attempt. A successful script followed by job failure may have
 already installed a release. Unknown, failed or cancelled steps cannot prove
 whether activation or rollback took effect. Review both lanes if both have
 evidence. For reruns, inspect earlier attempts as well.
+
+To inspect a failed attempt after a successful retry, run
+`python3 scripts/reconcile-backend-runs.py --inspect RUN_ID --attempt 1`
+with the desired positive attempt number. This reads the attempt and its
+jobs directly. Missing or inconsistent attempt numbers leave the result
+unresolved. It never falls back to the latest job list. A successful retry
+does not establish what happened during the interruption. Compare the
+reported attempt with the current host receipts before taking action.
+The option is unavailable for skip checks and successor reconciliation.
 
 - On 001 compare the protected controller receipt, active isolated MCP
   revision and health. The receipt can precede isolated MCP convergence.
@@ -216,11 +240,55 @@ load and report the phase, attempt count and scheduled wait alongside timing.
 After checking the process and HTTP endpoint, the local stager verifies the
 selected release again against the manifest digest captured before startup.
 A same-revision check repeats verification without restarting the service.
+After the final manifest check it reads service state again and requires
+the same active PID, zero control PID, unchanged selection and no pending
+transition. If any check fails, inspect the service, selection and journal.
+This path never clears a new journal or moves either release pointer.
 If activation fails, the stager stops the candidate and verifies the previous
 release before switching back and again after its service checks. If that
 proof fails, the service may be stopped and the transition journal remains.
 Inspect the selected revision and both releases before authorizing recovery.
 Never clear the journal or delete unexpected files to force convergence.
+
+On 001, initial activation and recovery check the previous release digest,
+stable active PID, zero control PID, selected target and prepared journal
+before updating the previous link. If this final check fails, inspect both
+releases and the service before proceeding. The candidate may still be
+running. A changed selection or journal also blocks recording rollback
+after a failed probe. After either stop, a mismatch blocks the pointer
+switch and the service may remain stopped. Preserve the observed journal.
+
+If an authorized repeat on 001 finds a prepared local journal with the
+target already selected and running, it verifies the pinned process and
+HTTP health without another stop or start. Both manifest digests must
+match before and after probing. The service PID, pointer and journal must
+remain stable before publishing the previous link and clearing the journal.
+An inactive target with zero main and control PIDs follows ordinary
+activation. An ambiguous service state or failed active proof stops
+reconciliation for operator inspection. Preserve the journal and inspect
+both releases and service state before any further action.
+
+On activation failure, 001 records `local_rollback` before attempting
+the compensating stop. If interrupted, an authorized repeat for the same
+target can only recover the previous revision. A fully stopped service
+can start on the verified previous release. An already running original
+must prove its pinned launcher, HTTP health, stable PID and unchanged
+manifest, selection and journal. An active candidate or ambiguous state
+requires operator inspection. Watchtower rejects this local-only phase.
+
+Immediate restoration and interrupted recovery both require a stable
+active PID, no control process, the original selection and digest, and
+the same rollback journal before cleanup. Only immediate restoration
+allows the legacy launcher alias. If evidence changes, inspect the
+service and journal before any further action.
+
+Even after successful recovery the command exits with an error reporting
+`local rollback verified, candidate deployment failed`. Preserve the
+failed deployment record. Never use a repeat to obtain a green run.
+If recording the rollback fails, compensation stops before the service
+change. Older or unwritten rollback decisions leave no direction in a
+prepared journal. Inspect the original run and service evidence before
+deciding how to recover them.
 
 A file-set mismatch reports counts of extra files, missing files and extra
 files ending in `.pyc`. The last count is a subset of extras and does not
@@ -257,6 +325,14 @@ supervised transaction may already have committed. Preserve its receipts
 and any unexpected files. Inspect the journal, pointer and manifests before
 considering separately authorized recovery. The check does not roll back
 follow-on playbooks or prove continuous integrity between observations.
+
+The shared runtime verifier reports `immutable release manifest missing`
+when the selected release lacks a manifest and `immutable release manifest invalid`
+for decoding failures or duplicate JSON keys, including repeated file names
+in the digest map. Preserve the release and journal for inspection. Compare
+with the reviewed build and recorded digest before recovery. Never rewrite
+the manifest in place or choose between conflicting values. Verification
+still binds the original bytes, including whitespace.
 
 ## Avoid bytecode in immutable MCP releases
 

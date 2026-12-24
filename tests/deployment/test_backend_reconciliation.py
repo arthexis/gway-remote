@@ -39,6 +39,70 @@ class ReconciliationTests(unittest.TestCase):
     def check_pair(self):
         return MODULE["reconcile"](1, 2, self.responses.__getitem__)
 
+    def skipped_page(self):
+        page = self.responses["actions/runs/2/attempts/1/jobs?per_page=100"]
+        jobs = page["jobs"]
+        for name in ("watchtower-baseline", "Verify deployment compatibility"):
+            jobs.append(dict(jobs[0], name=name))
+        for job in jobs:
+            job.update(run_attempt=1, conclusion="skipped", steps=[])
+        for name, step in (
+            ("Classify push impact (hosted, read-only)", "Evaluate complete push range (fail closed)"),
+            ("Deployment execution summary", "Publish deployment outcomes"),
+        ):
+            self.assertIn(step, WORKFLOW)
+            jobs.append(dict(jobs[0], name=name, conclusion="success",
+                             steps=[dict(name=step, conclusion="success")]))
+        page["total_count"] = len(jobs)
+        return page
+
+    def test_skip_cli_checks_only_actions_and_cannot_verify_successor(self):
+        import json
+        from unittest.mock import patch
+        page = self.skipped_page()
+        with patch("sys.argv", ["tool", "--check-skip", "2"]), patch("builtins.print") as out, \
+                patch("subprocess.run") as gh:
+            gh.side_effect = [subprocess.CompletedProcess([], 0, json.dumps(value))
+                              for value in (self.responses["actions/runs/2"], page)]
+            self.assertEqual(MODULE["main"](), 0)
+            self.assertEqual(gh.call_count, 2)
+            for call in gh.call_args_list:
+                self.assertEqual(call.args[0][:6], ["gh", "api", "--hostname", "github.com", "--method", "GET"])
+            report = json.loads(out.call_args.args[0])
+            self.assertEqual(report["status"], "backend_jobs_skipped")
+            self.assertFalse(report["deployment_verified"])
+            self.assertEqual(report["sha"], "b" * 40)
+        with self.assertRaises(ValueError):
+            self.check_pair()
+
+    def test_skip_requires_complete_exact_job_set_and_hosted_steps(self):
+        check = MODULE["check_skip"]
+        with self.assertRaises(ValueError):
+            check(2, self.responses.__getitem__)
+        page = self.skipped_page()
+        jobs = page["jobs"]
+        for job in jobs:
+            original = job.copy()
+            for change in (dict(conclusion="failure"), dict(steps=[dict(name="unexpected", conclusion="success")]),
+                           dict(name="renamed"), dict(run_attempt=2)):
+                with self.subTest(name=job["name"], change=change), self.assertRaises(ValueError):
+                    job.update(change)
+                    check(2, self.responses.__getitem__)
+                job.update(original)
+        jobs.pop()
+        page["total_count"] -= 1
+        with self.assertRaises(ValueError):
+            check(2, self.responses.__getitem__)
+
+    def test_skip_rejects_reruns_even_with_all_jobs_skipped_again(self):
+        page = self.skipped_page()
+        self.responses["actions/runs/2"]["run_attempt"] = 2
+        for job in page["jobs"]:
+            job["run_attempt"] = 2
+        self.responses["actions/runs/2/attempts/2/jobs?per_page=100"] = page
+        with self.assertRaises(ValueError):
+            MODULE["check_skip"](2, self.responses.__getitem__)
+
     def test_only_successor_gets_credit(self):
         result = self.check_pair()
         self.assertFalse(result["original_verified"])
@@ -161,6 +225,67 @@ class ReconciliationTests(unittest.TestCase):
                 self.assertEqual(call.args[0][:6], ["gh", "api", "--hostname", "github.com", "--method", "GET"])
             report = json.loads(output.call_args.args[0])
             self.assertIn("inspect_prior_attempts_on_both_hosts", report["checks"])
+
+    def historical_attempt(self):
+        path = "actions/runs/1/attempts/1"
+        self.responses[path] = self.responses["actions/runs/1"].copy()
+        self.responses["actions/runs/1"].update(run_attempt=2, conclusion="success")
+        jobs = self.responses[path + "/jobs?per_page=100"]["jobs"]
+        for job in jobs:
+            job["run_attempt"] = 1
+        jobs[0].update(conclusion="failure", steps=[])
+        jobs[-1].update(conclusion="skipped", steps=[])
+        return path, jobs
+
+    def test_inspect_failed_attempt_after_successful_retry(self):
+        import json
+        from unittest.mock import patch
+
+        path, _ = self.historical_attempt()
+        paths = [path, path + "/jobs?per_page=100"]
+        with patch("sys.argv", ["tool", "--inspect", "1", "--attempt", "1"]), patch(
+                "builtins.print") as output, patch("subprocess.run") as gh:
+            gh.side_effect = [subprocess.CompletedProcess([], 0, json.dumps(self.responses[p]))
+                              for p in paths]
+            self.assertEqual(MODULE["main"](), 1)
+            self.assertEqual([call.args[0] for call in gh.call_args_list], [
+                ["gh", "api", "--hostname", "github.com", "--method", "GET",
+                 "repos/" + MODULE["REPO"] + "/" + p] for p in paths])
+            report = json.loads(output.call_args.args[0])
+        self.assertEqual(report["attempt"], 1)
+        self.assertEqual(report["status"], "unresolved")
+        self.assertEqual(report["action"], "do_not_replay")
+        self.assertEqual(report["gway-001"], {"job": "failure", "script": "unknown"})
+        self.assertEqual(report["watchtower"]["sequential"]["script"], "success")
+        self.assertEqual(report["verify"]["job"], "skipped")
+
+    def test_pinned_inspection_requires_exact_attempt_metadata(self):
+        path, jobs = self.historical_attempt()
+        for value in (None, True, 2, "1"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                jobs[0]["run_attempt"] = value
+                MODULE["inspect_run"](1, self.responses.__getitem__, attempt=1)
+        del jobs[0]["run_attempt"]
+        with self.assertRaises(ValueError):
+            MODULE["inspect_run"](1, self.responses.__getitem__, attempt=1)
+        jobs[0]["run_attempt"] = 1
+        for change in (dict(run_attempt=2), dict(conclusion="success"), dict(status="in_progress")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.responses[path] = dict(self.responses["actions/runs/1"], run_attempt=1,
+                                            conclusion="failure")
+                self.responses[path].update(change)
+                MODULE["inspect_run"](1, self.responses.__getitem__, attempt=1)
+
+    def test_attempt_option_is_inspection_only(self):
+        from unittest.mock import patch
+
+        for args in (["1", "2", "--attempt", "1"], ["--check-skip", "1", "--attempt", "1"],
+                     ["--inspect", "1", "--attempt", "0"], ["--inspect", "1", "--attempt", "-1"]):
+            with self.subTest(args=args), patch("sys.argv", ["tool", *args]), patch(
+                    "sys.stderr"), patch("subprocess.run") as gh, self.assertRaises(SystemExit) as error:
+                MODULE["main"]()
+            self.assertEqual(error.exception.code, 2)
+            gh.assert_not_called()
 
     def test_summary_routes_interrupted_jobs_only(self):
         summary = WORKFLOW.split("\n  summary:\n", 1)[1]

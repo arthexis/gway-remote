@@ -38,6 +38,9 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.platform.LocalContext
+import com.arthexis.gwayremote.features.nfc.CsmsTabs
+import com.arthexis.gwayremote.features.nfc.NfcLaunch
+import com.arthexis.gwayremote.features.nfc.NfcLaunchSetting
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -51,6 +54,8 @@ internal fun CompanionScreen(
     appearance: AppearanceMode = AppearanceMode.SYSTEM,
     requestNavigation: Long = 0L,
     watchtower: WatchtowerSession? = null,
+    nfcLaunch: NfcLaunch? = null,
+    onNfcConsumed: (NfcLaunch) -> Unit = {},
     onAppearanceChange: (AppearanceMode) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -65,7 +70,7 @@ internal fun CompanionScreen(
     var feedConnection by remember { mutableStateOf(store.endpoint.ifBlank { "https://remote.arthexis.com" } to store.token) }
     LaunchedEffect(store) { store.removeLegacyFeedToken() }
     val requestToken = mobileRequestToken(feedConnection.first, feedConnection.second)
-    var selectedModuleId by rememberSaveable { mutableStateOf(ModuleRegistry.HOME) }
+    var selectedModuleId by rememberSaveable { mutableStateOf(if (nfcLaunch != null) "csms" else ModuleRegistry.HOME) }
     var feedback by remember { mutableStateOf("") }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -93,6 +98,10 @@ internal fun CompanionScreen(
             feedback = ""
         }
         scope.launch { drawerState.close() }
+    }
+
+    LaunchedEffect(nfcLaunch) {
+        if (nfcLaunch != null) navigate("csms")
     }
 
     LaunchedEffect(requestNavigation) {
@@ -170,6 +179,7 @@ internal fun CompanionScreen(
                         }
                     }
                     ModuleRegistry.SETTINGS -> ModulePage {
+                        NfcLaunchSetting()
                         ModuleSettingsPage(
                             settings = settings,
                             appearance = appearance,
@@ -222,9 +232,11 @@ internal fun CompanionScreen(
                     "system" -> if (watchtower == null) {
                         OperationModulePage(selectedModuleId, feedConnection.first, feedConnection.second)
                     } else WatchtowerNodes(watchtower, feedConnection.first, feedConnection.second)
-                    "csms" -> if (watchtower == null) {
-                        OperationModulePage("csms", feedConnection.first, feedConnection.second)
-                    } else WatchtowerCsms(watchtower, feedConnection.first, feedConnection.second)
+                    "csms" -> CsmsTabs(nfcLaunch, onNfcConsumed) {
+                        if (watchtower == null) {
+                            OperationModulePage("csms", feedConnection.first, feedConnection.second)
+                        } else WatchtowerCsms(watchtower, feedConnection.first, feedConnection.second)
+                    }
                     "agent-ops" -> OperationModulePage(selectedModuleId, settings.endpoint, settings.token, watchtower)
                     else -> ModulePage {
                         Text("Módulo no disponible", color = MaterialTheme.colorScheme.error)

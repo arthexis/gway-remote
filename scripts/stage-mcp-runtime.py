@@ -133,6 +133,14 @@ def watchtower_release_digest(prefix, revision):
     return digest
 
 
+def _manifest_object(pairs):
+    """Require unique keys in both the envelope and the file digest map."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate manifest key")
+    return obj
+
+
 def _verify_release(prefix, revision, owner, *, sync=False):
     if not SHA.fullmatch(revision):
         raise ValueError("invalid runtime revision")
@@ -156,8 +164,14 @@ def _verify_release(prefix, revision, owner, *, sync=False):
             files[str(p.relative_to(release))] = p
         else:
             raise PermissionError("unsafe immutable release member")
-    manifest = files.pop("manifest.json").read_bytes()
-    data = json.loads(manifest)
+    try:
+        manifest = files.pop("manifest.json").read_bytes()
+    except (KeyError, FileNotFoundError):
+        raise ValueError("immutable release manifest missing") from None
+    try:
+        data = json.loads(manifest, object_pairs_hook=_manifest_object)
+    except (ValueError, RecursionError):
+        raise ValueError("immutable release manifest invalid") from None
     if (type(data) is not dict or set(data) != {"revision","sha256"} or data["revision"] != revision
             or type(data["sha256"]) is not dict):
         raise ValueError("immutable release manifest mismatch")
@@ -252,7 +266,7 @@ def verify_processes(prefix,revision,unit_root):
         unit_bytes(unit_root,name)
 
 
-def read_journal(prefix):
+def read_journal(prefix, *, local=False):
     try:
         fd = os.open(prefix / JOURNAL, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -275,7 +289,10 @@ def read_journal(prefix):
             or type(record["units"]) is not dict
             or set(record["units"]) not in (set(),set(UNIT_MODULES))
             or not all(isinstance(v,str) and len(v)<=44000 for v in record["units"].values())
-            or record["phase"] not in ("prepared","frozen","verified","compatible")
+            or (record["phase"] not in ("prepared","frozen","verified","compatible")
+                and not (local and record["phase"] == "local_rollback"
+                         and not record["units"] and not record["auxiliary"]
+                         and record["previous"] != record["target"]))
             or record["selected"] not in (record["previous"],record["target"])
             or (record["phase"] != "verified" and record["selected"] != record["previous"])
             or ("supervised" in record and not record["units"])):
@@ -1082,6 +1099,7 @@ def stop_local():
 
 
 def verify_local(prefix, revision, *, legacy=False):
+    """Verify process and HTTP health and return the initial service snapshot."""
     import pwd
     import time
     import urllib.request
@@ -1136,6 +1154,7 @@ def verify_local(prefix, revision, *, legacy=False):
             or start_time() != start
             or current_revision(prefix) != revision):
         raise RuntimeError("local MCP process changed during verification")
+    return state
 
 
 def require_local_release(prefix, revision, digest):
@@ -1143,19 +1162,88 @@ def require_local_release(prefix, revision, digest):
         raise RuntimeError("local release manifest changed")
 
 
+def require_local_transition(prefix, record, selected):
+    if current_revision(prefix) != selected or read_journal(prefix, local=True) != record:
+        raise RuntimeError("local activation changed during verification")
+
+
+def require_local_activation(prefix, record, revision, state):
+    final = local_service("show")
+    if (state.get("ActiveState") != "active" or state.get("ControlPID") != "0"
+            or int(state.get("MainPID", "0")) <= 1
+            or final.get("ActiveState") != "active" or final.get("ControlPID") != "0"
+            or final.get("MainPID") != state["MainPID"]):
+        raise RuntimeError("local activation changed during verification")
+    require_local_transition(prefix, record, revision)
+
+
+def finish_local(prefix, record, state):
+    """Publish a rollback target only if both releases and the activation still agree."""
+    previous = record["previous"]
+    require_local_release(prefix, previous, record["digests"][previous])
+    require_local_activation(prefix, record, record["target"], state)
+    pending = prefix / ".previous-new"
+    pending.unlink(missing_ok=True)
+    pending.symlink_to(Path("releases") / record["previous"])
+    pending.replace(prefix / "previous")
+    sync_directory(prefix)
+    (prefix / JOURNAL).unlink()
+    sync_directory(prefix)
+
+
+def resume_local_rollback(prefix, record):
+    """Finish only the recorded restoration. Never grant candidate success."""
+    previous = record["previous"]
+    digest = record["digests"][previous]
+    require_local_release(prefix, previous, digest)
+    state = local_service("show")
+    if (state.get("ActiveState") == "inactive" and state.get("MainPID") == "0"
+            and state.get("ControlPID") == "0"):
+        selected = current_revision(prefix)
+        if selected not in (previous, record["target"]) or read_journal(prefix, local=True) != record:
+            raise RuntimeError("local rollback changed during recovery")
+        if selected != previous:
+            switch_pointer(prefix, previous)
+        local_service("start")
+        state = local_service("show")
+    finish_local_rollback(prefix, record, state)
+    raise RuntimeError("local rollback verified, candidate deployment failed")
+
+
+def finish_local_rollback(prefix, record, state, *, legacy=False):
+    """Clear rollback evidence only after stable restoration of the original."""
+    previous = record["previous"]
+    if (current_revision(prefix) != previous or state.get("ActiveState") != "active"
+            or state.get("ControlPID") != "0" or int(state.get("MainPID", "0")) <= 1):
+        raise RuntimeError("ambiguous local rollback")
+    if legacy:
+        verify_local(prefix, previous, legacy=True)
+    else:
+        verify_local(prefix, previous)
+    require_local_release(prefix, previous, record["digests"][previous])
+    final = local_service("show")
+    if (final.get("ActiveState") != "active" or final.get("ControlPID") != "0"
+            or final.get("MainPID") != state["MainPID"] or current_revision(prefix) != previous
+            or read_journal(prefix, local=True) != record):
+        raise RuntimeError("local rollback changed during recovery")
+    (prefix / JOURNAL).unlink()
+    sync_directory(prefix)
+
+
 def local_converge(prefix, revision):
     """Separate local service lifecycle; never use a Watchtower ledger gate."""
     import uuid
     with transition_lock(prefix):
-        record = read_journal(prefix)
+        record = read_journal(prefix, local=True)
         current = current_revision(prefix)
         if record is None:
             if current is None:
                 raise RuntimeError("existing local runtime required")
             if current == revision:
                 digest = verify_release(prefix, revision)
-                verify_local(prefix, revision, legacy=True)
+                state = verify_local(prefix, revision, legacy=True)
                 require_local_release(prefix, revision, digest)
+                require_local_activation(prefix, None, revision, state)
                 return
             if local_service("show").get("ActiveState") != "active":
                 raise RuntimeError("existing active local MCP service required")
@@ -1163,36 +1251,52 @@ def local_converge(prefix, revision):
                       "digests": {r: verify_release(prefix, r, sync=True) for r in (current, revision)},
                       "phase": "prepared", "selected": current, "units": {}, "auxiliary": []}
             write_journal(prefix, record)
-        if (record["phase"] != "prepared" or record["units"] or record["auxiliary"]
+        if (record["phase"] not in ("prepared", "local_rollback") or record["units"] or record["auxiliary"]
                 or record["target"] != revision or current not in (record["previous"], revision)):
             raise RuntimeError("different local transition requires explicit recovery")
+        if record["phase"] == "local_rollback":
+            return resume_local_rollback(prefix, record)
         for rev, digest in record["digests"].items():
             require_local_release(prefix, rev, digest)
+        if current == revision:
+            # The prior process may have died after start but before journal
+            # cleanup. Do not turn incomplete proof into another activation.
+            state = local_service("show")
+            if state.get("ControlPID") != "0" or record["previous"] == revision:
+                raise RuntimeError("ambiguous local activation")
+            if state.get("ActiveState") == "active":
+                if int(state.get("MainPID", "0")) <= 1:
+                    raise RuntimeError("ambiguous local activation")
+                verify_local(prefix, revision)
+                require_local_release(prefix, revision, record["digests"][revision])
+                finish_local(prefix, record, state)
+                return
+            if state.get("ActiveState") != "inactive" or state.get("MainPID") != "0":
+                raise RuntimeError("ambiguous local activation")
+        require_local_transition(prefix, record, current)
         try:
             stop_local()
+            require_local_transition(prefix, record, current)
             switch_pointer(prefix, revision)
+            current = revision
             local_service("start")
+            state = local_service("show")
             verify_local(prefix, revision)
             require_local_release(prefix, revision, record["digests"][revision])
         except Exception:
-            # Stop before restoring, never certify a partial rollback.
+            # Persist the direction before any compensating service change.
+            require_local_transition(prefix, record, current)
+            rollback = dict(record, phase="local_rollback")
+            write_journal(prefix, rollback)
             stop_local()
             previous = record["previous"]
             require_local_release(prefix, previous, record["digests"][previous])
+            require_local_transition(prefix, rollback, current)
             switch_pointer(prefix, previous)
             local_service("start")
-            verify_local(prefix, previous, legacy=True)
-            require_local_release(prefix, previous, record["digests"][previous])
-            (prefix / JOURNAL).unlink()
-            sync_directory(prefix)
+            finish_local_rollback(prefix, rollback, local_service("show"), legacy=True)
             raise
-        pending = prefix / ".previous-new"
-        pending.unlink(missing_ok=True)
-        pending.symlink_to(Path("releases") / record["previous"])
-        pending.replace(prefix / "previous")
-        sync_directory(prefix)
-        (prefix / JOURNAL).unlink()
-        sync_directory(prefix)
+        finish_local(prefix, record, state)
 
 
 def stage(source, revision, prefix, *, stage_only=False):

@@ -43,8 +43,9 @@ permissions:
   issues: write
 
 concurrency:
-  group: gway-001-appliance
+  group: gway-001-deployment
   cancel-in-progress: false
+  queue: max
 
 jobs:
   admission:
@@ -93,7 +94,7 @@ jobs:
     needs: admission
     if: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'ocpp-csms') }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 30
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,7 +112,7 @@ jobs:
     needs: [admission, ocpp_csms]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'ocpp-reports') }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 30
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@v4
         with:
@@ -129,7 +130,7 @@ jobs:
     needs: admission
     if: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'gway-lcd-sound') }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 30
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@v4
         with:
@@ -147,7 +148,7 @@ jobs:
     needs: [admission, gway_lcd_sound]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'gway-agent-ops') }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 30
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@v4
         with:
@@ -170,7 +171,7 @@ jobs:
     needs: [admission, gway_agent_ops]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'gway-ap-kiosk') }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 30
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@v4
         with:
@@ -188,7 +189,7 @@ jobs:
     needs: [admission, gway_ap_kiosk]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'gway-rfid') }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 30
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@v4
         with:
@@ -206,7 +207,7 @@ jobs:
     needs: [admission, gway_rfid]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'gway-bastion') }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 30
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@v4
         with:
@@ -225,7 +226,7 @@ jobs:
     needs: admission
     if: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'aeon-mud') }}
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 30
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@v4
         with:

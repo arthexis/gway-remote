@@ -8,7 +8,7 @@ from gway_remote.android_rc_external import DELIVERY_INPUTS, require_delivery_in
 
 class DeliveryInputTests(unittest.TestCase):
     def setUp(self):
-        self.c = RepositoryCandidate("a"*40, "b"*40, 824, "0.2.824")
+        self.c = RepositoryCandidate("a"*40, "b"*40, 825, "0.2.825")
         self.external = Mock()
         self.backend = Mock()
         self.entries = [dict(type="blob", mode="100644", path=name, sha=sha)
@@ -48,3 +48,14 @@ class DeliveryInputTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "external_application_compatibility_unverified"):
                 require_delivery_inputs(self.external, old, self.backend, "d"*40)
         self.external.api.assert_not_called()
+
+    def test_nfc_manifest_is_specific_to_the_release(self):
+        reader = RepositoryCandidate("a"*40, "b"*40, 824, "0.2.824")
+        manifest = next(e for e in self.entries if e["path"] == "app/src/main/AndroidManifest.xml")
+        self.assertEqual(manifest["sha"], "31cc2112d8b12c709fe1acb3aa117ad9dc004e7a")
+        with self.assertRaisesRegex(ValueError, "external_delivery_input_changed"):
+            require_delivery_inputs(self.external, reader, self.backend, "d"*40)
+        manifest["sha"] = "63e734ea42667e64c7ca162d92c323dc71d6484d"
+        require_delivery_inputs(self.external, reader, self.backend, "d"*40)
+        with self.assertRaisesRegex(ValueError, "external_delivery_input_changed"):
+            self.verify()
