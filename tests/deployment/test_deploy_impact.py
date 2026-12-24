@@ -13,6 +13,20 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class PushImpactTests(unittest.TestCase):
+    def test_abb_public_ingress_scope(self):
+        paths = [
+            "deploy/abb/arthexis-ingress.py",
+            "deploy/abb/arthexis.com.conf",
+            "docs/operations/arthexis-ingress.md",
+            "tests/deployment/test_arthexis_ingress.py",
+            "deploy/abb/arthexis-activate.py",
+        ]
+        self.assertEqual(classify_paths(paths), "skip")
+        self.assertEqual(classify_paths(paths + sorted(POLICY_PATHS)), "skip")
+        self.assertEqual(classify_paths(paths + ["gway_remote/security.py"]), "deploy")
+        self.assertEqual(classify_paths(paths + ["gway_remote/deploy_impact.py"]), "deploy")
+        self.assertEqual(classify_paths(["deploy/abb/unreviewed.py"]), "deploy")
+
     def test_operator_reconciliation_is_independent_of_installation(self):
         evidence = {"scripts/reconcile-backend-runs.py",
                     "tests/deployment/test_backend_reconciliation.py",
