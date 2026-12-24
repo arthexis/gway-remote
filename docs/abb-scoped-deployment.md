@@ -84,9 +84,11 @@ revision through the ordinary automatic workflow.
 
 For **OCPP Reports**, the owner-dispatched **Deploy OCPP to ABB** workflow
 takes an exact Reports main SHA with a successful latest main CI dispatch.
-The ABB job repeats admission before touching the host, stages only that
-Reports recipe and pin (preserving the independently authorized Arthexis
-pin), and uses the existing node-owned broker. No manual pin refresh,
+The hosted job is the sole CI admission authority. The ABB job consumes
+its exact mode and SHAs, verifies the checked-out GWay revision locally,
+and stages only that Reports recipe and pin (preserving the independently authorized Arthexis
+pin), and uses the existing node-owned broker. No GitHub CLI or CI API lookup is required on ABB; exact recipe/source
+checks and the broker remain authoritative. No manual pin refresh,
 receiver reinstall, widened grant, or unchecked main deployment is needed.
 The deterministic request identity distinguishes an existing/reconciled
 deployment from a new revision; a failed or uncertain exact-target receipt
