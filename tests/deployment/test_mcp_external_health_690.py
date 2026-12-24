@@ -461,3 +461,35 @@ class ProbeAdmissionRaceTests(unittest.TestCase):
             self.assertEqual(calls,[])
             self.assertFalse((root/'probe-pending.json').exists())
             self.assertEqual(json.loads(projection.read_text())['execute'],'credential_unavailable')
+
+
+class ObserverScopeChallengeTests(unittest.TestCase):
+    def test_only_correlated_scope_challenge_and_mirrored_guidance(self):
+        from gway_remote.execution_health import guidance
+        from gway_remote.mcp_bearer_gateway import AUTH_CHALLENGE, _visible_guidance
+        result = {'content': [{'type': 'text',
+                  'text': 'Execution requires gway:execute authorization.'}],
+                  'isError': True,
+                  '_meta': {'mcp/www_authenticate': [AUTH_CHALLENGE],
+                            'gway/recovery': guidance('auth_scope')}}
+        _visible_guidance(result)
+
+        def check():
+            raw = json.dumps({'id': 1, 'result': result}).encode()
+            return health.read_bearer_has_no_execute('test', opener=lambda *a, **kw: Response(raw))
+
+        self.assertTrue(check())
+        result['content'].append({'type': 'text', 'text': 'extra'})
+        self.assertFalse(check())
+        result['content'].pop()
+        result['content'][1]['text'] = 'unrelated'
+        self.assertFalse(check())
+        result['content'].pop()
+        result['_meta']['gway/recovery'] = guidance('outcome_unknown')
+        _visible_guidance(result)
+        self.assertFalse(check())
+        result['content'].pop()
+        result['_meta']['gway/recovery'] = guidance('auth_scope')
+        _visible_guidance(result)
+        result['_meta']['mcp/www_authenticate'] = []
+        self.assertFalse(check())

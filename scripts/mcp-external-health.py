@@ -482,9 +482,19 @@ def read_bearer_has_no_execute(token, *, opener):
         reply = json.loads(raw)
         result = reply['result']
         challenges = result['_meta']['mcp/www_authenticate']
+        denial = {'type': 'text', 'text': 'Execution requires gway:execute authorization.'}
+        expected = [denial]
+        if 'gway/recovery' in result['_meta']:
+            guidance = result['_meta']['gway/recovery']
+            if (not isinstance(guidance, dict) or guidance != {
+                    'status': 'unavailable', 'reason': 'auth_scope', 'dispatched': False,
+                    'retryable': False, 'recommended_action': 'renew_authorization'}
+                    or guidance['dispatched'] is not False or guidance['retryable'] is not False):
+                return False
+            expected.append({'type': 'text', 'text': json.dumps(
+                {'gway/recovery': guidance}, separators=(',', ':'))})
         return (reply.get('id') == 1 and result.get('isError') is True
-                and result.get('content') == [{'type': 'text',
-                    'text': 'Execution requires gway:execute authorization.'}]
+                and result.get('content') == expected
                 and type(challenges) is list
                 and any(type(value) is str and 'scope="gway:execute"' in value
                         for value in challenges))
