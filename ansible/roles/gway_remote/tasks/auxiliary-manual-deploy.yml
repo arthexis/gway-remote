@@ -1,0 +1,58 @@
+---
+# Only retire the verified repository-owned controller timer. The dormant
+# service and local overrides remain for diagnostics, not automatic execution.
+- name: Inspect legacy 001 appliance auto-deployment timer
+  ansible.builtin.stat:
+    path: /etc/systemd/system/gway-remote-watch.timer
+    follow: false
+    checksum_algorithm: sha256
+  register: gway_auto_deploy_timer
+  when: (ansible_hostname | default('')) == 'gway-001'
+
+- name: Retire exact legacy 001 appliance auto-deployment timer
+  when:
+    - (ansible_hostname | default('')) == 'gway-001'
+    - gway_auto_deploy_timer.stat.exists | default(false)
+  block:
+    - name: Require exact previously shipped root-owned timer
+      ansible.builtin.assert:
+        that:
+          - gway_auto_deploy_timer.stat.isreg | default(false)
+          - not (gway_auto_deploy_timer.stat.islnk | default(false))
+          - gway_auto_deploy_timer.stat.uid == 0
+          - gway_auto_deploy_timer.stat.mode == '0644'
+          - gway_auto_deploy_timer.stat.checksum == '8305ffdbf378d257856633ff9906cb3e60896c60441e8a4237e8ac65b4741c23'
+    - name: Inspect effective timer and existing reconciliation service
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ item }}", --property=FragmentPath, --property=DropInPaths, --property=ActiveState]
+      loop: [gway-remote-watch.timer, gway-remote-watch.service]
+      register: gway_auto_deploy_units
+      changed_when: false
+      check_mode: false
+    - name: Refuse unknown timer or running reconciliation
+      ansible.builtin.assert:
+        that:
+          - "'FragmentPath=/etc/systemd/system/gway-remote-watch.timer' in gway_auto_deploy_units.results[0].stdout_lines"
+          - "'DropInPaths=' in gway_auto_deploy_units.results[0].stdout_lines"
+          - "'ActiveState=inactive' in gway_auto_deploy_units.results[1].stdout_lines or 'ActiveState=failed' in gway_auto_deploy_units.results[1].stdout_lines"
+    - name: Disable and stop only the legacy deployment timer
+      ansible.builtin.systemd:
+        name: gway-remote-watch.timer
+        state: stopped
+        enabled: false
+    - name: Recheck that no reconciliation started before timer retirement
+      ansible.builtin.command:
+        argv: [systemctl, show, gway-remote-watch.service, --property=ActiveState, --value]
+      register: gway_watch_idle
+      changed_when: false
+      check_mode: false
+      failed_when: gway_watch_idle.stdout not in ['inactive', 'failed']
+    - name: Remove retired timer, preserve all service diagnostics and local overrides
+      ansible.builtin.file:
+        path: /etc/systemd/system/gway-remote-watch.timer
+        state: absent
+      register: gway_auto_deploy_timer_removed
+    - name: Reload systemd after timer retirement
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: gway_auto_deploy_timer_removed.changed and not ansible_check_mode

@@ -56,7 +56,23 @@ def first_activation():
     return gate_version(target) >= 3 and gate_version(ACTIVE_GATE) < 3
 
 
+def manual_plan():
+    """Multiple queued merges have no trustworthy push baseline; use sequential."""
+    head = os.environ["GITHUB_SHA"]
+    if (not SHA.fullmatch(head) or head == "0" * 40
+            or os.environ["WATCHTOWER_DEPLOY"] != "true"
+            or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != head):
+        raise SystemExit("invalid deployment identity")
+    if first_activation():
+        raise SystemExit("legacy broker requires explicit owner maintenance transition")
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+        out.write("local_baseline=not-checked\nparallel=false\n")
+    return 0
+
+
 def main():
+    if sys.argv[1:] == ["--manual-plan"]:
+        return manual_plan()
     before, head = os.environ["PUSH_BEFORE"], os.environ["GITHUB_SHA"]
     watch = os.environ["WATCHTOWER_DEPLOY"]
     if (not all(SHA.fullmatch(sha) and sha != "0" * 40 for sha in (before, head))
