@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 from .attempts import DEFAULT_DIR
-from .logs import export_log, sanitize
+from .logs import artifact, export_log, sanitize
 from .status import status
 from .diagnostics import diagnose
 
@@ -25,7 +25,7 @@ def bundle(destination, directory=DEFAULT_DIR, probe=None):
         name = entry["name"]
         filename = entry.get("log")
         if filename and _VALID_LOG.fullmatch(filename):
-            source = Path(directory) / "logs" / filename
+            source = artifact(Path(directory) / "logs", filename)
             if source.is_file() and not source.is_symlink():
                 export_log(source, logs / filename)
         public["components"].append(entry)
