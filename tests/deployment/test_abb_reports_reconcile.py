@@ -109,13 +109,22 @@ class ReportsReconcileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage.stage(pins, apply=True, preserve_arthexis=True, preserve_reports=True)
 
-    def test_owner_workflow_rechecks_ci_before_only_reports_reconcile(self):
+    def test_owner_workflow_consumes_hosted_admission_before_only_reports_reconcile(self):
         w = (ROOT / ".github/workflows/ocpp-abb-deploy.yml").read_text()
         deploy = w.split("  reports-deploy:", 1)[1]
         self.assertIn("github.actor == 'arthexis'", deploy)
         self.assertIn("needs.reports-admission.result == 'success'", deploy)
-        self.assertLess(deploy.index("ocpp-reports-abb-admission.sh"), deploy.index("reconcile-reports-main.sh"))
-        self.assertIn("unset GH_TOKEN", deploy)
+        hosted = w.split("  reports-admission:", 1)[1].split("  reports-deploy:", 1)[0]
+        self.assertIn("runs-on: ubuntu-latest", hosted)
+        self.assertLess(hosted.index("ocpp-reports-abb-admission.sh"), hosted.index(">> \"$GITHUB_OUTPUT\""))
+        self.assertNotIn("ocpp-reports-abb-admission.sh", deploy)
+        self.assertNotIn("GH_TOKEN", deploy)
+        self.assertNotIn("git ls-remote", deploy)
+        self.assertIn("needs.reports-admission.outputs.reports_sha", deploy)
+        self.assertIn("needs.reports-admission.outputs.mode", deploy)
+        self.assertIn("needs.reports-admission.outputs.gway_sha", deploy)
+        self.assertNotIn("inputs.expected_reports_sha", deploy)
+        self.assertLess(deploy.index('test "$ADMITTED_GWAY_SHA" = "$GITHUB_SHA"'), deploy.index("reconcile-reports-main.sh"))
         self.assertIn("ocpp-reports preview", deploy)
         self.assertNotIn("pull_request_target:", w)
         s = (ROOT / "scripts/reconcile-reports-main.sh").read_text()
