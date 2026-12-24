@@ -11,9 +11,10 @@ PLAYBOOK = ROOT / "ansible/playbooks/watchtower-mcp.yml"
 
 
 class WatchtowerAutoDeployTests(unittest.TestCase):
-    def test_only_main_push_and_existing_runner(self):
+    def test_only_manual_main_and_existing_runner(self):
         workflow = WORKFLOW.read_text()
-        self.assertIn("on:\n  push:\n    branches: [main]", workflow)
+        self.assertIn("on:\n  workflow_dispatch:", workflow)
+        self.assertNotIn("  push:", workflow)
         self.assertIn("needs: admission", workflow)
         self.assertIn("WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}", workflow)
         self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", workflow)
@@ -24,7 +25,7 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         self.assertIn("actions/checkout@v4", workflow)
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("python3 scripts/deploy-backend-pair.py", workflow)
-        self.assertNotIn("workflow_dispatch:", workflow)
+        self.assertIn("github.actor == 'arthexis'", workflow)
         self.assertNotIn("secrets.", workflow)
 
     def test_hard_pinned_known_host_is_preserved_for_joint_verification(self):

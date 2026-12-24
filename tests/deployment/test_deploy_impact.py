@@ -132,6 +132,11 @@ class PushImpactTests(unittest.TestCase):
         self.assertEqual(classify_paths(sorted(reviewed)), "skip")
         self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_deployment_broker.py"})), "deploy")
 
+    def test_explicit_runner_diagnostics_delivery_does_not_redeploy_backend(self):
+        reviewed = deploy_impact.RUNNER_DIAGNOSTICS_PATHS | POLICY_PATHS
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_http.py"})), "deploy")
+
     def test_standalone_mail_changes_do_not_redeploy_backend(self):
         reviewed = deploy_impact.GWAY_MAIL_DELIVERY_PATHS | POLICY_PATHS
         self.assertEqual(classify_paths(sorted(reviewed)), "skip")
@@ -493,7 +498,7 @@ class PushImpactTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/deploy-backend.yml").read_text()
         self.assertIn("runs-on: ubuntu-latest", workflow)
         self.assertIn("fetch-depth: 0", workflow)
-        self.assertIn("python3 -m gway_remote.deploy_impact", workflow)
+        self.assertIn("python3 scripts/authorize-backend-release.py", workflow)
         self.assertIn("needs: admission", workflow)
         self.assertIn("WATCHTOWER_DEPLOY: ", workflow)
         self.assertEqual(workflow.count("needs.admission.outputs.deploy == 'true'"), 1)
@@ -505,7 +510,7 @@ class PushImpactTests(unittest.TestCase):
         self.assertIn("needs: [admission, plan]", execution)
         self.assertIn("needs: [admission, watchtower-baseline]", execution)
         self.assertIn("needs.admission.result == 'success'", execution)
-        self.assertIn("github.event.before", workflow)
+        self.assertNotIn("github.event.before", workflow)
         self.assertIn("github.sha", workflow)
         # The guard must not classify changes to itself as safe.
         self.assertNotIn(".github/workflows/deploy-backend.yml", SAFE_PATHS)

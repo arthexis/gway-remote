@@ -10,7 +10,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .github_health import MAX_SNAPSHOT_BYTES, REPOSITORIES, read_snapshot
+from .github_health import MAX_SNAPSHOT_BYTES, REPOSITORIES
 
 
 def publish(source, destination):
@@ -21,6 +21,12 @@ def publish(source, destination):
     if source.stat().st_size > MAX_SNAPSHOT_BYTES:
         raise ValueError("Snapshot exceeds size limit")
     document = json.loads(source.read_bytes())
+    return publish_document(document, destination)
+
+
+def publish_document(document, destination):
+    """Validate once and write the fresh snapshot atomically, without staging a second copy."""
+    destination = Path(destination)
     if not isinstance(document, dict):
         raise ValueError("Snapshot must be an object")
     # Require a complete watch and preserve lifecycle metadata unchanged.

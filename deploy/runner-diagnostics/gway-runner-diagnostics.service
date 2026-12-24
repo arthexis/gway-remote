@@ -1,0 +1,30 @@
+[Unit]
+Description=Preserve only sanitized Actions runner faults and cap closed pages
+ConditionHost=gway-001
+RequiresMountsFor=/home/arthe/actions-runner/_diag
+After=systemd-journald.service
+Before=actions.runner.arthexis-gway-remote.gway-001.service
+
+[Service]
+Type=simple
+User=arthe
+Group=arthe
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/gway-runner-diag-guard.py
+Restart=on-failure
+RestartSec=1s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/arthe/actions-runner/_diag
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=48M
+Nice=10
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

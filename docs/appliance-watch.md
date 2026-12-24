@@ -11,11 +11,7 @@ GWay Remote owns appliance-wide deployment orchestration and incident routing.
 - `systemctl status gway-remote-watch.timer`
 - `journalctl -u gway-remote-watch.service -n 100 --no-pager`
 
-Ordinary GWay Remote Ansible deployment no longer installs, enables, or restarts
-`gway-remote-watch.timer`. Existing installations may still have a legacy timer:
-read-only reconciliation remains supported. Confirm node policy and its effective
-ExecStart before retiring existing units; do not infer absence from an inactive
-service. The timer historically invokes the installed `/usr/local/bin/gway-remote`
+Ordinary GWay Remote Ansible deployment permanently retires the exact legacy 001 auto-deployment timer without stopping an active reconciliation or deleting unrecognized overrides. The dormant legacy service may remain for diagnostics. Explicit operator reconciliation and deployment commands remain supported; there is no periodic component deployment scheduler on 001. The timer historically invokes the installed `/usr/local/bin/gway-remote`
 zipapp as `arthe`, not root.
 
 The service sets `ANSIBLE_LOCAL_TEMP=/tmp` so inventory parsing can create
@@ -54,9 +50,7 @@ queued or running appliance runs before dispatching one eligible repo per tick.
 - The watch issue body includes only a short categorization and reason, not
   raw logs, environment variables or credentials.
 
-The GWay Remote backend's automatic self-deploy is separate from the
-appliance deployment workflow; enabling this timer does not implicitly run
-`deploy --all`.
+The GWay Remote backend update also requires an explicit manual workflow dispatch. A merge alone does not deploy. Do not enable or restart the retired controller timer.
 
 ## Revision provenance
 

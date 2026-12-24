@@ -60,20 +60,21 @@ def reconcile_prs(connection, repositories, completed_at):
                     "INSERT OR REPLACE INTO pr_blockers VALUES (?, ?, ?, ?, ?)",
                     (name, number, sha, completed_at, completed_at))
                 continue
-            connection.execute(
-                "UPDATE pr_blockers SET last_seen=? WHERE repository=? AND number=?",
-                (completed_at, name, number))
             if (now - parse_time(existing[1])).total_seconds() < 3600:
                 continue
             identity = json.dumps(["pr", name, number, sha], separators=(",", ":"))
             was_active = bool(active and active[0] == identity)
             if not was_active:
-                connection.execute(
+                inserted = connection.execute(
                     "INSERT INTO pr_episodes "
                     "(id, repository, number, head_sha, state, opened_at, evidence_url) "
                     "VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?) "
                     "ON CONFLICT(id) DO NOTHING",
                     (identity, name, number, sha, completed_at, pr["url"]))
+                if inserted.rowcount:
+                    connection.execute(
+                        "UPDATE pr_blockers SET last_seen=? WHERE repository=? AND number=?",
+                        (completed_at, name, number))
                 # Do not reopen a resolved episode for the same head.
                 state = connection.execute(
                     "SELECT state FROM pr_episodes WHERE id=?", (identity,)).fetchone()[0]

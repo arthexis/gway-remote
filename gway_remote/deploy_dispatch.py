@@ -56,7 +56,7 @@ def dispatch(target: str, node: str = "gway-001") -> str:
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("GitHub workflow dispatch timed out") from exc
     except subprocess.CalledProcessError as exc:
-        detail = (exc.stderr or "").strip()
+        detail = "permission denied" if "permission denied" in (exc.stderr or "").lower() else None
         raise RuntimeError(f"GitHub workflow dispatch failed: {detail or exc.returncode}") from exc
     # GitHub returns an exact run ID when return_run_details is supported.
     # Never infer an ID by selecting the latest run (concurrent requests race).
@@ -68,10 +68,10 @@ def dispatch(target: str, node: str = "gway-001") -> str:
     if isinstance(run_id, int) and run_id > 0:
         return (f"Requested {target} deployment: workflow run {run_id}\n"
                 f"https://github.com/{REPOSITORY}/actions/runs/{run_id}"
-                " (request accepted; installation result pending)")
+                f" (request accepted; installation result pending; node={node}; phase=queued; follow this run)")
     return (f"Requested {target} deployment through "
             f"https://github.com/{REPOSITORY}/actions/workflows/{WORKFLOW}"
-            " (request accepted; run ID unavailable; installation result pending)")
+            f" (request accepted; run ID unavailable; installation result pending; node={node}; reconcile before retry)")
 
 
 def follow_run(message: str) -> None:

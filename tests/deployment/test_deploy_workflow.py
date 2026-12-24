@@ -3,7 +3,7 @@ import pathlib
 import re
 import subprocess
 import tempfile
-import textwrap
+import runpy
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -19,22 +19,25 @@ class DeploymentWorkflowTests(unittest.TestCase):
 
     def test_deploy_runs_on_main_and_never_repeats_pr_suite(self):
         for required in (
-            "  push:",
-            "    branches: [main]",
+            "  workflow_dispatch:",
+            "      revision:",
+            "github.actor == 'arthexis'",
             "github.ref == 'refs/heads/main'",
             'ref: ${{ github.sha }}',
             "scripts/deploy-backend-pair.py",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, self.workflow)
-        for prohibited in ("workflow_run:", "unittest discover", "pytest"):
+        for prohibited in ("  push:", "workflow_run:", "unittest discover", "pytest"):
             with self.subTest(prohibited=prohibited):
                 self.assertNotIn(prohibited, self.workflow)
 
     def test_hosted_admission_is_only_mutable_main_lookup(self):
         hosted, targets = self.workflow.split("\n  watchtower-baseline:\n", 1)
-        self.assertEqual(hosted.count("gh api"), 1)
-        self.assertIn('test "$TARGET_SHA" = "$(gh api', hosted)
+        self.assertIn("scripts/authorize-backend-release.py", hosted)
+        self.assertIn("REQUESTED_SHA: ${{ inputs.revision }}", hosted)
+        self.assertIn("actions: read", hosted)
+        self.assertIn("pull-requests: read", hosted)
         self.assertIn("steps.authorize.outputs.sha", hosted)
         self.assertIn("steps.authorize.outputs.attempt", hosted)
         self.assertNotIn("gh api", targets)
@@ -46,23 +49,51 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertLess(verify.index("Verify admitted local revision"), verify.index("deploy-backend-verify.sh"))
 
     def test_hosted_authorization_fails_closed_for_wrong_main_or_checkout(self):
-        hosted = self.workflow.split("  watchtower-baseline:", 1)[0]
-        body = textwrap.dedent(hosted.split("id: authorize", 1)[1].split("run: |\n", 1)[1])
+        authorize = runpy.run_path(str(ROOT / "scripts/authorize-backend-release.py"))["authorize"]
         sha = "a" * 40
-        for main, checkout, attempt, expected in (
-                (sha, sha, "1", 0), ("b" * 40, sha, "1", 1),
-                (sha, "b" * 40, "1", 1), ("", sha, "1", 1),
-                (sha, sha, "", 1)):
-            with self.subTest(main=main, checkout=checkout, attempt=attempt), tempfile.TemporaryDirectory() as directory:
-                output = pathlib.Path(directory) / "output"
-                output.touch()
-                result = subprocess.run(["bash", "-c",
-                    'git() { echo "$CHECKOUT"; }\ngh() { [ -n "$MAIN" ] && echo "$MAIN"; }\n' + body],
-                    env={"CHECKOUT": checkout, "MAIN": main, "TARGET_SHA": sha,
-                         "GITHUB_RUN_ATTEMPT": attempt, "GITHUB_OUTPUT": str(output)},
-                    capture_output=True)
-                self.assertEqual(result.returncode, expected)
-                self.assertEqual(output.read_text(), f"sha={sha}\nattempt=1\n" if expected == 0 else "")
+        head = "b" * 40
+        env = {"TARGET_SHA": sha, "REQUESTED_SHA": sha, "GITHUB_RUN_ATTEMPT": "1",
+               "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_REPOSITORY": "arthexis/gway-remote", "GITHUB_ACTOR": "arthexis",
+               "GITHUB_TRIGGERING_ACTOR": "arthexis"}
+        rows = {"branches/main": {"commit": {"sha": sha}},
+                f"commits/{sha}/pulls?per_page=100": [
+                    {"merge_commit_sha": sha, "merged_at": "yes", "base": {"ref": "main"}, "head": {"sha": head}}],
+                f"git/commits/{sha}": {"tree": {"sha": "c"*40}},
+                f"git/commits/{head}": {"tree": {"sha": "c"*40}},
+                f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=100":
+                    {"total_count": 1, "workflow_runs": [
+                        {"head_sha": head, "event": "pull_request", "run_number": 1, "run_attempt": 1,
+                         "status": "completed", "conclusion": "success"}]}}
+        self.assertEqual(authorize(env, sha, rows.__getitem__),
+                         {"sha": sha, "attempt": "1", "deploy": "true", "watchtower_deploy": "true"})
+        for key, value in (("GITHUB_EVENT_NAME","push"), ("REQUESTED_SHA",head),
+                           ("GITHUB_RUN_ATTEMPT",""), ("GITHUB_ACTOR","other"),
+                           ("GITHUB_TRIGGERING_ACTOR","other"), ("GITHUB_REF","refs/heads/feature")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                authorize({**env,key:value},sha,rows.__getitem__)
+        with self.assertRaises(ValueError):
+            authorize(env, head, rows.__getitem__)
+        for key, replacement in (
+            ("branches/main", {"commit":{"sha":head}}),
+            (f"git/commits/{head}", {"tree":{"sha":"d"*40}}),
+            (f"commits/{sha}/pulls?per_page=100", []),
+            (f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=100",
+             {"total_count":0,"workflow_runs":[]})):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                authorize(env,sha,{**rows,key:replacement}.__getitem__)
+
+    def test_manual_retirement_cannot_reenable_watcher(self):
+        role = ROOT / "ansible/roles/gway_remote/tasks"
+        task = (role / "auxiliary-manual-deploy.yml").read_text()
+        self.assertIn("auxiliary-manual-deploy.yml", (role/"appliance-auxiliary.yml").read_text())
+        self.assertIn("gway-remote-watch.timer", task)
+        self.assertIn("enabled: false", task)
+        self.assertIn("state: absent", task)
+        self.assertIn("DropInPaths=", task)
+        self.assertIn("gway_watch_idle", task)
+        self.assertNotIn("enabled: true", task)
+        self.assertFalse((ROOT/"deploy/systemd/gway-remote-watch.timer").exists())
 
     def test_dedicated_runner_and_guarded_order(self):
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
@@ -93,7 +124,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         for name in ("deploy-local", "deploy-watchtower-parallel", "deploy-watchtower-sequential"):
             self.assertIn(name, verify.split("    if:", 1)[0])
             self.assertIn(f"needs.{name}.result == 'success'", verify)
-        self.assertIn("scripts/deploy-backend-pair.py --plan", self.workflow)
+        self.assertIn("scripts/deploy-backend-pair.py --manual-plan", self.workflow)
 
     def test_installers_revalidate_admitted_revision(self):
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
@@ -144,7 +175,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("record_verified=lambda revision, digest: record_verified_deployment(", self.local)
         self.assertNotIn("systemctl enable", self.local)
 
-    def test_one_automatic_deployer(self):
+    def test_one_manual_deployer(self):
         self.assertFalse(LEGACY.exists())
         self.assertIn('group: gway-001-deployment', self.workflow)
 

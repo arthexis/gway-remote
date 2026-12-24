@@ -32,7 +32,9 @@ def validate(task: str, repository: str = "", sha: str = "") -> None:
                 "rfid-deploy": RFID_REPOSITORY,
                 "bastion-deploy": BASTION_REPOSITORY,
                 "ocpp-reports-deploy": REPORTS_REPOSITORY}.get(task, ALLOWED_REPOSITORY)
-    if repository != expected:
+    # A task admits exactly its reviewed full repository or canonical short
+    # selector, not an arbitrary owner's repository with the same basename.
+    if repository not in (expected, expected.split("/", 1)[1]):
         raise ValueError("Repository not allowed")
     if len(sha) != 40 or not all(c in "0123456789abcdefABCDEF" for c in sha):
         raise ValueError("A 40-character commit SHA is required")

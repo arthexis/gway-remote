@@ -12,3 +12,6 @@
 
 - name: Converge on-demand webOS support
   ansible.builtin.import_tasks: auxiliary-webos.yml
+
+- name: Permanently retire the legacy controller auto-deployment timer
+  ansible.builtin.import_tasks: auxiliary-manual-deploy.yml

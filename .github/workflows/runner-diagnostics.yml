@@ -1,0 +1,36 @@
+name: Runner diagnostics disposable acceptance
+on:
+  pull_request:
+    paths:
+      - 'scripts/runner-diag-*.py'
+      - 'scripts/runner-diag-*.sh'
+      - 'deploy/runner-diagnostics/**'
+      - 'ansible/playbooks/gway001-runner-diagnostics.yml'
+      - 'tests/deployment/test_runner_diag_guard.py'
+      - 'tests/deployment/runner_diag_tmpfs_acceptance.py'
+      - '.github/workflows/runner-diagnostics.yml'
+permissions:
+  contents: read
+jobs:
+  disposable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit contracts and shell syntax
+        run: |
+          set -eu
+          python3 -m unittest discover -s tests/deployment -p test_runner_diag_guard.py
+          bash -n scripts/runner-diag-maintenance.sh
+      - name: Check Ansible syntax
+        run: |
+          python3 -m pip install 'ansible-core>=2.16,<2.19'
+          ansible-playbook ansible/playbooks/gway001-runner-diagnostics.yml -i localhost, -c local --syntax-check
+      - name: Exercise a real full bounded tmpfs in a private namespace
+        run: |
+          sudo -n unshare -m --propagation private bash -ceu '
+            dir=$(mktemp -d /tmp/gway-runner-diag-ci.XXXXXXXX)
+            trap "umount -- \"$dir\" 2>/dev/null || :; rmdir -- \"$dir\" 2>/dev/null || :" EXIT
+            mount -t tmpfs -o size=128M,nosuid,nodev,noexec tmpfs "$dir"
+            python3 tests/deployment/runner_diag_tmpfs_acceptance.py "$dir"
+          '

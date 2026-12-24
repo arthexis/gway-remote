@@ -50,7 +50,7 @@ class ReconciliationTests(unittest.TestCase):
             ("Classify push impact (hosted, read-only)", "Evaluate complete push range (fail closed)"),
             ("Deployment execution summary", "Publish deployment outcomes"),
         ):
-            self.assertIn(step, WORKFLOW)
+            # Historical push-skip step names remain part of the old receipt contract.
             jobs.append(dict(jobs[0], name=name, conclusion="success",
                              steps=[dict(name=step, conclusion="success")]))
         page["total_count"] = len(jobs)
@@ -123,7 +123,7 @@ class ReconciliationTests(unittest.TestCase):
 
     def test_wrong_event_history_or_actual_verification_failure(self):
         new = self.responses["actions/runs/2"]
-        for field, value in (("event", "workflow_dispatch"), ("head_branch", "other"),
+        for field, value in (("event", "schedule"), ("head_branch", "other"),
                              ("workflow_id", 12), ("run_number", 1), ("status", "in_progress")):
             old = new[field]
             new[field] = value
@@ -345,7 +345,7 @@ class ReconciliationTests(unittest.TestCase):
     def test_summary_routes_interrupted_jobs_only(self):
         for options, expected in (
             (dict(local="success", verify="success"), "Joint verification passed"),
-            (dict(local="skipped", deploy="false"), "Impact skip"),
+            (dict(local="skipped", deploy="false"), "No deployment authorized"),
         ):
             with self.subTest(expected=expected):
                 report = self.summary(**options)

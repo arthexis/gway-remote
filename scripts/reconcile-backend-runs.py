@@ -1,4 +1,4 @@
-"""Read-only operator inspection and reconciliation of main-push backend runs. Never dispatch."""
+"""Read-only operator inspection and reconciliation of protected main backend runs. Never dispatch."""
 import argparse
 import json
 import re
@@ -29,7 +29,7 @@ def run_evidence(run_id, get, *, requested_attempt=None):
     run = get(path)
     require(run["id"] == run_id and run["repository"]["full_name"] == REPO
             and run["head_repository"]["full_name"] == REPO
-            and run["event"] == "push" and run["head_branch"] == "main"
+            and run["event"] in ("push", "workflow_dispatch") and run["head_branch"] == "main"
             and run["path"] == WORKFLOW and run["status"] == "completed"
             and re.fullmatch("[0-9a-f]{40}", run["head_sha"]))
     attempt = run["run_attempt"]
@@ -110,7 +110,7 @@ def check_skip(run_id, get=read):
     """Confirm the hosted skip pattern without granting deployment credit."""
     run, jobs = run_evidence(run_id, get)
     # A later attempt cannot rule out host activity in an earlier attempt.
-    require(run["conclusion"] == "success" and run["run_attempt"] == 1)
+    require(run["event"] == "push" and run["conclusion"] == "success" and run["run_attempt"] == 1)
     hosted = {
         "Classify push impact (hosted, read-only)": "Evaluate complete push range (fail closed)",
         "Deployment execution summary": "Publish deployment outcomes",

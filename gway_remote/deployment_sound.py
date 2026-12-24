@@ -154,17 +154,15 @@ class DeploymentSound:
 
 def installation_finished(notify, name, sha):
     """A staged release is silent; only independent evidence earns success audio."""
-    if os.environ.get("GWAY_REMOTE_SOUND_DISABLE") == "1" or name == "gway-bastion":
-        return
-    notify("deploy-activated")
-    try:
-        from .status import installed_revision
-        from .health import component_health
-        installed = installed_revision(name)
-        if (installed and len(installed) >= 12 and sha.lower().startswith(installed.lower())
-                and component_health(name) is True):
-            notify("deploy-verified")
-    except Exception:
-        # Missing verification evidence must never become a success sound.
-        pass
-
+    if name == "gway-bastion":
+        return {}
+    from .deployment_progress import observe
+    audible = os.environ.get("GWAY_REMOTE_SOUND_DISABLE") != "1"
+    if audible:
+        notify("deploy-activated")
+    evidence = observe(name)
+    installed = evidence["installed_revision"]
+    if (audible and installed and sha.lower().startswith(installed)
+            and evidence["health"] is True):
+        notify("deploy-verified")
+    return evidence

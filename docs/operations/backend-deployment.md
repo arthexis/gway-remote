@@ -1,46 +1,42 @@
 # Backend deployment order
 
-The protected main push first classifies the complete revision range. The
-dedicated Watchtower runner checks its own baseline before the gway-001 runner
-classifies compatibility using its local baseline and the Watchtower job output.
-GitHub Actions alone schedules the installations; the Python planner never runs
-installers or opens SSH connections. Missing or unhealthy baseline evidence
-selects sequential execution. The gway-001 runner installs its local backend.
-The dedicated Watchtower runner (labels self-hosted, Linux, watchtower) runs
-as the existing ubuntu operator and invokes the pinned installer locally.
-The obsolete SSH installation fallback is retired; the independent read-only
-SSH check in joint verification remains unchanged.
-No new deployment credentials or sudo rules are required. Restrict runner
-access to trusted workflows; a label alone is not an authorization boundary.
-The existing verified installers still own their local locks and rollback.
+Merging a reviewed PR does not deploy. CI remains automatic. To request an
+ordinary backend release, dispatch the existing workflow from protected main
+with the exact full reviewed SHA:
 
-For an orchestration-only change, if both live installations point to the
-healthy pre-push revision, the two installs can overlap: the executable and
-protocol sources are unchanged in either mixed-version order. Any runtime or
-unknown path, missing baseline, or mismatch uses the previous order (001,
-then Watchtower, even if 001 failed). A node-only push never contacts Watchtower.
+```sh
+gh workflow run deploy-backend.yml --ref main -f revision="$APPROVED_SHA"
+```
 
-Joint verification runs only after both installers succeed and still checks the
-exact active 001 backend plus the authenticated public Feed. Separate Actions jobs expose local installation, Watchtower installation and
-joint verification. Hosted admission alone checks that the requested SHA is current main.
-All self-hosted jobs verify their exact local checkout and the admitted run
-attempt, without repeating a GitHub API query. A later branch movement is not
-evidence that the already-installed revision failed verification. A failed-job
-rerun cannot reuse an earlier attempt's authorization; inspect pending recovery
-journals and obtain fresh admission before retrying.
-The workflow-level concurrency group serializes main-push releases.
-Keep production changes serial unless mixed-version compatibility is proven;
-there is no operator override that bypasses this guard.
+The hosted job checks operator identity, protected main, the immutable commit
+and its merged PR's exact source tree and successful PR CI **once**. The
+self-hosted jobs check the admitted revision and workflow attempt, never
+requery a moving branch or hosted CI. If main advances before admission, the
+request fails closed and the operator selects a new reviewed revision. Once
+admitted, the exact revision remains authoritative.
+
+Manual releases can group multiple merges. Because there is no automatic
+push predecessor, the planner uses sequential execution: 001 first, then
+Watchtower only after successful 001 installation. Joint verification is
+required for either release to be called complete. The dedicated Watchtower
+runner remains the sole ordinary installer transport; independent read-only
+SSH verification remains unchanged. Historical push-based receipts and the
+previous compatibility planner remain inspectable, not new deploy triggers.
+
+The workflow-level concurrency group and existing operator/backup maintenance
+lock serialize installation. Even an explicit request defers when the
+maintenance boundary is held, and the verified installers retain rollback,
+local health and exact-revision gates. No new credentials or sudo rules.
 
 All operator paths validate the same effective-account deployment lock and
 revalidate the original inode after supervisor handoff. Both the operator
-wrapper and the main-push installer source the same
+wrapper and the manually admitted installer source the same
 Watchtower MCP transaction function in the shell holding descriptor 9.
 It prepares the supervisor under the ordinary lock, closes that descriptor
 while systemd owns the transaction, then reacquires the lock. The remaining
 Watchtower playbooks run only after the selected revision matches and the
 journal is clear. Pending preparations require recovery before another
-push can proceed. The push path no longer requests automatic supersession.
+release can proceed. The release path never requests automatic supersession.
 
 MCP staging imports its artifact helper without writing bytecode: the
 supervisor's detached checkout belongs to the operator, while staging runs
@@ -53,8 +49,8 @@ markers are diagnostic, not a successful deployment receipt.
 
 ## Deployment authority and retries
 
-GitHub Actions is the exclusive production deployment authority. Manual deployments
-are not supported. The workflow concurrency group serializes automatic releases;
+GitHub Actions is the exclusive ordinary production deployment authority. Launch
+the existing workflow manually as shown above. The concurrency group serializes explicit releases;
 existing installer locks and recovery journals remain authoritative. The hosted admission binds the exact reviewed SHA to the workflow attempt;
 local installers and recovery checks retain their existing authorization,
 locking and health gates. The Watchtower installer copies the admitted, clean runner checkout locally
@@ -69,31 +65,13 @@ skipped jobs. It reports the target SHA, selected mode, baseline evidence and
 individual job outcomes without accessing either production host. A baseline
 not evaluated by the planner is reported as not-checked.
 
-## Android signing mirror
+## Historical push impact classification
 
-The Kotlin-only pushes in #1182 and #1184 can skip backend installation.
-`ANDROID_SIGNING_MIRROR_PATHS` adds only the fixed calendar view, operation
-module page and Compose panel test to the reviewed paths. New paths still
-default to deployment. A mixed push with the Python promotion helpers in
-#1186 deploys because the backend uses them for Android release status.
-
-A skip leaves Android parity checks, signing and publication to their own
-workflows. It cannot reconcile an interrupted backend rollout.
-
-## Independent offline recovery inputs
-
-The three GWay Box recovery sources for mail, artifacts and Remote
-continuation ship through the offline Box release process. Their two
-guides and two test modules are also listed individually in
-`BOX_OFFLINE_RECOVERY_PATHS`. A push limited to those files can skip both
-backend installations. The skip grants no authority to capture, restore,
-restart, resend or publish anything. Box still requires reviewed source
-pins and its own acceptance checks.
-
-New paths default to deployment. A mixed range containing backend changes
-still deploys. If a service or installer starts consuming one of these
-files, remove its exemption in that same change. A skipped push cannot
-verify an earlier superseded installation.
+Previous automatic deployment classified Android-only and offline recovery
+inputs to avoid unnecessary installations. This code remains for historical
+diagnosis; there is no backend deployment on a push, regardless of its paths.
+A deliberate operator request deploys both backend targets with the same gates.
+No skip or lack of a deployment proves recovery of an earlier interrupted run.
 
 ## Operator entrypoint
 
@@ -326,7 +304,7 @@ have completed without acknowledgement. Preserve quarantine and receipts.
 
 ## Watchtower integrity after follow-on playbooks
 
-The main-push installer holds the ordinary deployment lock and reads the
+The manually admitted installer holds the ordinary deployment lock and reads the
 root-owned runtime as the existing unprivileged operator. It verifies the
 selected release immediately after supervised handoff and again after the
 follow-on playbooks and OAuth check. Both checks require a clear journal,

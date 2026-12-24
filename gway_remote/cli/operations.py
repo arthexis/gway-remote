@@ -163,11 +163,11 @@ def dispatch(args, parser):
             print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_hardware(result))
         return True
     if args.command == "logs":
-        from ..logs import list_logs, read_log
+        from ..logs import log_names, read_log
         try:
             if args.lines is None and args.component is None:
-                for item in list_logs():
-                    print(item.name)
+                for item in log_names():
+                    print(item)
             else:
                 content = read_log(name=args.component, lines=args.lines or 100)
                 if content is None:

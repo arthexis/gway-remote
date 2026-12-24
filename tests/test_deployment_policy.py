@@ -20,7 +20,11 @@ class DeploymentPolicyTests(unittest.TestCase):
     def test_approved_target(self):
         result = subprocess.CompletedProcess([], 0, json.dumps({"remote_managed_repositories": ["ocpp-csms"]}), "")
         with patch("gway_remote.deployment_policy.subprocess.run", return_value=result):
-            self.assertEqual(require_local_deployment("ocpp-csms", hostname="gway-001"), ("ocpp-csms",))
+            for repository in ("ocpp-csms", "arthexis/ocpp-csms"):
+                self.assertEqual(require_local_deployment(repository, hostname="gway-001"), ("ocpp-csms",))
+            for repository in ("evil/ocpp-csms", "arthexis/ocpp-reports", "arthexis/ocpp-csms/../ocpp-csms"):
+                with self.assertRaisesRegex(RuntimeError, "not approved"):
+                    require_local_deployment(repository, hostname="gway-001")
             with self.assertRaisesRegex(RuntimeError, "not approved"):
                 require_local_deployment("ocpp-reports", hostname="gway-001")
             # Full batches now operate only on the approved subset.

@@ -70,7 +70,7 @@ EXEC_TOOLS = (
          "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
          "required": ["request_id"], "additionalProperties": False}},
     {"name": "node_deploy", "_meta": EXEC_SECURITY,
-     "description": "Start an allowlisted Ansible deployment on an attested node using a fixed root-owned service. No arbitrary shell, path, or options.",
+     "description": "Start an allowlisted Ansible deployment on an attested node using a fixed root-owned service. Follow with node_deploy_status using the same request_id. No arbitrary shell, path, or options.",
      "inputSchema": {"type": "object", "properties": {
          "node": {"type": "string"},
          "application": {"type": "string"},
@@ -78,7 +78,7 @@ EXEC_TOOLS = (
          "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
          "required": ["node", "application", "request_id"], "additionalProperties": False}},
     {"name": "node_deploy_status", "_meta": EXEC_SECURITY,
-     "description": "Read the installed fixed deployment service receipt on the selected attested node; use node_result for the returned request ID.",
+     "description": "Read the same deployment request_id. Inspect progress.outcome for verified revision and health. Never resubmit an uncertain start.",
      "inputSchema": {"type": "object", "properties": {
          "node": {"type": "string"},
          "application": {"type": "string"},
@@ -424,6 +424,12 @@ def _federated_rejection_context(stage, name, exc=None, *, detail=None,
         "detail": detail,
         "operation": name if name in _FEDERATION_REJECTION_OPERATIONS else "other",
     }
+    from .mcp_provider_delivery import NodeReplyTooLarge
+    if type(exc) is NodeReplyTooLarge:
+        context.update(detail="node_reply_too_large", reply_bytes=exc.size,
+                       limit_bytes=exc.limit)
+    elif type(exc) is ValueError and exc.args == ("invalid_provider_image",):
+        context["detail"] = "invalid_provider_image"
     # A catalog entry authenticates the tool name; syntax alone does not.
     if route is not None:
         context["tool"] = name
@@ -1046,8 +1052,16 @@ class Handler(BaseHTTPRequestHandler):
                 code = str(exc)
                 if (name in {"node_deploy", "node_deploy_status"} and
                         code in BridgeReadUnavailable.CODES and code.startswith("deployment_")):
+                    from .deployment_progress import progress
+                    admission = (name == "node_deploy" and code in {
+                        "deployment_capacity", "deployment_busy", "deployment_execution_disabled",
+                        "deployment_inventory_binding_denied", "deployment_not_enabled",
+                        "deployment_no_declaration", "deployment_declaration_invalid"})
+                    evidence = {"state": "rejected", "phase": "preflight",
+                                "mutated": False} if admission else {}
                     result = {"content": [{"type": "text", "text": json.dumps({
-                        "error": "Deployment request rejected", "code": code})}], "isError": True}
+                        "error": "Deployment request rejected", "code": code,
+                        "progress": progress(None, None, evidence, code=code)})}], "isError": True}
                 else:
                     result = {"content":[{"type":"text","text":"Execution request rejected"}],"isError":True}
                 reason = exc.stage if isinstance(exc, ExecutionStageError) else (
