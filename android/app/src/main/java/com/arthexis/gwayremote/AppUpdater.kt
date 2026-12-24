@@ -149,12 +149,15 @@ object AppUpdater {
             "APK version does not match the selected upgrade"
         }
         val sameSigner = if (Build.VERSION.SDK_INT >= 28) {
-            val incoming = archive.signingInfo
-            val current = installed.signingInfo
-            incoming != null && current != null &&
-                incoming.apkContentsSigners.isNotEmpty() &&
-                incoming.apkContentsSigners.map { it.toCharsString() }.toSet() ==
-                    current.apkContentsSigners.map { it.toCharsString() }.toSet()
+            val incoming = archive.signingInfo?.apkContentsSigners
+            val current = installed.signingInfo?.apkContentsSigners
+            require(!incoming.isNullOrEmpty()) {
+                "Android could not read the downloaded APK signing certificate"
+            }
+            require(!current.isNullOrEmpty()) {
+                "Android could not read the installed app signing certificate"
+            }
+            incoming.toSet() == current.toSet()
         } else {
             @Suppress("DEPRECATION")
             val incoming = archive.signatures?.map { it.toCharsString() }?.toSet()
