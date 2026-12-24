@@ -13,7 +13,6 @@ class DeploymentWorkflowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = DEPLOY.read_text()
         cls.local = (ROOT / "scripts/deploy-backend-local.sh").read_text()
-        cls.legacy = LEGACY.read_text()
 
     def test_deploy_runs_on_main_and_never_repeats_pr_suite(self):
         for required in (
@@ -30,7 +29,12 @@ class DeploymentWorkflowTests(unittest.TestCase):
                 self.assertNotIn(prohibited, self.workflow)
 
     def test_stale_revision_skips_install(self):
-        self.assertEqual(self.workflow.count('test "$TARGET_SHA" = "$(gh api'), 6)
+        self.assertEqual(self.workflow.count('test "$TARGET_SHA" = "$(gh api'), 5)
+        verify = self.workflow.split("\n  verify:\n", 1)[1].split("\n  summary:", 1)[0]
+        self.assertLess(verify.index("branches/main"), verify.index("actions/checkout"))
+        self.assertIn('if [[ "$TARGET_SHA" != "$observed" ]]', verify)
+        self.assertIn('superseded_by=$observed', verify)
+        self.assertLess(verify.index("exit 1"), verify.index("actions/checkout"))
 
     def test_dedicated_runner_and_guarded_order(self):
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.workflow.split("jobs:\n", 1)[1], re.M | re.S))
@@ -54,7 +58,9 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertIn("parallel == 'false'", sequential)
         self.assertIn("needs.plan.result == 'success'", sequential)
         for job in (parallel, sequential):
-            self.assertIn("GWAY_WATCHTOWER_LOCAL: 'true'", job)
+            self.assertIn("bash scripts/deploy-backend-watchtower.sh", job)
+            self.assertIn("GWAY_DEPLOY_PARALLEL:", job)
+            self.assertNotIn("GWAY_WATCHTOWER_LOCAL", job)
         verify = jobs["verify"]
         for name in ("deploy-local", "deploy-watchtower-parallel", "deploy-watchtower-sequential"):
             self.assertIn(name, verify.split("    if:", 1)[0])
@@ -70,7 +76,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
             self.assertIn('releases/$PUSH_BEFORE', guard)
             self.assertIn('releases/$GITHUB_SHA', guard)
         remote = (ROOT / "scripts/watchtower-auto-deploy.sh").read_text()
-        self.assertLess(remote.index("flock -n 9"), remote.index("Watchtower baseline changed after admission"))
+        self.assertLess(remote.index("operator_deploy_lock_acquire\n"), remote.index("Watchtower baseline changed after admission"))
         self.assertLess(remote.index("Watchtower baseline changed after admission"), remote.index('watchtower_mcp_transaction "$tmp/source" "$sha"'))
 
     def test_joint_acceptance_checks_watchtower_again(self):
@@ -103,7 +109,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         # while skipping the Mobile API restart.
         self.assertIn("def install():", self.local)
         self.assertIn('env["GWAY_REMOTE_DEPLOY_NOOP_FILE"] = str(marker)', self.local)
-        self.assertIn('subprocess.run(["sh", "deploy.sh"], check=True, env=env)', self.local)
+        self.assertIn('subprocess.run(["sh", "deploy.sh"], check=True, env=env, pass_fds=(9,))', self.local)
         self.assertIn('return not (marker.is_file() and marker.read_text().strip() == "skipped")',
                       self.local)
         self.assertIn('deploy(token=local_api_token(), install=install, revision=os.environ.get("GITHUB_SHA"),', self.local)
@@ -111,9 +117,8 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertNotIn("systemctl enable", self.local)
 
     def test_one_automatic_deployer(self):
-        self.assertNotIn('  push:', self.legacy)
-        self.assertIn('if: ${{ false }}', self.legacy)
-        self.assertIn('group: gway-001-appliance-report', self.workflow)
+        self.assertFalse(LEGACY.exists())
+        self.assertIn('group: gway-001-deployment', self.workflow)
 
 
 if __name__ == "__main__":

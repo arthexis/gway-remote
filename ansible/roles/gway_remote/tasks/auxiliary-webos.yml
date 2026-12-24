@@ -1,0 +1,88 @@
+---
+# Keep the CI-gated deployment available on demand and retire automatic retries.
+- name: Install gway-001 CI-gated webOS retry executable
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../scripts/deploy-webos-tv.sh"
+    dest: "{{ gway_remote_install_root }}/scripts/deploy-webos-tv.sh"
+    owner: root
+    group: root
+    mode: "0755"
+  when: (ansible_hostname | default('')) in gway_remote_controller_hosts
+
+- name: Install gway-001 on-demand webOS service
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../deploy/systemd/gway-webos-auto-deploy.service"
+    dest: /etc/systemd/system/gway-webos-auto-deploy.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: gway_webos_service
+  when: (ansible_hostname | default('')) in gway_remote_controller_hosts
+
+- name: Reload systemd when webOS service changes
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when:
+    - (ansible_hostname | default('')) in gway_remote_controller_hosts
+    - gway_webos_service.changed | default(false)
+
+# Only retire the exact timer installed by earlier releases. Never remove
+# a locally customized unit or its overrides; do not stop the on-demand service.
+- name: Inspect retired gway-001 webOS retry timer
+  ansible.builtin.stat:
+    path: /etc/systemd/system/gway-webos-auto-deploy.timer
+    follow: false
+    checksum_algorithm: sha256
+  register: gway_webos_timer
+  when: (ansible_hostname | default('')) in gway_remote_controller_hosts
+
+- name: Retire repository-owned gway-001 webOS retry timer
+  when:
+    - (ansible_hostname | default('')) in gway_remote_controller_hosts
+    - gway_webos_timer.stat.exists | default(false)
+  block:
+    - name: Require exact previously shipped timer file
+      ansible.builtin.assert:
+        that:
+          - gway_webos_timer.stat.isreg | default(false)
+          - not (gway_webos_timer.stat.islnk | default(false))
+          - gway_webos_timer.stat.uid == 0
+          - gway_webos_timer.stat.mode == '0644'
+          - gway_webos_timer.stat.checksum == '3d61e159200a5128f21a06ab4190654e9a37e3e4e1a540de9999d6f53fde8c9e'
+        fail_msg: "Legacy webOS timer differs from repository-owned unit; review manually."
+
+    - name: Check effective timer has no local overrides
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=FragmentPath
+          - --property=DropInPaths
+          - gway-webos-auto-deploy.timer
+      register: gway_webos_timer_unit
+      changed_when: false
+      check_mode: false
+
+    - name: Require expected timer fragment and no drop-ins
+      ansible.builtin.assert:
+        that:
+          - "'FragmentPath=/etc/systemd/system/gway-webos-auto-deploy.timer' in gway_webos_timer_unit.stdout_lines"
+          - "'DropInPaths=' in gway_webos_timer_unit.stdout_lines"
+        fail_msg: "Effective webOS timer has unexpected fragment or overrides; review manually."
+
+    - name: Disable the legacy gway-001 webOS retry timer
+      ansible.builtin.systemd:
+        name: gway-webos-auto-deploy.timer
+        state: stopped
+        enabled: false
+
+    - name: Remove retired webOS timer unit
+      ansible.builtin.file:
+        path: /etc/systemd/system/gway-webos-auto-deploy.timer
+        state: absent
+      register: gway_webos_timer_removed
+
+    - name: Reload systemd after timer retirement
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: gway_webos_timer_removed.changed and not ansible_check_mode

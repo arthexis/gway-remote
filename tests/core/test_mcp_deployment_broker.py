@@ -64,6 +64,25 @@ class BrokerTests(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertEqual(broker.status("agentops", state_dir=state, resolve=lambda _: DECL)["revision"], SHA)
 
+    def test_provider_receipts_are_isolated_from_retired_fixed_service(self):
+        # The old fixed service wrote status.json. Provider deployments use
+        # their own status-<application>.json plus request receipts instead.
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            legacy = state / "status.json"
+            legacy.write_bytes(b'{"schema":1,"application":"gway-remote","state":"succeeded"}\n')
+            original = legacy.read_bytes()
+            with patch.object(broker, "_eligible", return_value=DECL):
+                first = self.run_managed("agentops", state_dir=state,
+                                         resolve=lambda _: DECL, invoke=lambda *a, **k: Result())
+                second = self.run_managed("odoo_gelectriic", state_dir=state,
+                                          resolve=lambda _: DECL, invoke=lambda *a, **k: Result())
+            self.assertEqual(legacy.read_bytes(), original)
+            self.assertNotEqual(first["request_id"], second["request_id"])
+            for application, receipt in (("agentops", first), ("odoo_gelectriic", second)):
+                self.assertEqual(broker.status(application, state_dir=state, resolve=lambda _: DECL)
+                                 ["request_id"], receipt["request_id"])
+
     def test_failed_runner_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(broker, "_eligible", return_value=DECL):

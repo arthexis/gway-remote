@@ -44,6 +44,7 @@ class NegotiatedProfiles981(unittest.TestCase):
         stack.enter_context(patch.object(w,"user_manager_env",return_value={}))
         stack.enter_context(patch.object(w,"configured_max_active",return_value=4))
         stack.enter_context(patch.object(w,"profile_memory_capacity",return_value=2**31))
+        stack.enter_context(patch.object(w,"memory_delegated",return_value=True))
         stack.enter_context(patch.object(protocol,"require_account"))
         stack.enter_context(patch.object(policy,"allowed_profiles",side_effect=lambda n:self.gateway_policy))
         original = self.jobs.submit
@@ -81,6 +82,154 @@ class NegotiatedProfiles981(unittest.TestCase):
             w._permit_profile_transition(db,key,False)
         with patch.object(w,"_cleanup_evidence",return_value=True):
             self.jobs.result(key)
+
+    def automatic(self, key, seconds, memory):
+        return self.auth.exec(principal=self.principal, request_id=key, node=self.node.node,
+                              command="true", profile="auto", min_runtime_seconds=seconds,
+                              min_memory_mib=memory)
+
+    def test_busy_ordinary_is_durable_and_never_submitted_twice(self):
+        self.jobs.max_active = 1
+        self.automatic("1"*32, 1, 1)
+        key = "2"*32
+        result = self.automatic(key, 1, 1)
+        self.assertEqual((result["status"], result["reason"]), ("failed", "capacity_exhausted"))
+        with self.assertRaises(ValueError):
+            self.jobs.row(key)
+        self.assertEqual(self.launch.call_count, 1)
+        self.assertEqual(self.automatic(key, 1, 1), result)
+        reopened = RequestLedger(self.ledger.path)
+        relay = DormantRelay(reopened, self.transport, enabled=True)
+        receipt = relay.result(key)
+        self.assertEqual(receipt["reason"], "capacity_exhausted")
+        self.assertEqual(relay.cancel(key), receipt)
+        self.assertEqual(len(self.calls), 2)
+        with self.assertRaises(PermissionError):
+            self.auth.result(principal="b"*24, request_id=key)
+
+    def test_busy_requires_exact_reply_and_typed_exception(self):
+        for index, extra in enumerate(({"node": "wrong"}, {"request_id": "0"*32}, {"extra": True})):
+            key = str(index+1)*32
+            self.transport.invoke.side_effect = lambda req: {
+                "node": req["node"], "request_id": req["request_id"],
+                "status": "rejected", "reason": "capacity_exhausted", **extra}
+            self.assertEqual(self.automatic(key, 1, 1)["status"], "uncertain")
+            self.assertIsNone(self.ledger.profile_rejection(key))
+        self.jobs.submit.side_effect = RuntimeError("executor busy")
+        with self.assertRaises(RuntimeError):
+            self.invoke(dict(operation="submit", node=self.node.node, command="true", request_id="8"*32))
+
+    def test_refresh_reconnects_once_with_same_deadline_and_never_replays_submit(self):
+        attempts = []
+        def drop(payload, *, deadline):
+            attempts.append((payload, deadline))
+            if len(attempts) == 1 or payload["operation"] == "submit_profile":
+                raise ConnectionResetError()
+            return self.invoke(payload, deadline=deadline)
+        self.transport.invoke.side_effect = drop
+        self.assertEqual(self.start("4"*32, "standard")["status"], "uncertain")
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual(len(attempts), 3)
+        self.transport.invoke.side_effect = TimeoutError()
+        with self.assertRaises(PermissionError):
+            self.start("5"*32, "standard")
+        self.assertEqual(self.transport.invoke.call_count, 5)
+
+    def test_controller_unavailable_and_loss_between_negotiation_and_submit(self):
+        with patch.object(w, "memory_delegated", return_value=False):
+            with self.assertRaises(PermissionError):
+                self.start("a"*32, "standard")
+        with patch.object(w, "memory_delegated", side_effect=[True, False]):
+            self.assertEqual(self.start("b"*32, "standard")["reason"], "capacity_or_admission")
+        self.launch.assert_not_called()
+        self.assertEqual(self.start("c"*32, "standard")["status"], "dispatched")
+
+    def test_worker_verifies_actual_limit_before_payload_and_preserves_cleanup(self):
+        for i, limit in enumerate((None, "max", "134217728", "536870912")):
+            key = str(i+1)*32
+            self.start(key, "standard")
+            group = "/synthetic/" + w.unit_name(key)
+            path = self.path / group[1:]
+            path.mkdir(parents=True)
+            if limit:
+                (path / "memory.max").write_text(limit)
+            with patch.object(w, "CGROUP_ROOT", self.path), patch.object(w, "Jobs", return_value=self.jobs), \
+                    patch.object(w, "_capture_cgroup", return_value=(group, "boot", "ns")), \
+                    patch.object(w, "command_environment", return_value={"PATH": "/usr/bin:/bin"}), \
+                    patch.object(w.subprocess, "Popen", wraps=w.subprocess.Popen) as launch:
+                w.worker(self.jobs.path, key, managed=True)
+                self.assertEqual(launch.call_count, int(limit == "536870912"))
+            with patch.object(w, "_cleanup_evidence", return_value=False):
+                self.assertEqual(self.jobs.result(key)["status"], "running")
+            with patch.object(w, "_cleanup_evidence", return_value=True):
+                receipt = self.auth.result(principal=self.principal, request_id=key)
+                self.assertEqual(receipt["status"], "succeeded" if limit == "536870912" else "failed")
+                self.assertEqual(receipt["request_id"], key)
+                if limit != "536870912":
+                    self.assertEqual(receipt["stdout"], "memory_limit_unverified")
+
+    def test_expired_queued_command_never_starts(self):
+        key = "e"*32
+        self.automatic(key, 1, 1)
+        with patch.object(w, "Jobs", return_value=self.jobs), patch.object(w, "_is_stale", return_value=True), \
+                patch.object(w.subprocess, "Popen") as launch:
+            w.worker(self.jobs.path, key)
+            launch.assert_not_called()
+        self.assertEqual(self.jobs.result(key)["status"], "failed")
+
+    def test_auto_boundaries_and_invalid_requirements(self):
+        from gway_remote.node_exec_contract import auto_candidates, validate_profile_request
+        for runtime, memory, expected in (
+                (60, 128, None), (61, 128, "standard"), (1, 129, "standard"),
+                (300, 512, "standard"), (301, 1, "extended"),
+                (1, 513, "extended"), (900, 1024, "extended")):
+            self.assertEqual(auto_candidates(runtime, memory)[0], expected)
+        for args in ({"profile": "auto"}, {"min_memory_mib": 128},
+                     {"profile": "standard", "min_runtime_seconds": 30}):
+            with self.assertRaises(ValueError):
+                validate_profile_request(args)
+        for runtime, memory in ((0, 1), (True, 64), (60, 1.5), (901, 128), (1, 1025)):
+            with self.assertRaises(ValueError):
+                self.automatic("a"*32, runtime, memory)
+        self.assertFalse(self.calls)
+
+    def test_auto_default_keeps_v1_and_does_not_poll(self):
+        self.assertEqual(self.automatic("a"*32, 60, 128)["status"], "dispatched")
+        self.assertEqual([c["operation"] for c in self.calls], ["submit"])
+        self.assertNotIn("profile", self.calls[0])
+        self.assertIsNone(self.ledger.profile_binding("a"*32))
+
+    def test_auto_selects_smallest_and_never_retries_capacity(self):
+        self.assertEqual(self.automatic("a"*32, 61, 1)["profile"], "standard")
+        rejected = self.automatic("b"*32, 900, 1024)
+        self.assertEqual(rejected["reason"], "capacity_or_admission")
+        self.assertEqual(self.launch.call_count, 1)
+        self.assertEqual([c["operation"] for c in self.calls],
+                         ["runtime_profiles", "submit_profile"] * 2)
+
+    def test_auto_intersection_and_recovery_after_policy_change(self):
+        self.node_policy.pop("standard")
+        self.mode = "lost"
+        receipt = self.automatic("a"*32, 180, 256)
+        self.assertEqual((receipt["profile"], receipt["status"]), ("extended", "uncertain"))
+        self.gateway_policy.clear()
+        self.node_policy.clear()
+        self.assertEqual(self.automatic("a"*32, 180, 256), receipt)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.launch.call_count, 1)
+        with self.assertRaises(PermissionError):
+            self.automatic("b"*32, 180, 256)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_auto_no_silent_downgrade_or_renegotiation(self):
+        self.gateway_policy.pop("extended")
+        with self.assertRaises(PermissionError):
+            self.automatic("b"*32, 301, 1)
+        self.assertFalse(self.calls)
+        self.automatic("a"*32, 100, 256)
+        with self.assertRaises(PermissionError):
+            self.automatic("a"*32, 301, 1)
+        self.assertEqual(len(self.calls), 2)
 
     def test_bilateral_negotiation_and_async_receipt_binding(self):
         key="1"*32
@@ -324,7 +473,7 @@ class NegotiatedProfiles981(unittest.TestCase):
         from gway_remote.mcp_bearer_gateway import EXEC_TOOLS
         import time
         tool=next(t for t in EXEC_TOOLS if t["name"]=="node_exec")
-        self.assertEqual(tool["inputSchema"]["properties"]["profile"]["enum"],["standard","extended"])
+        self.assertEqual(tool["inputSchema"]["properties"]["profile"]["enum"],["standard","extended","auto"])
         verifier=Mock()
         verifier.verify.side_effect=lambda token,required_scope: required_scope=="gway:execute"
         verifier.execution_principal.return_value=self.principal
@@ -338,6 +487,10 @@ class NegotiatedProfiles981(unittest.TestCase):
                   "arguments":{"node":self.node.node,"command":"true","request_id":"f"*32,"profile":"standard"}}
         validate_envelope(envelope,audience=self.node.node,now=now)
         self.assertEqual(session(envelope)["runtime_seconds"],300)
+        auto = dict(envelope["arguments"], profile="auto", min_runtime_seconds=61, min_memory_mib=128)
+        self.assertEqual(session({**envelope, "arguments": auto})["profile"], "standard")
+        with self.assertRaises(ValueError):
+            session({**envelope, "arguments": dict(auto, min_memory_mib=False)})
         with self.assertRaises(PermissionError):
             session({**envelope,"principal":"b"*24})
         with self.assertRaises(ValueError):
@@ -412,7 +565,7 @@ class NegotiatedProfiles981(unittest.TestCase):
                         self.assertEqual(status,200)
                         tool=next(t for t in body["result"]["tools"] if t["name"]=="node_exec")
                         schema=tool["inputSchema"]
-                        self.assertEqual(schema["properties"]["profile"]["enum"],["standard","extended"])
+                        self.assertEqual(schema["properties"]["profile"]["enum"],["standard","extended","auto"])
                         self.assertEqual(set(schema["required"]),{"node","command","request_id"})
                         self.assertFalse(schema["additionalProperties"])
                         self.assertEqual(tool["securitySchemes"][0]["scopes"],["gway:execute"])
@@ -456,6 +609,12 @@ class NegotiatedProfiles981(unittest.TestCase):
                         self.assertEqual(result("node_cancel",{"request_id":expired["request_id"]}),receipt)
                         self.assertEqual(len(self.calls),before)
                         self.assertEqual(self.launch.call_count,1)
+                        self.gateway_policy = dict(EXPERIMENTAL_RUNTIME_PROFILES)
+                        self.node_policy = dict(EXPERIMENTAL_RUNTIME_PROFILES)
+                        automatic = dict(args, request_id="4"*32, profile="auto",
+                                         min_runtime_seconds=61, min_memory_mib=128)
+                        self.assertEqual(result("node_exec", automatic)["profile"], "standard")
+                        self.assertEqual(self.launch.call_count, 2)
                         self.assertEqual(sessions.sessions,{})
                     finally:
                         gateway.shutdown()
@@ -610,3 +769,30 @@ class ProfilePolicy981(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class MemoryPreflight1124(unittest.TestCase):
+    def test_root_and_selected_manager_must_both_support_memory(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(w, "CGROUP_ROOT", Path(tmp)), patch.object(w, "_cgroup_identity"):
+            uid = os.geteuid()
+            manager = Path(tmp) / "user.slice" / f"user-{uid}.slice" / f"user@{uid}.service"
+            self.assertFalse(w.memory_delegated())
+            manager.mkdir(parents=True)
+            control = manager / "cgroup.subtree_control"
+            control.touch(mode=0o600)
+            for root, user, expected in (("cpu", "memory", False), ("memory", "cpu", False),
+                                         ("cpu memory", "memory", True)):
+                (Path(tmp) / "cgroup.controllers").write_text(root)
+                (manager / "cgroup.controllers").write_text(user)
+                self.assertEqual(w.memory_delegated(), expected)
+            control.chmod(0o400)
+            self.assertFalse(w.memory_delegated())
+
+    def test_registration_guidance(self):
+        from gway_remote.execution_health import readiness, guidance
+        for registered, verified, action in ((False, False, "inspect_node_registration"),
+                                             (True, False, "verify_node_identity"),
+                                             (True, True, "inspect_execution_eligibility")):
+            detail = readiness(dict(node="gway-001", registered=registered, identity_verified=verified), None)
+            self.assertEqual(detail["recommended_action"], action)
+        self.assertIs(guidance("capacity_exhausted")["dispatched"], False)

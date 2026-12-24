@@ -7,39 +7,31 @@ content-addressed release is verified before a single symlink pointer switch.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import ast
-import hashlib
 import fcntl
 import pwd
 import re
 import secrets
 import time
-import io
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import stat
 import subprocess
-import tarfile
 import tempfile
+import sys
+
+# The installer is executed from the reviewed source checkout, including under -I.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from gway_remote import release_artifacts as artifacts
+from gway_remote.node_exec_identity import required_selected_user
 
 
 PACKAGE = "gway_remote"
 RELEASES = ".package-releases"
 LEGACY = ".gway_remote.legacy-before-archive"
 GATE_JOURNAL = ".executor-update.json"
-
-
-def _archive(source: Path) -> bytes:
-    # A committed tree is authoritative; Python caches and ignored files do
-    # not enter the package. No dependency on an external tar implementation.
-    # Archiving a Git *tree* (HEAD:gway_remote) stamps the tar with the
-    # current wall clock, making the digest change on repeated deployments.
-    # Use the exact commit instead for reproducible archive timestamps.
-    return subprocess.run(
-        ["git", "-C", str(source), "archive", "--format=tar", "HEAD", "--", PACKAGE],
-        check=True, capture_output=True, timeout=30,
-    ).stdout
 
 
 def _validate_root(root: Path, expected_uid=0):
@@ -52,47 +44,37 @@ def _validate_root(root: Path, expected_uid=0):
         raise PermissionError("installation root must be root-owned, not writable by other users")
 
 
-def _unpack(archive: bytes, package_dir: Path):
-    paths = set()
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as bundle:
-        for member in bundle:
-            archive_path = PurePosixPath(member.name)
-            # A commit archive includes its gway_remote/ directory. Strip
-            # only that fixed prefix; reject unexpected or unsafe members.
-            if archive_path.parts == (PACKAGE,) and member.isdir():
-                continue
-            if (archive_path.is_absolute() or len(archive_path.parts) < 2
-                    or archive_path.parts[0] != PACKAGE):
-                raise ValueError("unsafe archive path")
-            path = PurePosixPath(*archive_path.parts[1:])
-            if (path.is_absolute() or any(part in ("", ".", "..")
-                                          for part in path.parts)):
-                raise ValueError("unsafe archive path")
-            # Exclude unusual entries (symlinks, device files, hardlinks)
-            # rather than following them.
-            dest = package_dir.joinpath(*path.parts)
-            if member.isdir():
-                dest.mkdir(mode=0o755, parents=True, exist_ok=True)
-                continue
-            if not member.isfile() or str(path) in paths:
-                raise ValueError("unsafe archive member")
-            paths.add(str(path))
-            dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-            source = bundle.extractfile(member)
-            if source is None:
-                raise ValueError("archive file missing payload")
-            with dest.open("xb") as output:
-                while chunk := source.read(65536):
-                    output.write(chunk)
-            dest.chmod(0o644)
-
+def _unpack(files, package_dir: Path):
     for required in ("__init__.py", "__main__.py", "node_exec_worker.py"):
-        if required not in paths:
+        if PACKAGE + "/" + required not in files:
             raise ValueError("incomplete GWay package: " + required)
-    # Fail before switching the live path if packaging introduced broken syntax.
-    for name in paths:
+    for name, payload in files.items():
         if name.endswith(".py"):
-            ast.parse((package_dir / name).read_text(encoding="utf-8"), filename=name)
+            ast.parse(payload.decode("utf-8"), filename=name)
+        dest = package_dir / name.removeprefix(PACKAGE + "/")
+        dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        with dest.open("xb") as output:
+            output.write(payload)
+        dest.chmod(0o644)
+
+
+def verify_release_source(target, files, metadata, expected_uid):
+    if artifacts.package_files(target / PACKAGE, uid=expected_uid) != files:
+        raise ValueError("existing immutable receiver differs from committed source")
+    marker = target / artifacts.SOURCE_MANIFEST
+    if os.path.lexists(marker):
+        if artifacts.protected_file(marker, expected_uid) != metadata:
+            raise ValueError("immutable receiver source manifest mismatch")
+        return False
+    # Backfill metadata only after exact source verification. No original
+    # package file or pointer is modified. Publish atomically under the
+    # existing package installation lock.
+    with tempfile.TemporaryDirectory(prefix=".metadata-", dir=target) as temp:
+        pending = Path(temp) / artifacts.SOURCE_MANIFEST
+        pending.write_bytes(metadata)
+        pending.chmod(0o644)
+        os.link(pending, marker)
+    return True
 
 
 class ExecutorGate:
@@ -358,8 +340,10 @@ def live_package_epoch(package):
 def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None,
             maintenance_transition=False):
     _validate_root(root, expected_uid=expected_uid)
-    archive = _archive(source)
-    digest = hashlib.sha256(archive).hexdigest()
+    revision, archive = artifacts.committed_archive(source)
+    digest = artifacts.sha256(archive)
+    files = artifacts.archive_files(archive)
+    metadata = artifacts.manifest_bytes(revision, files, archive_digest=digest)
     releases = root / RELEASES
     if releases.is_symlink():
         raise ValueError("release directory must not be a symlink")
@@ -395,8 +379,7 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
     if current.is_symlink() and os.readlink(current) == relative:
         target = releases / digest
         repaired = ensure_traversable_release(target) or root_repaired
-        if not (root / relative / "__main__.py").is_file():
-            raise ValueError("live release is missing its package")
+        repaired = verify_release_source(target, files, metadata, expected_uid) or repaired
         if gate is not None:
             if gate.journal.exists() or gate.journal.is_symlink():
                 raise RuntimeError("unfinished executor package transaction; explicit recovery required")
@@ -419,14 +402,14 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
             stage = Path(temp)
             package_dir = stage / PACKAGE
             package_dir.mkdir(mode=0o755)
-            _unpack(archive, package_dir)
+            _unpack(files, package_dir)
+            verify_release_source(stage, files, metadata, expected_uid)
             # Validate while private; publish traversable only once complete.
             package_dir.chmod(0o755)
             stage.chmod(0o755)
             os.rename(stage, target)
     ensure_traversable_release(target)
-    if not (target / PACKAGE / "__main__.py").is_file():
-        raise ValueError("existing release is incomplete")
+    verify_release_source(target, files, metadata, expected_uid)
 
     if before_activate is not None:
         before_activate()  # test seam: no live path may change on a stage failure
@@ -495,26 +478,59 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
     return {"changed": True, "sha256": digest}
 
 
+@contextmanager
+def package_installation_lock(root, *, expected_uid=0, existing_only=False):
+    """Hold the existing package install lock for its full effect lifetime.
+
+    Ordinary installation may create the canonical lock. A future authorized
+    maintenance supervisor must use existing_only, and acquire this lock
+    before the existing executor ledger gate, without changing permissions.
+    This helper is not a backup entrypoint or node-wide admission authority.
+    """
+    _validate_root(root, expected_uid)
+    if os.geteuid() != expected_uid:
+        raise PermissionError("package lock owner identity required")
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = None
+    try:
+        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        if not existing_only:
+            flags |= os.O_CREAT
+        fd = os.open(".package-install.lock", flags, 0o600, dir_fd=directory)
+        def validate():
+            info = os.fstat(fd)
+            named = os.stat(".package-install.lock", dir_fd=directory, follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid
+                    or info.st_mode & 0o077 or info.st_nlink != 1
+                    or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)):
+                raise PermissionError("unsafe package transaction lock")
+        validate()
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        validate()
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(directory)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--guard-executor", action="store_true")
+    parser.add_argument("--expected-executor", help="require the already selected provisioning identity")
     parser.add_argument("--maintenance-transition", action="store_true",
                         help="explicitly authorize an incompatible package transition")
     parser.add_argument("--recover-executor", metavar="EXPECTED_RELATIVE_RELEASE")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("root is required for package installation")
-    _validate_root(args.root)
-    # Serialize root package transitions, including direct installer calls.
-    fd = os.open(args.root / ".package-install.lock",
-                 os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
-            raise PermissionError("unsafe package transaction lock")
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if args.expected_executor is not None and not args.guard_executor:
+        parser.error("--expected-executor requires --guard-executor")
+    # Ordinary root installer and a future maintenance supervisor share the
+    # same inode. No new freeze on compatible package updates.
+    with package_installation_lock(args.root):
         identity_journal = args.root / ".executor-identity-transition.json"
         if os.path.lexists(identity_journal):
             fd_identity = os.open(identity_journal,os.O_RDONLY|os.O_NOFOLLOW)
@@ -536,11 +552,13 @@ def main():
         else:
             if args.source is None:
                 parser.error("--source required for installation")
+            if args.expected_executor is not None and required_selected_user(policy) != args.expected_executor:
+                raise PermissionError("protected policy differs from preflight selection")
             gate = ExecutorGate(args.root) if guarded else None
+            if args.expected_executor is not None and gate.user != args.expected_executor:
+                raise PermissionError("guarded executor differs from preflight selection")
             print(json.dumps(install(args.source, args.root, gate=gate,
                                      maintenance_transition=args.maintenance_transition), sort_keys=True))
-    finally:
-        os.close(fd)
 
 
 if __name__ == "__main__":

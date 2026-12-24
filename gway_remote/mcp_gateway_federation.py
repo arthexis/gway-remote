@@ -74,6 +74,16 @@ def discover_node(transport, node, selection=None, requested_tool=None):
                        if type(p.get('discovery_ms')) is int and 0 <= p['discovery_ms'] <= 120000]
             if timings:
                 status['provider_timings'] = timings
+                # Only subtract a consistent, bounded full batch from a single
+                # successful attempt. The remainder includes transport and setup.
+                batch = response['providers'][0].get('discovery_batch_ms')
+                if (attempt == 1 and type(batch) is int
+                        and len(timings) == len(response['providers'])
+                        and max(t['elapsed_ms'] for t in timings) <= batch <= min(status['elapsed_ms'], 120000)
+                        and all(type(p.get('discovery_batch_ms')) is int
+                                and p['discovery_batch_ms'] == batch for p in response['providers'])):
+                    status['provider_batch_ms'] = batch
+                    status['outside_provider_batch_ms'] = status['elapsed_ms'] - batch
             if selection is not None:
                 status['selected'] = True
             if fallback:
@@ -85,13 +95,21 @@ def discover_node(transport, node, selection=None, requested_tool=None):
 
 class DiscoveryRoutes(dict):
     """Live routes only; past names are used solely for 503 classification."""
-    def __init__(self, routes, health, prior, *, canonical=False):
+    def __init__(self, routes, health, prior, *, canonical=False, abb_drive_unavailable=False):
         super().__init__(routes)
         self.health = health
         self.prior = prior
         self.canonical = canonical
+        self.abb_drive_unavailable = abb_drive_unavailable
 
     def unavailable_scope(self, name, arguments):
+        from .node_exec_contract import RELAY_ONLY_NODE
+        # An attested provider outage can classify only recently observed
+        # tools, never infer unknown routes or authorize stale dispatch.
+        if (self.canonical and self.abb_drive_unavailable
+                and arguments.get("node") == RELAY_ONLY_NODE
+                and name.startswith("arthexis__")):
+            return self.prior.get(RELAY_ONLY_NODE, {}).get(name)
         node = arguments.get('node', 'gway-001')
         if type(node) is not str:
             return None
@@ -240,6 +258,18 @@ class FederatedProviders:
                 from itertools import islice
                 _LOG.warning("mcp_federation withheld_count=%d conflicts=%s", len(conflicts),
                              [(c.tool, c.nodes, c.fields) for c in islice(conflicts.values(), 4)])
+        # The replies have passed catalog_from_nodes validation. Only a
+        # positively attested, empty and policy-allowed ABB outage entry qualifies.
+        from .node_exec_contract import (RELAY_ONLY_NODE, ABB_ARTHEXIS_TRANSIENT_ERRORS,
+                                         abb_provider_catalog_allowed)
+        abb_drive_unavailable = any(
+            p["provider"] == "arthexis" and p["status"] == "unavailable"
+            and abb_provider_catalog_allowed(p)
+            and type(p.get("error")) is dict
+            and p["error"].get("provider") == "arthexis"
+            and type(p["error"].get("code")) is str
+            and p["error"]["code"] in ABB_ARTHEXIS_TRANSIENT_ERRORS
+            for p in replies.get(RELAY_ONLY_NODE, {}).get("providers", ()))
         # Only validated current declarations can update historical names.
         # Bounded by enrolled nodes and catalog limits; never used to dispatch.
         now = time.monotonic()
@@ -264,11 +294,26 @@ class FederatedProviders:
             self._prior = {n: entry for n, entry in self._prior.items()
                            if n in enrolled and now-entry[0] <= 300}
             for node in replies if selection is None and not conflicts else ():
+                if node == RELAY_ONLY_NODE and abb_drive_unavailable:
+                    # Retain only the bounded pre-outage observation, without
+                    # extending its TTL or putting it back into the live routes.
+                    continue
                 names = {name: route[3] for name, route in routes.items()
                          if node in (route[5] if len(route) > 5 else (route[0],))}
                 self._prior[node] = (now, names)
             prior = {n: entry[1] for n, entry in self._prior.items()}
-        return tools, DiscoveryRoutes(routes, health, prior, canonical=self.canonical)
+        snapshot = DiscoveryRoutes(routes, health, prior, canonical=self.canonical,
+                                   abb_drive_unavailable=abb_drive_unavailable)
+        if catalog_only:
+            # Diagnostic metadata only. Never persist it in prior routes or
+            # consult it for dispatch. The status projection joins visible routes.
+            snapshot.registration_revisions = {
+                (node, p["provider"]): p["revision"]
+                for node, reply in replies.items() for p in reply["providers"]
+                if p["status"] == "available" and re.fullmatch(r"[0-9a-f]{40}", p["revision"])
+            }
+            snapshot.withheld_conflicts = len(conflicts)
+        return tools, snapshot
 
     def can_direct_agentops_status(self, name, arguments):
         """Only the fixed, explicitly addressed status read skips remote discovery."""

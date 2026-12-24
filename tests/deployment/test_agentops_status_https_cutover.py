@@ -228,6 +228,8 @@ class CutoverTests(unittest.TestCase):
                 for tools in ([], [tool, tool], [{**tool, "annotations": {"readOnlyHint": False}}],
                               [{**tool, "annotations": {"readOnlyHint": True, "destructiveHint": True}}],
                               [{**tool, "inputSchema": {"type": "array"}}],
+                              [{**tool, "inputSchema": {**schema, "properties": {
+                                  **schema["properties"], "number": {"type": "integer", "minimum": True}}}}],
                               [{**tool, "inputSchema": {**schema, "required": ["repository"]}}],
                               [{**tool, "inputSchema": {**schema, "properties": {
                                   **schema["properties"], "number": {"type": "string"}}}}]):

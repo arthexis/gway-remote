@@ -27,30 +27,55 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         self.assertNotIn("workflow_dispatch:", workflow)
         self.assertNotIn("secrets.", workflow)
 
-    def test_hard_pinned_known_host_and_fixed_reviewed_script(self):
-        for phase in ("watchtower", "verify"):
-            script = (ROOT / f"scripts/deploy-backend-{phase}.sh").read_text()
-            self.assertIn("BatchMode=yes", script)
-            self.assertIn("StrictHostKeyChecking=yes", script)
-            self.assertIn("gelectriic.com", script)
-            self.assertNotIn("StrictHostKeyChecking=no", script)
-            self.assertNotIn("UserKnownHostsFile=/dev/null", script)
-            self.assertNotIn("GH_TOKEN", script)
+    def test_hard_pinned_known_host_is_preserved_for_joint_verification(self):
+        verify = (ROOT / "scripts/deploy-backend-verify.sh").read_text()
+        for required in ("BatchMode=yes", "StrictHostKeyChecking=yes", "gelectriic.com"):
+            self.assertIn(required, verify)
+        for forbidden in ("StrictHostKeyChecking=no", "UserKnownHostsFile=/dev/null", "GH_TOKEN"):
+            self.assertNotIn(forbidden, verify)
         baseline = (ROOT / "scripts/deploy-backend-base.sh").read_text()
         self.assertNotIn("ssh ", baseline)
         self.assertIn("gway-mcp-gateway.service", baseline)
         self.assertIn("gway-remote-mcp.service", baseline)
-        install = (ROOT / "scripts/deploy-backend-watchtower.sh").read_text()
-        self.assertIn("scripts/watchtower-auto-deploy.sh", install)
-        self.assertIn('"sh -s -- $TARGET_SHA"', install)
+
+    def test_watchtower_wrapper_always_invokes_local_sibling_installer(self):
+        # Hermetic facade: the real installer is never executed, and any
+        # attempted SSH would fail the test instead of contacting a host.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrapper = root / "deploy-backend-watchtower.sh"
+            wrapper.write_bytes((ROOT / "scripts/deploy-backend-watchtower.sh").read_bytes())
+            installer = root / "watchtower-auto-deploy.sh"
+            installer.write_text(
+                '#!/bin/sh\n[ "$#" = 1 ] || exit 90\n'
+                'printf "%s|%s|%s\\n" "$1" "$GWAY_DEPLOY_PARALLEL" "$PUSH_BEFORE"\n'
+                'exit 37\n')
+            ssh = root / "ssh"
+            ssh.write_text("#!/bin/sh\necho unexpected-ssh >&2\nexit 91\n")
+            ssh.chmod(0o700)
+            for old_flag in (None, "false", "true"):
+                env = {"PATH": f"{root}:/usr/bin:/bin", "GITHUB_SHA": "a" * 40,
+                       "GWAY_DEPLOY_PARALLEL": "true", "PUSH_BEFORE": "b" * 40}
+                if old_flag is not None:
+                    env["GWAY_WATCHTOWER_LOCAL"] = old_flag
+                result = subprocess.run(["bash", str(wrapper)], cwd="/", env=env,
+                                        capture_output=True, text=True, timeout=3)
+                self.assertEqual(result.returncode, 37, result.stderr)
+                self.assertEqual(result.stdout.strip(), f"{'a' * 40}|true|{'b' * 40}")
+                self.assertNotIn("unexpected-ssh", result.stderr)
+            env.pop("GITHUB_SHA")
+            result = subprocess.run(["bash", str(wrapper)], cwd="/", env=env,
+                                    capture_output=True, text=True, timeout=3)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
 
     def test_remote_executes_only_fixed_existing_ansible(self):
         script = SCRIPT.read_text()
         self.assertEqual(subprocess.run(["sh", "-n", str(SCRIPT)], capture_output=True).returncode, 0)
         self.assertIn('[ "$(id -un)" = ubuntu ]', script)
         self.assertIn("sudo -n true", script)
-        self.assertIn("flock -n 9", script)
-        self.assertIn('state="$HOME/.local/state/gway-remote"', script)
+        self.assertIn("operator_deploy_lock_acquire", script)
+        self.assertIn('state="$state_dir"', script)
         self.assertIn("git clone --quiet --depth 1 --single-branch --branch main", script)
         self.assertIn('observed=$(git -C "$tmp/source" rev-parse --verify HEAD)', script)
         self.assertIn('[ "$observed" = "$sha" ]', script)
@@ -78,7 +103,8 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         # are replaced in this disposable shell, including passwd lookup.
         handoff = (ROOT / "scripts/watchtower-mcp-transaction.sh").read_text()
         handoff = handoff.replace("/opt/gway-mcp/", "$HOME/runtime/")
-        handoff = handoff.replace("/usr/bin/python3 -c", "fixture_home -c")
+        helper = (ROOT / "scripts/operator-deploy-lock.sh").read_text()
+        helper = helper.replace("operator_home=$(/usr/bin/python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')", "operator_home=$HOME")
         shell = r"""
 set -eu
 fixture_home() { echo "$HOME"; }
@@ -92,21 +118,47 @@ git() {
 check_locked() {
     if flock -n "$lock" true; then exit 81; fi
 }
+timeout() {
+    [ "$1" = 5s ] || exit 87
+    shift
+    "$@"
+}
 sudo() {
-    [ "$1" = -n ] && [ "$2" = /usr/bin/systemd-run ] || exit 82
+    [ "$1" = -n ] || exit 82
+    if [ "$2" = /usr/bin/journalctl ]; then
+        if [ "$MODE" = compatible ]; then
+            printf '    "msg": "gway_mcp_compatible %s %s"\n' "$attempt" "$SHA"
+            return 0
+        fi
+        if [ "$MODE" = success ]; then
+            printf '    "msg": "gway_mcp_compatible %s %s"\n' "$attempt" "wrong" "stale" "$SHA"
+            echo "private fixture output"
+            return 0
+        fi
+        [ "$MODE" = failed ] || exit 82
+        printf '%s\n' "gway_mcp_transaction $attempt ansible" \
+            "gway_mcp_transaction $attempt cleanup" \
+            "gway_mcp_transaction $attempt cleanup private fixture" \
+            "gway_mcp_transaction 00000000000000000000000000000000 complete" \
+            "private fixture output"
+        return 0
+    fi
+    [ "$2" = /usr/bin/systemd-run ] || exit 82
     case "$*" in
         *"--supervised-deploy --source $HOME/source --revision $SHA") ;;
         *) exit 83 ;;
     esac
     flock -n "$lock" true || exit 84
     echo transaction
-    if [ "$MODE" = failed ]; then exit 42; fi
+    if [ "$MODE" = failed ]; then return 42; fi
     if [ "$MODE" = interrupted ]; then touch "$HOME/runtime/.runtime-transition.json"; fi
+    if [ "$MODE" = replaced ]; then mv "$lock" "$lock.old"; (umask 077; : > "$lock"); fi
     if [ "$MODE" != wrong ]; then ln -s "releases/$SHA" "$HOME/runtime/current"; fi
 }
 lock="$HOME/.local/state/gway-remote/deploy.lock"
-exec 9<>"$lock"
-flock -n 9
+(umask 077; : > "$lock")
+""" + helper + r"""
+operator_deploy_lock_acquire
 """ + handoff + r"""
 watchtower_mcp_transaction "$HOME/source" "$SHA"
 check_locked
@@ -117,7 +169,9 @@ echo continued
             ("failed", 42, ["prepare", "transaction"]),
             ("wrong", 3, ["prepare", "transaction"]),
             ("interrupted", 3, ["prepare", "transaction"]),
-            ("success", 0, ["prepare", "transaction", "continued"]),
+            ("replaced", 3, ["prepare", "transaction"]),
+            ("success", 0, ["prepare", "transaction", "watchtower_compatible_archived=unobserved", "continued"]),
+            ("compatible", 0, ["prepare", "transaction", "watchtower_compatible_archived=" + "a"*40, "continued"]),
         ]:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -138,6 +192,12 @@ echo prepare
                                         "MODE": mode, "PATH": tmp + ":/usr/bin:/bin"})
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), output)
+                if mode == "failed":
+                    self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} ansible")
+                    self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} cleanup")
+                    self.assertIn("failed (exit 42)", result.stderr)
+                    self.assertNotIn("private fixture", result.stderr)
+                    self.assertNotIn("00000000000000000000000000000000", result.stderr)
 
     def test_invalid_revisions_fail_without_probing_watchtower(self):
         for args in ([], ["abc"], ["g" * 40], ["a" * 39], ["a" * 41], ["a" * 40, "extra"]):

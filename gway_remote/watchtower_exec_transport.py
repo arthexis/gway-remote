@@ -428,7 +428,7 @@ class RequestLedger:
             bound = db.execute("SELECT profile FROM request_runtime_profile WHERE request_id=?",
                                (request_id,)).fetchone()
             row = db.execute("SELECT state FROM requests WHERE request_id=?", (request_id,)).fetchone()
-            if (bound is None or bound["profile"] != profile or row is None
+            if ((bound["profile"] if bound else None) != profile or row is None
                     or row["state"] != "dispatching"):
                 raise ValueError("invalid profile rejection transition")
             db.execute("INSERT INTO request_runtime_rejection VALUES (?,?)",
@@ -440,7 +440,8 @@ class RequestLedger:
     def profile_rejection(self, request_id):
         validate_request_id(request_id)
         with self.connection() as db:
-            row = db.execute("SELECT reason FROM request_runtime_rejection WHERE request_id=? "
+            row = db.execute("SELECT CASE WHEN p.profile IS NULL THEN 'capacity_exhausted' ELSE r.reason END AS reason "
+                             "FROM request_runtime_rejection r LEFT JOIN request_runtime_profile p USING(request_id) WHERE request_id=? "
                              "UNION ALL SELECT reason FROM request_runtime_expiry WHERE request_id=?",
                              (request_id,request_id)).fetchone()
         return row["reason"] if row is not None else None
@@ -508,10 +509,30 @@ class RequestLedger:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT state FROM requests WHERE request_id=?",
                              (request_id,)).fetchone()
+            # A result poll can win the race with the submit acknowledgement.
+            # Neither a delayed ack nor a transport error may demote its proof.
+            if row and (row["state"] == "dispatched" or row["state"] in TERMINAL_STATES):
+                return
             if row is None or row["state"] != "dispatching":
                 raise ValueError("invalid dispatch transition")
             db.execute("UPDATE requests SET state=?, updated_at=? WHERE request_id=?",
                        ("dispatched" if confirmed else "uncertain", _now(), request_id))
+
+    def reconcile_active(self, request_id, *, profile=None):
+        """A bound worker result proves delivery even if the submit reply was lost."""
+        validate_request_id(request_id)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT state,profile FROM requests LEFT JOIN request_runtime_profile "
+                "USING(request_id) WHERE request_id=?", (request_id,)).fetchone()
+            if row is None or row["profile"] != profile or row["state"] == "reserved":
+                raise ValueError("unbound worker observation")
+            if row["state"] in ("dispatching", "uncertain"):
+                db.execute("UPDATE requests SET state='dispatched',updated_at=? WHERE request_id=?",
+                           (_now(), request_id))
+                return "dispatched"
+            return row["state"]
 
     def record_result_state(self, request_id, state, *, profile=None):
         """Persist terminal node result; uncertain jobs may be reconciled."""
@@ -611,9 +632,10 @@ class SSHTransport:
 
     def invoke(self, payload, *, deadline=None):
         from .agentops_coordination import OPS as COORDINATION_OPS
-        if type(payload) is not dict or payload.get("operation") not in {"periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
+        if type(payload) is not dict or payload.get("operation") not in {"power_summary","periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
             raise ValueError("invalid node operation")
-        fields = {"periodic_health_submit":{"operation","node","request_id"},
+        fields = {"power_summary":{"operation","node","request_id"},
+                  "periodic_health_submit":{"operation","node","request_id"},
                   "periodic_health_result":{"operation","node","request_id"},"probe_provision_status":{"operation","node","request_id"},
                   "probe_renewal_status":{"operation","node","request_id"},
                   "probe_provision_install":{"operation","node","request_id","credential"},
@@ -664,7 +686,7 @@ class SSHTransport:
         if self.node.node == RELAY_ONLY_NODE:
             validate_abb_relay_request(payload)
         validate_request_id(payload.get("request_id"))
-        if payload['operation'] in ('health_probe_submit','health_probe_result','probe_provision_status','probe_renewal_status','probe_provision_install','probe_provision_replace','observer_provision_status','observer_provision_install') and self.node.node != 'gway-001':
+        if payload['operation'] in ('power_summary','health_probe_submit','health_probe_result','probe_provision_status','probe_renewal_status','probe_provision_install','probe_provision_replace','observer_provision_status','observer_provision_install') and self.node.node != 'gway-001':
             raise PermissionError('probe_node_denied')
         if payload["operation"] in ("periodic_health_submit", "periodic_health_result"):
             from .periodic_health_contract import validate_probe
@@ -702,6 +724,10 @@ class SSHTransport:
                 and payload.get("tool") == "scenario_run"):
             from .android_execution_contract import SSH_SECONDS
             timeout = SSH_SECONDS
+        from .mcp_provider_delivery import (ProviderSSHExit, gateway_receipt,
+                                            reply_state, reviewed_operation, ssh_hint)
+        delivery_started = time.monotonic()
+        gateway_receipt(payload, "ssh_start", delivery_started)
         try:
             from .mcp_read_ssh_mux import run_ssh
             from . import mcp_warm_navigation_ssh, mcp_warm_status_ssh
@@ -720,6 +746,16 @@ class SSHTransport:
             else:
                 completed = run_ssh(self.node, payload["operation"], argv, self._run, **options)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if reviewed_operation(payload) is not None:
+                if isinstance(exc, subprocess.CalledProcessError):
+                    failure = ProviderSSHExit(self.node.node, payload["request_id"],
+                                              exc.returncode,
+                                              reply_state=reply_state(exc.stdout, self.node.node,
+                                                                      payload["request_id"]),
+                                              ssh_hint=ssh_hint(exc.stderr))
+                    gateway_receipt(payload, "ssh_exit", delivery_started, failure=failure)
+                    raise failure from None
+                gateway_receipt(payload, "ssh_timeout", delivery_started)
             if payload["operation"] not in ("health_probe_submit", "health_probe_result"):
                 raise
             stage = ("ssh_timeout" if isinstance(exc, subprocess.TimeoutExpired)
@@ -728,14 +764,23 @@ class SSHTransport:
             failure.stage = stage
             raise failure from None
         except OSError:
+            gateway_receipt(payload, "ssh_local_error", delivery_started)
             # Local SSH invocation failed; never classify a remote exit code.
             raise SSHTransportFailure("ssh transport unavailable") from None
-        if len(completed.stdout) > 131072:
-            raise ValueError("node response exceeds limit")
-        result = json.loads(completed.stdout)
-        if (type(result) is not dict or result.get("request_id") != payload["request_id"]
-                or result.get("node") != self.node.node):
-            raise ValueError("incorrect node response identity")
+        except ValueError:
+            gateway_receipt(payload, "ssh_preparation_rejected", delivery_started)
+            raise
+        try:
+            if len(completed.stdout) > 131072:
+                raise ValueError("node response exceeds limit")
+            result = json.loads(completed.stdout)
+            if (type(result) is not dict or result.get("request_id") != payload["request_id"]
+                    or result.get("node") != self.node.node):
+                raise ValueError("incorrect node response identity")
+        except (ValueError, TypeError):
+            gateway_receipt(payload, "ssh_reply_invalid", delivery_started)
+            raise
+        gateway_receipt(payload, "ssh_reply_verified", delivery_started)
         return result
 
 
@@ -793,7 +838,7 @@ class DormantRelay:
         if not self.ledger.claim_dispatch(request_id, profile=profile, **(
                 {"deadline":deadline} if binding and deadline is not None else {})):
             current = self.ledger.get(request_id)["state"]
-            if binding:
+            if binding or current == "failed":
                 reason = self.ledger.profile_rejection(request_id)
                 if reason is not None:
                     return {"status":current,"reason":reason}
@@ -822,6 +867,11 @@ class DormantRelay:
                 and response.get("failure_stage") == "worker_readiness"):
             self.ledger.mark_dispatched(request_id, confirmed=False)
             return {"status": "uncertain", "failure_stage": "worker_readiness"}
+        if not binding and type(response) is dict and response == {
+                "node": row["node"], "request_id": request_id,
+                "status": "rejected", "reason": "capacity_exhausted"}:
+            self.ledger.record_profile_rejection(request_id, None)
+            return {"status": "failed", "reason": "capacity_exhausted"}
         if (binding and response.get("status") == "rejected"
                 and response.get("reason") == "capacity_or_admission"):
             self.ledger.record_profile_rejection(request_id, profile)
@@ -841,14 +891,14 @@ class DormantRelay:
                 and ("memory_max_bytes" in data) == ("memory_max_bytes" in binding))
 
     def _rejection_receipt(self, row, binding):
-        if not binding:
+        if not binding and row["state"] != "failed":
             return None
         reason = self.ledger.profile_rejection(row["request_id"])
         if reason is None:
             return None
         return {"node":row["node"], "request_id":row["request_id"],
                 "status":"failed", "reason":reason, "result_available":False,
-                **profile_wire_fields(binding)}
+                **(profile_wire_fields(binding) if binding else {})}
 
     def result(self, request_id, cursor=0):
         row = self._authorized_row(request_id)
@@ -869,6 +919,10 @@ class DormantRelay:
             payload.update(operation="result_profile", **profile_wire_fields(binding))
         try:
             data = self.transport.invoke(payload)
+            if (type(data) is not dict or data.get("node") != row["node"]
+                    or data.get("request_id") != request_id
+                    or data.get("status") not in (*TERMINAL_STATES, "queued", "running")):
+                raise ValueError("unverified result receipt")
             if binding and not self._profile_reply(data, row, binding):
                 raise ValueError("unverified runtime profile receipt")
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -877,6 +931,16 @@ class DormantRelay:
             return {"node": row["node"], "request_id": request_id,
                     "status": row["state"], "result_available": False,
                     "reason": "node_result_unavailable"}
+        if data["status"] in ("queued", "running"):
+            if row["state"] in ("dispatching", "uncertain"):
+                state = self.ledger.reconcile_active(
+                    request_id, profile=binding["profile"] if binding else None)
+            else:
+                state = row["state"]
+            if state in TERMINAL_STATES:
+                return {"node": row["node"], "request_id": request_id,
+                        "status": state, "result_available": False,
+                        "reason": "node_result_unavailable"}
         if data.get("status") in TERMINAL_STATES:
             self.ledger.record_result_state(request_id, data["status"], **({"profile":binding["profile"]} if binding else {}))
         return data

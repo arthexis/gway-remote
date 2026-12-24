@@ -35,8 +35,9 @@ permissions:
   issues: write
 
 concurrency:
-  group: gway-001-appliance
+  group: gway-001-deployment
   cancel-in-progress: false
+  queue: max
 
 jobs:
   admission:

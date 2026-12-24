@@ -391,6 +391,51 @@ class DriftDoctorTests(unittest.TestCase):
             self.assertEqual(result["evidence"], "local_checkout_not_remote_verified")
             self.assertNotIn(str(temp), json.dumps(result))
 
+    def test_fixed_profile_sources_are_included_without_executing_or_following_unknown_paths(self):
+        paths = []
+        phases = {
+            "core-prepare.yml": "  ansible.builtin.import_tasks: receiver-policy.yml\n",
+            "receiver-policy.yml": "- name: Re-enable obsolete timer\n"
+                                   "  ansible.builtin.systemd:\n"
+                                   "    name: gway-remote-watch.timer\n"
+                                   "    state: started\n",
+            "appliance-auxiliary.yml": "# independent health recipe\n",
+        }
+
+        def read(name):
+            paths.append(name)
+            return phases[name]
+
+        source = ("  ansible.builtin.import_tasks: core-prepare.yml\n"
+                  "  ansible.builtin.include_tasks: appliance-auxiliary.yml\n")
+        expanded = d._expanded_role_source(source, read)
+        self.assertEqual(paths, ["core-prepare.yml", "receiver-policy.yml", "appliance-auxiliary.yml"])
+        self.assertEqual(d._retired_rules([expanded])["matches"], ["gway-remote-watch.timer"])
+        with self.assertRaises(ValueError):
+            d._expanded_role_source("  ansible.builtin.import_tasks: ../unknown.yml", read)
+        self.assertNotIn("../unknown.yml", paths)
+        phases["receiver-policy.yml"] = "  ansible.builtin.import_tasks: core-prepare.yml"
+        with self.assertRaises(ValueError):
+            d._expanded_role_source(source, read)
+
+    def test_reviewed_profile_graph_preserves_health_and_retirement_recipes(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[2]
+        role = root / "ansible/roles/gway_remote/tasks"
+        sources = [(root / name).read_text() for name in d._SOURCE_FILES]
+        sources[0] = d._expanded_role_source(sources[0], lambda name: (role / name).read_text())
+        watchtower = sources[2]
+        self.assertTrue(d._missing_required_rules(sources))
+        sources[2] = d._expanded_role_source(
+            watchtower, lambda name: (root / "ansible/playbooks" / name).read_text(),
+            phases=d._WATCHTOWER_PHASES)
+        with self.assertRaises(ValueError):
+            d._expanded_role_source(
+                "  ansible.builtin.import_tasks: tasks/watchtower/../other.yml",
+                lambda name: self.fail(name), phases=d._WATCHTOWER_PHASES)
+        self.assertEqual(d._missing_required_rules(sources), [])
+        self.assertEqual(d._retired_rules(sources), {"matches": [], "ambiguous": False})
+
     def test_git_untrusted_origin_or_detached_head_unknown(self):
         with tempfile.TemporaryDirectory() as temp:
             def run(argv, **kwargs):

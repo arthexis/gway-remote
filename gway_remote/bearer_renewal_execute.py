@@ -191,8 +191,10 @@ def send(token, expires):
 def validate_renewal_parent(status):
     """Do not let an old execute policy or credential bootstrap full authority."""
     if OPERATOR_MODE:
-        if (not status.get('active') or status.get('scope') != 'gway:execute gway:read'
-                or not status.get('unified_operator')
+        from .mcp_bearer import COMBINED_SCOPE, OPERATOR_SCOPE
+        if (status.get('active') is not True
+                or status.get('scope') not in (OPERATOR_SCOPE, COMBINED_SCOPE)
+                or status.get('unified_operator') is not True
                 or not re.fullmatch(r'[0-9a-f]{24}', status.get('operator_principal') or '')):
             raise RuntimeError('operator renewal requires an existing valid operator credential')
         return status['operator_principal']
@@ -255,6 +257,27 @@ def main(*, force=False):
         print('replacement submitted to mail server; awaiting operator reconnect')
 
 
+def _reachable():
+    """Retry only the side-effect-free preflight, within its original 20 s budget."""
+    deadline = time.monotonic() + 20
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            rc = subprocess.run(SSH + ['true'], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=min(12, remaining)).returncode
+        except subprocess.TimeoutExpired:
+            rc = 255
+        except subprocess.SubprocessError:
+            return False
+        if rc != 255:
+            return rc == 0
+        if not attempt:
+            time.sleep(0.25)
+    return False
+
+
 def cli(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description='Check configured GWAY bearer renewal policies')
@@ -270,6 +293,12 @@ def cli(argv=None):
         configured = ({'execute'} if execute else set()) | ({'probe'} if probe is not None else set()) | ({'observer'} if observer is not None else set()) | {'feed:'+x['node'] for x in feeds} | {'lcd:'+x['origin'] for x in lcd}
         if args.identity and args.identity not in configured:
             raise ValueError('identity is not configured')
+        if args.action == 'status' and args.identity != 'probe':
+            from .bearer_renewal_status import status
+            names = [args.identity] if args.identity else sorted(configured)
+            print(json.dumps({name: status(name, sys.modules[__name__]) for name in names},
+                             sort_keys=True))
+            return 0
         if args.action in ('status', 'reconcile'):
             if args.identity != 'probe': raise ValueError('select --identity probe')
             from .bearer_renewal_probe_diagnostics import evidence, reconcile
@@ -288,12 +317,7 @@ def cli(argv=None):
             return 0
         if present.returncode != 0 or present.stdout.strip() != 'present':
             raise RuntimeError('Bastion status unavailable')
-        try:
-            reachable = subprocess.run(SSH + ['true'], stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, timeout=20).returncode == 0
-        except subprocess.SubprocessError:
-            reachable = False
-        if not reachable:
+        if not _reachable():
             print('Watchtower unavailable; renewal deferred')
             return 0
         STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)

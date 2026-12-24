@@ -17,13 +17,14 @@ permissions:
   contents: read
   pull-requests: read
 concurrency:
-  group: gway-001-appliance-report
+  group: gway-001-deployment
   cancel-in-progress: false
+  queue: max
 jobs:
   cutover:
     if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 7
+    timeout-minutes: 23
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +36,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          source scripts/operator-deploy-lock.sh
+          operator_deploy_lock_acquire
+          python3 -IB gway_remote/canary_deploy.py
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')" = "$GITHUB_SHA"
           case "$PHASE" in

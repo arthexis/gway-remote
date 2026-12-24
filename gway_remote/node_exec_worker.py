@@ -5,6 +5,7 @@ manager. Future Watchtower B2b transport must authenticate separately.
 """
 from __future__ import annotations
 
+import codecs
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 import json
@@ -173,6 +174,28 @@ def _cgroup_identity():
     if mounts != [("/", "cgroup2")]:
         raise RuntimeError("unverified cgroup mount")
     return boot, namespace
+
+
+def memory_delegated(uid=None):
+    """Read only the unified hierarchy for the selected systemd user manager."""
+    uid = os.geteuid() if uid is None else uid
+    manager = CGROUP_ROOT / "user.slice" / f"user-{uid}.slice" / f"user@{uid}.service"
+    try:
+        _cgroup_identity()
+        control = (manager / "cgroup.subtree_control").stat()
+        return (control.st_uid == uid and bool(control.st_mode & stat.S_IWUSR)
+                and all("memory" in (path / "cgroup.controllers").read_text().split()
+                        for path in (CGROUP_ROOT, manager)))
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _memory_matches(group, job_id, expected):
+    try:
+        limit = _cgroup_path(group, job_id) / "memory.max"
+        return limit.read_text().strip() == str(expected)
+    except (OSError, ValueError):
+        return False
 
 
 def _cgroup_path(group, job_id):
@@ -495,6 +518,8 @@ class Jobs:
                 return job_id
             if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
                 raise RuntimeError("executor admission closed")
+            if memory > DEFAULT_MEMORY_BYTES and not memory_delegated():
+                raise RuntimeError("executor admission closed")
             active = self.active_slots(db)
             from .node_exec_contract import RELAY_ONLY_NODE
             managed = node != RELAY_ONLY_NODE
@@ -624,11 +649,36 @@ class Jobs:
     def row(self, job_id):
         unit_name(job_id)
         with self.connection() as db:
-            record = db.execute("SELECT j.*,r.seconds AS runtime_seconds FROM jobs j "
+            record = db.execute("SELECT j.*,r.seconds AS runtime_seconds,r.memory_max_bytes AS bound_bytes FROM jobs j "
                                 "LEFT JOIN job_runtime_profile r ON r.id=j.id WHERE j.id=?", (job_id,)).fetchone()
         if record is None:
             raise ValueError("job not found")
         return dict(record)
+
+    def cancellation_requested(self, job_id):
+        # Do not load the growing output blob on each pipe read.
+        with self.connection() as db:
+            row = db.execute("SELECT cancel_requested FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None:
+                raise ValueError("job not found")
+            return bool(row[0])
+
+    def checkpoint_output(self, job_id, output, truncated):
+        """Publish only a running prefix. Never wait for a writer or finalize a job."""
+        if len(output) > MAX_OUTPUT:
+            raise ValueError("invalid output size")
+        try:
+            with self.connection() as db:
+                db.execute("PRAGMA busy_timeout=0")
+                db.execute("UPDATE jobs SET output=?, truncated=? WHERE id=? AND status='running' "
+                           "AND length(output)<=? AND NOT EXISTS "
+                           "(SELECT 1 FROM job_cleanup WHERE id=? AND outcome IS NOT NULL)",
+                           (bytes(output), int(truncated), job_id, len(output), job_id))
+        except sqlite3.OperationalError:
+            # A missed intermediate snapshot must not interrupt the worker.
+            # The authoritative outcome still goes through _save_outcome.
+            return False
+        return True
 
     def cleanup_record(self, job_id):
         with self.connection() as db:
@@ -691,6 +741,40 @@ class Jobs:
         return {"status": row["status"], "cleanup": "pending_evidence_or_outcome",
                 "outcome_staged": record["outcome"] is not None,
                 "capacity_retained": True}
+
+    @staticmethod
+    def _maintenance_ledger_idle(db):
+        return not (
+            db.execute("SELECT 1 FROM jobs WHERE status NOT IN ('succeeded','failed','cancelled','timed_out') LIMIT 1").fetchone()
+            or db.execute("SELECT 1 FROM job_cleanup LIMIT 1").fetchone()
+            or db.execute("SELECT 1 FROM job_tombstones WHERE status NOT IN ('succeeded','failed','cancelled','timed_out') LIMIT 1").fetchone()
+        )
+
+    def maintenance_gate_idle(self, token):
+        """Recheck the exact owned gate and known ledger idleness together."""
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT token FROM job_admission_gate").fetchone()
+            return row is not None and row["token"] == token and self._maintenance_ledger_idle(db)
+
+    def try_freeze_idle_for_maintenance(self, token):
+        """Acquire the existing local admission gate only when the ledger is idle.
+
+        This is the executor-side primitive, not node-wide backup authority.
+        Never take over an existing freeze (even with a repeated token),
+        cancel jobs, discard cleanup evidence or automatically release a gate.
+        """
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
+                return False
+            # Unknown compacted receipts do not prove quiescence either.
+            if not self._maintenance_ledger_idle(db):
+                return False
+            db.execute("INSERT INTO job_admission_gate VALUES (1,?)", (token,))
+            return True
 
     def freeze_admission(self, token):
         validate_request_id(token)
@@ -851,11 +935,20 @@ class Jobs:
                     row = self.row(job_id)
         output = row["output"]
         chunk = output[cursor:cursor + DEFAULT_LIMITS["max_output_chunk_bytes"]]
-        next_cursor = cursor + len(chunk)
-        return {"schema": 1, "request_id": job_id, "node": row["node"],
-                "status": row["status"], "stdout": chunk.decode("utf-8", errors="replace"),
+        active = row["status"] in ("queued", "running")
+        # A page or snapshot can split a UTF-8 sequence. Retain the incomplete
+        # suffix at the same byte offset until the next poll can decode it.
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        text = decoder.decode(chunk, final=not active and cursor + len(chunk) >= len(output))
+        next_cursor = cursor + len(chunk) - len(decoder.getstate()[0])
+        more = cursor + len(chunk) < len(output)
+        progress = {"progress": {"resume_cursor": next_cursor,
+                                 "available_bytes": len(output),
+                                 "cancel_requested": bool(row["cancel_requested"])}} if active else {}
+        return {"schema": 1, "request_id": job_id, "node": row["node"], **progress,
+                "status": row["status"], "stdout": text,
                 "stderr": row["launch_diagnostic"], "truncated": bool(row["truncated"]),
-                "cursor": str(next_cursor) if next_cursor < len(output) else None,
+                "cursor": str(next_cursor) if more else None,
                 "exit_code": row["exit_code"], "started_at": row["started_at"],
                 "finished_at": row["finished_at"]}
 
@@ -1019,6 +1112,12 @@ def worker(database, job_id, *, managed=False):
         if profiled:
             _permit_profile_transition(db, job_id, False)
     # Capture into a bounded spool. No command output enters the service journal.
+    if _is_stale(row):
+        _save_outcome(jobs, job_id, "failed", None, b"queue_deadline_exceeded", False, managed=managed)
+        return 1
+    if profiled and not _memory_matches(binding[0], job_id, row["bound_bytes"]):
+        _save_outcome(jobs, job_id, "failed", None, b"memory_limit_unverified", False, managed=True)
+        return 1
     output = bytearray()
     truncated = False
     try:
@@ -1035,14 +1134,17 @@ def worker(database, job_id, *, managed=False):
         import selectors
         sel = selectors.DefaultSelector()
         sel.register(process.stdout, selectors.EVENT_READ)
-        deadline = time.monotonic() + budget
+        started = time.monotonic()
+        deadline = started + budget
+        next_snapshot = started + 1
+        published = (0, False)
         expired = False
         cancelled = False
         pipe_open = True
         while True:
             # The cancel caller persists intent before notifying this worker.
             # Never kill the worker itself: it must record the terminal state.
-            if jobs.row(job_id)["cancel_requested"]:
+            if jobs.cancellation_requested(job_id):
                 cancelled = True
                 _stop_group(process)
                 break
@@ -1050,6 +1152,13 @@ def worker(database, job_id, *, managed=False):
                 expired = True
                 _stop_group(process)
                 break
+            now = time.monotonic()
+            if now >= next_snapshot and (len(output), truncated) != published:
+                if jobs.checkpoint_output(job_id, output, truncated):
+                    published = (len(output), truncated)
+                # Bound write amplification on flash as the retained prefix grows.
+                next_snapshot = now + 1 + len(output) // 65536
+                continue
             # EOF is independent of exit. Keep enforcing the same deadline and
             # cancellation after stdout closes, without a busy loop.
             if not pipe_open and _leader_exited(process):

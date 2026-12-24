@@ -14,6 +14,11 @@ import subprocess
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 EVIDENCE_PATHS = frozenset({
+    "scripts/reconcile-backend-runs.py",
+    "tests/deployment/test_backend_reconciliation.py",
+    "tests/deployment/test_prepared_recovery_1031.py",
+    "scripts/test-watchtower-supervisor-systemd.sh",
+    "docs/operations/backend-deployment.md",
     "docs/development-evidence-v1.md",
     "tests/deployment/test_development_evidence.py",
     "gway_remote/development_evidence.py",
@@ -30,6 +35,10 @@ ANDROID_DELIVERY_PATHS = frozenset({
     ".github/workflows/android-release-candidate-promote.yml",
     ".github/workflows/android-release-candidate.yml",
     "docs/android-single-release-candidate.md",
+    # #1157 changed only this checklist and two release-channel tests.
+    "docs/android-bridge-acceptance.md",
+    "tests/infrastructure/test_android_rc_external.py",
+    "tests/infrastructure/test_android_rc_external_promotion.py",
     "gway_remote/android_canary_certificate.py",
     "gway_remote/android_release_candidate.py",
     "gway_remote/android_rc_health.py",
@@ -59,6 +68,14 @@ AEON_DELIVERY_PATHS = frozenset({
     ".github/workflows/aeon-score-deploy.yml",
     "scripts/deploy-aeon-score.py",
     "tests/deployment/test_aeon_score_deploy.py",
+})
+# Dedicated owner-dispatched inactive timer runtime recipe; no backend
+# runtime, inventory, broker or automatic application activation changes.
+GWAY_BOX_TIMER_DELIVERY_PATHS = frozenset({
+    ".github/workflows/gway-box-timer-deploy.yml",
+    "scripts/deploy-gway-box-timer.py",
+    "tests/deployment/test_gway_box_timer_deploy.py",
+    "docs/operations/gway-box-timer-deploy.md",
 })
 # Reviewed client-only Liturgia Kotlin sources and tests (#795/#802).
 # Do not use an Android directory prefix: manifests, build configuration and
@@ -168,7 +185,26 @@ GWAY_MAIL_DELIVERY_PATHS = frozenset({
     "tests/infrastructure/test_mail_http.py",
     "tests/infrastructure/test_mail_service.py",
 })
-SAFE_PATHS = (GWAY_MAIL_DELIVERY_PATHS | ARTHEXIS_ABB_DELIVERY_PATHS | WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+# Standalone Box recovery inputs (#1178, #1180). No online installer,
+# service registration or implicit activation belongs in this set.
+BOX_OFFLINE_RECOVERY_PATHS = frozenset({
+    "recovery/README.md",
+    "recovery/group-artifact-recovery.py",
+    "recovery/group-remote-continuation.py",
+    "recovery/group-mail-replay.py",
+    "recovery/mail-replay.md",
+    "tests/test_recovery_mail.py",
+    "tests/test_recovery_owner_profiles.py",
+})
+# Kotlin UI and instrumentation mirrored for signing (#1182, #1184).
+# Android release status also consumes Python helpers, which stay out.
+ANDROID_SIGNING_MIRROR_PATHS = frozenset({
+    "android/app/src/androidTest/java/com/arthexis/gwayremote/ComposePanelsTest.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/FixedCalendarView.kt",
+    "android/app/src/main/java/com/arthexis/gwayremote/features/operations/OperationModulePage.kt",
+})
+SAFE_PATHS = (GWAY_BOX_TIMER_DELIVERY_PATHS | GWAY_MAIL_DELIVERY_PATHS | ARTHEXIS_ABB_DELIVERY_PATHS | WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+              | BOX_OFFLINE_RECOVERY_PATHS | ANDROID_SIGNING_MIRROR_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS | ANDROID_ODOO_NAVIGATION_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.
 # Updating its policy requires accompanying regression tests. It is not a

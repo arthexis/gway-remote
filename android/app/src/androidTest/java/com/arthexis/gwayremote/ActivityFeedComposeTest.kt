@@ -7,6 +7,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.arthexis.gwayremote.features.feed.*
 import com.arthexis.gwayremote.ui.components.ModulePage
+import com.arthexis.gwayremote.ui.shell.ModuleHomePage
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -16,16 +17,28 @@ class ActivityFeedComposeTest {
 
     @Test fun pullRefreshUsesExistingScrollContainer() {
         var requests = 0L
+        var checks = 0
+        var available by mutableStateOf<AvailableUpdate?>(null)
         rule.setContent {
             MaterialTheme {
-                FeedRefreshHost { request, _ ->
+                FeedRefreshHost(onRefreshHome = {
+                    checks++
+                    available = AvailableUpdate("0.2.821", 821L, "https://example.invalid/test.apk", "a".repeat(64), 1L)
+                }) { request, _ ->
                     SideEffect { requests = request }
-                    ModulePage { androidx.compose.material3.Text("Feed") }
+                    ModulePage {
+                        ModuleHomePage("0.2.820", available, "", false, {})
+                    }
                 }
             }
         }
+        val notice = rule.onNodeWithText("Actualización disponible: 0.2.821")
+        notice.assertDoesNotExist()
+        rule.runOnIdle { assertEquals(0, checks) }
         rule.onNodeWithTag("rc-feed-pull-refresh").performTouchInput { swipeDown() }
         rule.waitUntil(5_000) { requests == 1L }
+        notice.assertIsDisplayed()
+        rule.runOnIdle { assertEquals(1, checks) }
         rule.onNodeWithText("Actualizar actividad").assertDoesNotExist()
     }
 

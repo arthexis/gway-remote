@@ -85,7 +85,31 @@ class AndroidRcLiturgiaContractTest {
     private fun assertSelectedDate(day: LocalDate, today: Boolean) {
         val dateLabel = day.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale("es", "MX")))
         val expected = if (today) "$dateLabel (hoy)" else dateLabel
-        rule.onNode(hasContentDescription("Volver a hoy") and hasText(expected)).assertExists()
+        rule.onNode(hasContentDescription("Volver a hoy") and hasText(expected) and
+            hasText(FixedDate.from(day).label(), substring = true)).assertExists()
+    }
+
+    @Test fun datesShareTheSpaceBetweenArrowsAndReadingsAreInset() {
+        val source = Fixture()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library) } }
+        val day = source.days.first().first
+        val gregorian = rule.onNodeWithText("(hoy)", substring = true, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val fixed = rule.onNodeWithText(FixedDate.from(day).label(), substring = true, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val left = rule.onNodeWithContentDescription("Día anterior").fetchSemanticsNode().boundsInRoot
+        val right = rule.onNodeWithContentDescription("Día siguiente").fetchSemanticsNode().boundsInRoot
+        val middle = (left.right + right.left) / 2f
+        assertTrue(fixed.top >= gregorian.bottom)
+        for (date in listOf(gregorian, fixed)) {
+            assertEquals(middle, date.center.x, 2f)
+            assertTrue(date.left >= left.right && date.right <= right.left)
+        }
+        val start = rule.onNodeWithTag("rc-liturgia-today").fetchSemanticsNode().positionInRoot.x
+        for (label in listOf("Fixture reading", "Salmo responsorial", "Fixture gospel",
+            "Génesis 1:1", "Salmos 95:1-2, 6-7", "Lucas 21:34-36")) {
+            assertTrue(rule.onNodeWithText(label).fetchSemanticsNode().positionInRoot.x > start)
+        }
     }
 
     @Test fun calendarNavigationAndTrackerKeepReadingSelection() {
@@ -118,6 +142,26 @@ class AndroidRcLiturgiaContractTest {
         rule.onNodeWithText("Diciembre").performClick()
         rule.onNodeWithText("Día del año (fuera de semana)").performScrollTo().performClick()
         assertEquals(LocalDate.of(2024, 12, 31), selected)
+    }
+
+    @Test fun dailyButtonIncludesSamuelCanticleAndGospelWhenOnlyGospelIsMapped() {
+        val source = object : LiturgiaSource by Fixture() {
+            override suspend fun readings(day: LocalDate, form: String, edition: String) =
+                DayReadings(day, "Adviento", "ordinary", "partial", "partial", listOf(
+                    Reading("first", "Primera lectura", "1 Samuel 1:24-28", "unverified", emptyList()),
+                    Reading("psalm", "Cántico", "1 Samuel 2:1, 4-5, 6-7, 8abcd", "unverified", emptyList()),
+                    Reading("gospel", "Evangelio", "Luke 1:46-56", "reference_only", emptyList(),
+                        dhhPassages = listOf(DhhPassage("LUK", 1, 46, 1, 56)))
+                ), emptyList())
+        }
+        val opened = CopyOnWriteArrayList<String>()
+        rule.setContent { MaterialTheme { LiturgiaPanel(source, library, { url -> opened.add(url) }) } }
+        rule.onNodeWithTag("rc-liturgia-dhh-complete").assertIsEnabled()
+        rule.onNodeWithTag("rc-liturgia-dhh-omitted").assertDoesNotExist()
+        click("Leer en DHH")
+        assertEquals("https://www.biblegateway.com/passage/?search=1 Samuel 1:24-28, 1 Samuel 2:1, " +
+            "1 Samuel 2:4-5, 1 Samuel 2:6-7, 1 Samuel 2:8, Lucas 1:46-56&version=DHH",
+            java.net.URLDecoder.decode(opened.single(), "UTF-8"))
     }
 
     @Test fun dayFormAndRightsBoundary() {

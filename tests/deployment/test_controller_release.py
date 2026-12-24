@@ -13,7 +13,7 @@ from unittest.mock import patch
 import zipfile
 
 from gway_remote.controller_release import (
-    controller_evidence, record_verified_deployment, verified_noop, verify_source_package,
+    controller_evidence, installed_package_matches, record_verified_deployment, verified_noop, verify_source_package,
 )
 from gway_remote.mobile_deployments import overview
 
@@ -109,6 +109,12 @@ class ControllerArchiveTests(unittest.TestCase):
         script = scripts / "install-cli.sh"
         source = (REPO / "scripts/install-cli.sh").read_text()
         script.write_text(source.replace("/usr/local/bin", str(destination)))
+        # The production helper accepts only a protected root-owned tree.
+        # Substitute the fixture UID in its private copy, not in production.
+        helper = (REPO / "gway_remote/release_artifacts.py").read_text()
+        (scripts / "release-artifacts.py").write_text(helper.replace(
+            "build_installed_cli(args.root, args.output, legacy=",
+            "build_installed_cli(args.root, args.output, uid=os.getuid(), legacy="))
         env = {**os.environ, "GWAY_INSTALL_FEED_ALIAS": "0"}
         subprocess.run(["sh", str(script)], env=env, check=True, capture_output=True)
         self.executable = destination / "gway-remote"
@@ -160,6 +166,15 @@ class ControllerArchiveTests(unittest.TestCase):
         self.assertEqual(self.receipt.read_bytes(), previous)
         self.assertEqual(len(self.commands), 2)
         self.assertFalse(list(self.root.glob(".controller-deployment-*")))
+
+    def test_installed_artifacts_without_mobile_receipt_and_receiver_drift(self):
+        self.assertTrue(installed_package_matches(REPO, self.revision, **self.kw))
+        self.assertFalse(verified_noop(REPO, self.revision, **self.kw))
+        self.write_receipt()
+        receiver = self.root / "gway_remote" / "__main__.py"
+        receiver.write_bytes(receiver.read_bytes() + b"\n# drift\n")
+        self.assertFalse(installed_package_matches(REPO, self.revision, **self.kw))
+        self.assertFalse(verified_noop(REPO, self.revision, **self.kw))
 
     def test_tampered_or_rolled_back_zipapp_does_not_skip(self):
         self.write_receipt()

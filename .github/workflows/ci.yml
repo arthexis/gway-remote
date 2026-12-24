@@ -60,14 +60,9 @@ jobs:
       - name: Exercise real NetworkManager in a disposable container and namespaces
         run: |
           sudo modprobe wireguard
-          # Docker Official Image mirrored by ECR Public, pinned to the same manifest.
-          image=public.ecr.aws/docker/library/debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-          for attempt in 1 2 3; do
-            if docker pull "$image"; then break; fi
-            if [ "$attempt" = 3 ]; then exit 1; fi
-            sleep "$((attempt * 15))"
-          done
-          docker run --rm --privileged \
+          # Preserve the existing three bounded pull attempts across both mirrors.
+          image=$(bash scripts/ci-pull-debian.sh '12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' 3)
+          docker run --pull=never --rm --privileged \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace,readonly" \
             --workdir /workspace "$image" bash -ec '
               apt-get update
@@ -100,7 +95,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install 'pytest>=8,<10' 'ansible-core>=2.16,<2.19'
       - name: Syntax check isolated fixture
-        run: ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/test-mcp-provider-lifecycle.yml
+        run: ansible-playbook --syntax-check -i 'localhost,' tests/deployment/fixtures/test-mcp-provider-lifecycle.yml
       - name: Test install, update, rollback and changed=0
         run: python -m pytest tests/deployment/test_mcp_provider_lifecycle_ansible.py -v
       - name: Exercise MCP rollback health probes
@@ -152,11 +147,14 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-periodic-execution-health.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-node-routing.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-supervisor.yml
-          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/validate-mcp-source-provision.yml
+          ansible-playbook --syntax-check -i 'localhost,' tests/deployment/fixtures/validate-mcp-source-provision.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/gway001-mcp-runtime.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/abb-relay.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/mcp-external-monitor.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
-          ansible-playbook --syntax-check -i 'gway-004,' ansible/migrate-executor-004.yml
+      - name: Exercise isolated deployment profile guards
+        run: python -m pytest tests/deployment/test_ansible_profiles_1125.py -v
       - name: Validate isolated satellite staging plan
         run: python -m pytest tests/deployment/test_satellite_profile.py -v
       - name: Observe deployment E2E in disposable inventory (no deployment)
@@ -197,9 +195,10 @@ jobs:
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-node-routing.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp-supervisor.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/watchtower-mcp.yml
-          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/validate-mcp-source-provision.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/playbooks/gway001-mcp-runtime.yml
+          ansible-playbook --syntax-check -i 'localhost,' ansible/abb-relay.yml
+          ansible-playbook --syntax-check -i 'localhost,' tests/deployment/fixtures/validate-mcp-source-provision.yml
           ansible-playbook --syntax-check -i 'localhost,' ansible/observe-deployment.yml
-          ansible-playbook --syntax-check -i 'gway-004,' ansible/migrate-executor-004.yml
           ansible-playbook --syntax-check -i 'wireguard_hub,' ansible/playbooks/adopt-wireguard-peer.yml
           ansible-playbook --syntax-check -i 'watchtower,' ansible/playbooks/watchtower-enrollment.yml
           ansible-playbook --syntax-check -i 'watchtower,' ansible/playbooks/watchtower-enrollment-production.yml
@@ -208,6 +207,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tests/deployment -p test_exec_cutover_ansible_isolated.py -v
           python3 -m unittest discover -s tests/deployment -p test_exec_001_inventory.py -v
+          python3 -m unittest discover -s tests/deployment -p test_ansible_profiles_1125.py -v
           python3 -m unittest discover -s tests/deployment -p test_watchtower_routing_ansible_isolated.py -v
 
   ssh-config:
@@ -224,19 +224,50 @@ jobs:
             trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2; do
             release=${image%%@*}
             echo "::group::Debian ${release} sshd -t and sshd -T"
-            docker run --rm --network=bridge \
+            ref=$(bash scripts/ci-pull-debian.sh "$image")
+            docker run --pull=never --rm --network=bridge \
               --mount type=bind,src="$PWD",dst=/repo,readonly \
               --workdir /repo \
-              "public.ecr.aws/docker/library/debian:${image}" \
+              "$ref" \
               sh -ec 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server python3 python3-yaml >/dev/null && python3 scripts/validate-ssh-relay.py'
             echo "::endgroup::"
           done
+
+  owner-maintenance-boundary:
+    name: Exact owner maintenance boundary / disposable offline fixture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/gway-agent-ops
+          ref: 1d62a6ce0be4bddb894de94578ac20151ef39712
+          path: owner-contract-fixture
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/ocpp-csms
+          ref: 3792887cd3461a1842a5ccf6f2309f77908739e6
+          path: csms-contract-fixture
+          persist-credentials: false
+      - name: Acquire CSMS fixture dependencies before network isolation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/owner-fixture-venv"
+          "$RUNNER_TEMP/owner-fixture-venv/bin/python" -m pip install ./csms-contract-fixture
+      - name: Verify exact public owner sources and exercise held locks without network
+        run: |
+          test "$(git -C owner-contract-fixture rev-parse HEAD)" = 1d62a6ce0be4bddb894de94578ac20151ef39712
+          test "$(git -C csms-contract-fixture rev-parse HEAD)" = 3792887cd3461a1842a5ccf6f2309f77908739e6
+          PYTHON="$RUNNER_TEMP/owner-fixture-venv/bin/python"
+          sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$PWD:$PWD/owner-contract-fixture:$PWD/csms-contract-fixture/src" "$PYTHON" -B scripts/test-owner-maintenance-boundary.py
 
   ci:
     name: CI
     if: always()
     # Every independent PR validation job must be required here; see tests/support/test_ci_gate.py.
-    needs: [unit, bootstrap, mcp-provider-lifecycle-ansible, webauthn-python310, validation, ansible-core-2-12, ssh-config, networkmanager-uplink]
+    needs: [unit, bootstrap, mcp-provider-lifecycle-ansible, webauthn-python310, validation, ansible-core-2-12, ssh-config, networkmanager-uplink, owner-maintenance-boundary]
     runs-on: ubuntu-latest
     steps:
       - name: Require all pull request checks

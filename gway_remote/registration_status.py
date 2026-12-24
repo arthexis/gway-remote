@@ -15,12 +15,38 @@ def _table(headers, rows):
                      for row in [headers, *rows])
 
 
+def next_action(row):
+    """Fixed inspection advice only. Never infer permission to reissue or reset."""
+    if row.get("reset") == "pending":
+        return "review_reset_plan"
+    if row.get("execution_hold"):
+        return "review_execution_hold"
+    if row.get("operation_unresolved") or row["enrollment"] == "pending":
+        return "reconcile_enrollment"
+    if row["enrollment"] not in ("active", "absent") or row["host_attestation"] == "revoked":
+        return "review_identity"
+    if row.get("bootstrap_incomplete"):
+        return "inspect_completion"
+    if row["bootstrap"] == "available":
+        return "check_existing_session"
+    if row["enrollment"] == "absent":
+        return {"expired": "review_expiry", "revoked": "review_revocation",
+                "consumed": "inspect_history"}.get(row["bootstrap"], "review_registration")
+    if row["host_attestation"] != "active":
+        return "inspect_attestation"
+    if row["reachability"] != "reachable":
+        return "inspect_connectivity"
+    if row["execution_eligibility"] != "eligible":
+        return "inspect_eligibility"
+    return "verify_readiness"
+
+
 def render_status(rows):
-    headers = ("NODE", "ENROLLMENT", "HOST", "BOOTSTRAP", "PROFILE", "EXPIRES (LOCAL)", "REACHABILITY", "EXECUTION", "RESET", "HISTORY")
+    headers = ("NODE", "ENROLLMENT", "HOST", "BOOTSTRAP", "PROFILE", "EXPIRES (LOCAL)", "REACHABILITY", "EXECUTION", "RESET", "HISTORY", "NEXT CHECK")
     return _table(headers, [
         (row["device"], row["enrollment"], row["host_attestation"], row["bootstrap"],
          row["profile"] or "-", _local_time(row["expires_at"]), row["reachability"],
-         row["execution_eligibility"], row.get("reset", "absent"), str(row["historical_count"]))
+         row["execution_eligibility"], row.get("reset", "absent"), str(row["historical_count"]), next_action(row))
         for row in rows
     ])
 

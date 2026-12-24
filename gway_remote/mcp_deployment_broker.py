@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone, timedelta
 
+from . import canary_deploy
 from . import PACKAGE_DIRECTORY, LIVE_PACKAGE_COMPATIBILITY
 from .mcp_deployment_resolver import resolve_deployment
 from .node_exec_worker import (_capture_cgroup, _cleanup_evidence, unit_name,
@@ -248,6 +249,63 @@ def _require_current_package():
         raise PermissionError("deployment worker package superseded")
 
 
+def maintenance_broker_idle(token, *, jobs, state_dir=STATE_DIR):
+    """Conservative, non-reconciling broker observation under an owned gate.
+
+    Not a node-wide admission API. Caller must retain the exact gate and
+    separately prove units, legacy installers and other producer coverage.
+    No creation of locks, receipt edits or automatic cleanup.
+    """
+    def owned():
+        with jobs.connection() as db:
+            row = db.execute("SELECT token FROM job_admission_gate").fetchone()
+            return row is not None and row["token"] == token
+
+    if not owned() or not os.path.lexists(state_dir):
+        return False
+    _private_state(state_dir)
+    # Check existing locks only; the gate prevents new typed admissions.
+    # A preaccepted worker can still transition: any nonterminal receipt
+    # or unverified cleanup remains a blocker, never an invitation to thaw.
+    locks = [state_dir / LOCK_NAME, *state_dir.glob(".request-lock-*")]
+    for path in locks:
+        if not os.path.lexists(path):
+            continue
+        _trusted(path)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1):
+                return False
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+        finally:
+            os.close(fd)
+    if os.path.lexists(state_dir / PENDING):
+        return False
+    paths = [*state_dir.glob("request-*.json"), *state_dir.glob("status-*.json")]
+    for path in paths:
+        _trusted(path)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 65536):
+                return False
+            receipt = json.loads(stream.read(65537))
+        if (type(receipt) is not dict or receipt.get("state") not in {"succeeded", "failed"}
+                or receipt.get("cleanup_verified") is not True):
+            return False
+        if path.name.startswith("request-") and receipt.get("request_id") != path.stem[8:]:
+            return False
+        if path.name.startswith("status-") and receipt.get("application") != path.stem[7:]:
+            return False
+    return owned()
+
+
 def deployments_drained(state_dir=STATE_DIR):
     """Use existing provider/worker locks and independent cleanup evidence."""
     if not os.path.lexists(state_dir):
@@ -435,7 +493,8 @@ def _launch_worker(argv, **kwargs):
     rid = argv[-1]
     command = ["systemd-run", "--user", "--collect",
                "--unit=" + unit_name(_cleanup_id(rid)),
-               "--property=RuntimeMaxSec=" + str(DEPLOYMENT_SECONDS + SYSTEMD_RUNTIME_MARGIN_SECONDS),
+               "--property=RuntimeMaxSec=" + str(DEPLOYMENT_SECONDS + SYSTEMD_RUNTIME_MARGIN_SECONDS
+                                               + (canary_deploy.WAIT_SECONDS + 10 if canary_deploy.local() else 0)),
                "--property=KillMode=control-group",
                "--property=TimeoutStopSec=" + str(SYSTEMD_STOP_GRACE_SECONDS) + "s",
                "--property=Restart=no",
@@ -565,9 +624,10 @@ def worker(application, request_id, *, state_dir=STATE_DIR,
         receipt["state"] = "running"
         _write_receipt(_request_path(request_id, state_dir), receipt)
         try:
-            result = run(application, request_id=request_id, state_dir=state_dir, resolve=resolve,
-                         expected_revision=receipt["revision"],
-                         expected_declaration_sha256=receipt["declaration_sha256"], jobs=jobs)
+            with canary_deploy.transaction():
+                result = run(application, request_id=request_id, state_dir=state_dir, resolve=resolve,
+                             expected_revision=receipt["revision"],
+                             expected_declaration_sha256=receipt["declaration_sha256"], jobs=jobs)
             if result.get("cleanup_pending"):
                 return result
             receipt["state"] = result["state"]

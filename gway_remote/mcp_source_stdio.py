@@ -223,7 +223,7 @@ class _Session:
             self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
             return self.receive(request_id)
         except SourceProtocolError as exc:
-            if exc.code == "provider_timeout":
+            if exc.code in ("provider_timeout", "provider_unavailable"):
                 exc.stage = {"initialize": "initialize", "tools/list": "catalog",
                              "tools/call": "call"}.get(method, "protocol")
             raise

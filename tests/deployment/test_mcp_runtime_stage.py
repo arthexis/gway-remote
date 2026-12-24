@@ -56,7 +56,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertIn("--property=KillMode=control-group", deploy)
         self.assertIn("--property=RuntimeMaxSec=900s", deploy)
         self.assertIn("--supervised-deploy", deploy)
-        self.assertGreater(deploy.index('exec 9<>"$HOME/.local/state/gway-remote/deploy.lock"', start), start)
+        self.assertGreater(deploy.index("operator_deploy_lock_acquire existing", start), start)
 
     def test_phase_reconciliation_reuses_rollback_and_finish(self):
         self.prefix.mkdir()
@@ -352,6 +352,42 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertEqual((release / "gway_remote").stat().st_mode & 0o777, 0o755)
         self.assertFalse((self.prefix / "previous").exists())
 
+    def test_privileged_stager_leaves_operator_checkout_unchanged(self):
+        # Run a fresh isolated interpreter, not STAGE.stage in the test
+        # process (which may already have imported the shared helper).
+        scripts = self.source / "scripts"
+        scripts.mkdir()
+        stager = scripts / "stage-mcp-runtime.py"
+        stager.write_bytes((ROOT / "scripts/stage-mcp-runtime.py").read_bytes())
+        helper = self.source / "gway_remote/release_artifacts.py"
+        helper.write_bytes((ROOT / "gway_remote/release_artifacts.py").read_bytes())
+        subprocess.run(["git", "-C", str(self.source), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "-qm", "stager"], check=True)
+        sha = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"],
+                                      text=True).strip()
+        for _ in range(2):
+            subprocess.run(["/usr/bin/python3", "-I", str(stager), "--source", str(self.source),
+                            "--revision", sha, "--prefix", str(self.prefix), "--stage-only"],
+                           check=True, capture_output=True, text=True)
+            self.assertEqual(subprocess.check_output(
+                ["git", "-C", str(self.source), "status", "--porcelain", "--untracked-files=all"]), b"")
+            self.assertFalse(list(self.source.rglob("__pycache__")))
+            self.assertFalse(list(self.source.rglob("*.pyc")))
+            self.assertFalse((self.prefix / "current").exists())
+            self.assertEqual(json.loads((self.prefix / "releases" / sha / "manifest.json").read_text())["revision"], sha)
+
+    def test_supervisor_phase_only_emits_fixed_scoped_markers(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        output = StringIO()
+        with redirect_stdout(output), patch.dict(os.environ, {"GWAY_MCP_TRANSACTION_ATTEMPT": "a" * 32}):
+            STAGE.supervisor_phase("cleanup")
+            STAGE.supervisor_phase("private fixture output")
+        with redirect_stdout(output), patch.dict(os.environ, {"GWAY_MCP_TRANSACTION_ATTEMPT": "invalid"}):
+            STAGE.supervisor_phase("complete")
+        self.assertEqual(output.getvalue(), "gway_mcp_transaction " + "a" * 32 + " cleanup\n")
+
     def guarded_switch(self, old, revision):
         token="a"*32
         # Real files and journal; simulate only the private gateway helper.
@@ -512,6 +548,700 @@ class MCPRuntimeStageTests(unittest.TestCase):
                 child.terminate()
                 child.wait(timeout=3)
                 child.stdout.close()
+
+    def supervised_pair(self, phase):
+        original, candidate = self.staged_pair()
+        units = self.root / "units"
+        units.mkdir()
+        for name in STAGE.UNIT_MODULES:
+            (units / name).write_text("[Service]\\n")
+            (units / name).chmod(0o644)
+        record = dict(token="a" * 32, previous=original.name, target=candidate.name,
+                      supervised=True, selected=original.name, phase=phase,
+                      units=STAGE.snapshot_units(units), auxiliary=[],
+                      digests={p.name: STAGE.verify_release(self.prefix, p.name)
+                               for p in (original, candidate)})
+        STAGE.write_journal(self.prefix, record)
+        return units, record, original, candidate
+
+    def test_prepared_recovery_rechecks_helper_before_thaw(self):
+        units, record, original, candidate = self.supervised_pair("prepared")
+        extra = candidate / "unexpected.pyc"
+        with patch.object(STAGE, "verify_processes"), patch.object(
+                STAGE, "verify_watchtower_http", side_effect=lambda: extra.write_bytes(b"x")), patch.object(
+                STAGE, "gate_call", return_value={"frozen": True, "auxiliary": [], "thawed": True}) as gate:
+            with self.assertRaisesRegex(ValueError, "bytecode=1"):
+                STAGE.recover_prepared(self.prefix, candidate.name, record["token"], units)
+        gate.assert_not_called()
+        self.assertEqual(STAGE.read_journal(self.prefix), record)
+        self.assertTrue(extra.exists())
+
+    def test_supervised_finish_rechecks_original_after_health_before_verification(self):
+        units, record, original, candidate = self.supervised_pair("frozen")
+        manifest = original / "manifest.json"
+        before = manifest.read_bytes()
+        with patch.object(STAGE, "verify_processes"), patch.object(
+                STAGE, "verify_watchtower_http", side_effect=lambda: manifest.write_bytes(before + b" ")), patch.object(
+                STAGE, "gate_ready", return_value=True), patch.object(STAGE, "gate_call") as gate:
+            with self.assertRaisesRegex(RuntimeError, "runtime manifest changed"):
+                STAGE.transition(self.prefix, "finish", original.name, record["token"],
+                                 verified=True, unit_root=units)
+        gate.assert_not_called()
+        self.assertEqual(STAGE.read_journal(self.prefix), record)
+
+    def test_forward_compatible_marker_requires_archived_verified_transition(self):
+        self.check_forward_marker(interrupt=False)
+
+    def test_interrupted_forward_archive_and_verified_retry_emit_no_marker(self):
+        self.check_forward_marker(interrupt=True)
+
+    def check_forward_marker(self, *, interrupt):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        (self.source / "gway_remote/__init__.py").write_text("LIVE_PACKAGE_COMPATIBILITY = 2\n")
+        units = self.source / "deploy/mcp-bearer"
+        for name in STAGE.UNIT_MODULES:
+            (units / name).write_text("[Service]\n")
+            (units / name).chmod(0o644)
+        subprocess.run(["git", "-C", str(self.source), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "-qm", "compatible"], check=True)
+        self.sha = subprocess.check_output(
+            ["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
+        original, candidate = self.staged_pair()
+        token = "c" * 32
+        owner = {"frozen": False, "auxiliary": ["coordination"]}
+        with patch.object(STAGE, "gate_call", return_value=owner) as gate, patch.object(
+                STAGE, "verify_processes"), patch.object(STAGE, "verify_watchtower_http"):
+            STAGE.transition(self.prefix, "begin", candidate.name, token, previous=original.name,
+                             supervised=True, unit_root=units)
+            STAGE.transition(self.prefix, "activate", candidate.name, token, unit_root=units)
+            with redirect_stdout(StringIO()) as output:
+                if interrupt:
+                    with patch.object(STAGE, "archive_preparation", side_effect=OSError("interrupted")):
+                        with self.assertRaises(OSError):
+                            STAGE.transition(self.prefix, "finish", candidate.name, token,
+                                             verified=True, unit_root=units)
+                    self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "verified")
+                STAGE.transition(self.prefix, "finish", candidate.name, token, verified=True, unit_root=units)
+            expected = "" if interrupt else f"compatible_archived {original.name} {candidate.name}\n"
+            self.assertEqual(output.getvalue(), expected)
+            self.assertEqual({call.args[2] for call in gate.call_args_list}, {"owner"})
+            self.assertIsNone(STAGE.read_journal(self.prefix))
+            receipt, = (self.prefix / ".runtime-transition-receipts").glob("*.json")
+            self.assertEqual(json.loads(receipt.read_text())["selected"], candidate.name)
+
+    def test_rollback_and_verified_retry_do_not_report_forward_compatibility(self):
+        units, record, original, candidate = self.supervised_pair("compatible")
+        owner = {"frozen": False, "auxiliary": []}
+        with patch.object(STAGE, "compatible_transition", return_value=True), patch.object(
+                STAGE, "verify_processes"), patch.object(STAGE, "verify_watchtower_http"), patch.object(
+                STAGE, "gate_call", return_value=owner), patch("builtins.print") as output:
+            with patch.object(STAGE, "archive_preparation", side_effect=OSError("interrupted")):
+                with self.assertRaises(OSError):
+                    STAGE.transition(self.prefix, "finish", original.name, record["token"],
+                                     verified=True, unit_root=units)
+            self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "verified")
+            STAGE.transition(self.prefix, "finish", original.name, record["token"],
+                             verified=True, unit_root=units)
+            output.assert_not_called()
+
+    def test_compatible_finish_rejects_pointer_change_without_fencing(self):
+        units, record, original, candidate = self.supervised_pair("compatible")
+        owner = {"frozen": False, "auxiliary": []}
+        with patch.object(STAGE, "compatible_transition", return_value=True), patch.object(
+                STAGE, "verify_processes"), patch.object(
+                STAGE, "verify_watchtower_http", side_effect=lambda: STAGE.switch_pointer(
+                    self.prefix, candidate.name)), patch.object(STAGE, "gate_call", return_value=owner) as gate:
+            with self.assertRaisesRegex(RuntimeError, "selection changed"):
+                STAGE.transition(self.prefix, "finish", original.name, record["token"],
+                                 verified=True, unit_root=units)
+        self.assertEqual([call.args[2] for call in gate.call_args_list], ["owner"])
+        self.assertEqual(STAGE.read_journal(self.prefix), record)
+
+    def test_verified_recovery_drift_never_restarts_or_thaws(self):
+        units, record, original, candidate = self.supervised_pair("verified")
+        with patch.object(STAGE, "verify_processes"), patch.object(
+                STAGE, "verify_watchtower_http", side_effect=lambda: (original / "run.py").unlink()), patch.object(
+                STAGE, "gate_call") as gate, patch.object(STAGE.subprocess, "run") as service:
+            with self.assertRaisesRegex(ValueError, "missing=1"):
+                STAGE.reconcile_watchtower(self.prefix, units)
+        gate.assert_not_called()
+        service.assert_not_called()
+        self.assertEqual(STAGE.read_journal(self.prefix), record)
+
+    def test_operator_postcheck_rejects_pending_or_changed_selection(self):
+        original, candidate = self.staged_pair()
+        with patch.object(STAGE, "WATCHTOWER_RELEASE_UID", os.geteuid()):
+            check = STAGE.watchtower_release_digest
+            self.assertEqual(check(self.prefix, original.name), STAGE.verify_release(self.prefix, original.name))
+            with self.assertRaisesRegex(RuntimeError, "selection changed"):
+                check(self.prefix, candidate.name)
+            (self.prefix / STAGE.JOURNAL).symlink_to("missing")
+            with self.assertRaisesRegex(RuntimeError, "pending"):
+                check(self.prefix, original.name)
+
+    def test_operator_postcheck_rejects_ambiguous_manifest_without_disclosing_fields(self):
+        release = STAGE.stage(self.source, self.sha, self.prefix)
+        manifest = release / "manifest.json"
+        raw = manifest.read_bytes()
+        # Each last value is correct. A last-key-wins decoder accepts these.
+        cases = [
+            b'{"revision":"private-value",' + raw[1:],
+            b'{"sha256":{},' + raw[1:],
+            raw.replace(b'"run.py":', b'"run.py":"private-value","run.py":', 1),
+            b'{"private-field":',
+            b'\xff',
+            b'[' * 2000,
+        ]
+        with patch.object(STAGE, "WATCHTOWER_RELEASE_UID", os.geteuid()):
+            for index, payload in enumerate(cases):
+                with self.subTest(index=index):
+                    self.assertNotEqual(payload, raw)
+                    manifest.write_bytes(payload)
+                    with self.assertRaisesRegex(ValueError, "^immutable release manifest invalid$"):
+                        STAGE.watchtower_release_digest(self.prefix, self.sha)
+                    self.assertEqual(manifest.read_bytes(), payload)
+            manifest.unlink()
+            with self.assertRaisesRegex(ValueError, "^immutable release manifest missing$"):
+                STAGE.watchtower_release_digest(self.prefix, self.sha)
+            self.assertFalse(manifest.exists())
+
+    def test_missing_manifest_blocks_prepared_recovery_before_thaw(self):
+        units, record, original, candidate = self.supervised_pair("prepared")
+        (candidate / "manifest.json").unlink()
+        with patch.object(STAGE, "gate_call") as gate, patch.object(STAGE.subprocess, "run") as service:
+            with self.assertRaisesRegex(ValueError, "manifest missing"):
+                STAGE.recover_prepared(self.prefix, candidate.name, record["token"], units)
+        gate.assert_not_called()
+        service.assert_not_called()
+        self.assertEqual(STAGE.read_journal(self.prefix), record)
+        self.assertEqual((self.prefix / "current").resolve(), original)
+
+    def test_operator_postcheck_does_not_accept_arbitrary_owner(self):
+        STAGE.stage(self.source, self.sha, self.prefix)
+        self.assertEqual(STAGE.WATCHTOWER_RELEASE_UID, 0)
+        with patch.object(STAGE, "WATCHTOWER_RELEASE_UID", os.geteuid() + 1):
+            with self.assertRaises(PermissionError):
+                STAGE.watchtower_release_digest(self.prefix, self.sha)
+
+    def test_follow_on_shell_checks_seal_before_success(self):
+        release = STAGE.stage(self.source, self.sha, self.prefix)
+        scripts = self.source / "scripts"
+        scripts.mkdir()
+        # Substitute the disposable owner only in a private copy.
+        helper = (ROOT / "scripts/stage-mcp-runtime.py").read_text()
+        (scripts / "stage-mcp-runtime.py").write_text(helper.replace(
+            "WATCHTOWER_RELEASE_UID = 0", "WATCHTOWER_RELEASE_UID = os.geteuid()"))
+        shell = (ROOT / "scripts/watchtower-auto-deploy.sh").read_text()
+        start = shell.index("watchtower_release_digest()")
+        end = shell.index("watchtower_notice deploy-activated", start)
+        final = shell.index("final_digest=", end)
+        self.assertLess(end, shell.index("watchtower-enrollment-refresh.yml"))
+        self.assertLess(shell.index("watchtower-abb-csms-read.yml"), final)
+        fragment = shell[start:end].replace("/opt/gway-mcp", str(self.prefix))
+        fragment += '"$@"\n' + shell[final:shell.index("watchtower_notice deploy-verified", final)]
+
+        def run(*command):
+            return subprocess.run(["sh", "-eu", "-c", fragment, "fixture", *command],
+                                  env={"tmp": str(self.root), "sha": self.sha, "PATH": "/usr/bin:/bin"},
+                                  capture_output=True, text=True, timeout=10)
+
+        result = run("true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "watchtower_manifest_verified=" + self.sha)
+        result = run("sh", "-c", 'echo >> "$1"', "fixture", str(release / "manifest.json"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("manifest changed", result.stderr)
+        extra = release / "private-name.pyc"
+        result = run("touch", str(extra))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(extra.name, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertTrue(extra.exists())
+
+    def test_launcher_imports_leave_exact_file_set_even_on_failure(self):
+        release = STAGE.stage(self.source, self.sha, self.prefix)
+        digest = STAGE.verify_release(self.prefix, self.sha)
+        for command in ("--check", "mcp_http", "cli"):
+            with self.subTest(command=command):
+                result = subprocess.run(["/usr/bin/python3", "-I", str(release / "run.py"), command],
+                                        capture_output=True, timeout=15)
+                if command == "cli":
+                    # This fixture deliberately has no CLI module.
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"gway_remote.__main__", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0)
+                self.assertEqual(STAGE.verify_release(self.prefix, self.sha), digest)
+
+    def staged_pair(self):
+        original = STAGE.stage(self.source, self.sha, self.prefix)
+        subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.invalid", "commit", "--allow-empty",
+                        "-qm", "candidate"], check=True)
+        target = subprocess.check_output(
+            ["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
+        return original, STAGE.stage(self.source, target, self.prefix, stage_only=True)
+
+    def converge_fixture(self, target, verify):
+        with patch.object(STAGE, "stop_local"), patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active", "MainPID": "123",
+                                                      "ControlPID": "0"}), patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            STAGE.local_converge(self.prefix, target)
+
+    def interrupted_local_start(self):
+        original, candidate = self.staged_pair()
+        # Simulate process loss after the pointer switch and successful start.
+        with self.assertRaises(KeyboardInterrupt):
+            self.converge_fixture(candidate.name, KeyboardInterrupt())
+        self.assertEqual((self.prefix / "current").resolve(), candidate)
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+        return original, candidate
+
+    def test_local_resume_verifies_running_candidate_without_second_outage(self):
+        original, candidate = self.interrupted_local_start()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local", return_value=active) as verify, patch.object(STAGE, "switch_pointer") as switch:
+            STAGE.local_converge(self.prefix, candidate.name)
+            verify.assert_called_once_with(self.prefix, candidate.name)
+            self.assertEqual((self.prefix / "previous").resolve(), original)
+            self.assertIsNone(STAGE.read_journal(self.prefix))
+            STAGE.local_converge(self.prefix, candidate.name)
+            self.assertEqual(verify.call_count, 2)
+            switch.assert_not_called()
+            self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+
+    def test_local_resume_keeps_evidence_when_active_proof_fails(self):
+        original, candidate = self.interrupted_local_start()
+        journal = (self.prefix / STAGE.JOURNAL).read_bytes()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        for failure in ("health", "candidate", "previous"):
+            manifest = (original if failure == "previous" else candidate) / "manifest.json"
+            raw = manifest.read_bytes()
+
+            def verify(prefix, revision):
+                if failure == "health":
+                    raise RuntimeError("health unavailable")
+                manifest.write_bytes(raw + b" ")
+
+            with self.subTest(failure=failure), patch.object(
+                    STAGE, "local_service", return_value=active) as service, patch.object(
+                    STAGE, "verify_local", side_effect=verify):
+                with self.assertRaisesRegex(RuntimeError, "health unavailable|manifest changed"):
+                    STAGE.local_converge(self.prefix, candidate.name)
+                self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+                self.assertEqual((self.prefix / STAGE.JOURNAL).read_bytes(), journal)
+                self.assertEqual((self.prefix / "current").resolve(), candidate)
+            manifest.write_bytes(raw)
+
+    def test_local_resume_requires_stable_service_before_cleanup(self):
+        _, candidate = self.interrupted_local_start()
+        journal = (self.prefix / STAGE.JOURNAL).read_bytes()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        for states in ([dict(active, ControlPID="42")], [dict(active, ActiveState="activating")],
+                       [dict(active, ActiveState="inactive")], [active, dict(active, MainPID="456")]):
+            with self.subTest(states=states), patch.object(
+                    STAGE, "local_service", side_effect=states) as service, patch.object(STAGE, "verify_local"):
+                with self.assertRaisesRegex(RuntimeError, "local activation"):
+                    STAGE.local_converge(self.prefix, candidate.name)
+                self.assertEqual((self.prefix / STAGE.JOURNAL).read_bytes(), journal)
+                self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+
+    def test_local_resume_stopped_candidate_uses_normal_activation(self):
+        original, candidate = self.interrupted_local_start()
+        inactive = {"ActiveState": "inactive", "MainPID": "0", "ControlPID": "0"}
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        states = [inactive, None, inactive, None, active, active]
+        with patch.object(STAGE, "local_service", side_effect=states) as service, patch.object(
+                STAGE, "verify_local") as verify:
+            STAGE.local_converge(self.prefix, candidate.name)
+            verify.assert_called_once_with(self.prefix, candidate.name)
+            self.assertEqual([c.args[0] for c in service.call_args_list], ["show", "stop", "show", "start", "show", "show"])
+            self.assertEqual((self.prefix / "previous").resolve(), original)
+            self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_initial_activation_checks_ownership_before_stop(self):
+        original, candidate = self.staged_pair()
+        check = STAGE.require_local_release
+
+        def replace_journal(prefix, revision, digest):
+            check(prefix, revision, digest)
+            record = STAGE.read_journal(prefix)
+            STAGE.write_journal(prefix, dict(record, token="f" * 32))
+
+        with patch.object(STAGE, "require_local_release", side_effect=replace_journal), patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active"}), patch.object(
+                STAGE, "stop_local") as stop:
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            stop.assert_not_called()
+        self.assertEqual(STAGE.current_revision(self.prefix), original.name)
+        self.assertEqual(STAGE.read_journal(self.prefix)["token"], "f" * 32)
+
+    def test_initial_activation_rechecks_selection_after_health(self):
+        original, candidate = self.staged_pair()
+
+        def verify(prefix, revision):
+            STAGE.switch_pointer(prefix, original.name)
+
+        with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+        self.assertEqual(STAGE.current_revision(self.prefix), original.name)
+        self.assertFalse((self.prefix / "previous").is_symlink())
+
+    def test_initial_activation_stops_on_replaced_journal_during_stop(self):
+        original, candidate = self.staged_pair()
+
+        def stop():
+            record = STAGE.read_journal(self.prefix)
+            STAGE.write_journal(self.prefix, dict(record, token="d" * 32))
+
+        with patch.object(STAGE, "stop_local", side_effect=stop) as stopped, patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active"}) as service:
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            stopped.assert_called_once_with()
+            service.assert_called_once_with("show")
+        self.assertEqual(STAGE.current_revision(self.prefix), original.name)
+        self.assertEqual(STAGE.read_journal(self.prefix)["token"], "d" * 32)
+
+    def test_initial_activation_stops_on_replaced_rollback_during_stop(self):
+        _, candidate = self.staged_pair()
+
+        def stop():
+            record = STAGE.read_journal(self.prefix, local=True)
+            if record["phase"] == "local_rollback":
+                STAGE.write_journal(self.prefix, dict(record, token="e" * 32))
+
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "stop_local", side_effect=stop), patch.object(
+                STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local", side_effect=RuntimeError("candidate unhealthy")):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            self.assertEqual([c.args[0] for c in service.call_args_list].count("start"), 1)
+        self.assertEqual(STAGE.current_revision(self.prefix), candidate.name)
+        self.assertEqual(STAGE.read_journal(self.prefix, local=True)["token"], "e" * 32)
+
+    def test_initial_activation_preserves_replaced_journal(self):
+        _, candidate = self.staged_pair()
+
+        def verify(prefix, revision):
+            record = STAGE.read_journal(prefix)
+            STAGE.write_journal(prefix, dict(record, token="b" * 32))
+
+        with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual(STAGE.read_journal(self.prefix)["token"], "b" * 32)
+        self.assertFalse((self.prefix / "previous").is_symlink())
+
+    def test_initial_activation_failed_probe_cannot_overwrite_another_transition(self):
+        _, candidate = self.staged_pair()
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                record = STAGE.read_journal(prefix)
+                STAGE.write_journal(prefix, dict(record, token="c" * 32))
+                raise RuntimeError("candidate unhealthy")
+
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "stop_local") as stop, patch.object(
+                STAGE, "local_service", return_value=active), patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            stop.assert_called_once_with()
+        self.assertEqual(STAGE.read_journal(self.prefix)["token"], "c" * 32)
+        self.assertEqual(STAGE.current_revision(self.prefix), candidate.name)
+
+    def test_initial_activation_rechecks_previous_manifest(self):
+        original, candidate = self.staged_pair()
+
+        def verify(prefix, revision):
+            manifest = original / "manifest.json"
+            manifest.write_bytes(manifest.read_bytes() + b" ")
+
+        with self.assertRaisesRegex(RuntimeError, "local release manifest changed"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+        self.assertEqual(STAGE.current_revision(self.prefix), candidate.name)
+        self.assertFalse((self.prefix / "previous").is_symlink())
+
+    def test_initial_activation_requires_stable_pid(self):
+        _, candidate = self.staged_pair()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+
+        def verify(prefix, revision):
+            active["MainPID"] = "456"
+
+        with patch.object(STAGE, "stop_local") as stop, patch.object(
+                STAGE, "local_service", side_effect=lambda action: active.copy()), patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            stop.assert_called_once_with()
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+        self.assertFalse((self.prefix / "previous").is_symlink())
+
+    def test_local_candidate_bytecode_after_start_restores_verified_original(self):
+        original, candidate = self.staged_pair()
+        extra = candidate / "private-name.pyc"
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                extra.write_bytes(b"unexpected")
+
+        with self.assertRaisesRegex(ValueError, "extra=1 missing=0 bytecode=1") as failure:
+            self.converge_fixture(candidate.name, verify)
+        self.assertNotIn(extra.name, str(failure.exception))
+        self.assertTrue(extra.exists())
+        self.assertEqual((self.prefix / "current").resolve(), original)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def interrupted_local_rollback(self):
+        original, candidate = self.staged_pair()
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                raise RuntimeError("candidate unhealthy")
+            raise KeyboardInterrupt()
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual((self.prefix / "current").resolve(), original)
+        return original, candidate
+
+    def test_local_rollback_write_failure_stops_before_compensation(self):
+        _, candidate = self.staged_pair()
+        write = STAGE.write_journal
+
+        def record_phase(prefix, record):
+            if record["phase"] == "local_rollback":
+                raise OSError("journal unavailable")
+            write(prefix, record)
+
+        with patch.object(STAGE, "write_journal", side_effect=record_phase), patch.object(
+                STAGE, "stop_local") as stop, patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active"}), patch.object(
+                STAGE, "verify_local", side_effect=RuntimeError("unhealthy")):
+            with self.assertRaisesRegex(OSError, "journal unavailable"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            stop.assert_called_once_with()
+        self.assertEqual(STAGE.read_journal(self.prefix)["phase"], "prepared")
+        self.assertEqual((self.prefix / "current").resolve(), candidate)
+
+    def test_local_rollback_resume_never_reactivates_failed_candidate(self):
+        original, candidate = self.interrupted_local_rollback()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local") as verify, patch.object(STAGE, "switch_pointer") as switch:
+            with self.assertRaisesRegex(RuntimeError, "rollback verified"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            verify.assert_called_once_with(self.prefix, original.name)
+            self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+            switch.assert_not_called()
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+        self.assertEqual((self.prefix / "current").resolve(), original)
+
+    def test_local_rollback_interrupted_before_pointer_restore(self):
+        original, candidate = self.staged_pair()
+        with patch.object(STAGE, "stop_local", side_effect=[None, KeyboardInterrupt()]), patch.object(
+                STAGE, "local_service", return_value={"ActiveState": "active"}), patch.object(
+                STAGE, "verify_local", side_effect=RuntimeError("unhealthy")):
+            with self.assertRaises(KeyboardInterrupt):
+                STAGE.local_converge(self.prefix, candidate.name)
+        self.assertEqual((self.prefix / "current").resolve(), candidate)
+        journal = (self.prefix / STAGE.JOURNAL).read_bytes()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local") as verify:
+            with self.assertRaisesRegex(RuntimeError, "ambiguous local rollback"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            verify.assert_not_called()
+            self.assertEqual((self.prefix / STAGE.JOURNAL).read_bytes(), journal)
+            self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+        inactive = {"ActiveState": "inactive", "ControlPID": "0", "MainPID": "0"}
+        with patch.object(STAGE, "local_service", side_effect=[inactive, None, active, active]) as service, patch.object(
+                STAGE, "verify_local") as verify:
+            with self.assertRaisesRegex(RuntimeError, "rollback verified"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            self.assertEqual([c.args[0] for c in service.call_args_list], ["show", "start", "show", "show"])
+            verify.assert_called_once_with(self.prefix, original.name)
+        self.assertEqual((self.prefix / "current").resolve(), original)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_local_rollback_resume_requires_original_health_and_stable_evidence(self):
+        original, candidate = self.interrupted_local_rollback()
+        journal = (self.prefix / STAGE.JOURNAL).read_bytes()
+        with self.assertRaisesRegex(ValueError, "invalid runtime transition journal"):
+            STAGE.read_journal(self.prefix)
+        with patch.object(STAGE, "local_service") as service:
+            with self.assertRaisesRegex(RuntimeError, "different local transition"):
+                STAGE.local_converge(self.prefix, original.name)
+            service.assert_not_called()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        for fault in ("health", "digest", "pid", "control"):
+            manifest = original / "manifest.json"
+            raw = manifest.read_bytes()
+
+            def verify(prefix, revision):
+                if fault == "health":
+                    raise RuntimeError("health unavailable")
+                if fault == "digest":
+                    manifest.write_bytes(raw + b" ")
+
+            final = dict(active)
+            if fault == "pid":
+                final["MainPID"] = "456"
+            if fault == "control":
+                final["ControlPID"] = "456"
+            with self.subTest(fault=fault), patch.object(
+                    STAGE, "local_service", side_effect=[active, final]) as service, patch.object(
+                    STAGE, "verify_local", side_effect=verify):
+                with self.assertRaisesRegex(RuntimeError, "health unavailable|manifest changed|rollback changed"):
+                    STAGE.local_converge(self.prefix, candidate.name)
+                self.assertTrue(all(c.args == ("show",) for c in service.call_args_list))
+                self.assertEqual((self.prefix / STAGE.JOURNAL).read_bytes(), journal)
+                self.assertEqual((self.prefix / "current").resolve(), original)
+            manifest.write_bytes(raw)
+
+    def test_immediate_rollback_preserves_changed_journal(self):
+        original, candidate = self.staged_pair()
+        journal = self.prefix / STAGE.JOURNAL
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                raise RuntimeError("candidate unhealthy")
+            self.assertEqual(revision, original.name)
+            self.assertTrue(kwargs["legacy"])
+            record = STAGE.read_journal(prefix, local=True)
+            STAGE.write_journal(prefix, dict(record, token="a" * 32))
+
+        with self.assertRaisesRegex(RuntimeError, "rollback changed"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual(json.loads(journal.read_bytes())["token"], "a" * 32)
+
+    def test_immediate_rollback_requires_stable_service(self):
+        original, candidate = self.staged_pair()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                raise RuntimeError("candidate unhealthy")
+            self.assertEqual(revision, original.name)
+            active["MainPID"] = "456"
+
+        with patch.object(STAGE, "stop_local"), patch.object(
+                STAGE, "local_service", side_effect=lambda action: active.copy()), patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            with self.assertRaisesRegex(RuntimeError, "rollback changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+        self.assertEqual(STAGE.read_journal(self.prefix, local=True)["phase"], "local_rollback")
+
+    def test_local_rollback_rejects_previous_drift_before_switch(self):
+        original, candidate = self.staged_pair()
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                (original / "run.py").write_text("changed")
+                raise RuntimeError("candidate failed")
+
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual((self.prefix / "current").resolve(), candidate)
+        self.assertEqual(STAGE.read_journal(self.prefix, local=True)["phase"], "local_rollback")
+
+    def test_local_rollback_rechecks_journal_digest_after_start(self):
+        original, candidate = self.staged_pair()
+
+        def verify(prefix, revision, **kwargs):
+            if revision == candidate.name:
+                raise RuntimeError("candidate failed")
+            manifest = original / "manifest.json"
+            manifest.write_bytes(manifest.read_bytes() + b" ")
+
+        with self.assertRaisesRegex(RuntimeError, "local release manifest changed"):
+            self.converge_fixture(candidate.name, verify)
+        self.assertEqual((self.prefix / "current").resolve(), original)
+        self.assertEqual(STAGE.read_journal(self.prefix, local=True)["phase"], "local_rollback")
+
+    def test_local_repeat_rejects_selection_change_during_final_digest(self):
+        original, candidate = self.staged_pair()
+        check = STAGE.require_local_release
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+
+        def change_selection(prefix, revision, digest):
+            check(prefix, revision, digest)
+            STAGE.switch_pointer(prefix, candidate.name)
+
+        with patch.object(STAGE, "require_local_release", side_effect=change_selection), patch.object(
+                STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local", return_value=active):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, original.name)
+            service.assert_called_once_with("show")
+        self.assertEqual(STAGE.current_revision(self.prefix), candidate.name)
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_local_repeat_preserves_new_journal(self):
+        _, candidate = self.interrupted_local_start()
+        journal = self.prefix / STAGE.JOURNAL
+        raw = journal.read_bytes()
+        journal.unlink()
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+
+        def verify(prefix, revision, *, legacy):
+            self.assertTrue(legacy)
+            STAGE.write_journal(prefix, json.loads(raw))
+            return active
+
+        with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, candidate.name)
+            service.assert_called_once_with("show")
+        self.assertEqual(journal.read_bytes(), raw)
+        self.assertEqual(STAGE.current_revision(self.prefix), candidate.name)
+        self.assertFalse((self.prefix / "previous").is_symlink())
+
+    def test_local_repeat_rejects_service_drift_without_restart(self):
+        STAGE.stage(self.source, self.sha, self.prefix)
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        for change in ({"MainPID": "456"}, {"ControlPID": "77"}, {"ActiveState": "deactivating"}):
+            with self.subTest(change=change), patch.object(
+                    STAGE, "local_service", return_value=dict(active, **change)) as service, patch.object(
+                    STAGE, "verify_local", return_value=active):
+                with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                    STAGE.local_converge(self.prefix, self.sha)
+                service.assert_called_once_with("show")
+                self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_local_repeat_rejects_initial_control_process_even_if_later_idle(self):
+        STAGE.stage(self.source, self.sha, self.prefix)
+        active = {"ActiveState": "active", "MainPID": "123", "ControlPID": "0"}
+        with patch.object(STAGE, "local_service", return_value=active) as service, patch.object(
+                STAGE, "verify_local", return_value=dict(active, ControlPID="77")):
+            with self.assertRaisesRegex(RuntimeError, "local activation changed"):
+                STAGE.local_converge(self.prefix, self.sha)
+            service.assert_called_once_with("show")
+        self.assertIsNone(STAGE.read_journal(self.prefix))
+
+    def test_local_repeat_rechecks_files_without_restart(self):
+        original = STAGE.stage(self.source, self.sha, self.prefix)
+
+        def verify(prefix, revision, **kwargs):
+            (original / "run.py").unlink()
+
+        with patch.object(STAGE, "local_service") as service, patch.object(
+                STAGE, "verify_local", side_effect=verify):
+            with self.assertRaisesRegex(ValueError, "extra=0 missing=1 bytecode=0"):
+                STAGE.local_converge(self.prefix, self.sha)
+        service.assert_not_called()
 
     def test_local_convergence_preserves_immutable_releases_and_rollback(self):
         original = STAGE.stage(self.source, self.sha, self.prefix)
@@ -940,7 +1670,8 @@ class LocalMCPStartupTests(unittest.TestCase):
             "http://127.0.0.1:8770/mcp", 401, "Unauthorized", {}, None)
         for p in (
             patch.object(STAGE, "Path", return_value=root),
-            patch.object(STAGE, "local_service", return_value={"ActiveState": "active", "MainPID": "42"}),
+            patch.object(STAGE, "local_service", return_value={
+                "ActiveState": "active", "MainPID": "42", "ControlPID": "0"}),
             patch.object(STAGE, "current_revision", return_value=self.revision),
             patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=1234)),
             patch("urllib.request.build_opener", return_value=self.opener),
@@ -988,7 +1719,8 @@ class LocalMCPStartupTests(unittest.TestCase):
 
     def test_pinned_launcher_needs_no_wait(self):
         self.cmdline.read_bytes.return_value = self.argv(self.expected)
-        STAGE.verify_local(self.prefix, self.revision)
+        state = STAGE.verify_local(self.prefix, self.revision)
+        self.assertEqual(state["MainPID"], "42")
         self.assertEqual(self.now, 0)
         self.opener.open.assert_called_once()
 

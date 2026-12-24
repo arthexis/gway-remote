@@ -10,6 +10,8 @@ import tempfile
 import threading
 import unittest
 
+from tests.helpers.ansible_task_source import watchtower_source
+
 try:
     import yaml
 except ImportError:
@@ -48,7 +50,7 @@ class InvalidChallengesHandler(Handler):
 @unittest.skipUnless(yaml and shutil.which('ansible-playbook'), 'Ansible and PyYAML required')
 class RollbackProbeTests(unittest.TestCase):
     def run_probes(self, gateway_port, oauth_port, *, pointer_failure=False, unit_failure=False, restart_failure=False, wrong_issuer=False):
-        play = yaml.safe_load((ROOT / 'ansible/playbooks/watchtower-mcp.yml').read_text())
+        play = yaml.safe_load(watchtower_source(ROOT / 'ansible/playbooks/watchtower-mcp.yml'))
         block = next(t for t in play[0]['tasks']
                      if t['name'] == 'Stage and activate only the dedicated MCP runtime')
         selected = [deepcopy(t) for t in block['rescue'] if t['name'] in (
@@ -140,7 +142,7 @@ class RollbackProbeTests(unittest.TestCase):
             return result
 
     def test_admission_refusals_only_emit_validated_diagnostics_and_stop_activation(self):
-        play = yaml.safe_load((ROOT / 'ansible/playbooks/watchtower-mcp.yml').read_text())
+        play = yaml.safe_load(watchtower_source(ROOT / 'ansible/playbooks/watchtower-mcp.yml'))
         admission = next(t for t in play[0]['tasks']
                          if t['name'] == 'Prepare exact runtime transition')
         diagnostic = ('watchtower_gate freeze drain_blocked dispatching=1 '

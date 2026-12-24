@@ -60,6 +60,11 @@ def _catalog(registration, requested_tool=None):
                                 stage="discovery", retryable=True) from exc
 
 
+# Start the long-tail providers early on full discovery (#820). This is
+# scheduling only. No provider, permission or cached result is added here.
+_EARLY_START = {"odoo": 0, "ocpp": 1, "webos": 2, "liturgia": 3}
+
+
 def provider_list(registrations, *, node_id, selection=None, requested_tool=None):
     """Discover all locally registered providers, isolating individual failures."""
     if type(node_id) is not str or not node_id:
@@ -97,13 +102,22 @@ def provider_list(registrations, *, node_id, selection=None, requested_tool=None
 
     # Independent stdio sessions, no shared mutable provider environment.
     # Limit process startup concurrency on small nodes; preserve input order.
+    batch_started = time.monotonic()
     if len(enabled) <= 1:
         providers = [discover(registration) for registration in enabled]
     else:
         from concurrent.futures import ThreadPoolExecutor
 
+        order = list(range(len(enabled)))
+        if selection is None and len(enabled) > 3:
+            order.sort(key=lambda i: _EARLY_START.get(enabled[i].source_id, len(_EARLY_START)))
         with ThreadPoolExecutor(max_workers=min(3, len(enabled))) as pool:
-            providers = list(pool.map(discover, enabled))
+            pending = {i: pool.submit(discover, enabled[i]) for i in order}
+            providers = [pending[i].result() for i in range(len(enabled))]
+    # Keep the outer wire envelope unchanged for older gateways.
+    batch_ms = int((time.monotonic() - batch_started) * 1000)
+    for entry in providers:
+        entry["discovery_batch_ms"] = batch_ms
     return {"node": node_id, "providers": providers}
 
 

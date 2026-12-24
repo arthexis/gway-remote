@@ -17,5 +17,5 @@ def run(entry, state_dir, *, bastion=None, runner=None, force=False):
     def invoke(_):
         remote = {'node':'gway-001', **entry}
         return coordinator.invoke(remote, observer=True, force=force)
-    return coordinator.run(fake, Path(state_dir) / 'observer', probe=True,
+    return coordinator.run(fake, Path(state_dir) / 'observer', probe=True, identity='observer',
                            bastion=bastion, runner=runner or invoke)

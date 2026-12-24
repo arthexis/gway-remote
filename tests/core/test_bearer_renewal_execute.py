@@ -39,6 +39,34 @@ class RenewalTests(unittest.TestCase):
                 send.assert_called_once()
                 self.assertEqual(json.loads(r.STATE.read_text())['operator_principal'],'c'*24)
 
+    def test_canonical_operator_reconnect_promotes_once_without_reissue(self):
+        linked = False
+
+        def status(token):
+            return {**self.status(token), 'unified_operator': True,
+                    'operator_principal': 'c' * 24, 'linked': linked and token == self.new}
+
+        with patch.object(r, 'OPERATOR_MODE', True), patch.object(r, 'remote_status', side_effect=status), \
+                patch.object(r, 'issue', return_value=self.new) as issue, patch.object(r, 'send') as send:
+            r.main()
+            pending = json.loads(r.STATE.read_text())['pending']
+            r.main()
+            self.assertEqual(json.loads(r.STATE.read_text())['phase'], 'waiting')
+            linked = True
+            r.main()
+            r.main()
+            self.assertEqual(json.loads(r.STATE.read_text()), {'phase': 'current', 'current': pending})
+            issue.assert_called_once_with(scope=None)
+            send.assert_called_once()
+
+    def test_canonical_scope_requires_bound_operator(self):
+        parent = {**self.status(self.old), 'unified_operator': True, 'operator_principal': 'c' * 24}
+        with patch.object(r, 'OPERATOR_MODE', True):
+            for invalid in ({'operator_principal': None}, {'scope': 'gway:read'},
+                            {'unified_operator': False}, {'active': False}):
+                with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                    r.validate_renewal_parent({**parent, **invalid})
+
     def test_operator_policy_cannot_upgrade_legacy_or_change_principal(self):
         with patch.object(r,'OPERATOR_MODE',True),patch.object(r,'remote_status',side_effect=self.status),patch.object(r,'issue') as issue:
             with self.assertRaises(RuntimeError): r.main()

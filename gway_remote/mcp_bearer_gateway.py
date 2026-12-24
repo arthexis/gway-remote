@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .mcp_bearer import BearerVerifier
+from . import mcp_catalog_diagnostics as catalog_diagnostics
+from . import snapshot_doctor
 from .mcp_tool_scope import required_scope
 from .activity_feed_mcp import FEED_TOOLS, FEED_NAMES, call_feed
 from .artifact_mcp import ARTIFACT_TOOLS, ARTIFACT_NAMES, EXEC_NAMES as ARTIFACT_EXEC_NAMES, INTERNAL_SOURCE, call_artifact
@@ -29,16 +31,37 @@ ALLOWED_METHODS = frozenset({"server/discover", "initialize", "notifications/ini
 ALLOWED_TOOLS = frozenset({"mcp_source_status",
     "node_list", "node_capabilities", "node_file_download", "node_exec_preview",
     "node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status",
-    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic", "node_metadata_set"})
+    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
 
-EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set"})
+EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
 from .watchtower_exec_failure_receipts import FailureReceipts, ExecutionStageError, REQUEST_ID
 EXEC_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:execute"]}]}
 READ_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:read"]}]}
 
 from .node_metadata_mcp import METADATA_TOOL, call_owner_metadata
 
+from .mcp_node_inspect import MAX_NODES, SECTIONS, inspect_nodes
+
+
+def _visible_guidance(result):
+    """Mirror only fixed public guidance. Keep the original receipt at index zero."""
+    for key in ("gway/reconciliation", "gway/recovery"):
+        meta = result.get("_meta", {})
+        if key in meta:
+            result["content"].append({"type": "text", "text": json.dumps(
+                {key: meta[key]}, separators=(",", ":"))})
+
+
 EXEC_TOOLS = (
+    {"name": "node_inspect", "_meta": EXEC_SECURITY,
+     "description": "Run bounded diagnostics on up to three eligible nodes. Select sections or omit for all. Pending requests can be read with node_result.",
+     "inputSchema": {"type": "object", "properties": {
+         "doctor": snapshot_doctor.OPTION,
+         "nodes": {"type": "array", "minItems": 1, "maxItems": MAX_NODES,
+                   "uniqueItems": True, "items": {"type": "string"}},
+         "sections": {"type": "array", "minItems": 1, "maxItems": len(SECTIONS),
+                      "uniqueItems": True, "items": {"type": "string", "enum": list(SECTIONS)}}},
+         "required": ["nodes"], "additionalProperties": False}},
     METADATA_TOOL,
     {"name": "node_exec_diagnostic", "_meta": EXEC_SECURITY,
      "description": "Read owned ledger state and bounded failure evidence; never executes.",
@@ -66,11 +89,13 @@ EXEC_TOOLS = (
      "inputSchema":{"type":"object","properties":{
          "node":{"type":"string"},"command":{"type":"string","maxLength":4096},
          "request_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
-         "wait_seconds":{"type":"integer","minimum":0,"maximum":10},
-          "profile":{"type":"string","enum":["standard","extended"],
-                     "description":"Experimental opt-in only; asynchronous. Requires gateway and node authorization."}},
+         "wait_seconds":{"type":"integer","minimum":0,"maximum":10,"description":"Use 0 for a handle immediately after dispatch. Inline polling stops early when the response budget is low."},
+         "profile":{"type":"string","enum":["standard","extended","auto"],
+                    "description":"Asynchronous. Auto requires both minima and selects the smallest allowed profile. Omit for ordinary execution."},
+         "min_runtime_seconds":{"type":"integer","minimum":1,"maximum":900,"description":"Auto only."},
+         "min_memory_mib":{"type":"integer","minimum":1,"maximum":1024,"description":"Auto only."}},
          "required":["node","command","request_id"],"additionalProperties":False}},
-    {"name":"node_result", "_meta": EXEC_SECURITY, "description":"Read the requester's bounded remote job result.",
+    {"name":"node_result", "_meta": EXEC_SECURITY, "description":"Read output using the original request_id. For active jobs, pass progress.resume_cursor as the next integer byte offset. For completed pages, use cursor until null.",
      "inputSchema":{"type":"object","properties":{
          "request_id":{"type":"string"},"cursor":{"type":"integer","minimum":0}},
          "required":["request_id"],"additionalProperties":False}},
@@ -94,8 +119,8 @@ NODE_TOOLS = (
          "required": ["node", "filename", "offset"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
     {"name": "mcp_catalog_inspect", "_meta": READ_SECURITY,
-     "description": "Inspect the live Watchtower federated MCP catalog, origin and required OAuth scope; never returns credentials or executes tools.",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+     "description": "Inspect the live Watchtower federated MCP catalog, origin and required OAuth scope; optionally compare client names and fingerprint schemas.",
+     "inputSchema": catalog_diagnostics.INSPECT_INPUT,
      "annotations": {"readOnlyHint": True}},
     {"name": "workspace_inspect", "_meta": READ_SECURITY,
      "description": "Inspect an allowlisted repository on the authenticated node; unknown evidence is explicit.",
@@ -112,10 +137,10 @@ NODE_TOOLS = (
          "required": ["node", "application"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
     {"name": "node_list", "_meta": READ_SECURITY, "description": "List active enrolled nodes and owner-declared operational metadata (read-only; unclassified is not a lab assignment).",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+     "inputSchema": {"type": "object", "properties": {"doctor": snapshot_doctor.OPTION}, "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
     {"name": "node_capabilities", "_meta": READ_SECURITY, "description": "Inspect registration capability and owner-declared operational metadata for one enrolled node; no command execution.",
-     "inputSchema": {"type": "object", "properties": {"node": {"type": "string"}},
+     "inputSchema": {"type": "object", "properties": {"doctor": snapshot_doctor.OPTION, "node": {"type": "string"}},
                      "required": ["node"], "additionalProperties": False},
      "annotations": {"readOnlyHint": True}},
     {"name": "node_exec_preview", "_meta": READ_SECURITY, "description": "Preview a shell command for an attested node; never executes.",
@@ -214,11 +239,16 @@ def _discover_catalog(federation, **kwargs):
 
 def federated_source_status(federation, *, artifact_api=None):
     """Summarize the exact node-federated routes, without exposing transport details."""
-    _, routes = _discover_catalog(federation)
+    declarations, routes = _discover_catalog(federation)
+    schemas = {tool["name"]: tool.get("inputSchema") for tool in declarations}
+    revisions = getattr(routes, "registration_revisions", {})
     sources = {}
+    contracts = {}
+    aliases = 0
     for name in sorted(routes):
         route = routes[name]
         if len(route) > 6 and route[6] == "alias":
+            aliases += 1
             continue
         candidates = route[5].values() if len(route) > 5 else (route,)
         for candidate in candidates:
@@ -229,15 +259,25 @@ def federated_source_status(federation, *, artifact_api=None):
                 "source": source, "node": node, "enabled": True,
                 "status": "available", "tools": [],
                 "withheld_execute_count": 0})
+            contracts.setdefault((node, source), {})[name] = [scope, schemas.get(name)]
             if scope == "read":
                 item["tools"].append(name)
             else:
                 item["withheld_execute_count"] += 1
-    result = {"sources": list(sources.values()),
+    for key, item in sources.items():
+        item["registration_revision"] = revisions.get(key)
+        item["contract_sha256"] = catalog_diagnostics.contract_fingerprint(contracts[key])
+    result = {"sources": list(sources.values()), "legacy_alias_count": aliases,
               "registered_count": len(sources), "discovery": "node_federation"}
     if hasattr(routes, "health"):
         result["node_discovery"] = routes.health
-        result["partial"] = any(h["state"] not in ("available", "excluded") for h in routes.health.values())
+        conflicts = getattr(routes, "withheld_conflicts", 0)
+        result["withheld_contract_count"] = conflicts
+        result["partial"] = bool(conflicts) or any(
+            h["state"] not in ("available", "excluded")
+            or (h["state"] == "available" and h.get("provider_count") !=
+                h.get("declared_provider_count", h.get("provider_count")))
+            for h in routes.health.values())
     return result
 
 
@@ -370,7 +410,8 @@ def _federated_rejection_context(stage, name, exc=None, *, detail=None,
     from .mcp_federated_catalog import FederationError
     # Only exact, reviewed exception codes survive. Other exceptions get a
     # fixed classification, including subclasses with arbitrary messages.
-    if detail not in ("invalid_node_argument", "resolver_unavailable", "ssh_exit", "runtime_error"):
+    if detail not in ("invalid_node_argument", "resolver_unavailable", "ssh_exit", "runtime_error",
+                      "provider_timeout", "provider_unavailable", "ssh_reply_exit"):
         if isinstance(exc, FederationError):
             candidate = exc.args[0] if len(exc.args) == 1 else None
             detail = (candidate if type(candidate) is str
@@ -498,6 +539,13 @@ class Handler(BaseHTTPRequestHandler):
                               separators=(",", ":")).encode("ascii")
             print(f"gway_mcp_failure code={code} incident_id={incident_id}",
                   file=sys.stderr, flush=True)
+            if federation_context is not None:
+                record = {"incident_id": incident_id, **federation_context}
+                try:
+                    print("gway_mcp_federation_failure " + json.dumps(record, separators=(",", ":")),
+                          file=sys.stderr, flush=True)
+                except OSError:
+                    pass
             if catalog_diagnostic is not None:
                 record = {"incident_id": incident_id, **catalog_diagnostic}
                 try:
@@ -812,6 +860,11 @@ class Handler(BaseHTTPRequestHandler):
                 # Classification counts are not caller admission. Report only verified
                 # capability booleans, without revealing the credential or principal.
                 selected["caller_admission"] = {"read": has_read, "execute": has_exec}
+                if has_exec and self.server.execution is not None:
+                    from .reliability_report import owner_baseline
+                    baseline = owner_baseline(self.server.registry, token, self.server.execution)
+                    if baseline is not None:
+                        selected["reliability_14d"] = baseline
                 result = {"content": [{"type": "text",
                                       "text": json.dumps(selected, separators=(",", ":"))}]}
                 if version == "2026-07-28":
@@ -832,7 +885,9 @@ class Handler(BaseHTTPRequestHandler):
                 payload.get("params", {}).get("name") == "mcp_catalog_inspect"):
             stage = "backend_request"
             try:
-                if payload["params"].get("arguments", {}) != {} or self.server.federation is None:
+                arguments = payload["params"].get("arguments", {})
+                catalog_diagnostics.validate_inspection(arguments)
+                if self.server.federation is None:
                     raise ValueError("invalid catalog request")
                 # Read the same private backend list as tools/list, then reuse
                 # the *same* trusted catalog composer and scope projection.
@@ -861,10 +916,11 @@ class Handler(BaseHTTPRequestHandler):
                     except (ValueError, TypeError, KeyError) as exc:
                         return self.reject_catalog("backend_decode", exc)
                 stage = "catalog_compose"
-                _, selected = effective_catalog(
+                public_tools, selected = effective_catalog(
                     backend_tools, federation=self.server.federation,
                     execution=self.server.execution, activity_feed=getattr(self.server, 'activity_feed', None),
                     artifact_api=getattr(self.server, 'artifact_api', None))
+                selected.update(catalog_diagnostics.comparison(public_tools, arguments))
                 result = {"content": [{"type": "text",
                                       "text": json.dumps(selected, separators=(",", ":"))}]}
                 if version == "2026-07-28":
@@ -884,13 +940,15 @@ class Handler(BaseHTTPRequestHandler):
         if payload["method"] == "tools/call" and payload.get("params", {}).get("name") in EXEC_TOOL_NAMES:
             params = payload.get("params", {})
             args = params.get("arguments", {})
+            from .execution_health import guidance
             if not has_exec:
                 denied = {
                     "content": [{"type": "text",
                                  "text": "Execution requires gway:execute authorization."}],
                     "isError": True,
-                    "_meta": {"mcp/www_authenticate": [AUTH_CHALLENGE]}
+                    "_meta": {"mcp/www_authenticate": [AUTH_CHALLENGE], "gway/recovery": guidance("auth_scope")}
                 }
+                _visible_guidance(denied)
                 if version == "2026-07-28":
                     denied = {"resultType": "complete", **denied}
                 body = json.dumps({"jsonrpc": "2.0", "id": payload.get("id"),
@@ -913,7 +971,18 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 principal = self.server.registry.execution_principal(token)
                 self._audit_execution(name, args, "received")
-                if name == "node_exec_diagnostic":
+                if name == "node_inspect":
+                    def execute_inspection(arguments):
+                        if self.server.bridge_transport is not None:
+                            return self._bridge_node_tool("node_exec", arguments, token)
+                        return self.server.execution.exec(principal=principal, **arguments)
+
+                    explain, inspection = snapshot_doctor.options(args)
+                    selected = inspect_nodes(inspection, ledger=self.server.execution.ledger,
+                                             principal=principal, execute=execute_inspection)
+                    if explain:
+                        selected = {**selected, "doctor": snapshot_doctor.diagnose(selected)}
+                elif name == "node_exec_diagnostic":
                     if set(args) != {"request_id"}:
                         raise ValueError("invalid diagnostic arguments")
                     selected = failures.inspect(args["request_id"], principal)
@@ -922,10 +991,9 @@ class Handler(BaseHTTPRequestHandler):
                     selected = call_owner_metadata(token, args)
                 elif self.server.bridge_transport is not None:
                     selected = self._bridge_node_tool(name, args, token)
-                elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds","profile"}):
-                    if "profile" in args:
-                        from .node_exec_contract import experimental_runtime_seconds
-                        experimental_runtime_seconds(args["profile"])
+                elif name == "node_exec" and {"node","command","request_id"}.issubset(args) and set(args).issubset({"node","command","request_id","wait_seconds","profile","min_runtime_seconds","min_memory_mib"}):
+                    from .node_exec_contract import validate_profile_request
+                    validate_profile_request(args)
                     selected = self.server.execution.exec(principal=principal, **args)
                 elif name in ("node_deploy", "node_deploy_status") and {"node", "application", "request_id"} <= set(args) and set(args) <= {"node", "application", "request_id", "revision"}:
                     selected = self.server.execution.deployment(
@@ -936,6 +1004,7 @@ class Handler(BaseHTTPRequestHandler):
                     selected = self.server.execution.cancel(principal=principal, **args)
                 else:
                     raise ValueError("invalid tool arguments")
+                reason = None
                 if (name == "node_exec" and type(selected) is dict
                         and type(args) is dict
                         and selected.get("request_id") == args.get("request_id")
@@ -943,12 +1012,27 @@ class Handler(BaseHTTPRequestHandler):
                         and selected.get("status") == "uncertain"
                         and selected.get("failure_stage") in (
                             "ssh_transport", "worker_readiness")):
+                    reason = selected["failure_stage"]
                     failures.record(args["request_id"], principal,
                                           selected["failure_stage"], "failure")
                     selected = {key: value for key, value in selected.items()
                                 if key != "failure_stage"}
+                if name in {"node_exec", "node_result", "node_exec_diagnostic"} and type(selected) is dict:
+                    if selected.get("reason") in ("capacity_or_admission", "capacity_exhausted", "dispatch_deadline_exhausted"):
+                        reason = selected["reason"]
+                    elif selected.get("status") in ("uncertain", "unknown") or (
+                            name == "node_exec_diagnostic" and selected.get("status") in ("failure", "blocked")):
+                        reason = reason or selected.get("stage") or "outcome_unknown"
                 self._audit_execution(name, args, "returned", selected)
                 result = {"content":[{"type":"text","text":json.dumps(selected,separators=(",",":"))}]}
+                progress = None
+                if name == "node_exec_diagnostic" and type(selected) is dict:
+                    from .watchtower_exec_failure_receipts import reconciliation
+                    progress = reconciliation(selected.get("ledger_state"))
+                if progress:
+                    result["_meta"] = {"gway/reconciliation": progress}
+                elif reason:
+                    result["_meta"] = {"gway/recovery": guidance(reason)}
             except (PermissionError, ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
                 if principal is not None:
                     self._audit_execution(name, args, "rejected")
@@ -966,6 +1050,10 @@ class Handler(BaseHTTPRequestHandler):
                         "error": "Deployment request rejected", "code": code})}], "isError": True}
                 else:
                     result = {"content":[{"type":"text","text":"Execution request rejected"}],"isError":True}
+                reason = exc.stage if isinstance(exc, ExecutionStageError) else (
+                    "deployment_unavailable" if name in {"node_deploy", "node_deploy_status"} else "outcome_unknown")
+                result["_meta"] = {"gway/recovery": guidance(reason)}
+            _visible_guidance(result)
             if version == "2026-07-28":
                 result = {"resultType":"complete", **result}
             body = json.dumps({"jsonrpc":"2.0","id":payload.get("id"),"result":result},
@@ -981,8 +1069,12 @@ class Handler(BaseHTTPRequestHandler):
         if payload["method"] == "tools/call" and payload.get("params", {}).get("name") in {"node_list", "node_capabilities", "node_file_download", "node_exec_preview", "node_deploy_preview", "node_deploy_discovery", "workspace_inspect"}:
             # The enrollment ledger lives on Watchtower. Never pass these tools
             # to gway-001, and never grant the gateway access to the root DB.
+            started = time.monotonic()
             arguments = payload["params"].get("arguments", {})
             try:
+                explain = False
+                if payload["params"]["name"] in {"node_list", "node_capabilities"}:
+                    explain, arguments = snapshot_doctor.options(arguments)
                 if self.server.bridge_transport is not None:
                     selected = self._bridge_node_tool(
                         payload["params"]["name"], arguments, token)
@@ -1002,8 +1094,14 @@ class Handler(BaseHTTPRequestHandler):
                                 and str(exc) in BridgeReadUnavailable.CODES and str(exc).startswith("deployment_")):
                             raise BridgeReadUnavailable(str(exc)) from None
                         raise
+                if (payload["params"]["name"] == "node_capabilities" and type(selected) is dict
+                        and type(selected.get("readiness")) is dict):
+                    selected["readiness"]["authorization"] = "execute_scope" if has_exec else "read_only"
+                if explain:
+                    selected = {**selected, "doctor": snapshot_doctor.diagnose(selected)}
                 result = {"content": [{"type": "text", "text": json.dumps(selected, separators=(",", ":"))}]}
             except (OSError, ValueError, PermissionError, KeyError, TypeError, json.JSONDecodeError) as exc:
+                from .execution_health import guidance
                 # Do not return exception messages: they can contain paths or credentials.
                 # WorkspaceUnavailable is a trusted local error with a fixed code.
                 from .mcp_workspace_inspect import WorkspaceUnavailable
@@ -1016,6 +1114,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"content": [{"type": "text", "text": json.dumps({
                     "error": "Node inventory or deployment preview unavailable",
                     "code": code}, separators=(",", ":"))}], "isError": True}
+                result["_meta"] = {"gway/recovery": guidance(
+                    "deployment_unavailable" if code.startswith("deployment_") else "inventory_unavailable")}
+            _visible_guidance(result)
+            if payload["params"]["name"] in {"node_capabilities", "node_list"}:
+                from .execution_health import observe_diagnostic
+                observe_diagnostic(time.monotonic() - started)
             if version == "2026-07-28":
                 result = {"resultType": "complete", **result}
             body = json.dumps({"jsonrpc": "2.0", "id": payload.get("id"), "result": result},
@@ -1285,9 +1389,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             except PermissionError:
                 return self.reject(403, reason="federated_permission_denied")
-            except (OSError, subprocess.TimeoutExpired):
+            except (OSError, subprocess.TimeoutExpired) as exc:
                 # No retry of a tool call: execution outcome may be uncertain.
-                return self.reject(503, failure_code="federation_unavailable")
+                from .mcp_provider_transport import ProviderUnavailable
+                context = None
+                if isinstance(exc, ProviderUnavailable):
+                    context = _federated_rejection_context(
+                        rejection_stage, name, detail=exc.code,
+                        route=rejection_route, arguments=arguments)
+                    context["target_node"] = exc.node
+                    context["relay_request_id"] = exc.request_id
+                return self.reject(503, failure_code="federation_unavailable",
+                                   federation_context=context)
             except (RuntimeError, subprocess.CalledProcessError) as exc:
                 from .mcp_provider_transport import ProviderSSHExit
 
@@ -1300,6 +1413,16 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(exc, ProviderSSHExit):
                     context["target_node"] = exc.node
                     context["relay_request_id"] = exc.request_id
+                    if exc.reply_state is not None:
+                        context["reply_state"] = exc.reply_state
+                    if exc.ssh_hint is not None:
+                        context["ssh_hint"] = exc.ssh_hint
+                    if exc.reply_exit:
+                        # A complete matching reply proves only that the node
+                        # emitted an envelope. Never return it after SSH fails.
+                        context["detail"] = "ssh_reply_exit"
+                        return self.reject(503, failure_code="federation_unavailable",
+                                           federation_context=context)
                 return self.reject(403, reason="federated_transport_failure",
                                    federation_context=context)
             except (ValueError, TypeError, KeyError) as exc:

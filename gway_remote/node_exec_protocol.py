@@ -35,6 +35,7 @@ OPERATIONS = {
     "feed_provision_install": frozenset({"operation","node","request_id","principal","credential"}),
     "lcd_sound_event": frozenset({"operation", "node", "request_id", "event"}),
     "submit": frozenset({"operation", "node", "request_id", "command"}),
+    "power_summary": frozenset({"operation", "node", "request_id"}),
     "runtime_profiles": frozenset({"operation", "node", "request_id"}),
     "submit_profile": frozenset({"operation", "node", "request_id", "command", "profile", "runtime_seconds", "profile_version"}),
     "result_profile": frozenset({"operation", "node", "request_id", "cursor", "runtime_seconds", "profile_version"}),
@@ -115,6 +116,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False,
                                       or req.get("tool") != "prs"):
         raise PermissionError("reviewed repo prs guard requires exact private read")
     rid = validate_request_id(req["request_id"])
+    if op == "power_summary":
+        if host != "gway-001" or trusted_relay is not True:
+            raise PermissionError("power summary requires pinned canary relay")
+        from .power_monitor import read_snapshot
+        return {"node": host, "request_id": rid, "summary": read_snapshot()}
     if op in ("submit", "result", "cancel", "submit_profile", "result_profile", "cancel_profile"):
         from .periodic_health_contract import slot_for
         if slot_for(host, rid) is not None:
@@ -207,15 +213,31 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False,
             raise PermissionError("owner_rpc_requires_trusted_relay")
         from .mcp_owner_bound_wire import validate, reserve
         from .mcp_installed_providers import discover_installed_providers
-        from .mcp_node_providers import provider_call
+        from .mcp_node_providers import NodeProviderError, provider_call
+        from .node_exec_contract import (ABB_ARTHEXIS_TRANSIENT_ERRORS, abb_provider_scope_allowed)
         scope = validate(req, host)
         reserve(req)
         registrations = discover_installed_providers()
         if host == RELAY_ONLY_NODE:
             registrations = tuple(r for r in registrations if abb_drive_registration(r))
-        result = provider_call(registrations, provider=req["provider"],
-                               tool=req["tool"], arguments=req["arguments"],
-                               authorized_scope=scope, verified_principal=req["principal"])
+        reviewed = host == RELAY_ONLY_NODE and abb_provider_scope_allowed(req["provider"], req["tool"], scope, owner_bound=True)
+        operation = req["provider"] + "_" + req["tool"]
+        if reviewed:
+            _provider_relay_receipt(rid, operation, "received", started=protocol_started)
+        try:
+            result = provider_call(registrations, provider=req["provider"],
+                                   tool=req["tool"], arguments=req["arguments"],
+                                   authorized_scope=scope, verified_principal=req["principal"])
+        except NodeProviderError as exc:
+            if reviewed:
+                _provider_relay_receipt(rid, operation, "failed", started=protocol_started, error=exc)
+                if exc.code in ABB_ARTHEXIS_TRANSIENT_ERRORS and exc.provider == req["provider"]:
+                    # Dispatch may already have happened. Return a correlated
+                    # failure, not a retry directive or proof of no effects.
+                    return {"node": host, "request_id": rid, "error": exc.code}
+            raise
+        if reviewed:
+            _provider_relay_receipt(rid, operation, "returned", started=protocol_started)
         return {"node": host, "request_id": rid, "result": result}
     if op in ("provider_list", "provider_select", "provider_select_tool", "provider_call", "provider_read"):
         from .mcp_node_providers import NodeProviderError, dispatch_node_provider_request
@@ -238,7 +260,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False,
                 raise PermissionError("reviewed repo prs release unavailable")
         registry_ms = (time.monotonic_ns() - registry_started) // 1_000_000
         if host == RELAY_ONLY_NODE:
-            # Only exact OCPP reads or fixed Drive discovery are admitted.
+            # Only installed read-only OCPP or owner-bound Arthexis discovery.
             # Drive invocation exclusively uses the owner RPC branch above.
             registrations = tuple(r for r in registrations if abb_ocpp_registration(r) or
                                   (op == "provider_list" and abb_drive_registration(r)))
@@ -317,11 +339,12 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False,
                 "concurrent_jobs_per_node": configured_max_active()}
     if op == "runtime_profiles":
         from .node_exec_profile_policy import allowed_profiles
-        from .node_exec_worker import configured_max_active, profile_memory_capacity
+        from .node_exec_worker import configured_max_active, profile_memory_capacity, memory_delegated
         capacity = configured_max_active()
+        delegated = memory_delegated()
         profiles = {p: seconds for p, seconds in allowed_profiles(host).items()
-                    if PROFILE_SLOT_COSTS[p] <= capacity}
-        memory_capacity = profile_memory_capacity()
+                    if delegated and PROFILE_SLOT_COSTS[p] <= capacity}
+        memory_capacity = profile_memory_capacity() if delegated else 0
         return {"node": host, "request_id": rid, "profile_version": PROFILE_PROTOCOL_VERSION,
                 "profiles": profiles, "concurrent_jobs_per_node": capacity,
                 "memory_profile_version": MEMORY_PROFILE_VERSION,
@@ -414,9 +437,13 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False,
             return {'node':host,'request_id':rid,'status':'accepted'}
         return jobs.probe_result(rid)
     if op == "submit":
+        from .node_exec_worker import ExecutorBusy
         validate_command(host, req["command"])
         try:
             jobs.submit(host, req["command"], request_id=rid)
+        except ExecutorBusy:
+            return {"node": host, "request_id": rid, "status": "rejected",
+                    "reason": "capacity_exhausted"}
         except RuntimeError as exc:
             # Only an exact, locally proven worker-readiness condition is typed.
             # Never send exception text, commands or host configuration.
@@ -439,6 +466,31 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False,
     return {"node":host, "request_id":rid, "status":jobs.cancel(rid)}
 
 
+def _write_protocol_reply(raw, result, *, trusted_relay, started):
+    # Only a successfully validated serve_one reply can reach this boundary.
+    # The reviewed operation name comes from the same narrow deadline table.
+    from .mcp_provider_delivery import reviewed_operation
+
+    operation = reviewed_operation(json.loads(raw)) if trusted_relay else None
+    if operation is None:
+        print(json.dumps(result, separators=(",", ":")))
+        return 0
+    rid = result["request_id"]
+    try:
+        encoded = json.dumps(result, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError):
+        _provider_relay_receipt(rid, operation, "reply_encode_failed", started=started)
+        return 1
+    try:
+        print(encoded, flush=True)
+    except (OSError, ValueError):
+        _provider_relay_receipt(rid, operation, "reply_write_failed", started=started)
+        return 1
+    # Flush proves only local delivery to stdout, not gateway or HTTP delivery.
+    _provider_relay_receipt(rid, operation, "reply_flushed", started=started)
+    return 0
+
+
 def main():
     # SSH dispatch is not enabled by installing this module. When connected to
     # SSH, the operator must independently bind a fixed, dedicated key to this
@@ -453,10 +505,10 @@ def main():
                        and os.environ.get("SUDO_UID") == str(relay.pw_uid))
         except KeyError:
             trusted = False
-        result = serve_one(sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1),
-                           trusted_relay=trusted)
-        print(json.dumps(result, separators=(",", ":")))
-        return 0
+        started = time.monotonic_ns()
+        raw = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)
+        result = serve_one(raw, trusted_relay=trusted)
+        return _write_protocol_reply(raw, result, trusted_relay=trusted, started=started)
     except (ValueError, PermissionError, RuntimeError, OSError):
         # Never return raw command, stderr secrets, filesystem paths or tokens.
         print(json.dumps({"error":"node operation rejected"}, separators=(",", ":")))

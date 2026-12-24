@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from tests.helpers.ansible_task_source import role_source
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +46,42 @@ class ArchiveInstallerTests(unittest.TestCase):
     def install(self, **kwargs):
         return module.install(self.repo, self.root,
                               expected_uid=self.uid, **kwargs)
+
+    def test_maintenance_reuses_existing_root_transaction_lock(self):
+        lock = self.root / ".package-install.lock"
+        with self.assertRaises(FileNotFoundError):
+            with module.package_installation_lock(self.root, expected_uid=self.uid,
+                                                  existing_only=True):
+                self.fail("created missing lock")
+        self.assertFalse(lock.exists())
+        with module.package_installation_lock(self.root, expected_uid=self.uid):
+            inode = lock.stat().st_ino
+            with self.assertRaises(BlockingIOError):
+                with module.package_installation_lock(self.root, expected_uid=self.uid,
+                                                      existing_only=True):
+                    self.fail("maintenance raced installer")
+        with module.package_installation_lock(self.root, expected_uid=self.uid,
+                                              existing_only=True):
+            with self.assertRaises(BlockingIOError):
+                with module.package_installation_lock(self.root, expected_uid=self.uid):
+                    self.fail("installer raced maintenance")
+        self.assertEqual(lock.stat().st_ino, inode)
+
+    def test_maintenance_rejects_alias_and_unsafe_mode(self):
+        lock = self.root / ".package-install.lock"
+        lock.touch(mode=0o600)
+        alias = self.root / "alias"
+        os.link(lock, alias)
+        with self.assertRaises(PermissionError):
+            with module.package_installation_lock(self.root, expected_uid=self.uid,
+                                                  existing_only=True):
+                self.fail("hardlinked lock accepted")
+        alias.unlink()
+        lock.chmod(0o644)
+        with self.assertRaises(PermissionError):
+            with module.package_installation_lock(self.root, expected_uid=self.uid,
+                                                  existing_only=True):
+                self.fail("public lock accepted")
 
     def test_guarded_fresh_install_under_private_umask(self):
         from gway_remote import node_exec_worker as w
@@ -88,11 +125,13 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertTrue(exc.exception.__suppress_context__)
 
     def test_bound_executor_prerequisites_precede_guard_without_cutover(self):
-        tasks = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
-        prep = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
+        prep = role_source(ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml")
         self.assertLess(tasks.index("Prepare already selected executor before guarded package activation"),
                         tasks.index("Install committed application package"))
-        self.assertIn("gway_preinstall_identity.stat.exists", tasks)
+        self.assertIn("--ordinary-bind", tasks)
+        self.assertIn("--expected-executor", tasks)
+        self.assertEqual(tasks.count("include_tasks: node-exec-selected-prerequisites.yml"), 1)
         self.assertIn("node-exec-selected-prerequisites.yml", tasks)
         self.assertIn("Start selected executor user manager", prep)
         self.assertIn("/var/lib/gway-remote-exec-", prep)
@@ -108,6 +147,45 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertEqual((link / "__main__.py").read_text(), "answer = 1\n")
         self.assertFalse(self.install()["changed"])
         self.assertEqual(self.install()["sha256"], initial["sha256"])
+
+    def test_existing_release_drift_rejected_and_legacy_manifest_backfilled(self):
+        installed = self.install()
+        package = self.root / ".package-releases" / installed["sha256"] / "gway_remote"
+        manifest = package.parent / "SOURCE.json"
+        original = manifest.read_bytes()
+        manifest.unlink()
+        self.assertTrue(self.install()["changed"])
+        self.assertEqual(manifest.read_bytes(), original)
+        self.assertFalse(self.install()["changed"])
+        cache = package / "__pycache__"
+        cache.mkdir(mode=0o755)
+        cache.chmod(0o755)  # fixture must not depend on the runner umask
+        bytecode = cache / "__main__.cpython-311.pyc"
+        bytecode.write_bytes(b"protected cache")
+        bytecode.chmod(0o644)
+        self.assertFalse(self.install()["changed"])
+        main = package / "__main__.py"
+        main.write_text("changed = True\n")
+        with self.assertRaisesRegex(ValueError, "differs from committed source"):
+            self.install()
+        self.assertEqual(main.read_text(), "changed = True\n")
+        self.assertEqual(os.readlink(self.root / "gway_remote"),
+                         f".package-releases/{installed['sha256']}/gway_remote")
+
+    def test_existing_inactive_release_drift_refuses_pointer_switch(self):
+        old = self.install()
+        original = self.repo / "gway_remote/__main__.py"
+        original.write_text("answer = 2\n")
+        self.commit()
+        new = self.install()
+        old_file = self.root / ".package-releases" / old["sha256"] / "gway_remote/__main__.py"
+        old_file.write_text("unreviewed = True\n")
+        subprocess.run(["git", "-C", str(self.repo), "checkout", "--detach", "HEAD^"],
+                       check=True, capture_output=True)
+        with self.assertRaisesRegex(ValueError, "differs from committed source"):
+            self.install()
+        self.assertEqual(os.readlink(self.root / "gway_remote"),
+                         f".package-releases/{new['sha256']}/gway_remote")
 
     def test_new_release_is_world_traversable_without_write_permissions(self):
         installed = self.install()
@@ -128,16 +206,18 @@ class ArchiveInstallerTests(unittest.TestCase):
         self.assertFalse(self.install()["changed"])
 
     def test_deploy_checks_real_executor_import_not_only_cli_status(self):
-        tasks = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
-        start = tasks.index("- name: Verify installed package imports as unprivileged executor")
-        task = tasks[start:].split("- name: Copy CLI installer", 1)[0]
+        tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
+        self.assertIn("node-exec-converge.yml", tasks)
+        converge = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-converge.yml").read_text()
+        task = converge.split("- name: Verify selected executor can import the installed worker", 1)[1].split("- name:", 1)[0]
+        self.assertIn("require_account()", task)
         self.assertIn("gway_remote_exec_run_user", task)
         self.assertIn("gway_remote.node_exec_worker", task)
         self.assertIn("PYTHONPATH={{ gway_remote_install_root }}", task)
         self.assertIn("changed_when: false", task)
 
     def test_executor_selection_uses_configured_roles_not_hostname(self):
-        tasks = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml").read_text()
+        tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/node-exec-selected-prerequisites.yml")
         selection = tasks.split("- name: Look up selected existing executor account", 1)[0]
         self.assertIn("gway_remote_exec_run_user == gway_remote_resolved_executor_user", selection)
         self.assertIn("gway_remote_exec_run_user != 'root'", selection)
@@ -148,22 +228,27 @@ class ArchiveInstallerTests(unittest.TestCase):
 
     def test_fast_path_uses_root_owned_identity_and_no_hardcoded_exec_user(self):
         script = (ROOT / "deploy.sh").read_text()
-        self.assertIn("verify_node_worker_import()", script)
-        self.assertIn('verify_node_worker_import; then', script)
-        self.assertIn('os.O_NOFOLLOW', script)
-        self.assertIn('info.st_uid != 0 or info.st_mode & 0o022', script)
-        self.assertIn('user = obj["user"]', script)
-        self.assertIn('pwd.getpwnam(user).pw_uid == 0', script)
-        self.assertIn('print(user)', script)
-        self.assertNotIn('sys.argv[1] == "gway-001"', script)
-        self.assertIn('if [ "$selected" = "$(id -un)" ]; then', script)
-        self.assertIn('sudo -n -u "$selected"', script)
-        self.assertNotIn('sudo -n -u gway-exec', script)
-        self.assertIn('Missing policy', script)
+        helper = (ROOT / "gway_remote/deploy_entrypoint.py").read_text()
+        identity = (ROOT / "gway_remote/node_exec_identity.py").read_text()
+        explicit = identity.split("def required_selected_user", 1)[1].split("def state_dir", 1)[0]
+        self.assertIn('deploy_helper can-skip "$revision"', script)
+        self.assertIn("and verify_node_worker_import()", helper)
+        self.assertIn("selected = required_selected_user()", helper)
+        self.assertIn("os.O_NOFOLLOW", explicit)
+        self.assertIn("info.st_uid != 0 or info.st_mode & 0o022", explicit)
+        self.assertIn('set(payload) != {"user"}', explicit)
+        self.assertIn('validated_account(payload["user"])', explicit)
+        self.assertIn("account.pw_uid == 0", identity)
+        self.assertNotIn("return DEFAULT_USER", explicit)
+        self.assertNotIn('node == "gway-001"', helper)
+        self.assertIn("if selected != operator:", helper)
+        self.assertIn('["sudo", "-n", "-u", selected, *command]', helper)
+        self.assertNotIn('["sudo", "-n", "-u", "gway-exec"', helper)
+        self.assertIn("Missing policy", explicit)
 
     def test_dormant_executor_installs_account_scoped_polkit_deny(self):
         tasks = (ROOT / "ansible/roles/gway_remote/tasks/node-exec-prepare.yml").read_text()
-        main = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        main = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
         self.assertIn("include_tasks: node-exec-prepare.yml", main)
         self.assertIn("gway-[0-9]+", main)
         self.assertIn("/etc/polkit-1/rules.d/00-gway-exec-deny.rules", tasks)
@@ -611,7 +696,7 @@ class ArchiveInstallerTests(unittest.TestCase):
             self.install()
 
     def test_role_uses_one_archive_install_and_preserves_cli_gate(self):
-        tasks = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        tasks = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
         self.assertIn("scripts/install-package-archive.py", tasks)
         self.assertIn("changed_when: gway_remote_source.rc == 0 and ((gway_remote_source.stdout | from_json).changed | bool)", tasks)
         self.assertNotIn('src: "{{ playbook_dir }}/../gway_remote/"', tasks)

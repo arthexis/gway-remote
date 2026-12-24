@@ -37,10 +37,17 @@ import kotlinx.coroutines.withContext
 /** Wrap the existing Home scroll container; do not introduce a nested scroller. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun FeedRefreshHost(content: @Composable (Long, (Boolean) -> Unit) -> Unit) {
+internal fun FeedRefreshHost(
+    onRefreshHome: () -> Unit,
+    content: @Composable (Long, (Boolean) -> Unit) -> Unit
+) {
     var request by remember { mutableLongStateOf(0L) }
     var refreshing by remember { mutableStateOf(false) }
-    val refresh: () -> Unit = { if (!refreshing) request++ }
+    val refresh: () -> Unit = {
+        // A release check is independent of feed credentials and feed loading.
+        onRefreshHome()
+        if (!refreshing) request++
+    }
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = refresh,

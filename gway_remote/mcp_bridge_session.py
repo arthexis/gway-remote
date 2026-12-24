@@ -144,11 +144,12 @@ class SessionBridgeDispatch:
             raise PermissionError("execution unavailable")
         if (operation == "execution.start"
                 and {"node", "command", "request_id"} <= set(args)
-                and set(args) <= {"node", "command", "request_id", "wait_seconds", "profile"}):
+                and set(args) <= {"node", "command", "request_id", "wait_seconds", "profile",
+                                  "min_runtime_seconds", "min_memory_mib"}):
+            from .node_exec_contract import validate_profile_request, PROFILE_START_WORK_SECONDS
+            validate_profile_request(args)
             if "profile" in args:
                 import time
-                from .node_exec_contract import experimental_runtime_seconds, PROFILE_START_WORK_SECONDS
-                experimental_runtime_seconds(args["profile"])
                 # Signed ingress timestamp is second-granular; count elapsed
                 # bridge time conservatively, never extend due to clock skew.
                 elapsed = max(0, time.time() - envelope["issued_at"])
@@ -173,4 +174,3 @@ class SessionBridgeDispatch:
                     raise BridgeReadUnavailable(code) from None
                 raise
         raise InvalidBridgeRequest("unsupported operation or arguments")
-

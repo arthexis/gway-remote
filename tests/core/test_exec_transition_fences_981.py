@@ -421,7 +421,7 @@ class TransitionFences981(unittest.TestCase):
                     else:
                         self.fail(op)
                 tx.call=call
-                with patch.object(identity,"selected_user",side_effect=lambda:selected[0]),patch.object(identity,"validated_account"):
+                with patch.object(identity,"selected_user",side_effect=lambda:selected[0]),patch.object(identity,"validated_account"),patch("gway_remote.node_exec_identity.validated_account"):
                     token=tx.begin("target")
                     self.assertEqual(tx.read()["phase"],"pending")
                     for j in accounts.values():
@@ -460,7 +460,7 @@ class TransitionFences981(unittest.TestCase):
                 raise RuntimeError("synthetic lost acknowledgement")
             jobs.freeze_empty_identity(token)
         tx.call=call
-        with patch.object(identity,"selected_user",return_value="previous"),patch.object(identity,"validated_account"):
+        with patch.object(identity,"selected_user",return_value="previous"),patch.object(identity,"validated_account"),patch("gway_remote.node_exec_identity.validated_account"):
             with self.assertRaisesRegex(RuntimeError,"lost acknowledgement"):
                 tx.begin("target")
             journal=tx.read()

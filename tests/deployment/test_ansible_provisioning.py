@@ -1,10 +1,11 @@
 import unittest
+from tests.helpers.ansible_task_source import role_source
 from pathlib import Path
 
 
 class ProvisioningTests(unittest.TestCase):
     def test_role_only_installs_cli_and_checks_status(self):
-        tasks = Path("ansible/roles/gway_remote/tasks/main.yml").read_text()
+        tasks = role_source(Path("ansible/roles/gway_remote/tasks/main.yml"))
         self.assertIn("install-cli.sh", tasks)
         status = tasks.split("- name: Verify read-only status JSON as runner user", 1)[1].split("\n- name:", 1)[0]
         self.assertIn("- /usr/local/bin/gway-remote", status)
@@ -27,7 +28,7 @@ class ProvisioningTests(unittest.TestCase):
 
     def test_seed_installer_is_shipped_but_not_executed(self):
         """Deployment must deliver the reviewed script without applying it."""
-        source = Path("ansible/roles/gway_remote/tasks/main.yml").read_text()
+        source = role_source(Path("ansible/roles/gway_remote/tasks/main.yml"))
         heading = "- name: Install opt-in Agent Ops seed workspace configurator"
         self.assertEqual(source.count(heading), 1)
         section = source.split(heading, 1)[1].split("\n- name:", 1)[0]
@@ -40,7 +41,7 @@ class ProvisioningTests(unittest.TestCase):
         self.assertNotIn("cmd: sh {{ gway_remote_install_root }}/scripts/configure-agent-seed-workspace.sh", source)
 
     def test_agentops_policy_has_real_newline_not_literal_escape(self):
-        source = Path("ansible/roles/gway_remote/tasks/main.yml").read_text()
+        source = role_source(Path("ansible/roles/gway_remote/tasks/main.yml"))
         section = source.split("- name: Install AgentOps repository policy", 1)[1].split("\n- name:", 1)[0]
         self.assertIn("content: |", section)
         self.assertIn("gway_agent_allowed_repos | join", section)
@@ -57,12 +58,35 @@ class ProvisioningTests(unittest.TestCase):
         self.assertIn("gway_remote", playbook)
 
     def test_sound_helper_is_provisioned_root_owned(self):
-        tasks = Path("ansible/roles/gway_remote/tasks/main.yml").read_text()
+        tasks = role_source(Path("ansible/roles/gway_remote/tasks/appliance-auxiliary.yml"))
         self.assertIn("scripts/gway-promote-sound", tasks)
         self.assertIn("dest: /usr/local/sbin/gway-promote-sound", tasks)
         self.assertIn("validate: \"/usr/sbin/visudo -cf %s\"", tasks)
         self.assertIn("gway_remote_runner_user", tasks)
         self.assertIn('mode: "0440"', tasks)
+        import yaml
+        import shlex
+        task = next(t for t in yaml.safe_load(tasks)
+                    if t.get("name") == "Install fixed-purpose public sound helper")
+        copy = task["ansible.builtin.copy"]
+        self.assertEqual(copy["dest"], "/usr/local/sbin/gway-promote-sound")
+        self.assertEqual((copy["owner"], copy["group"], copy["mode"]),
+                         ("root", "root", "0755"))
+        argv = shlex.split(copy["validate"])
+        self.assertEqual(argv[:2], ["/usr/bin/python3", "-c"])
+        self.assertIn("ast.parse", argv[2])
+        self.assertEqual(argv[-1], "%s")
+
+    def test_remote_only_skips_auxiliary_tasks_not_core_executor(self):
+        import yaml
+        tasks = yaml.safe_load(role_source(Path("ansible/roles/gway_remote/tasks/main.yml")))
+        guarded = next(t for t in tasks if t.get("ansible.builtin.include_tasks") == "appliance-auxiliary.yml")
+        self.assertEqual(guarded["when"], "not (gway_remote_minimal_bootstrap | default(false) | bool)")
+        core = [t.get("ansible.builtin.include_tasks") for t in tasks if t is not guarded]
+        self.assertIn("node-exec-converge.yml", core)
+        self.assertNotIn("node-exec-select.yml", core)
+        self.assertIn("node-exec-relay.yml", core)
+        self.assertIn("node-mcp-deploy.yml", core)
 
 
 if __name__ == "__main__":

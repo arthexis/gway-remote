@@ -1,0 +1,13 @@
+---
+- name: Verify the new complete Nginx configuration
+  become: true
+  ansible.builtin.command:
+    argv: [nginx, -t]
+  changed_when: false
+
+- name: Reload HTTPS gateway only if the managed route changed
+  become: true
+  ansible.builtin.systemd:
+    name: nginx.service
+    state: reloaded
+  when: watchtower_route_change.changed

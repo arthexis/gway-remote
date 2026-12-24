@@ -51,6 +51,103 @@ class Transport:
 
 
 class CanonicalHTTPTests(unittest.TestCase):
+    def test_abb_provider_outage_is_not_an_authentication_failure(self):
+        from gway_remote.mcp_provider_transport import ProviderUnavailable
+        node = "ocpp-abb-1"
+        lookup = "arthexis__arthexis_drive_issue_lookup"
+        inspect = "arthexis__arthexis_drive_inspect"
+
+        class ABBTransport:
+            status = "provider_unavailable"
+            forwarded = []
+            def invoke(self, target, request, *, trusted_scope):
+                if target != node or request["operation"] != "provider_list":
+                    raise AssertionError("unexpected route")
+                tools = [
+                    {"name": name, "inputSchema": {"type": "object"},
+                     "annotations": {"readOnlyHint": scope == "read", "destructiveHint": False,
+                                     "idempotentHint": True, "openWorldHint": False}}
+                    for name, scope in {"arthexis_drive_issue_lookup": "execute", "arthexis_drive_inspect": "read"}.items()
+                ]
+                response = reply(node, source="arthexis", tools=tools)
+                provider = response["providers"][0]
+                if self.status != "available":
+                    provider.update(status="unavailable", tools=[], error={
+                        "provider": "arthexis", "code": self.status, "stage": "initialize",
+                        "retryable": False})
+                return response
+            def invoke_principal(self, target, request, *, trusted_scope, verified_principal):
+                self.forwarded.append((target, request["tool"], trusted_scope))
+                if self.fail_on_call:
+                    raise ProviderUnavailable(target, "f"*32, "provider_unavailable")
+                return {"content": [{"type": "text", "text": "{}"}],
+                        "structuredContent": {}, "isError": False}
+
+        transport = ABBTransport()
+        transport.fail_on_call = False
+        federation = FederatedProviders(transport=transport, nodes=lambda: (node,), canonical=True)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            read = registry.issue()
+            restricted = registry.issue(scope="gway:feed-publish", operator_approved=True)
+            parent = registry.issue(scope="gway:execute", operator_approved=True)
+            execute = registry.issue(scope="gway:execute", parent_id=parent.split("_", 2)[1])
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                    def call(name, args, token):
+                        try:
+                            with urlopen(bearer_post(endpoint, mcp_call(name, args), token),
+                                         timeout=3) as response:
+                                return response.status, json.loads(response.read())
+                        except HTTPError as exc:
+                            with exc:
+                                body = exc.read()
+                                return exc.code, json.loads(body) if body else None
+                    # Cold outage: unknown tools cannot be classified as known.
+                    self.assertEqual(call(lookup, {"node": node}, execute)[0], 403)
+                    # Warm discovery records names, but must not route from history.
+                    transport.status = "available"
+                    federation.discover()
+                    transport.status = "provider_unavailable"
+                    self.assertEqual(call(lookup, {"node": node}, execute)[0], 503)
+                    self.assertEqual(call(inspect, {"node": node}, read)[0], 503)
+                    self.assertEqual(call(lookup, {"node": node}, restricted)[0], 401)
+                    for name, args in ((lookup, {}), (lookup, {"node": "gway-001"}),
+                                       ("arthexis__unknown_tool", {"node": node})):
+                        self.assertEqual(call(name, args, execute)[0], 403)
+                    transport.status = "permission_denied"
+                    self.assertEqual(call(lookup, {"node": node}, execute)[0], 403)
+                    transport.status = "provider_timeout"
+                    self.assertEqual(call(lookup, {"node": node}, execute)[0], 503)
+                    self.assertEqual(transport.forwarded, [])
+                    # A fresh valid catalog recovers naturally, without stale dispatch.
+                    transport.status = "available"
+                    self.assertEqual(call(lookup, {"node": node}, execute)[0], 200)
+                    self.assertEqual(transport.forwarded, [(node, "arthexis_drive_issue_lookup", "execute")])
+                    # The provider may disappear between admission and dispatch.
+                    transport.fail_on_call = True
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr):
+                        status, body = call(lookup, {"node": node, "locator": "private-locator"}, execute)
+                    self.assertEqual(status, 503)
+                    self.assertEqual(body["error"]["code"], "federation_unavailable")
+                    self.assertEqual(len(transport.forwarded), 2)
+                    rows = [json.loads(line.split(" ", 1)[1]) for line in stderr.getvalue().splitlines()
+                            if line.startswith("gway_mcp_federation_failure ")]
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0]["incident_id"], body["error"]["incident_id"])
+                    self.assertEqual(rows[0]["relay_request_id"], "f"*32)
+                    self.assertEqual(rows[0]["detail"], "provider_unavailable")
+                    self.assertNotIn("private-locator", stderr.getvalue())
+                    self.assertNotIn(execute, stderr.getvalue())
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
     def test_transport_rejection_correlates_verified_route_without_retry(self):
         transport = Transport()
         federation = FederatedProviders(transport=transport,
@@ -96,6 +193,90 @@ class CanonicalHTTPTests(unittest.TestCase):
                         "ssh_exit_status": 255,
                         "tool": "agentops__status", "target_node": "gway-004",
                     })
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
+    def test_reviewed_ssh_exit_requires_positive_reply_evidence_for_503(self):
+        from types import SimpleNamespace
+        from gway_remote.mcp_provider_transport import ProviderTransport
+        from gway_remote.watchtower_exec_transport import SSHTransport
+
+        node = SimpleNamespace(node="gway-001", known_hosts="/tmp/private-hosts",
+                               ssh_host_alias="gway-001", identity_file="/tmp/private-key",
+                               remote_user="gway-relay", wireguard_address="10.90.0.2")
+        calls = []
+        case = {"state": "correlated"}
+        advertised = reply(node.node, source="repo", tools=[
+            {"name": "symbols", "inputSchema": {"type": "object"},
+             "annotations": {"readOnlyHint": True}}])
+
+        def run(argv, *, input, **kwargs):
+            payload = json.loads(input)
+            if payload["operation"] == "provider_list":
+                return SimpleNamespace(stdout=json.dumps(
+                    {"node": node.node, "request_id": payload["request_id"],
+                     "result": advertised}).encode())
+            self.assertEqual(payload["operation"], "provider_read")
+            calls.append(payload)
+            result = {"node": node.node, "request_id": payload["request_id"],
+                      "result": {"private": "private-result"}}
+            if case["state"] == "wrong_id":
+                result["request_id"] = "0"*32
+            output = (json.dumps(result) + "\n").encode()
+            if case["state"] == "absent" or case["state"] == "authentication":
+                output = b""
+            stderr = (b"gway-relay@10.90.0.2: Permission denied (publickey)."
+                      if case["state"] == "authentication" else b"private-stderr")
+            if case["state"] == "success":
+                return SimpleNamespace(stdout=output)
+            raise subprocess.CalledProcessError(255, ["private-command"], output=output, stderr=stderr)
+
+        federation = FederatedProviders(transport=ProviderTransport(SSHTransport(node, run=run)),
+                                        nodes=lambda: (node.node,), canonical=True)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            token = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                    for index, (state, status) in enumerate((
+                            ("correlated", 503), ("wrong_id", 403), ("absent", 403),
+                            ("authentication", 403), ("success", 200)), start=1):
+                        case["state"] = state
+                        logs = io.StringIO()
+                        request = bearer_post(endpoint, mcp_call("repo__symbols",
+                            {"node": node.node, "name": "private-symbol"}), token)
+                        with redirect_stderr(logs):
+                            if status == 200:
+                                with urlopen(request, timeout=3) as response:
+                                    self.assertEqual(response.status, 200)
+                            else:
+                                with self.assertRaises(HTTPError) as caught:
+                                    urlopen(request, timeout=3)
+                                with caught.exception as response:
+                                    self.assertEqual(response.code, status)
+                                    body = response.read()
+                                    if status == 503:
+                                        incident = json.loads(body)["error"]
+                                        self.assertEqual(incident["code"], "federation_unavailable")
+                                    else:
+                                        self.assertEqual(body, b"")
+                        self.assertEqual(len(calls), index)
+                        if status == 503:
+                            row = next(json.loads(line.split(" ", 1)[1])
+                                       for line in logs.getvalue().splitlines()
+                                       if line.startswith("gway_mcp_federation_failure "))
+                            self.assertEqual(row["detail"], "ssh_reply_exit")
+                            self.assertEqual(row["relay_request_id"], calls[-1]["request_id"])
+                            self.assertEqual(row["incident_id"], incident["incident_id"])
+                            self.assertEqual(row["reply_state"], "correlated_result")
+                        for private in (token, "private-command", "private-stderr",
+                                        "private-symbol", "private-result", "10.90.0.2"):
+                            self.assertNotIn(private, logs.getvalue())
                 finally:
                     gateway.shutdown()
                     thread.join()

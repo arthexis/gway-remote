@@ -10,6 +10,8 @@ cleanup() {
     sudo systemctl stop "$worker.service" "$recovery" 2>/dev/null || true
     sudo rm -f "/run/systemd/system/$recovery"
     sudo systemctl daemon-reload
+    # Privileged stage-only fixture is intentionally root-owned.
+    sudo rm -rf -- "$root/privileged-stage"
     rm -rf "$root"
 }
 trap cleanup EXIT
@@ -148,7 +150,25 @@ stager="$PWD/scripts/stage-mcp-runtime.py"
 # Any attempt to run a mutable checkout or the newer revision fails.
 source_root="$root/repo"
 git init -q "$source_root"
-mkdir -p "$source_root/ansible/playbooks"
+mkdir -p "$source_root/ansible/playbooks" "$source_root/scripts" \
+    "$source_root/gway_remote" "$source_root/deploy/mcp-bearer"
+cp "$stager" "$source_root/scripts/stage-mcp-runtime.py"
+cp "$PWD/gway_remote/release_artifacts.py" "$source_root/gway_remote/"
+touch "$source_root/gway_remote/__init__.py"
+cp "$PWD/gway_remote/node_exec_contract.py" "$source_root/gway_remote/"
+cat > "$source_root/gway_remote/__main__.py" <<'PY'
+import os
+from .node_exec_contract import SCHEMA_VERSION
+print(os.geteuid())
+PY
+cat > "$source_root/gway_remote/mcp_health_probe_recovery.py" <<'PY'
+from .node_exec_contract import SCHEMA_VERSION
+from .missing_probe_fixture import fail
+PY
+for module in mcp_http mcp_bearer_gateway mcp_link_http periodic_execution_health agentops_coordination agentops_status_channel; do
+    printf '# isolated fixture\n' > "$source_root/gway_remote/$module.py"
+done
+printf '[Service]\n' > "$source_root/deploy/mcp-bearer/fixture.service"
 play="$source_root/ansible/playbooks/watchtower-mcp.yml"
 cat > "$play" <<'YML'
 - hosts: localhost
@@ -168,6 +188,19 @@ cat > "$play" <<'YML'
         argv: [git, -C, "{{ playbook_dir }}", rev-parse, HEAD]
       register: pinned
       changed_when: false
+    - name: Stage from the operator checkout as root (no activation)
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, "{{ playbook_dir }}/../../scripts/stage-mcp-runtime.py",
+               --source, "{{ playbook_dir }}/../..", --revision, "{{ pinned.stdout }}",
+               --prefix, "{{ lookup('env', 'FIXTURE_DIR') }}/privileged-stage", --stage-only]
+      changed_when: false
+    - name: Confirm the operator-owned checkout is still unchanged
+      ansible.builtin.command:
+        argv: [git, -C, "{{ playbook_dir }}", status, --porcelain, --untracked-files=all]
+      register: checkout_status
+      changed_when: false
+      failed_when: checkout_status.stdout != ""
     - name: Record the observed commit inside the disposable fixture
       ansible.builtin.copy:
         content: "{{ pinned.stdout }}"
@@ -199,6 +232,52 @@ sudo systemd-run --unit="$name-handoff" --wait --collect --uid="$(id -un)" \
     exit 1
 }
 test "$(cat "$root/observed")" = "$revision"
+test -f "$root/privileged-stage/releases/$revision/manifest.json"
+test ! -e "$root/privileged-stage/current"
+# Exercise only the disposable root-owned release, never a live service.
+sudo -n unshare --net -- /usr/bin/python3 -I -B - "$root/privileged-stage" "$revision" "$(id -u)" "$(id -g)" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+prefix, revision, uid, gid = sys.argv[1:]
+release = Path(prefix) / "releases" / revision
+assert os.geteuid() == 0 and int(uid) > 0 and int(gid) > 0
+manifest = release / "manifest.json"
+seal = manifest.read_bytes()
+record = json.loads(seal)
+assert record["revision"] == revision
+
+def verify():
+    assert manifest.read_bytes() == seal
+    observed = {}
+    for path in release.rglob("*"):
+        info = path.lstat()
+        assert info.st_uid == 0 and not info.st_mode & 0o022 and not path.is_symlink()
+        if path.is_dir():
+            assert path.name != "__pycache__"
+        elif path != manifest:
+            assert path.is_file()
+            observed[str(path.relative_to(release))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert observed == record["sha256"]
+
+verify()
+for identity in ({}, {"user": int(uid), "group": int(gid), "extra_groups": []}):
+    for command in ("--check", "cli", "probe_recovery"):
+        result = subprocess.run(["/usr/bin/python3", "-I", str(release / "run.py"), command],
+                                cwd="/", env={}, capture_output=True, text=True, timeout=10, **identity)
+        verify()
+        if command == "probe_recovery":
+            assert result.returncode != 0 and "missing_probe_fixture" in result.stderr, result.stderr
+        elif command == "cli":
+            assert result.returncode == 0 and result.stdout.strip() == str(identity.get("user", 0)), result.stderr
+        else:
+            assert result.returncode == 0 and "MCP runtime imports OK" in result.stdout, result.stderr
+print("Verified sealed imports as root and restricted runner, including failed probe imports.")
+PY
 flock -n "$root/deploy.lock" true
 echo "Verified pinned Ansible playbook and competing lock exclusion under systemd."
 sudo tee "/run/systemd/system/$recovery" >/dev/null <<EOF

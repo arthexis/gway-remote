@@ -8,8 +8,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: gway-001-appliance-report
+  group: gway-001-deployment
   cancel-in-progress: false
+  queue: max
 
 jobs:
   admission:
@@ -98,7 +99,7 @@ jobs:
     needs: plan
     if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
-    timeout-minutes: 40
+    timeout-minutes: 56
     steps:
       - name: Require current main revision
         env:
@@ -128,6 +129,12 @@ jobs:
             [[ "$observed" == "releases/$PUSH_BEFORE" || "$observed" == "releases/$GITHUB_SHA" ]]
           fi
       - run: bash scripts/deploy-backend-local.sh
+      - name: Report optional fleet LCD release alignment
+        shell: bash
+        run: |
+          if ! /usr/bin/python3 -I -B scripts/check-fleet-lcd-release.py; then
+            echo "::warning::Review 001 fleet LCD unit files and loaded command per docs/operations/backend-deployment.md before any separate repair."
+          fi
 
   deploy-watchtower-parallel:
     needs: [admission, plan]
@@ -163,7 +170,6 @@ jobs:
           fi
       - run: bash scripts/deploy-backend-watchtower.sh
         env:
-          GWAY_WATCHTOWER_LOCAL: 'true'
           GWAY_DEPLOY_PARALLEL: ${{ needs.plan.outputs.parallel }}
           PUSH_BEFORE: ${{ github.event.before }}
 
@@ -201,7 +207,6 @@ jobs:
           fi
       - run: bash scripts/deploy-backend-watchtower.sh
         env:
-          GWAY_WATCHTOWER_LOCAL: 'true'
           GWAY_DEPLOY_PARALLEL: ${{ needs.plan.outputs.parallel }}
           PUSH_BEFORE: ${{ github.event.before }}
 
@@ -210,15 +215,24 @@ jobs:
     if: always() && !cancelled() && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true' && needs.deploy-local.result == 'success' && ((needs.plan.outputs.parallel == 'true' && needs.deploy-watchtower-parallel.result == 'success') || (needs.plan.outputs.parallel == 'false' && needs.deploy-watchtower-sequential.result == 'success'))
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 5
+    outputs:
+      superseded_by: ${{ steps.current.outputs.superseded_by }}
     steps:
       - name: Require current main revision
+        id: current
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          test "$TARGET_SHA" = "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+          observed="$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')"
+          [[ "$observed" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$TARGET_SHA" != "$observed" ]]; then
+            echo "superseded_by=$observed" >> "$GITHUB_OUTPUT"
+            echo "::error::Main advanced to $observed before joint verification. Do not replay this run."
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -244,6 +258,9 @@ jobs:
           PARALLEL: ${{ needs.deploy-watchtower-parallel.result }}
           SEQUENTIAL: ${{ needs.deploy-watchtower-sequential.result }}
           VERIFY: ${{ needs.verify.result }}
+          SUPERSEDED_BY: ${{ needs.verify.outputs.superseded_by }}
+          DEPLOY: ${{ needs.admission.outputs.deploy }}
+          WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}
         shell: bash
         run: |
           set -euo pipefail
@@ -254,6 +271,18 @@ jobs:
           esac
           {
             printf '## Deployment execution\n\n'
+            if [[ "$VERIFY" == failure && "$SUPERSEDED_BY" =~ ^[0-9a-f]{40}$ ]]; then
+              printf 'Installed, unverified. Main advanced to `%s`. Do not replay.\n\n' "$SUPERSEDED_BY"
+              printf 'Check a later backend run with `python3 scripts/reconcile-backend-runs.py %s SUCCESSOR_RUN_ID`.\n\n' "$GITHUB_RUN_ID"
+            elif [[ "$VERIFY" == success ]]; then
+              printf 'Joint verification passed for this revision.\n\n'
+            elif [[ "$ADMISSION" == success && "$DEPLOY" == false && "$WATCHTOWER_DEPLOY" == false ]]; then
+              printf 'Impact skip. This run provides no evidence of prior deployment recovery.\n\n'
+            elif [[ "$LOCAL $PARALLEL $SEQUENTIAL $VERIFY" =~ failure|cancelled ]]; then
+              printf 'No joint acceptance. Do not replay. After completion inspect `python3 scripts/reconcile-backend-runs.py --inspect %s`.\n\n' "$GITHUB_RUN_ID"
+            else
+              printf 'No joint acceptance. Inspect individual jobs and receipts before taking action.\n\n'
+            fi
             printf 'Revision: `%s`\n\n' "$GITHUB_SHA"
             printf 'Mode: %s\n\n' "$mode"
             printf '| Phase | Result |\n| --- | --- |\n'

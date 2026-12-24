@@ -1,4 +1,15 @@
-# Explicit gway-004 executor migration — Remote #615 / AgentOps #96
+# Historical gway-004 executor migration — Remote #615 / AgentOps #96
+
+**Retired one-time recipe.** The cutover was accepted on 2026-11-17 in
+[#620](https://github.com/arthexis/gway-remote/issues/620#issuecomment-6949071422)
+and [#615](https://github.com/arthexis/gway-remote/issues/615#issuecomment-6949072841).
+The historical instructions below describe that specific procedure, not a
+supported current deployment/recovery path. The exact reviewed source is
+[`438f1c73`](https://github.com/arthexis/gway-remote/tree/438f1c73f0677e051faada2a24d8a6600c7aa7dd).
+Current deployments preserve the selected executor identity; new identity changes
+require separate approval and the current canonical `node-exec-select.yml`
+cutover/rollback contract. Historical ledgers and receipts must remain untouched.
+
 
 This is an **opt-in field cutover recipe**, not an automatic deployment, bootstrap
 option, provider impersonation mechanism, or per-request identity selection.

@@ -9,13 +9,11 @@ import pwd
 import fcntl
 import stat
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
-import tarfile
 import tempfile
 
 LAUNCHER = '''import importlib
@@ -108,29 +106,81 @@ def current_revision(prefix):
 
 
 def verify_release(prefix, revision, *, sync=False):
+    return _verify_release(prefix, revision, os.geteuid(), sync=sync)
+
+
+WATCHTOWER_RELEASE_UID = 0
+
+
+def watchtower_release_digest(prefix, revision):
+    """Read-only root-owned runtime check under the ordinary operator lock."""
+    def require_selection():
+        info = prefix.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != WATCHTOWER_RELEASE_UID or info.st_mode & 0o022:
+            raise PermissionError("unsafe Watchtower runtime root")
+        try:
+            (prefix / JOURNAL).lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise RuntimeError("pending Watchtower transition")
+        if current_revision(prefix) != revision:
+            raise RuntimeError("Watchtower selection changed")
+
+    require_selection()
+    digest = _verify_release(prefix, revision, WATCHTOWER_RELEASE_UID)
+    require_selection()
+    return digest
+
+
+def _manifest_object(pairs):
+    """Require unique keys in both the envelope and the file digest map."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate manifest key")
+    return obj
+
+
+def _verify_release(prefix, revision, owner, *, sync=False):
     if not SHA.fullmatch(revision):
         raise ValueError("invalid runtime revision")
     release = prefix / "releases" / revision
     for folder in (release.parent, release):
-        if folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != os.geteuid() or folder.stat().st_mode & 0o022:
+        if folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != owner or folder.stat().st_mode & 0o022:
             raise PermissionError("unsafe immutable release root")
     files = {}
     directories = [release]
-    for p in release.rglob("*"):
+    # Explicit traversal propagates unreadable directory errors to the operator.
+    pending = list(release.iterdir())
+    while pending:
+        p = pending.pop()
         info = p.lstat()
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        if info.st_uid != owner or info.st_mode & 0o022:
             raise PermissionError("unsafe immutable release member")
         if stat.S_ISDIR(info.st_mode):
             directories.append(p)
+            pending.extend(p.iterdir())
         elif stat.S_ISREG(info.st_mode):
             files[str(p.relative_to(release))] = p
         else:
             raise PermissionError("unsafe immutable release member")
-    manifest = files.pop("manifest.json").read_bytes()
-    data = json.loads(manifest)
+    try:
+        manifest = files.pop("manifest.json").read_bytes()
+    except (KeyError, FileNotFoundError):
+        raise ValueError("immutable release manifest missing") from None
+    try:
+        data = json.loads(manifest, object_pairs_hook=_manifest_object)
+    except (ValueError, RecursionError):
+        raise ValueError("immutable release manifest invalid") from None
     if (type(data) is not dict or set(data) != {"revision","sha256"} or data["revision"] != revision
-            or type(data["sha256"]) is not dict or set(data["sha256"]) != set(files)):
+            or type(data["sha256"]) is not dict):
         raise ValueError("immutable release manifest mismatch")
+    extra = files.keys() - data["sha256"].keys()
+    missing = data["sha256"].keys() - files.keys()
+    if extra or missing:
+        bytecode = sum(name.endswith(".pyc") for name in extra)
+        raise ValueError(f"immutable release manifest mismatch extra={len(extra)} "
+                         f"missing={len(missing)} bytecode={bytecode}")
     for name,p in files.items():
         if hashlib.sha256(p.read_bytes()).hexdigest() != data["sha256"][name]:
             raise ValueError("immutable release digest mismatch")
@@ -216,7 +266,7 @@ def verify_processes(prefix,revision,unit_root):
         unit_bytes(unit_root,name)
 
 
-def read_journal(prefix):
+def read_journal(prefix, *, local=False):
     try:
         fd = os.open(prefix / JOURNAL, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
@@ -239,7 +289,10 @@ def read_journal(prefix):
             or type(record["units"]) is not dict
             or set(record["units"]) not in (set(),set(UNIT_MODULES))
             or not all(isinstance(v,str) and len(v)<=44000 for v in record["units"].values())
-            or record["phase"] not in ("prepared","frozen","verified","compatible")
+            or (record["phase"] not in ("prepared","frozen","verified","compatible")
+                and not (local and record["phase"] == "local_rollback"
+                         and not record["units"] and not record["auxiliary"]
+                         and record["previous"] != record["target"]))
             or record["selected"] not in (record["previous"],record["target"])
             or (record["phase"] != "verified" and record["selected"] != record["previous"])
             or ("supervised" in record and not record["units"])):
@@ -438,14 +491,18 @@ def gate_call(prefix, record, operation):
     return report
 
 
+def validate_runtime_manifests(prefix, record):
+    for rev, digest in record["digests"].items():
+        if verify_release(prefix, rev) != digest:
+            raise RuntimeError("runtime manifest changed")
+
+
 def validate_prepared_original(prefix, record, unit_root):
     if (record is None or record["phase"] != "prepared"
             or current_revision(prefix) != record["previous"]
             or record["selected"] != record["previous"]):
         raise RuntimeError("not an untouched owned preparation")
-    for rev, digest in record["digests"].items():
-        if verify_release(prefix, rev) != digest:
-            raise RuntimeError("runtime manifest changed")
+    validate_runtime_manifests(prefix, record)
     if snapshot_units(unit_root) != record["units"]:
         raise RuntimeError("original unit snapshot changed")
 
@@ -504,6 +561,8 @@ def recover_prepared_locked(prefix, record, unit_root):
     verify_processes(prefix, record["previous"], unit_root)
     if record.get("supervised"):
         verify_watchtower_http()
+        # Do not invoke the release helper or thaw on stale pre-probe evidence.
+        validate_prepared_original(prefix, record, unit_root)
     if prepared_owner(prefix, record)["frozen"]:
         result = gate_call(prefix, record, "thaw")
         if result.get("thawed") is not True or result.get("auxiliary") != record["auxiliary"]:
@@ -652,14 +711,24 @@ def recovery_receipt(token, result):
                        check=True, timeout=25)
 
 
+def supervisor_phase(phase):
+    """Emit only fixed, per-attempt progress markers to the supervisor journal."""
+    attempt = os.environ.get("GWAY_MCP_TRANSACTION_ATTEMPT", "")
+    if TOKEN.fullmatch(attempt) and phase in (
+            "configuration", "admission", "checkout", "ansible", "cleanup", "postcheck", "complete"):
+        print(f"gway_mcp_transaction {attempt} {phase}", flush=True)
+
+
 def supervised_deploy(source, revision, lock_path, owner_uid):
     """Run a pinned local Ansible transaction independent of the SSH caller."""
+    supervisor_phase("admission")
     if os.geteuid() != owner_uid or owner_uid == 0 or not SHA.fullmatch(revision):
         raise PermissionError("supervised deployment requires the configured operator and exact revision")
     with existing_deployment_lock(lock_path, owner_uid) as deploy_fd:
         journal = WATCHTOWER_ROOT / JOURNAL
         if os.path.lexists(journal):
             raise RuntimeError("unfinished Watchtower transaction requires recovery")
+        supervisor_phase("checkout")
         with tempfile.TemporaryDirectory(prefix="gway-mcp-transaction-") as temp:
             checkout = Path(temp) / "source"
             subprocess.run(["git", "clone", "--no-local", "--no-checkout", "--",
@@ -668,11 +737,15 @@ def supervised_deploy(source, revision, lock_path, owner_uid):
             actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
             if actual != revision:
                 raise RuntimeError("supervised checkout revision mismatch")
+            supervisor_phase("ansible")
             subprocess.run(["ansible-playbook", str(checkout / "ansible/playbooks/watchtower-mcp.yml"),
                             "-i", "localhost,", "-c", "local", "-e", "mcp_supervised=true"],
                            cwd=checkout, check=True, pass_fds=(deploy_fd,))
+            supervisor_phase("cleanup")
+        supervisor_phase("postcheck")
         if os.path.lexists(journal):
             raise RuntimeError("Ansible returned with unfinished Watchtower transaction")
+        supervisor_phase("complete")
 
 
 def reconcile_abandoned_preparation(prefix, unit_root):
@@ -852,9 +925,7 @@ def transition_locked(prefix, operation, revision, token, *, previous=None, veri
         raise RuntimeError("runtime transition ownership mismatch")
     if revision not in (record["previous"],record["target"]) or current not in (record["previous"],record["target"]):
         raise RuntimeError("runtime transition revision mismatch")
-    for rev,digest in record["digests"].items():
-        if verify_release(prefix,rev)!=digest:
-            raise RuntimeError("runtime manifest changed")
+    validate_runtime_manifests(prefix, record)
     if record.get("supervised") and unit_root is None:
         raise RuntimeError("supervised Watchtower transition requires service evidence")
     live = record["phase"] == "compatible"
@@ -942,6 +1013,11 @@ def transition_locked(prefix, operation, revision, token, *, previous=None, veri
         if record.get("supervised"):
             verify_watchtower_http()
             verify_processes(prefix, revision, unit_root)
+            # Check both the selected runtime and the gate helper before
+            # advancing the journal or releasing any existing fence.
+            validate_runtime_manifests(prefix, record)
+            if current_revision(prefix) != revision:
+                raise RuntimeError("runtime selection changed during verification")
         if live and not record.get("supervised"):
             # There is no maintenance gate to release, including after a
             # lost acknowledgement. Leave all existing fences untouched.
@@ -960,6 +1036,10 @@ def transition_locked(prefix, operation, revision, token, *, previous=None, veri
             if prepared_owner(prefix, record)["frozen"]:
                 raise RuntimeError("unexpected fence on compatible transition")
             archive_preparation(prefix, completed=True)
+            # Only first-pass forward completion, never a verified-phase
+            # retry, rollback or same-revision reconciliation.
+            if live and revision == record["target"] and revision != record["previous"]:
+                print("compatible_archived", record["previous"], revision)
             return record
         # Crash after thaw but before unlink: do not reacquire the gate
         # or move the pointer; finish only the same verified selection.
@@ -1019,6 +1099,7 @@ def stop_local():
 
 
 def verify_local(prefix, revision, *, legacy=False):
+    """Verify process and HTTP health and return the initial service snapshot."""
     import pwd
     import time
     import urllib.request
@@ -1073,20 +1154,96 @@ def verify_local(prefix, revision, *, legacy=False):
             or start_time() != start
             or current_revision(prefix) != revision):
         raise RuntimeError("local MCP process changed during verification")
+    return state
+
+
+def require_local_release(prefix, revision, digest):
+    if verify_release(prefix, revision) != digest:
+        raise RuntimeError("local release manifest changed")
+
+
+def require_local_transition(prefix, record, selected):
+    if current_revision(prefix) != selected or read_journal(prefix, local=True) != record:
+        raise RuntimeError("local activation changed during verification")
+
+
+def require_local_activation(prefix, record, revision, state):
+    final = local_service("show")
+    if (state.get("ActiveState") != "active" or state.get("ControlPID") != "0"
+            or int(state.get("MainPID", "0")) <= 1
+            or final.get("ActiveState") != "active" or final.get("ControlPID") != "0"
+            or final.get("MainPID") != state["MainPID"]):
+        raise RuntimeError("local activation changed during verification")
+    require_local_transition(prefix, record, revision)
+
+
+def finish_local(prefix, record, state):
+    """Publish a rollback target only if both releases and the activation still agree."""
+    previous = record["previous"]
+    require_local_release(prefix, previous, record["digests"][previous])
+    require_local_activation(prefix, record, record["target"], state)
+    pending = prefix / ".previous-new"
+    pending.unlink(missing_ok=True)
+    pending.symlink_to(Path("releases") / record["previous"])
+    pending.replace(prefix / "previous")
+    sync_directory(prefix)
+    (prefix / JOURNAL).unlink()
+    sync_directory(prefix)
+
+
+def resume_local_rollback(prefix, record):
+    """Finish only the recorded restoration. Never grant candidate success."""
+    previous = record["previous"]
+    digest = record["digests"][previous]
+    require_local_release(prefix, previous, digest)
+    state = local_service("show")
+    if (state.get("ActiveState") == "inactive" and state.get("MainPID") == "0"
+            and state.get("ControlPID") == "0"):
+        selected = current_revision(prefix)
+        if selected not in (previous, record["target"]) or read_journal(prefix, local=True) != record:
+            raise RuntimeError("local rollback changed during recovery")
+        if selected != previous:
+            switch_pointer(prefix, previous)
+        local_service("start")
+        state = local_service("show")
+    finish_local_rollback(prefix, record, state)
+    raise RuntimeError("local rollback verified, candidate deployment failed")
+
+
+def finish_local_rollback(prefix, record, state, *, legacy=False):
+    """Clear rollback evidence only after stable restoration of the original."""
+    previous = record["previous"]
+    if (current_revision(prefix) != previous or state.get("ActiveState") != "active"
+            or state.get("ControlPID") != "0" or int(state.get("MainPID", "0")) <= 1):
+        raise RuntimeError("ambiguous local rollback")
+    if legacy:
+        verify_local(prefix, previous, legacy=True)
+    else:
+        verify_local(prefix, previous)
+    require_local_release(prefix, previous, record["digests"][previous])
+    final = local_service("show")
+    if (final.get("ActiveState") != "active" or final.get("ControlPID") != "0"
+            or final.get("MainPID") != state["MainPID"] or current_revision(prefix) != previous
+            or read_journal(prefix, local=True) != record):
+        raise RuntimeError("local rollback changed during recovery")
+    (prefix / JOURNAL).unlink()
+    sync_directory(prefix)
 
 
 def local_converge(prefix, revision):
     """Separate local service lifecycle; never use a Watchtower ledger gate."""
     import uuid
     with transition_lock(prefix):
-        record = read_journal(prefix)
+        record = read_journal(prefix, local=True)
         current = current_revision(prefix)
         if record is None:
             if current is None:
                 raise RuntimeError("existing local runtime required")
             if current == revision:
-                verify_release(prefix, revision)
-                verify_local(prefix, revision, legacy=True)
+                digest = verify_release(prefix, revision)
+                state = verify_local(prefix, revision, legacy=True)
+                require_local_release(prefix, revision, digest)
+                require_local_activation(prefix, None, revision, state)
                 return
             if local_service("show").get("ActiveState") != "active":
                 raise RuntimeError("existing active local MCP service required")
@@ -1094,46 +1251,73 @@ def local_converge(prefix, revision):
                       "digests": {r: verify_release(prefix, r, sync=True) for r in (current, revision)},
                       "phase": "prepared", "selected": current, "units": {}, "auxiliary": []}
             write_journal(prefix, record)
-        if (record["phase"] != "prepared" or record["units"] or record["auxiliary"]
+        if (record["phase"] not in ("prepared", "local_rollback") or record["units"] or record["auxiliary"]
                 or record["target"] != revision or current not in (record["previous"], revision)):
             raise RuntimeError("different local transition requires explicit recovery")
+        if record["phase"] == "local_rollback":
+            return resume_local_rollback(prefix, record)
         for rev, digest in record["digests"].items():
-            if verify_release(prefix, rev) != digest:
-                raise RuntimeError("local release manifest changed")
+            require_local_release(prefix, rev, digest)
+        if current == revision:
+            # The prior process may have died after start but before journal
+            # cleanup. Do not turn incomplete proof into another activation.
+            state = local_service("show")
+            if state.get("ControlPID") != "0" or record["previous"] == revision:
+                raise RuntimeError("ambiguous local activation")
+            if state.get("ActiveState") == "active":
+                if int(state.get("MainPID", "0")) <= 1:
+                    raise RuntimeError("ambiguous local activation")
+                verify_local(prefix, revision)
+                require_local_release(prefix, revision, record["digests"][revision])
+                finish_local(prefix, record, state)
+                return
+            if state.get("ActiveState") != "inactive" or state.get("MainPID") != "0":
+                raise RuntimeError("ambiguous local activation")
+        require_local_transition(prefix, record, current)
         try:
             stop_local()
+            require_local_transition(prefix, record, current)
             switch_pointer(prefix, revision)
+            current = revision
             local_service("start")
+            state = local_service("show")
             verify_local(prefix, revision)
+            require_local_release(prefix, revision, record["digests"][revision])
         except Exception:
-            # Stop before restoring, never certify a partial rollback.
+            # Persist the direction before any compensating service change.
+            require_local_transition(prefix, record, current)
+            rollback = dict(record, phase="local_rollback")
+            write_journal(prefix, rollback)
             stop_local()
-            switch_pointer(prefix, record["previous"])
+            previous = record["previous"]
+            require_local_release(prefix, previous, record["digests"][previous])
+            require_local_transition(prefix, rollback, current)
+            switch_pointer(prefix, previous)
             local_service("start")
-            verify_local(prefix, record["previous"], legacy=True)
-            (prefix / JOURNAL).unlink()
-            sync_directory(prefix)
+            finish_local_rollback(prefix, rollback, local_service("show"), legacy=True)
             raise
-        pending = prefix / ".previous-new"
-        pending.unlink(missing_ok=True)
-        pending.symlink_to(Path("releases") / record["previous"])
-        pending.replace(prefix / "previous")
-        sync_directory(prefix)
-        (prefix / JOURNAL).unlink()
-        sync_directory(prefix)
+        finish_local(prefix, record, state)
 
 
 def stage(source, revision, prefix, *, stage_only=False):
+    # Only staging needs checkout code. The installed recovery supervisor
+    # remains standalone and can reconcile without a checkout or imports.
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    # Watchtower's checkout belongs to the unprivileged supervisor, but
+    # Ansible runs this import as root. Never leave root-owned bytecode in
+    # that checkout (Python -I alone does not disable bytecode writes).
+    prior_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        from gway_remote import release_artifacts as artifacts
+    finally:
+        sys.dont_write_bytecode = prior_bytecode
+    roots = ("gway_remote", "deploy/mcp-bearer")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("An exact 40-character reviewed commit SHA is required")
-    actual = subprocess.check_output(
-        ["git", "-C", str(source), "rev-parse", "--verify", revision + "^{commit}"], text=True
-    ).strip()
-    if actual != revision:
-        raise ValueError("Revision is not the exact commit")
-    archive = subprocess.check_output(
-        ["git", "-C", str(source), "archive", revision, "gway_remote", "deploy/mcp-bearer"]
-    )
+    revision, archive = artifacts.committed_archive(source, revision, roots=roots)
+    files = artifacts.archive_files(archive, roots=roots)
     prefix = Path(prefix)
     releases = prefix / "releases"
     for directory in (prefix.absolute(), *prefix.absolute().parents, releases):
@@ -1151,30 +1335,19 @@ def stage(source, revision, prefix, *, stage_only=False):
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=releases) as temp:
         candidate = Path(temp) / "runtime"
         candidate.mkdir(mode=0o755)
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            for member in tar:
-                path = Path(member.name)
-                if path.is_absolute() or ".." in path.parts:
-                    raise ValueError("Unsafe archive path")
-                if member.isdir():
-                    continue
-                if not member.isfile():
-                    raise ValueError("Runtime archive must contain regular files only")
-                target = candidate / path
-                target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-                for directory in target.parents:
-                    directory.chmod(0o755)
-                    if directory == candidate:
-                        break
-                target.write_bytes(tar.extractfile(member).read())
-                target.chmod(0o644)
+        for name, payload in files.items():
+            target = candidate / name
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+            for directory in target.parents:
+                directory.chmod(0o755)
+                if directory == candidate:
+                    break
+            target.write_bytes(payload)
+            target.chmod(0o644)
         (candidate / "run.py").write_text(LAUNCHER)
         (candidate / "run.py").chmod(0o644)
-        manifest = {"revision": revision, "sha256": {
-            str(path.relative_to(candidate)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(candidate.rglob("*")) if path.is_file()
-        }}
-        (candidate / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
+        (candidate / "manifest.json").write_bytes(artifacts.manifest_bytes(
+            revision, {**files, "run.py": (candidate / "run.py").read_bytes()}))
         (candidate / "manifest.json").chmod(0o644)
         subprocess.run(["/usr/bin/python3", "-I", str(candidate / "run.py"), "--check"], check=True)
         if release.is_symlink():
@@ -1182,13 +1355,16 @@ def stage(source, revision, prefix, *, stage_only=False):
         if release.exists():
             expected = {str(p.relative_to(candidate)): p.read_bytes()
                         for p in candidate.rglob("*") if p.is_file()}
-            observed = {str(p.relative_to(release)): p.read_bytes()
-                        for p in release.rglob("*") if p.is_file()}
             paths = [release, *release.rglob("*")]
-            unsafe = any(p.is_symlink() or p.stat().st_uid != os.geteuid()
-                         or (p.stat().st_mode & 0o777) != (0o755 if p.is_dir() else 0o644)
+            unsafe = any(not (stat.S_ISDIR(p.lstat().st_mode) or stat.S_ISREG(p.lstat().st_mode))
+                         or p.lstat().st_uid != os.geteuid()
+                         or (p.lstat().st_mode & 0o777) != (0o755 if p.is_dir() else 0o644)
                          for p in paths)
-            if expected != observed or unsafe:
+            if unsafe:
+                raise ValueError("Existing immutable release differs; refusing replacement")
+            observed = {str(p.relative_to(release)): artifacts.protected_file(p, os.geteuid())
+                        for p in paths if p.is_file()}
+            if expected != observed:
                 raise ValueError("Existing immutable release differs; refusing replacement")
         else:
             candidate.rename(release)
@@ -1241,6 +1417,7 @@ def main():
                     or args.stage_only or args.local_converge or args.token or args.previous
                     or args.verified or args.helper_revision or args.maintenance_transition):
                 parser.error("standalone supervised deployment requires exact revision")
+            supervisor_phase("configuration")
             lock, uid = configured_deployment_lock(Path("/etc/gway-remote/watchtower-recovery.json"))
             supervised_deploy(args.source, args.revision, lock, uid)
             return

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import tempfile
 
+from gway_remote import android_rc_precreate as recovery
 from gway_remote.android_release_candidate import (
     Candidate, RepositoryCandidate, EXTERNAL_REPOSITORY, SHA, require,
     _private_artifact_dir,
@@ -30,24 +31,25 @@ SCOPE = "external_owner_review_v1"
 TAG = re.compile(r"android-v0[.]2[.]([1-9][0-9]*)\Z")
 
 
-REPAIR_PATHS = frozenset({
-    "gway_remote/android_rc_external_promotion.py",
-    "tests/infrastructure/test_android_rc_external_promotion.py",
-})
+def validate_recovery_ancestry(gate, approved_revision, revision, *, error="publication_repair_not_admitted"):
+    """Allow a reviewed descendant to reconcile the exact existing release.
 
-
-def validate_draft_repair(gate, approved_revision, revision):
-    """Permit a single protected delivery-only fix, never a new approval."""
+    The approval binds the artifact and destination, not an arbitrary number
+    of backend commits. Preflight separately verifies the current protected
+    main, its review, the original approval binding and the existing release.
+    A missing release must never be recreated using a historical approval.
+    """
     require(SHA.fullmatch(approved_revision or "") and SHA.fullmatch(revision or ""),
             "repair_revision_invalid")
-    compare = gate.api(f"compare/{approved_revision}...{revision}")
-    files = compare.get("files", [])
-    require(compare.get("status") == "ahead" and compare.get("total_commits") == 1
+    compare = gate.api(f"compare/{approved_revision}...{revision}?per_page=1")
+    # The compare summary is independent of file/commit pagination. Do not
+    # inspect a potentially truncated file list or constrain unrelated edits.
+    require(compare.get("status") == "ahead"
+            and compare.get("base_commit", {}).get("sha") == approved_revision
             and compare.get("merge_base_commit", {}).get("sha") == approved_revision
-            and len(files) == len(REPAIR_PATHS)
-            and {f["filename"] for f in files} == REPAIR_PATHS
-            and all(f["status"] == "modified" for f in files),
-            "publication_repair_not_admitted")
+            and type(compare.get("ahead_by")) is int and compare["ahead_by"] > 0
+            and type(compare.get("behind_by")) is int and compare["behind_by"] == 0,
+            error)
 
 
 def bridge_receipts(ledger):
@@ -132,7 +134,7 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     if repair:
         require(state.get("accepted") == prior,
                 "publication_repair_requires_original_approval")
-        validate_draft_repair(gate, original_revision, revision)
+        validate_recovery_ancestry(gate, original_revision, revision)
     plan = binding(ledger, candidate, destination, original_revision)
     require(ledger.db.execute("SELECT MAX(version) FROM candidate").fetchone()[0] ==
             candidate.version_code, "external_candidate_superseded")
@@ -153,10 +155,8 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     signed = state["signed"]
     signing_revision = signed["workflow_sha"]
     if revision != signing_revision:
-        compare = gate.api(f"compare/{signing_revision}...{revision}")
-        require(compare.get("status") == "ahead" and
-                compare.get("merge_base_commit", {}).get("sha") == signing_revision,
-                "signing_revision_not_ancestor")
+        validate_recovery_ancestry(gate, signing_revision, revision,
+                              error="signing_revision_not_ancestor")
     require(_tree_path(ext, candidate.source_sha, "app") ==
             _tree_path(gate, signing_revision, "android", "app"),
             "external_application_compatibility_unverified")
@@ -171,8 +171,10 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     artifact = local_artifact(ledger, candidate, artifact_dir)
     require(artifact.apk_sha256 == plan["apk_sha256"], "local_candidate_mismatch")
     match = verify_channel(ledger, candidate, plan, gate)
-    if repair:
-        require(match is not None, "publication_repair_requires_existing_release")
+    if repair and match is None:
+        require("published" not in state and recovery.proven_before_create(prior),
+                "publication_repair_requires_existing_release")
+    elif repair:
         verify_release(prior, match, draft=match.get("draft") is True)
         if "published" in state:
             require(state["published"] == {**prior, "release_id": match["id"]}
@@ -374,10 +376,11 @@ def main():
         if lock is not None: os.close(lock)
 
 
-def verify_tag(gate, plan, *, required):
+def verify_tag(gate, plan, *, required, absent=False):
     repo, tag = plan["destination"], tag_for(plan)
     rows = json.loads(gate.gh("api", f"repos/{repo}/git/matching-refs/tags/{tag}"))
     refs = [r for r in rows if r.get("ref") == "refs/tags/" + tag]
+    require(not absent or not refs, "external_release_tag_present")
     require(len(refs) <= 1 and (refs or not required), "external_release_tag_missing")
     if refs:
         row = json.loads(gate.gh("api", f"repos/{repo}/commits/{tag}"))
@@ -414,7 +417,9 @@ def publish_exact(ledger, candidate, *, destination, revision, artifact_dir, gat
     prior = state.get("approved")
     require(prior is None or prior == plan, "external_approval_conflict")
     require(state.get("accepted") in (None, plan), "external_acceptance_conflict")
-    require(match is not None or prior is None, "publication_intent_uncertain")
+    require(match is not None or prior is None or
+            ("published" not in state and recovery.proven_before_create(prior)),
+            "publication_intent_uncertain")
     # Validate the tag before recording intent; never replay uncertain creation.
     verify_tag(gate, plan, required=False)
     if match is not None:
@@ -423,10 +428,11 @@ def publish_exact(ledger, candidate, *, destination, revision, artifact_dir, gat
     ledger.record(candidate.candidate_id, "approved", plan)
     repo, tag = destination, tag_for(plan)
     def fresh():
-        current, _ = preflight(ledger, candidate, destination, revision, artifact_dir, gate)
+        current, observed = preflight(ledger, candidate, destination, revision, artifact_dir, gate)
         require(current == {k:v for k,v in plan.items() if k != "approval_run"},
                 "external_promotion_plan_changed")
         verify_approval(plan, gate, approval_run)
+        return observed
     def release_row():
         rows = [r for r in releases(gate, repo) if r["tag_name"] == tag]
         require(len(rows) == 1, "external_release_identity_unverified")
@@ -435,13 +441,18 @@ def publish_exact(ledger, candidate, *, destination, revision, artifact_dir, gat
         require(row["id"] == rid, "external_release_identity_mismatch")
         return row
     if match is None:
-        fresh()
+        observed = fresh()
+        if prior is not None:
+            require(observed is None, "external_release_appeared")
+            verify_tag(gate, plan, required=False, absent=True)
         apk = _private_artifact_dir(artifact_dir)/f"{candidate.candidate_id}.apk"
         with tempfile.TemporaryDirectory() as tmp:
             local = Path(tmp)/"gway-remote.apk"
             local.write_bytes(apk.read_bytes())
             require(hashlib.sha256(local.read_bytes()).hexdigest() == expected_digest,
                     "local_candidate_mismatch")
+            if prior is not None:
+                recovery.claim_once(ledger, prior)
             gate.gh("release", "create", tag, str(local), "-R", repo, "--draft",
                     "--target", plan["target_commit"], "--title", "GWay Android " + tag,
                     "--notes", release_notes(plan))

@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
+from tests.helpers.ansible_task_source import role_source
 
 ROOT = Path(__file__).resolve().parents[2]
 STAGE = ROOT / "ansible/playbooks/stage-release.yml"
@@ -22,12 +23,10 @@ class RemoteImmutableStageContract(unittest.TestCase):
         source = STAGE.read_text()
         self.assertIn("/opt/gway-remote", source)
         self.assertIn('releases/{{ remote_stage_commit.stdout }}', source)
-        self.assertIn("ansible.builtin.tempfile", source)
-        self.assertIn("ansible.builtin.copy", source)
-        self.assertIn("ansible.builtin.slurp", source)
-        self.assertIn("zipapp", source)
-        self.assertIn("REVISION", source)
-        self.assertIn("mv, -T, --", source)
+        self.assertIn("stage-cli", source)
+        self.assertIn("release_artifacts.py", source)
+        self.assertIn("remote_stage_result.stdout | from_json", source)
+        self.assertIn("NOT ACTIVATED", source)
         for forbidden in (
             "/usr/local/bin/gway-remote", "state: restarted",
             "systemd_service", "daemon_reload", "systemctl",
@@ -39,16 +38,17 @@ class RemoteImmutableStageContract(unittest.TestCase):
     def test_staging_is_explicit_and_default_deploy_is_preserved(self):
         wrapper = (ROOT / "deploy.sh").read_text()
         self.assertIn("--stage-release", wrapper)
-        self.assertIn("flock -n 9", wrapper)
+        self.assertIn("operator_deploy_lock_acquire", wrapper)
         self.assertIn("ansible/playbooks/stage-release.yml", wrapper)
         self.assertIn('ansible-playbook "$ROOT/ansible/playbook.yml"', wrapper)
-        self.assertIn("deployed-commit", wrapper)
+        self.assertIn('deploy_helper record "$revision"', wrapper)
+        self.assertIn("deployed-commit", (ROOT / "gway_remote/deploy_entrypoint.py").read_text())
         result = subprocess.run(["sh", "-n", str(ROOT / "deploy.sh")],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_existing_cli_and_api_provisioning_unchanged(self):
-        source = (ROOT / "ansible/roles/gway_remote/tasks/main.yml").read_text()
+        source = role_source(ROOT / "ansible/roles/gway_remote/tasks/main.yml")
         self.assertIn("scripts/install-cli.sh", source)
         self.assertIn("/usr/local/bin/gway-remote", source)
         self.assertNotIn("stage-release.yml", source)

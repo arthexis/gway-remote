@@ -32,5 +32,6 @@ def require_repo_prs_provider():
             or properties["repository"].get("type") != "string"
             or type(properties["number"]) is not dict
             or properties["number"].get("type") != "integer"
+            or isinstance(properties["number"].get("minimum"), bool)
             or properties["number"].get("minimum") != 1):
         raise RuntimeError("repo prs argument contract does not match")

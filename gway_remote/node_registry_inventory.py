@@ -344,7 +344,8 @@ def capabilities(node, path=SNAPSHOT, *, execution_enabled=False):
     found = next((row for row in rows if row["node"] == node), None)
     if found is None:
         raise ValueError("unregistered node")
-    return {"node": node, "capabilities": ["inventory"],
+    return {"node": node, "registered": found["registered"], "capabilities": ["inventory"],
+            "identity_verified": found["identity_verified"], "observed_at": found.get("observed_at"),
             "execute_available": found["execute_available"], "limits": None,
             "execution_health": "unverified",
             "approval_required": False, "reachable": found["reachable"],

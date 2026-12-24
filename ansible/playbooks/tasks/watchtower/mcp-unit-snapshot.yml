@@ -1,0 +1,64 @@
+---
+- name: Check current OAuth link unit content
+  become: true
+  ansible.builtin.stat:
+    path: /etc/systemd/system/gway-mcp-link.service
+    checksum_algorithm: sha256
+  register: mcp_unit_before
+
+- name: Read current gateway unit for exact rollback
+  become: true
+  ansible.builtin.slurp:
+    src: /etc/systemd/system/gway-mcp-gateway.service
+  register: mcp_original_gateway_unit
+
+- name: Read current OAuth unit for exact rollback
+  become: true
+  ansible.builtin.slurp:
+    src: /etc/systemd/system/gway-mcp-link.service
+  register: mcp_original_unit
+
+- name: Detect checked-in service unit change
+  ansible.builtin.stat:
+    path: "{{ mcp_source }}/deploy/mcp-bearer/gway-mcp-link.service"
+    checksum_algorithm: sha256
+  register: mcp_unit_source
+
+- name: Check whether OAuth link service is currently active
+  ansible.builtin.command:
+    argv: [systemctl, is-active, --quiet, gway-mcp-link.service]
+  register: mcp_active
+  failed_when: false
+  changed_when: false
+
+- name: Check whether the dedicated MCP gateway is enabled
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, --quiet, gway-mcp-gateway.service]
+  register: mcp_gateway_enabled
+  failed_when: false
+  changed_when: false
+
+- name: Require an already enabled private gateway
+  ansible.builtin.assert:
+    that: mcp_gateway_enabled.rc == 0
+    fail_msg: Refusing implicit gateway activation; provision the MCP gateway explicitly.
+
+- name: Check whether the private MCP gateway is running
+  ansible.builtin.command:
+    argv: [systemctl, is-active, --quiet, gway-mcp-gateway.service]
+  register: mcp_gateway_active
+  failed_when: false
+  changed_when: false
+
+- name: Determine gateway restart requirement
+  ansible.builtin.set_fact:
+    mcp_gateway_activation_needed: >-
+      {{ mcp_original_target.stdout != 'releases/' ~ mcp_sha.stdout or
+         mcp_gateway_active.rc != 0 }}
+
+- name: Determine whether service restart is required
+  ansible.builtin.set_fact:
+    mcp_activation_needed: >-
+      {{ mcp_original_target.stdout != 'releases/' ~ mcp_sha.stdout or
+         mcp_unit_before.stat.checksum != mcp_unit_source.stat.checksum or
+         mcp_active.rc != 0 }}

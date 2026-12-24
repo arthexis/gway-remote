@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TASKS = ROOT / "ansible/roles/gway_remote/tasks/mcp-source-provision.yml"
-ENTRY = ROOT / "ansible/playbooks/validate-mcp-source-provision.yml"
+ENTRY = ROOT / "tests/deployment/fixtures/validate-mcp-source-provision.yml"
 CI = ROOT / ".github/workflows/ci.yml"
 
 
@@ -51,10 +51,10 @@ class TestAnsibleMcpPolicyContract(unittest.TestCase):
         entry = ENTRY.read_text(encoding="utf-8")
         ci = CI.read_text(encoding="utf-8")
         self.assertIn(
-            "ansible.builtin.import_tasks: ../roles/gway_remote/tasks/mcp-source-provision.yml",
+            "ansible.builtin.import_tasks: ../../../ansible/roles/gway_remote/tasks/mcp-source-provision.yml",
             entry,
         )
-        self.assertEqual(ci.count("ansible/playbooks/validate-mcp-source-provision.yml"), 2)
+        self.assertEqual(ci.count("tests/deployment/fixtures/validate-mcp-source-provision.yml"), 2)
 
 
 if __name__ == "__main__":

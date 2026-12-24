@@ -15,7 +15,6 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -27,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.arthexis.gwayremote.ui.components.*
@@ -224,18 +222,20 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
             }
             when (tab) {
                 0 -> {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { day = day.minusDays(1) },
-                            modifier = Modifier.semantics { contentDescription = "Día anterior" }) { Text("‹") }
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Día anterior" }) { Text("‹") }
                         TextButton(onClick = { today = LocalDate.now(liturgiaZone); day = today },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                             modifier = Modifier.weight(1f).semantics { contentDescription = "Volver a hoy" }) {
-                            val formatted = day.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale("es", "MX")))
-                            Text(if (day == today) "$formatted (hoy)" else formatted, textAlign = TextAlign.Center)
+                            LiturgiaDatePair(day, today)
                         }
                         OutlinedButton(onClick = { day = day.plusDays(1) },
-                            modifier = Modifier.semantics { contentDescription = "Día siguiente" }) { Text("›") }
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Día siguiente" }) { Text("›") }
                     }
-                    FixedDateHeader(day)
+                    LongYearTracker(day)
                     var formMenu by remember { mutableStateOf(false) }
                     val forms = listOf("auto" to "Automática", "ordinary" to "Ordinaria", "proper" to "Propia")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -308,7 +308,11 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                                     Text("Pasajes bíblicos; no incluye las oraciones del misal.")
                                     result.readings.forEach { reading ->
                                         reading.dhhNote?.let { note -> Text(listOfNotNull(reading.citation, note).joinToString(" · ")) }
-                                        if (reading.dhhPassages.isEmpty()) reading.note?.let { Text(it) }
+                                        if (reading.dhhPassages.isEmpty()) {
+                                            if (reading.linkPassages().isNotEmpty()) {
+                                                Text("${reading.citation} · DHH abre versículos completos según la cita del día.")
+                                            } else reading.note?.let { Text(it) }
+                                        }
                                     }
                                     result.sources.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                                 }
@@ -316,7 +320,7 @@ internal fun LiturgiaPanel(source: LiturgiaSource, libraryOverride: LiturgiaLoca
                         Column(Modifier.fillMaxWidth().testTag("rc-liturgia-today"),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             result.readings.forEachIndexed { index, reading ->
-                                Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                Column(Modifier.fillMaxWidth().padding(start = 8.dp, top = 2.dp, bottom = 2.dp)) {
                                     Text(if (reading.role == "psalm") "Salmo responsorial" else reading.label,
                                         style = MaterialTheme.typography.titleSmall)
                                     Text(dailyDisplayReference(reading),

@@ -8,7 +8,7 @@ import subprocess
 import time
 import uuid
 
-from .bearer_renewal_feed import PROBE_FAILURE_REASONS, atomic
+from .bearer_renewal_feed import PROBE_FAILURE_REASONS, atomic, valid_completion
 
 EXECUTION_STATUS = Path('/var/lib/gway-mcp-execution-health/status.json')
 
@@ -65,6 +65,8 @@ def evidence(state_dir, *, remote=remote_status, execution=execution_status):
     try:
         state = _read_private(state_dir / 'probe-gway-001.json')
         coordinator = state.get('state') if state.get('state') in ('uncertain', 'complete') else 'invalid'
+        if coordinator == 'complete' and not valid_completion(state, 'probe'):
+            coordinator = 'invalid'
         stage = state.get('stage') if state.get('stage') in ('dispatch', 'dispatch_or_receipt') else None
         if coordinator == 'uncertain' and state.get('reason') in PROBE_FAILURE_REASONS:
             reason = state['reason']

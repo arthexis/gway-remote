@@ -13,6 +13,91 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class PushImpactTests(unittest.TestCase):
+    def test_operator_reconciliation_is_independent_of_installation(self):
+        evidence = {"scripts/reconcile-backend-runs.py",
+                    "tests/deployment/test_backend_reconciliation.py",
+                    "docs/operations/backend-deployment.md"}
+        for paths in (evidence, evidence | POLICY_PATHS):
+            self.assertEqual(classify_paths(sorted(paths)), "skip")
+            for extra in ("scripts/reconcile-backend-new.py", "scripts/deploy-backend-local.sh",
+                          ".github/workflows/deploy-backend.yml", "gway_remote/deployment.py"):
+                self.assertEqual(classify_paths(sorted(paths | {extra})), "deploy")
+
+    def test_offline_recovery_inputs_are_exact_and_mixed_changes_deploy(self):
+        mail = {"recovery/group-mail-replay.py", "recovery/mail-replay.md",
+                "tests/test_recovery_mail.py"}
+        owners = {"recovery/README.md", "recovery/group-artifact-recovery.py",
+                  "recovery/group-remote-continuation.py", "tests/test_recovery_owner_profiles.py"}
+        self.assertEqual(deploy_impact.BOX_OFFLINE_RECOVERY_PATHS, mail | owners)
+        for changed in (mail, owners, mail | owners, mail | owners | POLICY_PATHS):
+            self.assertEqual(classify_paths(sorted(changed)), "skip")
+            for path in ("recovery/group-new.py", "recovery/install.sh", "tests/test_recovery_new.py",
+                         "gway_remote/artifact_store.py", "gway_remote/watchtower_exec_transport.py",
+                         "gway_remote/release_artifacts.py", "scripts/stage-mcp-runtime.py",
+                         "deploy/mcp-bearer/gway-mcp-gateway.service", ".github/workflows/deploy-backend.yml"):
+                with self.subTest(path=path):
+                    self.assertEqual(classify_paths([*changed, path]), "deploy")
+        for path in POLICY_PATHS:
+            self.assertEqual(classify_paths([*mail, path]), "deploy")
+
+    def test_offline_push_leaves_committed_runtime_payloads_unchanged(self):
+        from gway_remote.release_artifacts import archive_files, committed_archive
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+
+            def runner(argv, **kwargs):
+                return subprocess.run(["git", "-C", directory, *argv[1:]], **kwargs)
+
+            def git(*args):
+                return runner(["git", *args], capture_output=True, check=True).stdout.decode().strip()
+
+            def commit(paths):
+                for name in paths:
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(name + "\n")
+                git("add", ".")
+                git("commit", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+
+            def payloads(revision):
+                _, package = committed_archive(root, revision)
+                roots = ("gway_remote", "deploy/mcp-bearer")
+                _, runtime = committed_archive(root, revision, roots=roots)
+                return archive_files(package), archive_files(runtime, roots=roots)
+
+            git("init", "-q")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "user.name", "Fixture")
+            base = commit(["gway_remote/__init__.py", "deploy/mcp-bearer/example.service"])
+            offline = commit(deploy_impact.BOX_OFFLINE_RECOVERY_PATHS)
+            self.assertEqual(classify_push(base, offline, runner=runner), "skip")
+            self.assertEqual(payloads(base), payloads(offline))
+            mixed = commit(["gway_remote/artifact_store.py"])
+            self.assertNotEqual(payloads(base), payloads(mixed))
+            self.assertEqual(classify_push(base, mixed, runner=runner), "deploy")
+            # Even an approved destination must not hide a runtime deletion.
+            git("mv", "-f", "gway_remote/artifact_store.py", "recovery/group-artifact-recovery.py")
+            git("commit", "-qm", "move out of runtime")
+            self.assertEqual(classify_push(mixed, git("rev-parse", "HEAD"), runner=runner), "deploy")
+
+    def test_recovery_fixture_never_exempts_a_gate_or_ledger_change(self):
+        evidence = [*POLICY_PATHS, "tests/deployment/test_prepared_recovery_1031.py",
+                    "docs/operations/backend-deployment.md"]
+        self.assertEqual(classify_paths(evidence), "skip")
+        for production in ("scripts/stage-mcp-runtime.py", "gway_remote/watchtower_exec_update_gate.py",
+                           "gway_remote/watchtower_exec_transport.py", "gway_remote/agentops_coordination.py"):
+            self.assertEqual(classify_paths([*evidence, production]), "deploy")
+
+    def test_supervisor_fixture_does_not_exempt_production_stager(self):
+        evidence = ["scripts/test-watchtower-supervisor-systemd.sh",
+                    "docs/operations/backend-deployment.md"]
+        self.assertEqual(classify_paths([*POLICY_PATHS, *evidence]), "skip")
+        for production in ("scripts/stage-mcp-runtime.py", "scripts/watchtower-auto-deploy.sh",
+                           "scripts/watchtower-mcp-transaction.sh", "ansible/playbooks/watchtower-mcp.yml"):
+            self.assertEqual(classify_paths([*POLICY_PATHS, *evidence, production]), "deploy")
+
     def test_exact_v1_paths_only(self):
         self.assertEqual(classify_paths(sorted(SAFE_PATHS)), "skip")
         for path in SAFE_PATHS:
@@ -32,6 +117,11 @@ class PushImpactTests(unittest.TestCase):
         reviewed = deploy_impact.GWAY_MAIL_DELIVERY_PATHS | POLICY_PATHS
         self.assertEqual(classify_paths(sorted(reviewed)), "skip")
         self.assertEqual(classify_paths(sorted(reviewed | {"gway_remote/mcp_http.py"})), "deploy")
+
+    def test_inactive_box_timer_recipe_does_not_redeploy_backend(self):
+        reviewed = deploy_impact.GWAY_BOX_TIMER_DELIVERY_PATHS | POLICY_PATHS
+        self.assertEqual(classify_paths(sorted(reviewed)), "skip")
+        self.assertEqual(classify_paths(sorted(reviewed | {"ansible/inventory/deployment.yml"})), "deploy")
 
     def test_agentops_status_readiness_workflow_does_not_redeploy(self):
         reviewed = deploy_impact._AGENTOPS_HTTPS_CUTOVER_PATHS | POLICY_PATHS
@@ -66,6 +156,70 @@ class PushImpactTests(unittest.TestCase):
         self.assertEqual(check(), 'node-only')
         self.assertEqual(check(tamper=True), 'deploy')
         self.assertEqual(check(mixed=True), 'deploy')
+
+    def test_android_signing_mirror_pushes_skip_backend_installation(self):
+        mirror_1182 = {
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/ActivityFeedComposeTest.kt",
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcLiturgiaContractTest.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/feed/ActivityFeedPanel.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/DhhLinks.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/FixedCalendarView.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaPanel.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/ui/shell/CompanionScreen.kt",
+            "android/app/src/test/java/com/arthexis/gwayremote/features/liturgia/DhhLinksTest.kt",
+        }
+        mirror_1184 = {
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/AndroidRcLiturgiaContractTest.kt",
+            "android/app/src/androidTest/java/com/arthexis/gwayremote/ComposePanelsTest.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/FixedCalendarView.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/LiturgiaPanel.kt",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/operations/OperationModulePage.kt",
+        }
+        combined = mirror_1182 | mirror_1184
+        for paths in (mirror_1182, mirror_1184, combined, combined | POLICY_PATHS):
+            with self.subTest(paths=paths):
+                self.assertEqual(classify_paths(sorted(paths)), "skip")
+
+    def test_android_signing_mirror_keeps_runtime_and_unknown_paths_deployable(self):
+        mirror = deploy_impact.ANDROID_SIGNING_MIRROR_PATHS
+        promotion_1186 = {
+            "gway_remote/android_rc_external_promotion.py",
+            "gway_remote/android_rc_precreate.py",
+            "tests/infrastructure/test_android_rc_external_promotion.py",
+            "tests/infrastructure/test_android_rc_precreate.py",
+        }
+        self.assertEqual(classify_paths(sorted(promotion_1186)), "deploy")
+        self.assertEqual(classify_paths(sorted(mirror | promotion_1186)), "deploy")
+        for extra in (
+            "gway_remote/android_rc_external_promotion.py",
+            "gway_remote/android_rc_precreate.py",
+            "gway_remote/android_release_status.py",
+            "android/app/src/main/java/com/arthexis/gwayremote/features/operations/NewPage.kt",
+            "android/app/src/main/AndroidManifest.xml",
+            "android/app/build.gradle.kts",
+            "scripts/sync-android-mirror.sh",
+            ".github/workflows/deploy-backend.yml",
+            "gway_remote/deploy_impact.py",
+        ):
+            with self.subTest(extra=extra):
+                self.assertEqual(classify_paths(sorted(mirror | {extra})), "deploy")
+
+    def test_android_bridge_acceptance_only_push_1157(self):
+        paths = [
+            "docs/android-bridge-acceptance.md",
+            "tests/infrastructure/test_android_rc_external.py",
+            "tests/infrastructure/test_android_rc_external_promotion.py",
+        ]
+        self.assertEqual(classify_paths(paths), "skip")
+        self.assertEqual(classify_paths([*paths, *POLICY_PATHS]), "skip")
+        for extra in ("gway_remote/android_rc_external.py",
+                      "gway_remote/android_rc_external_promotion.py",
+                      "tests/infrastructure/test_android_rc_external_new.py",
+                      "docs/android-bridge-acceptance.md.bak",
+                      ".github/workflows/deploy-backend.yml",
+                      "gway_remote/deploy_impact.py"):
+            with self.subTest(extra=extra):
+                self.assertEqual(classify_paths([*paths, extra]), "deploy")
 
     def test_android_delivery_only_and_mixed_paths(self):
         self.assertEqual(classify_paths(sorted(ANDROID_DELIVERY_PATHS)), "skip")

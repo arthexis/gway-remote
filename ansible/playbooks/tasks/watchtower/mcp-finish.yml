@@ -1,0 +1,27 @@
+---
+- name: Finalize verified runtime transition
+  become: true
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - "{{ mcp_source }}/scripts/stage-mcp-runtime.py"
+      - --operation
+      - finish
+      - --revision
+      - "{{ mcp_sha.stdout }}"
+      - --token
+      - "{{ mcp_correlation.stdout }}"
+      - --verified
+  register: mcp_finish_result
+  changed_when: true
+
+- name: Identify the verified forward compatible transaction in the local journal
+  ansible.builtin.debug:
+    msg: "gway_mcp_compatible {{ mcp_attempt }} {{ mcp_sha.stdout }}"
+  vars:
+    mcp_attempt: "{{ lookup('env', 'GWAY_MCP_TRANSACTION_ATTEMPT') }}"
+  when:
+    - mcp_supervised | default(false) | bool
+    - mcp_attempt is match('^[0-9a-f]{32}$')
+    - mcp_finish_result.stdout | default('') == ('compatible_archived ' ~ mcp_original_target.stdout.split('/')[1] ~ ' ' ~ mcp_sha.stdout)

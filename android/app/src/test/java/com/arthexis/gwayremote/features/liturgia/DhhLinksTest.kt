@@ -71,4 +71,34 @@ class DhhLinksTest {
         for (status in unsafeStatuses) assertNull(dailyDhhLink(day.copy(status = status)))
         assertNull(dailyDhhLink(day.copy(selectedForm = null)))
     }
+
+    @Test fun numberedBooksAndCanticlesOpenTogetherWithTheMappedGospel() {
+        val first = Reading("first", "Primera", "1 Samuel 1:24-28", "unverified", emptyList())
+        val canticle = Reading("psalm", "Cántico", "1 Samuel 2:1, 4-5, 6-7, 8abcd", "unverified", emptyList())
+        val gospel = Reading("gospel", "Evangelio", "Luke 1:46-56", "reference_only", emptyList(),
+            dhhPassages = listOf(DhhPassage("LUK", 1, 46, 1, 56)))
+        val day = DayReadings(LocalDate.of(2026, 12, 22), null, "ordinary", "partial", "partial",
+            listOf(first, canticle, gospel), emptyList())
+        val link = dailyDhhLink(day)!!
+        assertTrue(link.omitted.isEmpty())
+        assertEquals(allDailyDhhUrl(day), link.url)
+        assertEquals("https://www.biblegateway.com/passage/?search=1 Samuel 1:24-28, 1 Samuel 2:1, " +
+            "1 Samuel 2:4-5, 1 Samuel 2:6-7, 1 Samuel 2:8, Lucas 1:46-56&version=DHH",
+            URLDecoder.decode(link.url, "UTF-8"))
+        assertNull(dailyDhhLink(day.copy(status = "stale")))
+    }
+
+    @Test fun onlyExplicitBoundedCitationsCanFillMissingReferences() {
+        val reading = Reading("second", "Segunda", "1 Corinthians 12:3b-7, 12-13", "unverified", emptyList())
+        assertEquals(listOf(DhhPassage("1CO", 12, 3, 12, 7), DhhPassage("1CO", 12, 12, 12, 13)),
+            reading.linkPassages())
+        for (citation in listOf("1 Samuel 1", "1 Samuel 32:1", "1 Samuel 2:1, 7-3", "1 Samuel 2:1 or 5",
+            "1 Samuel 2:1, 2&version=OTHER", "1 Samuel 2:1, 2:4", "Unknown 1:2", "1 Samuel 2:8xyz")) {
+            assertTrue(citation, reading.copy(citation = citation).linkPassages().isEmpty())
+        }
+        val mapped = listOf(DhhPassage("1CO", 12, 3))
+        assertEquals(mapped, reading.copy(dhhPassages = mapped).linkPassages())
+        assertTrue(reading.copy(dhhNote = "Mapping unavailable").linkPassages().isEmpty())
+        assertTrue(reading.copy(status = "unavailable").linkPassages().isEmpty())
+    }
 }

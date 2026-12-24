@@ -2,12 +2,14 @@
 import pathlib
 import unittest
 
+from tests.helpers.ansible_task_source import watchtower_source
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 class OdooGatewayDeploymentTests(unittest.TestCase):
     def test_playbook_only_updates_existing_mobile_pdf_route(self):
-        playbook = (ROOT / "ansible/playbooks/watchtower-odoo-pdf-route.yml").read_text()
+        playbook = watchtower_source(ROOT / "ansible/playbooks/watchtower-odoo-pdf-route.yml")
         self.assertIn("/etc/nginx/snippets/gway-remote-locations.conf", playbook)
         self.assertIn("/etc/nginx/sites-enabled/remote.arthexis.com", playbook)
         self.assertIn('location ~ "^/api/v1/odoo/quotations/[1-9][0-9]{0,9}/pdf$"', playbook)

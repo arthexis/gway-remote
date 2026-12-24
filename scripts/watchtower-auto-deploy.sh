@@ -1,7 +1,7 @@
 #!/bin/sh
 # D1: Execute ONLY the existing Watchtower MCP Ansible play from a reviewed
-# main revision. Intended as stdin to the already trusted gway-001 -> Watchtower
-# operator SSH connection. Never edits an operator's existing Git checkout.
+# main revision on the dedicated Watchtower runner. Never edits an operator's
+# existing Git checkout.
 set -eu
 umask 077
 
@@ -26,16 +26,10 @@ command -v ansible-playbook >/dev/null
 command -v git >/dev/null
 command -v flock >/dev/null
 
-state="$HOME/.local/state/gway-remote"
-[ ! -L "$HOME/.local" ] && [ ! -L "$HOME/.local/state" ] && [ ! -L "$state" ] || {
-  echo "Unsafe deployment state path" >&2; exit 2;
-}
-mkdir -p "$state"
-[ ! -L "$state/deploy.lock" ] || { echo "Unsafe deployment lock" >&2; exit 2; }
-: >> "$state/deploy.lock"
-exec 9<>"$state/deploy.lock"
-# Share the same lock used by the existing operator deploy.sh.
-flock -n 9 || { echo "Watchtower deployment already running" >&2; exit 3; }
+# Load the reviewed sibling helper from this runner's pinned checkout.
+. "$(dirname -- "$0")/operator-deploy-lock.sh"
+operator_deploy_lock_acquire
+state="$state_dir"
 
 tmp=$(mktemp -d "$state/watchtower-auto.XXXXXXXX")
 # One identity per deployment attempt, including repeated deployments of a SHA.
@@ -95,6 +89,21 @@ watchtower_notice deploy-started
 # fd 9 around the local transaction. Unfinished journals require recovery.
 . "$tmp/source/scripts/watchtower-mcp-transaction.sh"
 watchtower_mcp_transaction "$tmp/source" "$sha"
+# Read the sealed release as the operator. Never import from the runtime.
+watchtower_release_digest() {
+  /usr/bin/python3 -I -B - "$tmp/source/scripts/stage-mcp-runtime.py" "$sha" <<'PY'
+from pathlib import Path
+import runpy
+import sys
+
+check = runpy.run_path(sys.argv[1])["watchtower_release_digest"]
+try:
+    print(check(Path("/opt/gway-mcp"), sys.argv[2]))
+except (OSError, ValueError, RuntimeError, KeyError):
+    raise SystemExit("Watchtower release integrity check failed") from None
+PY
+}
+initial_digest=$(watchtower_release_digest)
 watchtower_notice deploy-activated
 
 # Enrollment is a distinct pre-provisioned Watchtower-only service. Refresh it
@@ -142,5 +151,10 @@ with urlopen("http://127.0.0.1:19012/.well-known/oauth-authorization-server",
 assert result["issuer"] == "https://remote.arthexis.com"
 assert "S256" in result["code_challenge_methods_supported"]
 PY
+final_digest=$(watchtower_release_digest)
+[ -n "$initial_digest" ] && [ "$final_digest" = "$initial_digest" ] || {
+  echo "Watchtower manifest changed during follow-on deployment" >&2; exit 1;
+}
+printf 'watchtower_manifest_verified=%s\n' "$sha"
 watchtower_notice deploy-verified
 printf 'watchtower_mcp_revision=%s\n' "$sha"

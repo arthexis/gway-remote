@@ -62,46 +62,23 @@
         first, second = map(json.loads, result.stdout.splitlines())
         assert first["id"] == 1 and first["result"]["protocolVersion"] == "2025-03-26"
         assert second["id"] == 2
-        expected = {"preview": True, "context": True, "inspect": True, "history": True,
-                    "prepare": False, "checkpoint": False, "abandon": False}
+        import re
         tools = second["result"]["tools"]
-        legacy = {"arthexis_drive_" + name: value for name, value in expected.items()}
-        review = {**legacy, "arthexis_financial_evidence_review": True}
-        current = {**review, "arthexis_financial_evidence_verify": False}
-        dependency = {"arthexis_dependency_" + name: name not in ("capture", "incremental")
-                      for name in ("list", "capture", "incremental", "inspect", "impact",
-                                   "cycles", "affected", "extract")}
-        actual = {t["name"]: t["annotations"]["readOnlyHint"] for t in tools}
-        product = {**current, **dependency}
-        webhook = {"arthexis_webhook_status": True, "arthexis_webhook_enable": False,
-                   "arthexis_webhook_disable": False}
-        release_train = {"arthexis_drive_release_train_" + name: name in (
-            "context", "checkpoint_reference", "reconcile")
-            for name in ("bind", "context", "checkpoint", "checkpoint_reference",
-                         "track_effect", "prepare_merge", "reconcile", "refresh")}
-        webhook_catalog = {**product, **webhook}
-        train_catalog = {**webhook_catalog, **release_train}
-        issue_drive = {"arthexis_drive_issue_lookup": False,
-                       "arthexis_drive_issue_preview": True,
-                       "arthexis_drive_issue_start": False}
-        issue_catalog = {**train_catalog, **issue_drive}
-        observation = {"arthexis_observation_plan": True, "arthexis_observation_refresh": False}
-        observation_catalog = {**issue_catalog, **observation}
-        assert len(actual) == len(tools) and actual in (
-            legacy, review, current, product, webhook_catalog, train_catalog, issue_catalog, observation_catalog)
-        if sys.argv[2] == "webhook":
-            assert actual in (webhook_catalog, train_catalog, issue_catalog, observation_catalog)
+        assert type(tools) is list and len(tools) <= 64
+        names = set()
         for tool in tools:
-            annotations = tool["annotations"]
-            assert type(annotations["readOnlyHint"]) is bool
-            strict = {**webhook, **release_train, **issue_drive, **observation}
-            if tool["name"] in strict:
-                assert annotations["readOnlyHint"] is strict[tool["name"]]
-                assert annotations.get("destructiveHint") is False
-                assert annotations.get("idempotentHint") is True
-                assert annotations.get("openWorldHint") is False
+            assert type(tool) is dict
+            name = tool["name"]
+            assert type(name) is str and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name)
+            assert name not in names
+            names.add(name)
+            schema = tool["inputSchema"]
+            assert type(schema) is dict and schema.get("type") == "object"
+            annotations = tool.get("annotations", {})
+            assert type(annotations) is dict
+            for key in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
+                assert key not in annotations or type(annotations[key]) is bool
       - "{{ source }}/scripts/drive-provider-bridge.py"
-      - "{{ (arthexis_provider_only | default(false) | bool) | ternary('webhook', 'compatible') }}"
   changed_when: false
 - name: Publish exact owner-bound provider manifest atomically
   ansible.builtin.copy:

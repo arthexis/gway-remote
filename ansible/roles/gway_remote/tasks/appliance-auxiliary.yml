@@ -1,0 +1,14 @@
+---
+# Full-appliance entrypoint only. The main role retains its minimal-bootstrap exclusion.
+# Component recipes retain their own activation predicates and original order.
+- name: Converge the existing appliance sound helper
+  ansible.builtin.import_tasks: auxiliary-sound.yml
+
+- name: Converge token-gated GitHub Health
+  ansible.builtin.import_tasks: auxiliary-github-health.yml
+
+- name: Converge the controller-only runner watchdog
+  ansible.builtin.import_tasks: auxiliary-runner-watchdog.yml
+
+- name: Converge on-demand webOS support
+  ansible.builtin.import_tasks: auxiliary-webos.yml
