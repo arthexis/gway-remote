@@ -9,7 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from gway_remote.github_health_watch import check, store_observation
-from test_github_health_watch import FakeAPI
+class FakeAPI:
+    def get(self, path):
+        if "/pulls?" in path:
+            return []
+        if "/protection/required_status_checks" in path:
+            return {"contexts": [], "checks": []}
+        return {"workflow_runs": []}
 
 
 class ObservationWrites(unittest.TestCase):
