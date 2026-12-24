@@ -1,0 +1,234 @@
+"""Bounded public projection of existing deployment evidence. No polling I/O."""
+from datetime import datetime, timezone
+import re
+import subprocess
+
+from .reconcile import TARGETS
+
+_NAMES = {"lcd_sound": "gway-lcd-sound", "agentops": "gway-agent-ops",
+          "ocpp_reports": "ocpp-reports", "ocpp_csms": "ocpp-csms",
+          "rfid": "gway-rfid"}
+_REPOS = dict(TARGETS, arthexis="arthexis/arthexis")
+_PHASES = ("queued", "preflight", "waiting_for_reservation", "staging",
+           "activating", "verifying", "terminal")
+_REASONS = {
+    "runner_timeout": "timeout", "runner_error": "installer",
+    "worker_outcome_unconfirmed": "interrupted",
+    "deployment_permission_denied": "permission",
+    "deployment_declaration_drift": "revision_mismatch",
+    "deployment_request_not_found": "receipt_absent",
+    "deployment_node_protocol_unavailable": "connectivity",
+    "deployment_ssh_unverified": "connectivity",
+    "deployment_pinned_transport_unavailable": "connectivity",
+    "deployment_execution_disabled": "permission",
+    "deployment_inventory_binding_denied": "permission",
+    "deployment_not_enabled": "permission",
+    "deployment_no_declaration": "dependency",
+    "deployment_declaration_invalid": "dependency",
+    "deployment_declaration_unavailable": "dependency",
+    "deployment_capacity": "capacity", "deployment_busy": "reservation",
+    "deployment_timeout": "timeout",
+}
+
+
+def failure(exc):
+    """Only fixed exceptions from known gates are safe to classify."""
+    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+        return "timeout"
+    if isinstance(exc, BlockingIOError) or str(exc) in (
+            "operator deployment lock unavailable within 900s", "executor admission frozen"):
+        return "reservation"
+    if str(exc) == "deployment request revision or declaration changed":
+        return "revision_mismatch"
+    if isinstance(exc, PermissionError):
+        return "permission"
+    if isinstance(exc, FileNotFoundError):
+        return "dependency"
+    if isinstance(exc, ConnectionError):
+        return "connectivity"
+    if isinstance(exc, RuntimeError) and str(exc).startswith("deployment deferred:"):
+        return "capacity"
+    return "preflight"
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _revision(value):
+    if isinstance(value, str) and re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{12}(?:-dev)?)", value):
+        return value
+
+
+def installed(application):
+    name = _NAMES.get(application, application)
+    if name in dict(TARGETS):
+        try:
+            from .status import installed_revision
+            return _revision(installed_revision(name))
+        except Exception:
+            # Observation must never cause a retry of an installer.
+            return None
+
+
+def observe(application, before=None):
+    """Sample once under the owner lock. A moving active pointer invalidates health."""
+    name = _NAMES.get(application, application)
+    revision = installed(name)
+    health = None
+    if revision:
+        try:
+            from .health import component_health
+            health = component_health(name)
+            if name == "gway-ap-kiosk":
+                from .status import kiosk_activation_evidence
+                if not kiosk_activation_evidence(revision):
+                    health = None
+        except Exception:
+            health = None
+        if installed(name) != revision:
+            revision = health = None
+    return {"installed_revision": revision, "health": health,
+            "observed_at": stamp(),
+            "mutated": True if before and revision and revision != before else None}
+
+
+def _time(value):
+    if type(value) is str and len(value) <= 40:
+        try:
+            parsed = datetime.fromisoformat(value)
+            if parsed.tzinfo is not None:
+                return parsed.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            pass
+
+
+def progress(application, revision, receipt, *, code=None, synchronous=False):
+    """Project only correlated receipts. Legacy runner success alone is unverified."""
+    state = receipt.get("state")
+    phase = receipt.get("phase")
+    if phase not in _PHASES:
+        phase = {"accepted": "queued", "reserved": "preflight",
+                 "running": "activating"}.get(state)
+    reason = _REASONS.get(code)
+    raw = receipt.get("reason")
+    if type(raw) is str:
+        reason = _REASONS.get(raw, raw if raw in (
+            "permission", "dependency", "capacity", "reservation", "connectivity",
+            "timeout", "preflight", "revision_mismatch", "installer") else reason)
+    times = {}
+    for field in ("started_at", "worker_at", "activation_at", "verification_at",
+                  "observed_at", "outcome_at", "finished_at"):
+        value = _time(receipt.get(field))
+        if value:
+            times[field] = value
+    start = times.get("started_at")
+    end = times.get("finished_at")
+    observed = times.get("observed_at")
+    actual = _revision(receipt.get("installed_revision"))
+    health = receipt.get("health")
+    if type(health) is not bool:
+        health = None
+    mutated = receipt.get("mutated")
+    if type(mutated) is not bool or state == "uncertain":
+        mutated = None
+    result, action = "unknown", "check_status"
+    if state == "running" and start and (datetime.now(timezone.utc) - start).total_seconds() > 2820:
+        reason, action, mutated = "stale", "reconcile_request", None
+    elif state in ("succeeded", "failed"):
+        phase = "terminal"
+        action = "inspect_receipt"
+        if state == "failed":
+            result, reason = "failed", reason or "installer"
+            if mutated is False and reason in ("capacity", "reservation"):
+                result, action = "deferred", "wait_for_" + reason
+        elif (not start or not observed or not end or not start <= observed <= end
+              or not synchronous and (
+                  receipt.get("cleanup_verified") is not True
+                  or type(receipt.get("exit_code")) is not int or receipt["exit_code"] != 0
+                  or not times.get("activation_at") or not times.get("verification_at")
+                  or not start <= times["activation_at"] <= times["verification_at"] <= observed)):
+            reason = "verification_missing"
+        elif actual and not (actual == revision or
+                             len(actual) == 12 and revision.startswith(actual)):
+            result, reason = "failed", "revision_mismatch"
+        elif health is False:
+            result, reason = "failed", "unhealthy"
+        elif actual == revision and health is True and not reason:
+            result, action = "verified", "none"
+        else:
+            reason = "verification_missing"
+    elif state in ("accepted", "running"):
+        result = "waiting" if phase in ("queued", "waiting_for_reservation") else "active"
+        if phase == "queued":
+            reason = "queue"
+        elif phase == "waiting_for_reservation":
+            reason = "reservation"
+    elif reason == "receipt_absent":
+        result, action = "absent", "reconcile_request"
+    elif state == "staged":
+        result, action = "staged", "review_activation"
+    elif state == "rejected":
+        result, action = "rejected", "review_admission"
+        if reason in ("capacity", "reservation"):
+            result, action = "deferred", "wait_for_" + reason
+    else:
+        reason = reason or ("interrupted" if receipt.get("recorded_state") else "unconfirmed")
+    elapsed = None
+    if start and (end or state in ("accepted", "running")):
+        delta = ((end or datetime.now(timezone.utc)) - start).total_seconds()
+        if delta >= 0:
+            elapsed = int(delta * 1000)
+    return {"repository": _REPOS.get(_NAMES.get(application, application)),
+            "authorized_revision": revision, "installed_revision": actual,
+            "health": health, "phase": phase, "outcome": result,
+            "reason": reason, "next_action": action, "mutated": mutated,
+            "retry_eligible": result == "deferred" and mutated is False,
+            "timestamps": {k: v.isoformat() for k, v in times.items()},
+            "elapsed_ms": elapsed}
+
+
+def transport_code(exc):
+    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+        return "deployment_timeout"
+    if isinstance(exc, (OSError, subprocess.SubprocessError)) and not isinstance(exc, PermissionError):
+        return "deployment_node_protocol_unavailable"
+
+
+def public_receipt(receipt):
+    """Retain legacy fields without forwarding runner output or arbitrary reasons."""
+    result = {k: receipt[k] for k in ("application", "request_id", "revision", "state")
+              if k in receipt}
+    for key in ("started_at", "finished_at", "outcome_at"):
+        if _time(receipt.get(key)):
+            result[key] = receipt[key]
+    for key in ("cleanup_verified", "cleanup_pending"):
+        if type(receipt.get(key)) is bool:
+            result[key] = receipt[key]
+    if "exit_code" in receipt and type(receipt["exit_code"]) in (int, type(None)):
+        result["exit_code"] = receipt["exit_code"]
+    if receipt.get("recorded_state") in ("accepted", "running"):
+        result["recorded_state"] = receipt["recorded_state"]
+    if re.fullmatch("[0-9a-f]{64}", str(receipt.get("declaration_sha256"))):
+        result["declaration_sha256"] = receipt["declaration_sha256"]
+    if receipt.get("reason") in ("runner_timeout", "runner_error", "worker_outcome_unconfirmed"):
+        result["reason"] = receipt["reason"]
+    return result
+
+
+def batch_progress(name, sha, started, status, observed=None, *, reason=None):
+    """The synchronous appliance workflow uses its own run identity and owner lock."""
+    import os
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    record = {"started_at": started, "finished_at": stamp(), **(observed or {})}
+    if status == "blocked":
+        record.update(state="rejected", phase="preflight", reason=reason or "preflight", mutated=False)
+    elif status == "failed":
+        record.update(state="failed")
+    elif status == "installed":
+        record.update(state="succeeded")
+    else:
+        record.update(state="staged", phase="staging")
+    return {"node": "gway-001", "workflow_run_id": run_id if re.fullmatch(
+        r"[1-9][0-9]{0,19}", run_id) else None,
+        **progress(name, sha if status != "blocked" else None, record, synchronous=True)}

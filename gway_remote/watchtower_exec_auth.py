@@ -368,6 +368,7 @@ class AuthorizedExecution:
         Execution remains disabled until the node-local asynchronous runner
         can persist a receipt before acknowledging an SSH dispatch.
         """
+        from .deployment_progress import progress, transport_code, public_receipt
         from .mcp_deployment_resolver import normalize_application, DEPLOYMENT_NODE_ERRORS
         from .watchtower_exec_transport import _digest
         application = normalize_application(application)
@@ -380,7 +381,10 @@ class AuthorizedExecution:
         validate_request_id(request_id)
         if (revision != "main"):
             raise ValueError("unsupported deployment target")
-        self._current_eligibility(node)
+        try:
+            self._current_eligibility(node)
+        except PermissionError:
+            raise PermissionError("deployment_inventory_binding_denied") from None
         if status:
             row = self.ledger.get(request_id)
             binding = row["command"]
@@ -400,12 +404,22 @@ class AuthorizedExecution:
                     or row["command_sha256"] != _digest(
                         node, binding, principal, pinned.node.host_key_sha256)):
                 raise PermissionError("deployment request binding mismatch")
-            response = pinned.invoke({
-                "operation": "deployment_status", "node": node,
-                "request_id": request_id, "application": application})
+            def unavailable(code):
+                return {"node": node, "request_id": request_id, "application": application,
+                        "ledger_state": row["state"], "status": "uncertain", "code": code,
+                        "progress": progress(application, stored[1], {}, code=code)}
+
+            try:
+                response = pinned.invoke({
+                    "operation": "deployment_status", "node": node,
+                    "request_id": request_id, "application": application})
+            except (OSError, subprocess.SubprocessError) as exc:
+                return unavailable(transport_code(exc))
             if (type(response) is dict and response.get("node") == node
                     and response.get("request_id") == request_id
                     and response.get("error") in DEPLOYMENT_NODE_ERRORS):
+                if response["error"] == "deployment_request_not_found":
+                    return unavailable(response["error"])
                 raise PermissionError(response["error"])
             if (type(response) is not dict or response.get("node") != node or
                     response.get("request_id") != request_id or
@@ -420,7 +434,8 @@ class AuthorizedExecution:
             if state not in {"accepted", "running", "succeeded", "failed", "uncertain"}:
                 raise PermissionError("invalid deployment receipt state")
             if state in {"succeeded", "failed"}:
-                self.ledger.record_result_state(request_id, state)
+                if row["state"] != state:
+                    self.ledger.record_result_state(request_id, state)
                 if row["state"] not in {"succeeded", "failed", "cancelled", "timed_out"}:
                     # The node-owned receipt is correlated and durable BEFORE
                     # any LCD/audio side effect. Do not replay on later polls.
@@ -430,8 +445,9 @@ class AuthorizedExecution:
                 raise PermissionError("node receipt contradicts terminal ledger")
             return {"node": node, "request_id": request_id,
                     "application": application,
-                    "ledger_state": self.ledger.get(request_id)["state"],
-                    "result": receipt}
+                    "ledger_state": state if state in ("succeeded", "failed") else row["state"],
+                    "progress": progress(application, stored[1], receipt),
+                    "result": public_receipt(receipt)}
         preview = self.deployment_preview(node=node, application=application,
                                           revision=revision)
         pinned = pinned_transport(self.relay.transport, node)
@@ -452,16 +468,25 @@ class AuthorizedExecution:
                     or prior["command"] != binding or prior["command_sha256"] != digest):
                 raise PermissionError("deployment request ID binding mismatch")
             return {"node": node, "request_id": request_id, "application": application,
-                    "status": prior["state"]}
+                    "status": prior["state"],
+                    "progress": progress(application, pinned_revision, {})}
         expiry = (_now() + timedelta(seconds=120)).isoformat()
-        self.ledger.reserve_deployment(
-            request_id=request_id, node=node, application=application,
-            revision=pinned_revision, principal=principal,
-            host_key_sha256=pinned.node.host_key_sha256, expires_at=expiry)
+        try:
+            self.ledger.reserve_deployment(
+                request_id=request_id, node=node, application=application,
+                revision=pinned_revision, principal=principal,
+                host_key_sha256=pinned.node.host_key_sha256, expires_at=expiry)
+        except (RuntimeError, sqlite3.IntegrityError) as exc:
+            code = {"ledger full; fail closed rather than forget IDs": "deployment_capacity",
+                    "gateway admission closed": "deployment_busy"}.get(str(exc))
+            if not code:
+                raise
+            raise PermissionError(code) from None
         self._current_eligibility(node)
         if not self.ledger.claim_dispatch(request_id):
             return {"node": node, "request_id": request_id, "application": application,
-                    "status": self.ledger.get(request_id)["state"]}
+                    "status": self.ledger.get(request_id)["state"],
+                    "progress": progress(application, pinned_revision, {})}
         node_error = None
         try:
             response = pinned.invoke({"operation": "deployment_run", "node": node,
@@ -479,12 +504,17 @@ class AuthorizedExecution:
                     or result.get("revision") != pinned_revision
                     or result.get("state") not in {"accepted", "running", "succeeded", "failed", "uncertain"}):
                 raise PermissionError("uncorrelated deployment acknowledgement")
-        except (OSError, ValueError, RuntimeError, PermissionError, subprocess.SubprocessError):
+        except (OSError, ValueError, RuntimeError, PermissionError, subprocess.SubprocessError) as exc:
             # The request might have reached the node; never retry the claim.
             self.ledger.mark_dispatched(request_id, confirmed=False)
             self._feed_deployment(application, node, request_id, "uncertain", pinned_revision)
+            rejection = ({"state": "rejected", "phase": "preflight", "mutated": False}
+                         if node_error in {"deployment_busy", "deployment_declaration_drift",
+                                           "deployment_not_enabled", "deployment_no_declaration"} else {})
             return {"node": node, "request_id": request_id, "application": application,
-                    "status": "uncertain", **({"code": node_error} if node_error else {})}
+                    "status": "uncertain", **({"code": node_error} if node_error else {}),
+                    "progress": progress(application, pinned_revision, rejection,
+                                         code=node_error or transport_code(exc))}
         self.ledger.mark_dispatched(request_id, confirmed=True)
         self._feed_deployment(application, node, request_id, "running", pinned_revision)
         if result["state"] in {"succeeded", "failed"}:
@@ -496,7 +526,8 @@ class AuthorizedExecution:
         elif result["state"] == "uncertain":
             self._feed_deployment(application, node, request_id, "uncertain", pinned_revision)
         return {"node": node, "request_id": request_id, "application": application,
-                "status": result["state"], "result": result}
+                "status": result["state"], "result": public_receipt(result),
+                "progress": progress(application, pinned_revision, result)}
 
     def _feed_deployment(self, application, node, request_id, state, sha):
         try:

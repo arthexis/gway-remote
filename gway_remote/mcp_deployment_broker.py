@@ -18,9 +18,10 @@ import re
 import stat
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone, timedelta
 
-from . import canary_deploy
+from . import canary_deploy, deployment_progress as evidence
 from . import PACKAGE_DIRECTORY, LIVE_PACKAGE_COMPATIBILITY
 from .mcp_deployment_resolver import resolve_deployment
 from .node_exec_worker import (_capture_cgroup, _cleanup_evidence, unit_name,
@@ -167,7 +168,8 @@ def _finalize_pending(state_dir):
             or (state == "failed" and code == 0)
             or (state == "uncertain" and code is not None)):
         raise ValueError("invalid staged deployment outcome")
-    terminal = {**receipt, **outcome, "cleanup_verified": True,
+    terminal = {**receipt, "mutated": None, **outcome, "cleanup_verified": True,
+                "phase": "terminal", "activation_at": pending.get("activation_at"),
                 "finished_at": datetime.now(timezone.utc).isoformat()}
     if "outcome_at" in pending:
         terminal["outcome_at"] = pending["outcome_at"]
@@ -373,9 +375,13 @@ def run(application, *, request_id=None, state_dir=STATE_DIR, resolve=resolve_de
             _require_current_package()
             binding = dict(zip(("cgroup", "boot", "namespace"),
                                _capture_cgroup(_cleanup_id(request_id)), strict=True))
-            pending = {**receipt, "binding": binding}
+            pending = {**receipt, "binding": binding, "phase": "staging", "mutated": None}
             _write_receipt(state_dir / PENDING, pending)
             _write_receipt(_receipt_path(application, state_dir), receipt)
+        before = evidence.installed(application)
+        pending.update(activation_at=evidence.stamp(), phase="activating")
+        _write_receipt(state_dir / PENDING, pending)
+        started = time.monotonic()
         try:
             result = invoke([declaration["runner"]], cwd=declaration["checkout"],
                             env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": pwd.getpwuid(os.geteuid()).pw_dir},
@@ -384,8 +390,19 @@ def run(application, *, request_id=None, state_dir=STATE_DIR, resolve=resolve_de
                        "exit_code": result.returncode}
         except subprocess.TimeoutExpired:
             outcome = {"state": "failed", "exit_code": None, "reason": "runner_timeout"}
+        except FileNotFoundError:
+            outcome = {"state": "failed", "exit_code": None, "reason": "dependency", "mutated": False}
+        except PermissionError:
+            outcome = {"state": "failed", "exit_code": None, "reason": "permission", "mutated": False}
         except OSError:
             outcome = {"state": "failed", "exit_code": None, "reason": "runner_error"}
+        else:
+            pending.update(phase="verifying", verification_at=evidence.stamp(), outcome=outcome)
+            _write_receipt(state_dir / PENDING, pending)
+            # Respect the original unit deadline even after a slow installer.
+            if time.monotonic() - started < DEPLOYMENT_SECONDS - 45:
+                outcome.update(verification_at=pending["verification_at"],
+                               **evidence.observe(application, before))
         _write_receipt(state_dir / PENDING, {**pending, "outcome": outcome,
                                             "outcome_at": datetime.now(timezone.utc).isoformat()})
         return {**receipt, "cleanup_pending": True}
@@ -438,6 +455,9 @@ def request_status(application, request_id, *, state_dir=STATE_DIR,
     pending = _read_pending(state_dir)
     if pending and pending["request_id"] == request_id and result["state"] == "running":
         return {**result, "cleanup_pending": True,
+                "phase": "verifying" if "outcome" in pending else pending.get("phase"),
+                "activation_at": pending.get("activation_at"),
+                "verification_at": pending.get("verification_at"), "mutated": None,
                 **({"reason": pending["outcome"]["reason"]}
                    if pending.get("outcome", {}).get("reason") else {})}
     # A running receipt is historical state. The worker holds its dedicated
@@ -474,7 +494,8 @@ def request_status(application, request_id, *, state_dir=STATE_DIR,
             finally:
                 os.close(fd)
         if not active:
-            result = {**result, "state": "uncertain", "recorded_state": result["state"]}
+            result = {**result, "state": "uncertain", "recorded_state": result["state"],
+                      "mutated": None}
     return result
 
 
@@ -574,7 +595,7 @@ def accept(application, request_id, *, expected_revision, state_dir=STATE_DIR,
         receipt = {"application": application, "request_id": request_id,
                    "revision": declaration["revision"],
                    "declaration_sha256": _declaration_digest(declaration),
-                   "state": "accepted",
+                   "state": "accepted", "phase": "queued", "mutated": False,
                    "started_at": datetime.now(timezone.utc).isoformat()}
         try:
             with os.fdopen(fd, "w") as stream:
@@ -621,7 +642,8 @@ def worker(application, request_id, *, state_dir=STATE_DIR,
             raise PermissionError("deployment worker already claimed")
         if receipt.get("declaration_sha256") != _declaration_digest(_eligible(application, resolve=resolve)):
             raise PermissionError("deployment declaration changed since acceptance")
-        receipt["state"] = "running"
+        receipt.update(state="running", worker_at=evidence.stamp(),
+                       phase="waiting_for_reservation" if canary_deploy.local() else "preflight")
         _write_receipt(_request_path(request_id, state_dir), receipt)
         try:
             with canary_deploy.transaction():
@@ -632,12 +654,13 @@ def worker(application, request_id, *, state_dir=STATE_DIR,
                 return result
             receipt["state"] = result["state"]
             receipt["exit_code"] = result["exit_code"]
-        except (OSError, ValueError, PermissionError, RuntimeError, BlockingIOError):
+        except (OSError, ValueError, RuntimeError) as exc:
             pending = _read_pending(state_dir)
             if pending and pending["request_id"] == request_id:
                 return {**receipt, "cleanup_pending": True}
-            receipt["state"] = "failed"
-            receipt["exit_code"] = None
+            receipt.update(state="failed", reason=evidence.failure(exc), mutated=False,
+                           exit_code=None)
+        receipt["phase"] = "terminal"
         receipt["finished_at"] = datetime.now(timezone.utc).isoformat()
         _write_receipt(_request_path(request_id, state_dir), receipt)
         return receipt
