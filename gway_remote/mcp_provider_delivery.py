@@ -12,10 +12,28 @@ import time
 from .mcp_provider_deadlines import ssh_read_deadline
 
 MAX_REPLY_BYTES = 131072
+# One 140,000-byte JPEG expands to 186,668 base64 bytes. Reserve bounded
+# space for the correlated JSON envelope and optional capture coordinates.
+MAX_CAPTURE_REPLY_BYTES = 192 * 1024
 MAX_DIAGNOSTIC_BYTES = 16384
 _REPLY_STATES = frozenset({"absent", "invalid", "correlated_result", "correlated_error"})
 _SSH_HINTS = frozenset({"absent", "unclassified", "host_key", "authentication",
                         "connection_setup", "connection_lost"})
+
+
+class NodeReplyTooLarge(ValueError):
+    def __init__(self, size, limit):
+        super().__init__("node response exceeds limit")
+        self.size = size
+        self.limit = limit
+
+
+def reply_limit(payload):
+    if (payload.get("operation") in ("provider_call", "provider_read")
+            and payload.get("provider") in ("webos", "android", "desktop")
+            and payload.get("tool") == "capture"):
+        return MAX_CAPTURE_REPLY_BYTES
+    return MAX_REPLY_BYTES
 
 
 def reviewed_operation(payload):

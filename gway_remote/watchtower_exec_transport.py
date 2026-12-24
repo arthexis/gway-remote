@@ -724,8 +724,10 @@ class SSHTransport:
                 and payload.get("tool") == "scenario_run"):
             from .android_execution_contract import SSH_SECONDS
             timeout = SSH_SECONDS
-        from .mcp_provider_delivery import (ProviderSSHExit, gateway_receipt,
-                                            reply_state, reviewed_operation, ssh_hint)
+        from .mcp_provider_delivery import (
+            MAX_REPLY_BYTES, NodeReplyTooLarge, ProviderSSHExit, gateway_receipt,
+            reply_limit, reply_state, reviewed_operation, ssh_hint,
+        )
         delivery_started = time.monotonic()
         gateway_receipt(payload, "ssh_start", delivery_started)
         try:
@@ -771,12 +773,20 @@ class SSHTransport:
             gateway_receipt(payload, "ssh_preparation_rejected", delivery_started)
             raise
         try:
-            if len(completed.stdout) > 131072:
-                raise ValueError("node response exceeds limit")
+            size = len(completed.stdout)
+            limit = reply_limit(payload)
+            if size > limit:
+                raise NodeReplyTooLarge(size, limit)
             result = json.loads(completed.stdout)
             if (type(result) is not dict or result.get("request_id") != payload["request_id"]
                     or result.get("node") != self.node.node):
                 raise ValueError("incorrect node response identity")
+            if size > MAX_REPLY_BYTES:
+                # The larger budget is only for a valid single JPEG, never text.
+                from .mcp_gateway_federation import validate_capture_image
+                if set(result) != {"node", "request_id", "result"}:
+                    raise NodeReplyTooLarge(size, MAX_REPLY_BYTES)
+                validate_capture_image(result["result"])
         except (ValueError, TypeError):
             gateway_receipt(payload, "ssh_reply_invalid", delivery_started)
             raise
