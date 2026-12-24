@@ -50,7 +50,7 @@ class ReconciliationTests(unittest.TestCase):
             ("Classify push impact (hosted, read-only)", "Evaluate complete push range (fail closed)"),
             ("Deployment execution summary", "Publish deployment outcomes"),
         ):
-            self.assertIn(step, WORKFLOW)
+            # Historical push-skip step names remain part of the old receipt contract.
             jobs.append(dict(jobs[0], name=name, conclusion="success",
                              steps=[dict(name=step, conclusion="success")]))
         page["total_count"] = len(jobs)
@@ -123,7 +123,7 @@ class ReconciliationTests(unittest.TestCase):
 
     def test_wrong_event_history_or_actual_verification_failure(self):
         new = self.responses["actions/runs/2"]
-        for field, value in (("event", "workflow_dispatch"), ("head_branch", "other"),
+        for field, value in (("event", "schedule"), ("head_branch", "other"),
                              ("workflow_id", 12), ("run_number", 1), ("status", "in_progress")):
             old = new[field]
             new[field] = value
@@ -149,20 +149,29 @@ class ReconciliationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check_pair()
 
-    def test_verify_guard_only_reports_confirmed_movement(self):
+    def test_verify_guard_uses_admitted_revision_without_network(self):
         verify = WORKFLOW.split("\n  verify:\n", 1)[1]
-        guard = textwrap.dedent(verify.split("run: |\n", 1)[1].split("      - uses:", 1)[0])
-        for observed, code, expected in (("a" * 40, 0, ""), ("b" * 40, 1, "superseded_by=" + "b" * 40),
-                                         ("invalid", 1, ""), ("error", 1, "")):
-            with tempfile.TemporaryDirectory() as root:
-                out = Path(root) / "result"
-                out.touch()
+        guard = textwrap.dedent(verify.split("run: |\n", 1)[1].split("      - run:", 1)[0])
+        sha = "a" * 40
+        for admitted, checkout, attempt, approved_attempt, code in (
+                (sha, sha, "1", "1", 0), ("b" * 40, sha, "1", "1", 1),
+                (sha, "b" * 40, "1", "1", 1), (sha, sha, "2", "1", 1),
+                ("", sha, "1", "1", 1), (sha, sha, "1", "", 1)):
+            with self.subTest(admitted=admitted, checkout=checkout, attempt=attempt):
                 result = subprocess.run(["bash", "-c",
-                    'gh() { [[ "$OBS" != error ]] && echo "$OBS"; }\n' + guard],
-                    env={"TARGET_SHA": "a" * 40, "GITHUB_OUTPUT": str(out), "OBS": observed},
+                    'gh() { exit 99; }\ngit() { echo "$CHECKOUT"; }\n' + guard],
+                    env={"ADMITTED_SHA": admitted, "CHECKOUT": checkout, "GITHUB_SHA": sha,
+                         "GITHUB_RUN_ATTEMPT": attempt, "ADMITTED_ATTEMPT": approved_attempt},
                     capture_output=True)
-                self.assertEqual(result.returncode, code)
-                self.assertEqual(out.read_text().strip(), expected)
+                self.assertEqual(result.returncode, code, result.stderr)
+
+    def test_legacy_failure_can_be_reconciled_by_new_admission_guard(self):
+        steps = self.responses["actions/runs/2/attempts/1/jobs?per_page=100"]["jobs"][-1]["steps"]
+        steps[0]["name"] = "Verify admitted local revision"
+        self.assertEqual(self.check_pair()["verified_sha"], "b" * 40)
+        steps.append(dict(name="Require current main revision", conclusion="success"))
+        with self.assertRaises(ValueError):
+            self.check_pair()
 
     def inspect(self):
         return MODULE["inspect_run"](1, self.responses.__getitem__)
@@ -328,11 +337,15 @@ class ReconciliationTests(unittest.TestCase):
                 self.assertNotIn("--inspect", report)
                 self.assertIn("Revision", report)
 
+    def test_summary_treats_failed_verification_as_actual_failure(self):
+        report = self.summary(local="success", verify="failure", moved="a" * 40)
+        self.assertIn("--inspect 123 --attempt 1", report)
+        self.assertNotIn("SUCCESSOR_RUN_ID", report)
+
     def test_summary_routes_interrupted_jobs_only(self):
         for options, expected in (
-            (dict(local="success", verify="failure", moved="a" * 40), "123 SUCCESSOR_RUN_ID"),
             (dict(local="success", verify="success"), "Joint verification passed"),
-            (dict(local="skipped", deploy="false"), "Impact skip"),
+            (dict(local="skipped", deploy="false"), "No deployment authorized"),
         ):
             with self.subTest(expected=expected):
                 report = self.summary(**options)

@@ -37,7 +37,7 @@ _ROLE_PHASES = frozenset((
     "core-package.yml", "receiver-preactivation.yml", "controller-policy.yml",
     "provider-policy.yml", "receiver-activate.yml", "core-cli.yml", "core-verify.yml",
     "controller-agentops-policy.yml", "auxiliary-sound.yml", "auxiliary-github-health.yml",
-    "auxiliary-runner-watchdog.yml", "auxiliary-webos.yml",
+    "auxiliary-runner-watchdog.yml", "auxiliary-webos.yml", "auxiliary-manual-deploy.yml",
 ))
 _WATCHTOWER_PHASES = frozenset("tasks/watchtower/" + name for name in (
     "mcp-preflight.yml", "mcp-unit-snapshot.yml", "mcp-activate.yml",

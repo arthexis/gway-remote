@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-expected="releases/$PUSH_BEFORE"
-[[ "$(readlink /opt/gway-mcp/current)" == "$expected" ]]
+observed="$(readlink /opt/gway-mcp/current)"
+if [[ "${2:-}" == --manual ]]; then
+  [[ "$observed" =~ ^releases/[0-9a-f]{40}$ ]]
+else
+  expected="releases/$PUSH_BEFORE"
+  [[ "$observed" == "$expected" ]]
+fi
 case "${1:-}" in
   local)
     export XDG_RUNTIME_DIR="/run/user/$(id -u)"
