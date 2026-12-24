@@ -176,6 +176,14 @@ ARTHEXIS_ABB_DELIVERY_PATHS = frozenset({
     "deploy/abb/arthexis-drive@.service",
     "tests/deployment/test_abb_deployment_recipes.py",
 })
+# Owner-dispatched ABB Reports delivery; no backend or receiver runtime changes.
+REPORTS_ABB_DELIVERY_PATHS = frozenset({
+    ".github/workflows/ocpp-abb-deploy.yml",
+    "scripts/reconcile-reports-main.sh",
+    "scripts/abb-reports-request.py",
+    "tests/deployment/test_abb_reports_reconcile.py",
+    "docs/abb-scoped-deployment.md",
+})
 # Standalone mail process is installed separately, not by the backend deploy.
 GWAY_MAIL_DELIVERY_PATHS = frozenset({
     "gway_remote/mail_daemon.py",
@@ -207,7 +215,7 @@ ANDROID_SIGNING_MIRROR_PATHS = frozenset({
     "android/app/src/main/java/com/arthexis/gwayremote/features/liturgia/FixedCalendarView.kt",
     "android/app/src/main/java/com/arthexis/gwayremote/features/operations/OperationModulePage.kt",
 })
-SAFE_PATHS = (GWAY_BOX_TIMER_DELIVERY_PATHS | GWAY_MAIL_DELIVERY_PATHS | ARTHEXIS_ABB_DELIVERY_PATHS | WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
+SAFE_PATHS = (GWAY_BOX_TIMER_DELIVERY_PATHS | GWAY_MAIL_DELIVERY_PATHS | ARTHEXIS_ABB_DELIVERY_PATHS | REPORTS_ABB_DELIVERY_PATHS | WATCHTOWER_ODOO_STAGE_PATHS | _AGENTOPS_HTTPS_CUTOVER_PATHS | WATCHTOWER_TIMING_OPERATOR_PATHS | ANDROID_FLEET_DESTINATION_PATHS | ANDROID_FEED_PICKER_PATHS | ANDROID_AGENTOPS_STATUS_PATHS | EVIDENCE_PATHS | ANDROID_DELIVERY_PATHS | AEON_DELIVERY_PATHS
               | BOX_OFFLINE_RECOVERY_PATHS | ANDROID_SIGNING_MIRROR_PATHS
               | ANDROID_LITURGIA_PATHS | ANDROID_RESIDUAL_UX_PATHS | ANDROID_ODOO_NAVIGATION_PATHS)
 # The classifier runs from the reviewed checkout in the hosted admission job.

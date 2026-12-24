@@ -27,6 +27,7 @@ on:
         default: ''
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ocpp-abb-1-deployment
   cancel-in-progress: false
@@ -78,6 +79,7 @@ jobs:
       - name: Verify GWay main and run Reports locally on ABB
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           DEPLOY_MODE: ${{ inputs.mode }}
           EXPECTED_REPORTS_SHA: ${{ inputs.expected_reports_sha }}
         run: |
@@ -86,4 +88,10 @@ jobs:
           test "$(id -un)" = ubuntu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git ls-remote https://github.com/arthexis/gway-remote.git refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          bash scripts/deploy-ocpp-abb-1-local.sh ocpp-reports "$DEPLOY_MODE" "$EXPECTED_REPORTS_SHA"
+          bash scripts/ocpp-reports-abb-admission.sh "$DEPLOY_MODE" "$EXPECTED_REPORTS_SHA"
+          unset GH_TOKEN
+          if [[ "$DEPLOY_MODE" == preview ]]; then
+            bash scripts/deploy-ocpp-abb-1-local.sh ocpp-reports preview
+          else
+            bash scripts/reconcile-reports-main.sh "$GITHUB_SHA" "$EXPECTED_REPORTS_SHA"
+          fi
