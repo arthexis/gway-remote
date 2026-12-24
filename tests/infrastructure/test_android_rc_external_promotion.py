@@ -336,3 +336,44 @@ class ExternalPromotionTests(unittest.TestCase):
             self.rows.clear()
             with self.assertRaisesRegex(ValueError,"publication_repair_requires_existing_release"):
                 self.publish(revision=revision)
+
+
+class RetiredPublicationTests(unittest.TestCase):
+    def test_exact_supersession_requires_absence_on_both_channels(self):
+        ledger, gate = Mock(), Mock()
+        state = {"approved": {"approval_run": 12}}
+        ledger.read.return_value = state
+        digest = hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        rows = {p.LEGACY: [], p.EXTRACTED: []}
+        candidate = Mock(version_code=828)
+        plan = {"destination": p.EXTRACTED}
+        def verify(cid=p.RETIRED_827):
+            p.require_retired_intent(ledger, cid, candidate, plan, rows, gate)
+        gate.gh.return_value = "[]"
+        with self.assertRaises(ValueError):
+            verify()
+        with patch.object(p, "RETIRED_EVIDENCE", digest):
+            verify()
+            self.assertEqual(gate.gh.call_count, 2)
+            with self.assertRaises(ValueError):
+                verify("a"*64)
+            for repo in rows:
+                rows[repo].append({"tag_name": "android-v0.2.827"})
+                with self.assertRaises(ValueError):
+                    verify()
+                rows[repo].clear()
+            for result in ("[{}]", "null", "{}"):
+                gate.gh.return_value = result
+                with self.assertRaises(ValueError):
+                    verify()
+            gate.gh.return_value = "[]"
+            candidate.version_code = 827
+            with self.assertRaises(ValueError):
+                verify()
+            candidate.version_code = 828
+            plan["destination"] = p.LEGACY
+            with self.assertRaises(ValueError):
+                verify()
+        with self.assertRaisesRegex(ValueError, "publication_intent_retired"):
+            p.verify_channel(ledger, Mock(candidate_id=p.RETIRED_827), plan, gate)
+        ledger.record.assert_not_called()
