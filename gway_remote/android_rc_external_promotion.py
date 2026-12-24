@@ -269,7 +269,31 @@ def verify_release(plan, release, *, draft):
                 "external_draft_asset_identity_mismatch")
 
 
+# #1067: 827 was installed over USB. Publication request
+# 4974dd9cb57a1b5751834e502ad8633a timed out after approval 51509522773.
+# Retire the exact intent without asserting that creation never started.
+# No replay, synthetic published receipt, deletion or change to the ledger.
+RETIRED_827 = "285b9dce4be3a12cb6161d5108bd68c8f6770f661343478a64c9e51dd91b7989"
+RETIRED_EVIDENCE = "b9305d3943104580493e42cbc787840a440dd6bc446f4e6ffb01f18132feadc9"
+
+
+def require_retired_intent(ledger, cid, candidate, plan, listings, gate):
+    require(cid == RETIRED_827 and candidate.version_code > 827
+            and plan["destination"] == EXTRACTED, "unreconciled_prior_publication")
+    state = ledger.read(cid)
+    encoded = json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
+    require(hashlib.sha256(encoded).hexdigest() == RETIRED_EVIDENCE,
+            "unreconciled_prior_publication")
+    tag = "android-v0.2.827"
+    for repo in (LEGACY, EXTRACTED):
+        require(not any(row["tag_name"] == tag for row in listings[repo]),
+                "retired_release_present")
+        refs = json.loads(gate.gh("api", f"repos/{repo}/git/matching-refs/tags/{tag}"))
+        require(refs == [], "retired_tag_unverified")
+
+
 def verify_channel(ledger, candidate, plan, gate):
+    require(candidate.candidate_id != RETIRED_827, "publication_intent_retired")
     all_rows = {repo: releases(gate, repo) for repo in (LEGACY, EXTRACTED)}
     state = ledger.read(candidate.candidate_id)
     matches = []
@@ -306,7 +330,7 @@ def verify_channel(ledger, candidate, plan, gate):
         "AND NOT EXISTS (SELECT 1 FROM evidence p WHERE p.candidate_id=evidence.candidate_id AND p.stage='published')",
         (candidate.candidate_id,),
     ):
-        raise ValueError("unreconciled_prior_publication")
+        require_retired_intent(ledger, cid, candidate, plan, all_rows, gate)
     require(not matches or "approved" in state, "unowned_release_conflict")
     return matches[0] if matches else None
 def main():
