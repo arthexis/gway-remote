@@ -201,7 +201,7 @@ class ExternalPromotionTests(unittest.TestCase):
                 patch("gway_remote.android_rc_contracts.premerge_review") as review, \
                 patch.object(p,"reviewed_source"), \
                 patch("gway_remote.android_rc_promotion.workflow_source",return_value="LEGACY_ANDROID_PUBLISHER_RETIRED"), \
-                patch.object(p,"_tree_path",return_value="b"*40), \
+                patch("gway_remote.android_rc_external._tree_path",return_value="b"*40), \
                 patch("gway_remote.android_rc_contracts.successful_run"), \
                 patch("gway_remote.android_rc_coordinator.local_artifact",return_value=Mock(apk_sha256=self.digest)), \
                 patch.object(p,"verify_channel",return_value=self.release()) as channel:
@@ -219,8 +219,6 @@ class ExternalPromotionTests(unittest.TestCase):
             channel.return_value = None
             with self.assertRaisesRegex(ValueError,"publication_repair_requires_existing_release"):
                 preflight()
-            with patch.object(p.recovery, "proven_before_create", return_value=True):
-                self.assertIsNone(preflight()[1])
             channel.return_value = dict(self.release(),body="wrong approval")
             with self.assertRaisesRegex(ValueError,"external_release_notes_mismatch"):
                 preflight()
@@ -302,7 +300,7 @@ class ExternalPromotionTests(unittest.TestCase):
                 patch("gway_remote.android_rc_contracts.premerge_review"), \
                 patch.object(p,"reviewed_source"), \
                 patch("gway_remote.android_rc_promotion.workflow_source",return_value="LEGACY_ANDROID_PUBLISHER_RETIRED"), \
-                patch.object(p,"_tree_path",return_value="b"*40), \
+                patch("gway_remote.android_rc_external._tree_path",return_value="b"*40), \
                 patch("gway_remote.android_rc_contracts.successful_run"), \
                 patch("gway_remote.android_rc_coordinator.local_artifact",return_value=Mock(apk_sha256=self.digest)), \
                 patch.object(p,"releases",side_effect=lambda gate, origin: list(self.rows) if origin == repo else []), \

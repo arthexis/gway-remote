@@ -261,6 +261,63 @@ def _tree_path(gate, revision, *parts):
     return tree
 
 
+# Last release that required a mirrored app directory in Remote. Historical
+# sign/install/publish checks keep comparing the two trees at their original SHAs.
+LAST_MIRRORED_VERSION = 823
+# Production build inputs at Android 19007d4 (825+). App code and UI resources
+# are independently reviewed on protected Android main, bound by the approved
+# candidate's root tree, artifact ID and digest. Policy changes require review here.
+DELIVERY_INPUTS = {
+    ".github/workflows/android-release-candidate.yml": "14e85079885abe020e94fc09d631f8fd5ebfe182",
+    "scripts/rc_manifest.py": "3a1eee4497bab2fbd7c75d72b18c5ddcb0556a4a",
+    "app/build.gradle.kts": "cad8302dd69dc399c040ca1ccf4846758ada5601",
+    "app/src/main/AndroidManifest.xml": "31cc2112d8b12c709fe1acb3aa117ad9dc004e7a",
+    "build.gradle.kts": "1b4481acf060315324230e9286ded1ced3deaaf4",
+    "settings.gradle.kts": "6d42cd75af01c64a1ddadaa44df37132e3a6fe09",
+    "gradle.properties": "a972a66cb3735b539e473c5e93f835a55713c0e3",
+}
+
+
+# b9fe1a6 shipped the reader before the NFC launch alias was introduced.
+DELIVERY_INPUTS_824 = {
+    **DELIVERY_INPUTS,
+    "app/src/main/AndroidManifest.xml": "63e734ea42667e64c7ca162d92c323dc71d6484d",
+}
+
+
+def require_delivery_inputs(external, candidate, backend, revision):
+    """Only called after reviewed_source verifies the exact protected commit and tree."""
+    if candidate.version_code <= LAST_MIRRORED_VERSION:
+        require(_tree_path(external, candidate.source_sha, "app") ==
+                _tree_path(backend, revision, "android", "app"),
+                "external_application_compatibility_unverified")
+        return
+    pins = DELIVERY_INPUTS_824 if candidate.version_code == 824 else DELIVERY_INPUTS
+    root = candidate.source_tree
+    listing = external.api(f"git/trees/{root}?recursive=1")
+    require(listing.get("truncated") is False and listing.get("sha") == root
+            and isinstance(listing.get("tree"), list), "external_delivery_tree_unverified")
+    seen = set()
+    for entry in listing["tree"]:
+        path = entry["path"]
+        require(path not in seen, "external_duplicate_path")
+        seen.add(path)
+        if entry.get("type") == "tree" and entry.get("mode") == "040000":
+            continue
+        require(entry.get("type") == "blob" and entry.get("mode") in ("100644", "100755"),
+                "external_delivery_entry_invalid")
+        if path in pins:
+            require(entry["mode"] == "100644" and entry.get("sha") == pins[path],
+                    "external_delivery_input_changed")
+        else:
+            require(not (path.endswith((".gradle", ".gradle.kts", "/gradle.properties",
+                                        "/AndroidManifest.xml", ".versions.toml"))
+                         or path.startswith(("buildSrc/", "build-logic/", "app/src/release/"))),
+                    "external_delivery_input_unreviewed")
+    require(pins.keys() <= {e["path"] for e in listing["tree"] if e["type"] == "blob"},
+            "external_delivery_input_missing")
+
+
 def require_unsigned_apk(path):
     """Reject APK signature markers independently of producer verification."""
     import re
@@ -312,10 +369,7 @@ def verify_signing_input(env, backend, external, destination):
             "backend_repository_identity_mismatch")
     protected_review_main(backend, c, revision=env["WORKFLOW_SHA"])
     reviewed_source(external, c)
-    # Initial extraction bridge only: exact audited application subtree.
-    require(_tree_path(external, c.source_sha, "app") ==
-            _tree_path(backend, env["WORKFLOW_SHA"], "android", "app"),
-            "external_application_compatibility_unverified")
+    require_delivery_inputs(external, c, backend, env["WORKFLOW_SHA"])
     release = backend.api("releases/latest")
     import re
     tag = re.fullmatch(r"android-v0[.]2[.]([1-9][0-9]*)", release.get("tag_name", ""))
@@ -490,8 +544,7 @@ def advance_signed(ledger, candidate, backend, artifact_dir, *, revision):
         protected_review_main(backend, candidate, revision=revision)
         external = ExternalGate(backend)
         reviewed_source(external, candidate)
-        require(_tree_path(external, candidate.source_sha, "app") ==
-                _tree_path(backend, revision, "android", "app"), "external_application_compatibility_unverified")
+        require_delivery_inputs(external, candidate, backend, revision)
         for status in sorted(ACTIVE):
             rows = backend.api(f"actions/workflows/{SIGN_WORKFLOW}/runs?status={status}&per_page=100")
             require(rows.get("total_count")==0 and rows.get("workflow_runs")==[],
@@ -627,8 +680,7 @@ def validate_external_install_revision(ledger, candidate, gate, revision):
     protected_review_main(gate, candidate, revision=revision)
     external = ExternalGate(gate)
     reviewed_source(external, candidate)
-    require(_tree_path(external, candidate.source_sha, "app") ==
-            _tree_path(gate, revision, "android", "app"), "external_application_compatibility_unverified")
+    require_delivery_inputs(external, candidate, gate, revision)
     release = gate.api("releases/latest")
     import re
     tag = re.fullmatch(r"android-v0[.]2[.]([1-9][0-9]*)", release.get("tag_name", ""))
