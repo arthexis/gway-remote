@@ -143,11 +143,49 @@ def schedule_mail(target):
         print("Mail timer unavailable; application activation unaffected.")
 
 
+def collect_assets(source, output):
+    shutil.chown(output, user="arthexis", group="arthexis")
+    run("/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+        "-p", "User=arthexis", "-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes",
+        "-p", "ProtectSystem=strict", "-p", "ProtectHome=yes", "-p", "NoNewPrivileges=yes",
+        "-p", "InaccessiblePaths=/var/lib/arthexis /etc/arthexis",
+        "-p", "ReadWritePaths=" + str(output), "-p", "WorkingDirectory=" + str(source),
+        "-p", "RuntimeMaxSec=120", "--setenv=ARTHEXIS_DATABASE_PATH=:memory:",
+        "--setenv=ARTHEXIS_STATIC_ROOT=" + str(output), "--setenv=PYTHONDONTWRITEBYTECODE=1",
+        str(source / ".venv/bin/python"), "manage.py", "collectstatic", "--noinput", "-v", "0")
+
+
+def prepare_assets(source):
+    """Publish only a complete static tree, before moving the existing release pointer."""
+    public = source / ".public-static"
+    if os.path.lexists(public):
+        if (public.is_symlink() or not (public / "admin/css/base.css").is_file()
+                or (source.parent / ".static-ready").read_text().strip() != source.parent.name):
+            raise RuntimeError("unmanaged static tree")
+        return
+    with tempfile.TemporaryDirectory(dir=source.parent) as directory:
+        stage = Path(directory)
+        collect_assets(source, stage)
+        for path in [stage, *stage.rglob("*")]:
+            if path.is_symlink() or not (path.is_dir() or (
+                    path.is_file() and path.stat().st_nlink == 1)):
+                raise RuntimeError("invalid static artifact")
+        if not (stage / "admin/css/base.css").is_file():
+            raise RuntimeError("incomplete static tree")
+        for path in [stage, *stage.rglob("*")]:
+            os.chown(path, os.geteuid(), os.getegid(), follow_symlinks=False)
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        (source.parent / ".static-ready").write_text(source.parent.name + "\n")
+        stage.rename(public)
+
+
 def activate(revision):
     target = ROOT / "releases" / revision / "source"
     if (target.parent / ".complete").read_text().strip() != revision:
         raise RuntimeError("incomplete release")
     pointer = ROOT / "current"
+    if (ROOT / ".managed-ingress").is_file():
+        prepare_assets(target)
     old = os.readlink(pointer) if pointer.is_symlink() else None
     if old == str(target):
         run("systemctl", "daemon-reload")
