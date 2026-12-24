@@ -1,10 +1,10 @@
-# Automatic Watchtower MCP deployment
+# Operator-requested Watchtower MCP deployment
 
 ## Topology
 
 After the protected PR CI check passes and the reviewed revision is merged to
 `main`, the [backend deployment workflow](operations/backend-deployment.md)
-classifies the push and selects sequential or compatible parallel execution.
+waits for an explicit workflow dispatch on main with the exact authorized SHA. Grouped manual releases run sequentially.
 GWay-001 installs its local backend. The dedicated Watchtower GitHub Actions
 runner (labels `self-hosted, Linux, watchtower`) executes
 `scripts/deploy-backend-watchtower.sh`, which invokes
@@ -18,7 +18,8 @@ operations and credentials are unchanged.
 The local installer:
 
 - accepts exactly one full lower-case hexadecimal commit SHA and checks the
-  freshly cloned main revision against it;
+  admitted protected-workflow checkout against it; copies that exact revision
+  locally rather than querying or cloning a potentially newer main tip;
 - requires the already provisioned and enabled MCP link and gateway, the
   existing non-root `ubuntu` operator, and unattended Ansible sudo;
 - acquires the existing operator deployment lock and creates a disposable,
@@ -34,12 +35,8 @@ configuration, or deployment authority.
 
 ## Failure handling and acceptance
 
-The workflow rechecks the reviewed main SHA before installation; the pinned
-installer independently refuses a different SHA. Runtime changes or an
-unhealthy/missing baseline select sequential deployment. A failed 001
-installation does not prevent the separately scheduled sequential Watchtower
-job from being attempted; joint acceptance is skipped unless both installers
-succeed. A missing dedicated Watchtower runner leaves its deployment pending,
+Hosted admission checks the reviewed SHA once; the pinned
+installer independently refuses a different SHA. Manual requests use sequential deployment. A failed or blocked 001 installation prevents Watchtower activation; joint acceptance requires both installations. A missing dedicated Watchtower runner leaves its deployment pending,
 not rerouted to 001.
 
 Watchtower's supervised transaction retains its recovery journal and existing
@@ -47,7 +44,7 @@ rollback guards. A pending recovery must be reconciled before retry; do not
 blindly rerun a failed transaction. GitHub Actions is the exclusive ordinary
 production deployment authority.
 
-After a merge, require the exact main SHA in the deployment receipts:
+After an explicit deployment, require the exact main SHA in the deployment receipts:
 
 1. Successful 001 deployment and health verification.
 2. Successful dedicated Watchtower job, including

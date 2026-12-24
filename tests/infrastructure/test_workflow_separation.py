@@ -17,13 +17,14 @@ class WorkflowSeparationTests(unittest.TestCase):
         self.assertIn("webauthn-python310:", text)
         self.assertIn('result["result"] != "success"', text)
 
-    def test_deployment_runs_on_main_push_not_ci_completion(self):
+    def test_deployment_runs_on_manual_main_not_ci_completion(self):
         text = DEPLOY.read_text()
-        self.assertIn("on:\n  push:\n    branches: [main]", text)
+        self.assertIn("on:\n  workflow_dispatch:", text)
+        self.assertNotIn("  push:", text)
         self.assertNotIn("workflow_run:", text)
         self.assertIn("github.sha", text)
         self.assertIn("TARGET_SHA", text)
-        self.assertIn("branches/main", text)
+        self.assertIn("branches/main", (ROOT / "scripts/authorize-backend-release.py").read_text())
         self.assertNotIn("pull_request:", text)
         self.assertIn("Transactional install, restart and authenticated health",
                       (ROOT / "scripts/deploy-backend-local.sh").read_text())

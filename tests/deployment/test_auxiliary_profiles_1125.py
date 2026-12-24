@@ -30,6 +30,7 @@ class AuxiliaryProfilesTests(unittest.TestCase):
         self.assertEqual([task["ansible.builtin.import_tasks"] for task in aux], [
             "auxiliary-sound.yml", "auxiliary-github-health.yml",
             "auxiliary-runner-watchdog.yml", "auxiliary-webos.yml",
+            "auxiliary-manual-deploy.yml",
         ])
         self.assertTrue(all(set(task) == {"name", "ansible.builtin.import_tasks"} for task in aux))
         for path in ("playbooks/gway001-mcp-runtime.yml", "playbooks/watchtower-mcp.yml", "abb-relay.yml"):
@@ -70,6 +71,18 @@ class AuxiliaryProfilesTests(unittest.TestCase):
                        if t["name"] == "Disable the legacy gway-001 webOS retry timer")
         self.assertEqual(disable["state"], "stopped")
         self.assertIs(disable["enabled"], False)
+
+    def test_manual_deployment_retirement_is_001_only_and_never_enables_timer(self):
+        retire = self.load(ROLE / "auxiliary-manual-deploy.yml")
+        guard = "(ansible_hostname | default('')) == 'gway-001'"
+        self.assertEqual(retire[0]["when"], guard)
+        self.assertIn(guard, retire[1]["when"])
+        block = retire[1]["block"]
+        disable = next(t["ansible.builtin.systemd"] for t in block
+                       if t["name"] == "Disable and stop only the legacy deployment timer")
+        self.assertEqual(disable, {"name": "gway-remote-watch.timer", "state": "stopped", "enabled": False})
+        remove = next(t["ansible.builtin.file"] for t in block if t["name"].startswith("Remove retired timer"))
+        self.assertEqual(remove, {"path": "/etc/systemd/system/gway-remote-watch.timer", "state": "absent"})
 
     def test_wayvnc_activation_keeps_capability_gate_and_shared_runtime_fence(self):
         selected = self.load(ROLE / "node-exec-selected-prerequisites.yml")

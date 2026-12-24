@@ -39,6 +39,18 @@ class BackendPairTests(unittest.TestCase):
                 if watch == "false":
                     self.assertEqual(run.call_count, 1)
 
+    def test_manual_grouped_release_never_infers_parallel_from_push(self):
+        head = "a" * 40
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "output"
+            with patch.dict(os.environ, {"GITHUB_SHA": head, "WATCHTOWER_DEPLOY": "true",
+                                           "GITHUB_OUTPUT": str(path)}, clear=True), \
+                    patch.object(pair, "first_activation", return_value=False), \
+                    patch.object(pair.subprocess, "check_output", return_value=head+"\n") as probe:
+                self.assertEqual(pair.manual_plan(), 0)
+                self.assertEqual(probe.call_count, 1)
+            self.assertIn("parallel=false", path.read_text())
+
     def test_unknown_or_runtime_diff_keeps_sequence(self):
         self.assertTrue(pair.orchestration_only(pair.SAFE))
         self.assertTrue(pair.orchestration_only([pair.COORDINATOR]))
