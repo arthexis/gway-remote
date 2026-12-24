@@ -21,7 +21,7 @@ def private(action,payload):
         if os.geteuid()!=pwd.getpwnam(AUTH).pw_uid:raise PermissionError('wrong issuer')
         days=payload.get('days')
         if set(payload)!={'days'} or type(days) is not int or not 8<=days<=89:raise ValueError('invalid lifetime')
-        token=BearerRegistry(DATABASE).issue(scope='gway:read',lifetime=days*86400)
+        token=BearerRegistry(DATABASE).issue_observer(lifetime=days*86400, operator_approved=True)
         return {'bearer':token,'expires_at':int(time.time())+(days-1)*86400}
     if os.geteuid()!=pwd.getpwnam(GATEWAY).pw_uid:raise PermissionError('wrong relay')
     if action=='status' and not payload:operation='observer_provision_status'
