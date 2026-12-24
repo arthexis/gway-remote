@@ -49,6 +49,17 @@ class BoxDeployTests(unittest.TestCase):
     def test_exact_merge_and_ci(self):
         self.assertEqual(self.gate(), {"tree": self.tree, "head": self.head, "run_id": 123})
 
+    def test_exact_squash_merge_and_ci(self):
+        self.data[self.branch]["commit"]["parents"] = [{"sha": self.prior}]
+        self.assertEqual(self.gate(), {"tree": self.tree, "head": self.head, "run_id": 123})
+        self.data[self.head_commit]["tree"]["sha"] = self.prior
+        with self.assertRaises(ValueError):
+            self.gate()
+        self.data[self.head_commit]["tree"]["sha"] = self.tree
+        self.data[self.pr]["merge_commit_sha"] = self.prior
+        with self.assertRaises(ValueError):
+            self.gate()
+
     def test_main_merge_and_origin_drift_rejected(self):
         variants = [(self.branch, lambda d: d["commit"].update(sha=self.prior)),
                     (self.pr, lambda d: d.update(merged=False)),
@@ -128,13 +139,15 @@ class RecoveryRuntimeTests(unittest.TestCase):
                                    uid=os.getuid(), gid=os.getgid())
 
     def test_exact_recovery_closure_and_all_file_receipt(self):
-        self.assertEqual(len(box.FILES), 30)
+        self.assertEqual(len(box.FILES), 33)
         self.assertIn("scripts/recovery-installed.py", box.FILES)
         self.assertIn("scripts/recovery-coordinator.py", box.FILES)
         self.assertIn("scripts/recovery-opportunity.py", box.FILES)
+        for name in ("recovery-notices", "recovery-audit", "recovery-generation"):
+            self.assertIn(f"scripts/{name}.py", box.FILES)
         box.check_reviewed_closure(self.checkout)
         result = self.verify()
-        self.assertEqual(result["verified_files"], 30)
+        self.assertEqual(result["verified_files"], 33)
         self.assertRegex(result["manifest_sha256"], r"^[a-f0-9]{64}$")
         self.assertEqual(result, self.verify())
         relative = "scripts/recovery-installed.py"
@@ -207,7 +220,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
              patch.object(box, "verify_release", return_value=evidence) as gate, \
              patch.object(box.subprocess, "run", side_effect=run), \
              patch.object(box.subprocess, "check_output", side_effect=git), \
-             patch.object(box, "check_installed", return_value={"verified_files":30,"manifest_sha256":"a"*64}), \
+             patch.object(box, "check_installed", return_value={"verified_files":33,"manifest_sha256":"a"*64}), \
              patch.dict(box.os.environ, {"GITHUB_REPOSITORY":"arthexis/gway-remote",
                    "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"arthexis","GITHUB_SHA":rev}), \
              contextlib.redirect_stdout(out):
@@ -215,7 +228,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
         self.assertEqual(gate.call_count, 2)
         self.assertEqual(len(operations), 2)
         result = json.loads(out.getvalue().split(" ", 1)[1])
-        self.assertEqual(result["verified_files"], 30)
+        self.assertEqual(result["verified_files"], 33)
         self.assertFalse(result["activation"])
         self.assertEqual(result["revision"], rev)
         self.assertEqual(set(result["timings"]), {"initial_admission_seconds","checkout_and_closure_seconds",
