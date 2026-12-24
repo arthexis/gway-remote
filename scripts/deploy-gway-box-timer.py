@@ -57,6 +57,9 @@ FILES = (
     "scripts/recovery-assembly.py",
     "scripts/recovery-coordinator.py",
     "scripts/recovery-installed.py",
+    "scripts/recovery-notices.py",
+    "scripts/recovery-audit.py",
+    "scripts/recovery-generation.py",
     "docs/recovery/policy-v1.schema.json",
 )
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -98,7 +101,14 @@ def verify_release(revision, number, *, read=api):
     parent_shas = [item["sha"] for item in main["parents"]]
     head_tree = read(f"{base}/git/commits/{head}")["tree"]["sha"]
     tree = main["commit"]["tree"]["sha"]
-    if len(parent_shas) != 2 or parent_shas[1] != head or tree != head_tree or not SHA.fullmatch(tree):
+    # GitHub associates both merge and squash commits with the merged PR.
+    # Require the exact tested tree in either case; a merge commit must also
+    # retain the tested head as its second parent.
+    merge_parent_ok = (len(parent_shas) == 2 and parent_shas[1] == head)
+    squash_parent_ok = (len(parent_shas) == 1 and parent_shas[0] not in (head, revision))
+    if (not (merge_parent_ok or squash_parent_ok)
+            or any(not isinstance(parent, str) or not SHA.fullmatch(parent) for parent in parent_shas)
+            or tree != head_tree or not SHA.fullmatch(tree)):
         raise ValueError("merge tree differs from tested PR head")
     response = read(f"{base}/actions/workflows/offline-contract.yml/runs?head_sha={head}&event=pull_request&per_page=100")
     rows = response["workflow_runs"]

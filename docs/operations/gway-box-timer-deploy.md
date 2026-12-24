@@ -8,15 +8,15 @@ remain mandatory.
 
 Supply the exact current GWay Box main merge SHA and its merged
 same-repository PR number. Hosted and node-side admission require the
-merge tree to equal the tested head tree and all twelve exact-head offline
+merge tree to equal the tested head tree (normal or squash merge associated with that PR) and all twelve exact-head offline
 jobs to succeed. The node clones only the fixed public repository. Before
 any install it checks that the Box-owned recovery closure declaration is
-exactly the 30 independently reviewed fixed paths; any expansion or drift
+exactly the 33 independently reviewed fixed paths; any expansion or drift
 requires source review. It then invokes only the fixed
 `packaging/ansible/install-recovery-runtime.yml` with the existing Ansible
 authority, no new privileges or configurable paths.
 
-After installation all 30 files must match the checked-out reviewed source
+After installation all 33 files must match the checked-out reviewed source
 byte-for-byte, with canonical paths, root:root ownership, mode 0644, a
 single hard link and stable regular-file identity. A successful
 `BOX_RECOVERY_RUNTIME_INSTALLED` receipt records the exact Box revision,
