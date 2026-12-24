@@ -424,6 +424,12 @@ def _federated_rejection_context(stage, name, exc=None, *, detail=None,
         "detail": detail,
         "operation": name if name in _FEDERATION_REJECTION_OPERATIONS else "other",
     }
+    from .mcp_provider_delivery import NodeReplyTooLarge
+    if type(exc) is NodeReplyTooLarge:
+        context.update(detail="node_reply_too_large", reply_bytes=exc.size,
+                       limit_bytes=exc.limit)
+    elif type(exc) is ValueError and exc.args == ("invalid_provider_image",):
+        context["detail"] = "invalid_provider_image"
     # A catalog entry authenticates the tool name; syntax alone does not.
     if route is not None:
         context["tool"] = name

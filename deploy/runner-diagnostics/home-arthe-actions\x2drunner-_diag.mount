@@ -1,0 +1,13 @@
+[Unit]
+Description=Bounded RAM-only diagnostics for the 001 Actions runner
+ConditionHost=gway-001
+Before=actions.runner.arthexis-gway-remote.gway-001.service
+
+[Mount]
+What=tmpfs
+Where=/home/arthe/actions-runner/_diag
+Type=tmpfs
+Options=size=128M,mode=0700,uid=1000,gid=1000,nosuid,nodev,noexec,noswap
+
+[Install]
+WantedBy=multi-user.target
