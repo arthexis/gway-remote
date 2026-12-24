@@ -22,7 +22,7 @@ import sys
 
 ROOT = Path("/opt/gway-remote")
 SOURCE = Path(__file__).resolve().parents[1]
-NODES = ("gway-002", "gway-005")
+NODES = ("gway-002", "gway-005", "gway-003")
 IDENTITY = Path("/etc/gway-remote/executor-identity.json")
 RELAY_FILES = (
     IDENTITY,

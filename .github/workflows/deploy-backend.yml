@@ -279,7 +279,11 @@ jobs:
             elif [[ "$ADMISSION" == success && "$DEPLOY" == false && "$WATCHTOWER_DEPLOY" == false ]]; then
               printf 'Impact skip. This run provides no evidence of prior deployment recovery.\n\n'
             elif [[ "$LOCAL $PARALLEL $SEQUENTIAL $VERIFY" =~ failure|cancelled ]]; then
-              printf 'No joint acceptance. Do not replay. After completion inspect `python3 scripts/reconcile-backend-runs.py --inspect %s`.\n\n' "$GITHUB_RUN_ID"
+              if [[ "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]*$ ]]; then
+                printf 'No joint acceptance. Do not replay. After completion inspect `python3 scripts/reconcile-backend-runs.py --inspect %s --attempt %s`.\n\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+              else
+                printf 'No joint acceptance. Do not replay. Confirm the attempt number in Actions and inspect the jobs and receipts.\n\n'
+              fi
             else
               printf 'No joint acceptance. Inspect individual jobs and receipts before taking action.\n\n'
             fi
