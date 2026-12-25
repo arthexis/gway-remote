@@ -185,7 +185,7 @@ def publish_fault_summary(store, *, path=FAULT_SUMMARY_PATH, now=None):
                 dir=path.parent, prefix=".summary-", delete=False) as stream:
             temp = Path(stream.name)
             json.dump(data, stream, separators=(",", ":"))
-            stream.write("\\n")
+            stream.write("\n")
             os.fchmod(stream.fileno(), 0o644)
         os.replace(temp, path)
         return True
