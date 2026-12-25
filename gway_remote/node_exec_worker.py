@@ -744,11 +744,27 @@ class Jobs:
 
     @staticmethod
     def _maintenance_ledger_idle(db):
-        return not (
-            db.execute("SELECT 1 FROM jobs WHERE status NOT IN ('succeeded','failed','cancelled','timed_out') LIMIT 1").fetchone()
-            or db.execute("SELECT 1 FROM job_cleanup LIMIT 1").fetchone()
-            or db.execute("SELECT 1 FROM job_tombstones WHERE status NOT IN ('succeeded','failed','cancelled','timed_out') LIMIT 1").fetchone()
-        )
+        # A terminal unknown preserves uncertainty about the command's
+        # outcome; it is not an active reservation. Older compacted entries
+        # can lack cgroup cleanup evidence. Require independent live drain
+        # evidence for those histories rather than rewriting their outcome.
+        terminal = "('succeeded','failed','cancelled','timed_out','unknown')"
+        if (db.execute(f"SELECT 1 FROM jobs WHERE status NOT IN {terminal} LIMIT 1").fetchone()
+                or db.execute("SELECT 1 FROM job_cleanup LIMIT 1").fetchone()
+                or db.execute(f"SELECT 1 FROM job_tombstones WHERE status NOT IN {terminal} LIMIT 1").fetchone()):
+            return False
+        if (db.execute("SELECT 1 FROM jobs WHERE status='unknown' LIMIT 1").fetchone()
+                or db.execute("SELECT 1 FROM job_tombstones WHERE status='unknown' LIMIT 1").fetchone()):
+            # Called within the claim transaction or the exactly owned
+            # gate's read transaction. If observability is unavailable,
+            # preserve the refusal. No gate can prove global quiescence.
+            from . import node_exec_update_gate as gate
+            try:
+                return (gate.units_drained() is True
+                        and gate.legacy_dispatchers_drained() is True)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return False
+        return True
 
     def maintenance_gate_idle(self, token):
         """Recheck the exact owned gate and known ledger idleness together."""
@@ -770,7 +786,7 @@ class Jobs:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
                 return False
-            # Unknown compacted receipts do not prove quiescence either.
+            # Unknown receipts require independent live drain evidence.
             if not self._maintenance_ledger_idle(db):
                 return False
             db.execute("INSERT INTO job_admission_gate VALUES (1,?)", (token,))
