@@ -60,6 +60,7 @@ FILES = (
     "scripts/recovery-notices.py",
     "scripts/recovery-audit.py",
     "scripts/recovery-generation.py",
+    "scripts/recovery-base.py",
     "docs/recovery/policy-v1.schema.json",
 )
 SHA = re.compile(r"[0-9a-f]{40}\Z")
