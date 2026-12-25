@@ -195,6 +195,19 @@ def guidance(reason):
         "ssh_transport": "inspect_request",
         "worker_readiness": "inspect_request",
         "capacity_or_admission": "check_capacity_and_admission",
+        "gateway_profile_not_enabled": "inspect_independent_gateway_policy",
+        "node_profile_not_enabled": "inspect_independent_node_policy",
+        "node_profile_unavailable": "inspect_node_profile_capabilities",
+        "profile_capability_unavailable": "inspect_node_profile_capabilities",
+        "profile_capability_invalid": "inspect_node_profile_capabilities",
+        "profile_slot_capacity": "inspect_configured_slot_capacity",
+        "profile_memory_capacity": "inspect_configured_memory_capacity",
+        "memory_controller_unavailable": "inspect_memory_delegation",
+        "weighted_slots_exhausted": "wait_for_capacity",
+        "periodic_probe_reserve": "wait_for_periodic_probe",
+        "aggregate_memory_exhausted": "wait_for_memory_capacity",
+        "maintenance_admission_closed": "inspect_maintenance_gate",
+        "history_capacity_exhausted": "inspect_execution_history",
         "capacity_exhausted": "wait_for_capacity",
         "dispatch_deadline_exhausted": "inspect_request",
         "inventory_unavailable": "inspect_node_registration",
@@ -204,7 +217,9 @@ def guidance(reason):
     if not isinstance(reason, str) or reason not in actions:
         reason = "outcome_unknown"
     before = reason in {"auth_scope", "current_eligibility", "pinned_transport",
-                        "inventory_unavailable", "capacity_or_admission", "capacity_exhausted"}
+                        "inventory_unavailable", "capacity_or_admission", "capacity_exhausted",
+                        "weighted_slots_exhausted", "periodic_probe_reserve", "aggregate_memory_exhausted",
+                        "maintenance_admission_closed", "history_capacity_exhausted"}
     return {"status": "unavailable", "reason": reason,
             "dispatched": False if before else None, "retryable": False,
             "recommended_action": actions[reason]}

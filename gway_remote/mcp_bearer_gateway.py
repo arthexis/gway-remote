@@ -1024,7 +1024,13 @@ class Handler(BaseHTTPRequestHandler):
                     selected = {key: value for key, value in selected.items()
                                 if key != "failure_stage"}
                 if name in {"node_exec", "node_result", "node_exec_diagnostic"} and type(selected) is dict:
+                    from .node_exec_contract import PROFILE_ADMISSION_DETAILS, PROFILE_NEGOTIATION_STAGES
                     if selected.get("reason") in ("capacity_or_admission", "capacity_exhausted", "dispatch_deadline_exhausted"):
+                        reason = selected["reason"]
+                        detail = selected.get("admission_detail")
+                        if reason == "capacity_or_admission" and type(detail) is str and detail in PROFILE_ADMISSION_DETAILS:
+                            reason = detail
+                    elif selected.get("status") == "blocked" and selected.get("attempt_dispatched") is False and selected.get("reason") in PROFILE_NEGOTIATION_STAGES:
                         reason = selected["reason"]
                     elif selected.get("status") in ("uncertain", "unknown") or (
                             name == "node_exec_diagnostic" and selected.get("status") in ("failure", "blocked")):
@@ -1038,7 +1044,13 @@ class Handler(BaseHTTPRequestHandler):
                 if progress:
                     result["_meta"] = {"gway/reconciliation": progress}
                 elif reason:
-                    result["_meta"] = {"gway/recovery": guidance(reason)}
+                    recovery = guidance(reason)
+                    if (type(selected) is dict and selected.get("reason") == "capacity_or_admission"
+                            and selected.get("admission_detail") == reason):
+                        # A correlated receiver refusal is conclusive for this dispatch,
+                        # even when the detail is also used before negotiation.
+                        recovery["dispatched"] = False
+                    result["_meta"] = {"gway/recovery": recovery}
             except (PermissionError, ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
                 if principal is not None:
                     self._audit_execution(name, args, "rejected")
@@ -1063,7 +1075,11 @@ class Handler(BaseHTTPRequestHandler):
                         "error": "Deployment request rejected", "code": code,
                         "progress": progress(None, None, evidence, code=code)})}], "isError": True}
                 else:
-                    result = {"content":[{"type":"text","text":"Execution request rejected"}],"isError":True}
+                    from .watchtower_exec_failure_receipts import ProfileNegotiationError
+                    if name == "node_exec" and isinstance(exc, ProfileNegotiationError):
+                        result = {"content":[{"type":"text","text":json.dumps(exc.receipt(args["node"], args["request_id"]),separators=(",",":"))}],"isError":True}
+                    else:
+                        result = {"content":[{"type":"text","text":"Execution request rejected"}],"isError":True}
                 reason = exc.stage if isinstance(exc, ExecutionStageError) else (
                     "deployment_unavailable" if name in {"node_deploy", "node_deploy_status"} else "outcome_unknown")
                 result["_meta"] = {"gway/recovery": guidance(reason)}

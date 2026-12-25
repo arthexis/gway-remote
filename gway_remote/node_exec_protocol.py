@@ -330,11 +330,23 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         from .node_exec_worker import configured_max_active, profile_memory_capacity, memory_delegated
         capacity = configured_max_active()
         delegated = memory_delegated()
-        profiles = {p: seconds for p, seconds in allowed_profiles(host).items()
+        from .node_exec_contract import EXPERIMENTAL_RUNTIME_PROFILES
+        permitted = allowed_profiles(host)
+        profiles = {p: seconds for p, seconds in permitted.items()
                     if delegated and PROFILE_SLOT_COSTS[p] <= capacity}
         memory_capacity = profile_memory_capacity() if delegated else 0
+        denials = {}
+        for p in EXPERIMENTAL_RUNTIME_PROFILES:
+            if p not in permitted:
+                denials[p] = "node_profile_not_enabled"
+            elif not delegated:
+                denials[p] = "memory_controller_unavailable"
+            elif PROFILE_SLOT_COSTS[p] > capacity:
+                denials[p] = "profile_slot_capacity"
+            elif profile_memory_bytes(p) + (DEFAULT_MEMORY_BYTES if PROFILE_SLOT_COSTS[p] < capacity else 0) > memory_capacity:
+                denials[p] = "profile_memory_capacity"
         return {"node": host, "request_id": rid, "profile_version": PROFILE_PROTOCOL_VERSION,
-                "profiles": profiles, "concurrent_jobs_per_node": capacity,
+                "profiles": profiles, "profile_denials": denials, "concurrent_jobs_per_node": capacity,
                 "memory_profile_version": MEMORY_PROFILE_VERSION,
                 "profile_slot_costs": dict(PROFILE_SLOT_COSTS),
                 "slot_capacity": capacity,
@@ -364,18 +376,16 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             if experimental_runtime_seconds(profile) != budget:
                 raise ValueError("profile budget mismatch")
             if allowed_profiles(host).get(profile) != budget:
-                raise PermissionError("node runtime profile not enabled")
+                return {**envelope, "status": "rejected", "reason": "capacity_or_admission",
+                        "admission_detail": "node_profile_not_enabled"}
             validate_command(host, req["command"])
+            from .node_exec_worker import ProfileAdmissionRejected
             try:
                 jobs.submit(host, req["command"], request_id=rid, experimental_profile=profile,
                             **({"memory_max_bytes": memory} if req["profile_version"] == MEMORY_PROFILE_VERSION else {}))
-            except RuntimeError as exc:
-                # Only these pre-admission failures are conclusive; other
-                # failures can follow reservation or an uncertain launch.
-                if str(exc) in ("experimental runtime capacity exhausted", "executor busy",
-                                "executor admission closed"):
-                    return {**envelope, "status": "rejected", "reason": "capacity_or_admission"}
-                raise
+            except ProfileAdmissionRejected as exc:
+                return {**envelope, "status": "rejected", "reason": "capacity_or_admission",
+                        "admission_detail": exc.detail}
             return {**envelope, "status": "accepted"}
         # Revocation prevents NEW work, not safe receipt recovery/cancellation.
         if jobs.runtime_profile_binding(rid) != budget or jobs.runtime_memory_binding(rid) != memory:

@@ -16,6 +16,7 @@ from .node_exec_contract import (validate_command, PROFILE_PROTOCOL_VERSION,
 from .node_exec_worker import validate_request_id
 from .watchtower_exec_transport import RequestLedger, DormantRelay, HEX_SHA256, pinned_transport
 from . import node_registry_inventory
+from .watchtower_exec_failure_receipts import FailureReceipts, ProfileNegotiationError
 
 _KEY_ID = re.compile(r"[0-9a-f]{24}")
 
@@ -57,7 +58,6 @@ class AuthorizedExecution:
         except PermissionError:
             # Record the failed check at its origin, before the signed bridge
             # can collapse the error. This is not a claim about SSH or dispatch.
-            from .watchtower_exec_failure_receipts import FailureReceipts
             FailureReceipts(self.ledger).record(request_id, principal, "current_eligibility")
             raise
 
@@ -67,12 +67,12 @@ class AuthorizedExecution:
         candidates = [name for name in choices
                       if policy.get(name) == experimental_runtime_seconds(name)]
         if not candidates:
-            raise PermissionError("gateway runtime profile not enabled")
+            raise ProfileNegotiationError("gateway_profile_not_enabled")
         rid = secrets.token_hex(16)
         # One reconnect for a read-only capability refresh, sharing the original budget.
         for attempt in range(2):
             if time.monotonic() >= deadline:
-                raise PermissionError("node runtime profile negotiation unavailable")
+                raise ProfileNegotiationError("profile_capability_unavailable")
             try:
                 reply = self.relay.transport.invoke({"operation":"runtime_profiles", "node":node, "request_id":rid},
                                                     deadline=deadline)
@@ -81,37 +81,49 @@ class AuthorizedExecution:
                 transient = (isinstance(exc, (ConnectionError, TimeoutError, subprocess.TimeoutExpired))
                              or isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 255)
                 if attempt or not transient:
-                    raise PermissionError("node runtime profile negotiation unavailable") from None
+                    raise ProfileNegotiationError("profile_capability_unavailable") from None
         if (type(reply) is not dict or reply.get("node") != node or reply.get("request_id") != rid
                 or type(reply.get("profile_version")) is not int
                 or reply["profile_version"] != PROFILE_PROTOCOL_VERSION
                 or type(reply.get("profiles")) is not dict
                 or type(reply.get("concurrent_jobs_per_node")) is not int
-                or not 2 <= reply["concurrent_jobs_per_node"] <= 8):
-            raise PermissionError("node runtime profile not negotiated")
+                or not 1 <= reply["concurrent_jobs_per_node"] <= 8):
+            raise ProfileNegotiationError("profile_capability_invalid")
         # Only absence from a valid capability map permits a larger choice.
         # Never retry a rejected submit or reinterpret a malformed budget.
         profile = next((name for name in candidates if name in reply["profiles"]), None)
-        if (profile is None or type(reply["profiles"][profile]) is not int
+        if profile is None:
+            denials = reply.get("profile_denials")
+            details = [denials.get(name) for name in candidates] if type(denials) is dict else []
+            safe = {"node_profile_not_enabled", "memory_controller_unavailable",
+                    "profile_slot_capacity", "profile_memory_capacity"}
+            if details and all(type(detail) is str and detail in safe and detail == details[0] for detail in details):
+                raise ProfileNegotiationError(details[0])
+            raise ProfileNegotiationError("node_profile_unavailable")
+        if (type(reply["profiles"][profile]) is not int
                 or reply["profiles"][profile] != experimental_runtime_seconds(profile)):
-            raise PermissionError("node runtime profile not negotiated")
+            raise ProfileNegotiationError("profile_capability_invalid")
         memory = profile_memory_bytes(profile)
         capacity = reply["concurrent_jobs_per_node"]
         if (type(reply.get("slot_capacity")) is not int
                 or reply["slot_capacity"] != capacity
                 or reply.get("profile_slot_costs") != PROFILE_SLOT_COSTS
-                or any(type(v) is not int for v in reply["profile_slot_costs"].values())
-                or PROFILE_SLOT_COSTS[profile] > capacity):
-            raise PermissionError("node weighted slots not negotiated")
+                or any(type(v) is not int for v in reply["profile_slot_costs"].values())):
+            raise ProfileNegotiationError("profile_capability_invalid")
+        if PROFILE_SLOT_COSTS[profile] > capacity:
+            raise ProfileNegotiationError("profile_slot_capacity")
         headroom = DEFAULT_MEMORY_BYTES if PROFILE_SLOT_COSTS[profile] < capacity else 0
         if (type(reply.get("memory_profile_version")) is not int
                 or reply["memory_profile_version"] != MEMORY_PROFILE_VERSION
                 or type(reply.get("profile_memory_bytes")) is not dict
-                or type(reply["profile_memory_bytes"].get(profile)) is not int
-                or reply["profile_memory_bytes"][profile] != memory
                 or type(reply.get("memory_capacity_bytes")) is not int
-                or not memory + headroom <= reply["memory_capacity_bytes"] <= MAX_PROFILE_MEMORY_CAPACITY):
-            raise PermissionError("node memory profile not negotiated")
+                or not 0 <= reply["memory_capacity_bytes"] <= MAX_PROFILE_MEMORY_CAPACITY):
+            raise ProfileNegotiationError("profile_capability_invalid")
+        if memory + headroom > reply["memory_capacity_bytes"]:
+            raise ProfileNegotiationError("profile_memory_capacity")
+        if (type(reply["profile_memory_bytes"].get(profile)) is not int
+                or reply["profile_memory_bytes"][profile] != memory):
+            raise ProfileNegotiationError("profile_capability_invalid")
         return profile, memory
 
     def _bound_digest(self, request_id, node, command, principal, host_key, profile):
@@ -131,6 +143,9 @@ class AuthorizedExecution:
             reason = self.ledger.profile_rejection(request_id)
             if reason is not None:
                 response["reason"] = reason
+                detail = self.ledger.profile_rejection_detail(request_id)
+                if detail is not None:
+                    response["admission_detail"] = detail
         return response
 
     def exec(self, *, principal, request_id, node, command, wait_seconds=10, profile=None,
@@ -188,9 +203,13 @@ class AuthorizedExecution:
         if profile is not None:
             # Do not negotiate/retry an existing ID. An old node must fail
             # before a new reservation, never fall back to a v1 submit.
-            profile, memory = self._negotiate_profile(node, choices, deadline)
-            if time.monotonic() >= deadline:
-                raise TimeoutError("profile negotiation deadline exhausted")
+            try:
+                profile, memory = self._negotiate_profile(node, choices, deadline)
+                if time.monotonic() >= deadline:
+                    raise ProfileNegotiationError("profile_capability_unavailable")
+            except ProfileNegotiationError as exc:
+                FailureReceipts(self.ledger).record(request_id, principal, exc.stage, "blocked")
+                raise
         # Persist the original dispatch window for restart recovery.
         remaining = 120 if deadline is None else min(120, deadline-time.monotonic())
         if remaining <= 0:
@@ -229,7 +248,6 @@ class AuthorizedExecution:
         if status == "uncertain" and evidence.get("failure_stage") in (
                 "ssh_transport", "worker_readiness"):
             response["failure_stage"] = evidence["failure_stage"]
-            from .watchtower_exec_failure_receipts import FailureReceipts
             FailureReceipts(self.ledger).record(request_id, principal, evidence["failure_stage"])
         if profile is not None:
             # Profile calls are always asynchronous: negotiation and dispatch

@@ -524,6 +524,108 @@ class NegotiatedProfiles981(unittest.TestCase):
             validate_envelope({**envelope,"scope":"gway:read"},audience=self.node.node,now=now)
         self.assertEqual(self.launch.call_count,1)
 
+    def test_profile_details_are_durable_and_first_guard_wins(self):
+        from gway_remote.watchtower_exec_failure_receipts import FailureReceipts
+        key = "1"*32
+        first = self.start(key, "extended")
+        self.start("2"*32, "extended")
+        rejected = self.auth.result(principal=self.principal, request_id="2"*32)
+        self.assertEqual(rejected["admission_detail"], "weighted_slots_exhausted")
+        with self.jobs.connection() as db:
+            db.execute("INSERT INTO job_admission_gate VALUES (1,?)", ("gate",))
+        second = self.start("3"*32, "extended")
+        self.assertEqual(second["admission_detail"], "maintenance_admission_closed")
+        before = len(self.calls)
+        self.assertEqual(self.start(key, "extended")["request_id"], first["request_id"])
+        self.assertEqual(self.start("3"*32, "extended"), second)
+        self.assertEqual(len(self.calls), before)
+        reopened = RequestLedger(self.ledger.path)
+        diagnostic = FailureReceipts(reopened).inspect("3"*32, self.principal)
+        self.assertEqual(diagnostic["admission_detail"], "maintenance_admission_closed")
+        self.assertEqual(FailureReceipts(reopened).inspect("3"*32, "b"*24),
+                         {"request_id":"3"*32,"status":"unknown"})
+        self.assertEqual(DormantRelay(reopened, self.transport, enabled=True).result("3"*32)["admission_detail"],
+                         "maintenance_admission_closed")
+        self.assertEqual(self.auth.cancel(principal=self.principal, request_id="3"*32)["admission_detail"],
+                         "maintenance_admission_closed")
+        with self.assertRaises(ValueError):
+            self.jobs.row("3"*32)
+        self.assertEqual(self.launch.call_count, 1)
+
+    def test_periodic_memory_and_history_guards_report_distinct_details(self):
+        self.start("1"*32, "extended")
+        with patch.object(w.Jobs, "_periodic_priority", return_value=True):
+            # A two-slot standard request would hit weighted slots first.
+            self.assertEqual(self.start("2"*32, "standard")["admission_detail"], "weighted_slots_exhausted")
+        self.finish("1"*32)
+        self.jobs.submit(self.node.node, "true", request_id="3"*32)
+        with patch.object(w.Jobs, "_periodic_priority", return_value=True):
+            self.assertEqual(self.start("4"*32, "extended")["admission_detail"], "periodic_probe_reserve")
+        self.finish("3"*32)
+        self.start("5"*32, "standard")
+        with patch.object(w, "profile_memory_capacity", return_value=768*2**20):
+            self.assertEqual(self.start("6"*32, "standard")["admission_detail"], "aggregate_memory_exhausted")
+        self.finish("5"*32)
+        with patch.object(w, "MAX_HISTORY", 0), patch.object(w, "MAX_TOMBSTONES", 0):
+            self.assertEqual(self.start("7"*32, "standard")["admission_detail"], "history_capacity_exhausted")
+        with patch.object(w, "memory_delegated", side_effect=[True, False]):
+            self.assertEqual(self.start("8"*32, "standard")["admission_detail"], "memory_controller_unavailable")
+
+    def test_negotiation_denial_visible_and_owned_without_reservation(self):
+        from gway_remote.watchtower_exec_failure_receipts import FailureReceipts, ProfileNegotiationError
+        from gway_remote.mcp_bridge_session import SessionBridgeDispatch
+        from gway_remote.mcp_bearer_gateway import _visible_guidance
+        from gway_remote.execution_health import guidance
+        import time
+        key = "d"*32
+        self.node_policy.clear()
+        with self.assertRaises(ProfileNegotiationError) as err:
+            self.start(key, "extended")
+        self.assertEqual(err.exception.stage, "node_profile_not_enabled")
+        with self.assertRaises(ValueError):
+            self.ledger.get(key)
+        self.assertEqual(FailureReceipts(self.ledger).inspect(key, self.principal)["stage"], "node_profile_not_enabled")
+        verifier = Mock()
+        verifier.verify.return_value = True
+        verifier.execution_principal.return_value = self.principal
+        session = SessionBridgeDispatch(verifier=verifier, session_token="synthetic",
+                    allowed_node=lambda token,node:node==self.node.node,
+                    read_principal=lambda token:"read",execution=self.auth)
+        envelope={"version":1,"request_id":"e"*32,"principal":self.principal,
+                  "audience":self.node.node,"operation":"execution.start","scope":"gway:execute",
+                  "issued_at":int(time.time()),"expires_at":int(time.time())+30,
+                  "arguments":{"node":self.node.node,"command":"true","request_id":"f"*32,"profile":"extended"}}
+        receipt = session(envelope)
+        self.assertEqual(receipt["reason"], "node_profile_not_enabled")
+        self.assertFalse(receipt["attempt_dispatched"])
+        result = {"content":[{"type":"text","text":json.dumps(receipt)}],
+                  "_meta":{"gway/recovery":guidance(receipt["reason"])}}
+        _visible_guidance(result)
+        del result["_meta"]
+        self.assertEqual(json.loads(result["content"][0]["text"]), receipt)
+        self.assertEqual(json.loads(result["content"][1]["text"])["gway/recovery"]["reason"],
+                         "node_profile_not_enabled")
+        self.assertEqual(self.launch.call_count, 0)
+
+    def test_untrusted_or_legacy_admission_details(self):
+        self.start("1"*32, "extended")
+        original = self.transport.invoke.side_effect
+        def altered(payload, **kw):
+            reply = original(payload, **kw)
+            if payload["operation"]=="submit_profile" and reply.get("status")=="rejected":
+                if payload["request_id"]=="2"*32:
+                    reply["admission_detail"]="arbitrary secret text"
+                else:
+                    reply.pop("admission_detail",None)
+            return reply
+        self.transport.invoke.side_effect = altered
+        self.assertEqual(self.start("2"*32,"extended")["status"],"uncertain")
+        self.assertIsNone(self.ledger.profile_rejection_detail("2"*32))
+        old = self.start("3"*32,"extended")
+        self.assertEqual(old["reason"],"capacity_or_admission")
+        self.assertNotIn("admission_detail",old)
+        self.assertNotIn("admission_detail",self.auth.result(principal=self.principal,request_id="3"*32))
+
     def test_verified_https_with_real_signed_bridge_and_durable_recovery(self):
         # Real loopback TLS and Unix bridge; all credentials/policies/node
         # transport are synthetic, and no installed port or service is used.
@@ -641,6 +743,27 @@ class NegotiatedProfiles981(unittest.TestCase):
                         automatic = dict(args, request_id="4"*32, profile="auto",
                                          min_runtime_seconds=61, min_memory_mib=128)
                         self.assertEqual(result("node_exec", automatic)["profile"], "standard")
+                        self.assertEqual(self.launch.call_count, 2)
+                        # The connector renders text blocks even when _meta is stripped.
+                        blocked = dict(args, request_id="5"*32, profile="extended")
+                        status, body = call("node_exec", blocked)
+                        self.assertEqual(status, 200)
+                        visible = body["result"]["content"]
+                        self.assertEqual(json.loads(visible[0]["text"])["admission_detail"], "weighted_slots_exhausted")
+                        self.assertEqual(json.loads(visible[1]["text"])["gway/recovery"]["reason"], "weighted_slots_exhausted")
+                        self.assertEqual(result("node_result", {"request_id":blocked["request_id"]})["admission_detail"],
+                                         "weighted_slots_exhausted")
+                        self.assertEqual(result("node_exec_diagnostic", {"request_id":blocked["request_id"]})["admission_detail"],
+                                         "weighted_slots_exhausted")
+                        self.node_policy.clear()
+                        unavailable = dict(args, request_id="6"*32, profile="extended")
+                        status, body = call("node_exec", unavailable)
+                        self.assertEqual(status, 200)
+                        visible = body["result"]["content"]
+                        self.assertEqual(json.loads(visible[0]["text"])["reason"], "node_profile_not_enabled")
+                        self.assertEqual(json.loads(visible[1]["text"])["gway/recovery"]["reason"], "node_profile_not_enabled")
+                        self.assertEqual(result("node_exec_diagnostic", {"request_id":unavailable["request_id"]})["stage"],
+                                         "node_profile_not_enabled")
                         self.assertEqual(self.launch.call_count, 2)
                         self.assertEqual(sessions.sessions,{})
                     finally:

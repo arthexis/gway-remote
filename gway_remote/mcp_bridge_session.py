@@ -154,7 +154,11 @@ class SessionBridgeDispatch:
                 # bridge time conservatively, never extend due to clock skew.
                 elapsed = max(0, time.time() - envelope["issued_at"])
                 deadline = time.monotonic() + max(0, PROFILE_START_WORK_SECONDS - elapsed)
-                return self.execution.exec(principal=principal, _profile_deadline=deadline, **args)
+                from .watchtower_exec_failure_receipts import ProfileNegotiationError
+                try:
+                    return self.execution.exec(principal=principal, _profile_deadline=deadline, **args)
+                except ProfileNegotiationError as exc:
+                    return exc.receipt(args["node"], args["request_id"])
             return self.execution.exec(principal=principal, **args)
         if operation == "execution.result" and set(args) in (
                 {"request_id"}, {"request_id", "cursor"}):

@@ -24,7 +24,7 @@ import time
 
 from .node_exec_contract import (validate_command, RELAY_ONLY_NODE, validate_abb_relay_request,
     PROFILE_PROTOCOL_VERSION, PROFILE_RPC_SECONDS, experimental_runtime_seconds,
-    DEFAULT_MEMORY_BYTES, MEMORY_PROFILE_VERSION, profile_wire_fields, validate_profile_memory)
+    DEFAULT_MEMORY_BYTES, MEMORY_PROFILE_VERSION, profile_wire_fields, validate_profile_memory, PROFILE_ADMISSION_DETAILS)
 from .node_exec_worker import validate_request_id
 
 DEFAULT_LEDGER = Path("/var/lib/gway-mcp-exec/requests.sqlite3")
@@ -136,6 +136,10 @@ def _migrate_schema(db):
         request_id TEXT PRIMARY KEY,
         reason TEXT NOT NULL CHECK(reason='capacity_or_admission')
     )""")
+    # Keep the legacy rejection table and its CHECK intact for mixed-version readers.
+    db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_rejection_detail (
+        request_id TEXT PRIMARY KEY, detail TEXT NOT NULL
+    )""")
     db.execute("""CREATE TABLE IF NOT EXISTS request_runtime_expiry (
         request_id TEXT PRIMARY KEY,
         reason TEXT NOT NULL CHECK(reason='dispatch_deadline_exhausted')
@@ -186,7 +190,7 @@ class RequestLedger:
             os.umask(old_mask)
         db.row_factory = sqlite3.Row
         try:
-            ensure_schema(db, "gateway_requests", 6, _migrate_schema)
+            ensure_schema(db, "gateway_requests", 7, _migrate_schema)
             with db:
                 yield db
         finally:
@@ -420,9 +424,11 @@ class RequestLedger:
             del binding["memory_max_bytes"]
         return binding
 
-    def record_profile_rejection(self, request_id, profile):
+    def record_profile_rejection(self, request_id, profile, detail=None):
         """A correlated node rejection proves that this submission did not admit."""
         validate_request_id(request_id)
+        if detail is not None and (profile is None or type(detail) is not str or detail not in PROFILE_ADMISSION_DETAILS):
+            raise ValueError("invalid profile rejection detail")
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             bound = db.execute("SELECT profile FROM request_runtime_profile WHERE request_id=?",
@@ -433,6 +439,8 @@ class RequestLedger:
                 raise ValueError("invalid profile rejection transition")
             db.execute("INSERT INTO request_runtime_rejection VALUES (?,?)",
                        (request_id, "capacity_or_admission"))
+            if detail is not None:
+                db.execute("INSERT INTO request_runtime_rejection_detail VALUES (?,?)", (request_id, detail))
             db.execute("UPDATE request_runtime_profile SET dispatch_allowed=1 WHERE request_id=?", (request_id,))
             db.execute("UPDATE requests SET state='failed',updated_at=? WHERE request_id=?", (_now(),request_id))
             db.execute("UPDATE request_runtime_profile SET dispatch_allowed=0 WHERE request_id=?", (request_id,))
@@ -445,6 +453,14 @@ class RequestLedger:
                              "UNION ALL SELECT reason FROM request_runtime_expiry WHERE request_id=?",
                              (request_id,request_id)).fetchone()
         return row["reason"] if row is not None else None
+
+    def profile_rejection_detail(self, request_id):
+        validate_request_id(request_id)
+        with self.connection() as db:
+            row = db.execute("SELECT detail FROM request_runtime_rejection_detail WHERE request_id=?",
+                             (request_id,)).fetchone()
+        value = row["detail"] if row else None
+        return value if value in PROFILE_ADMISSION_DETAILS else None
 
     @staticmethod
     def _expire_reserved(db, row, deadline=None):
@@ -851,7 +867,8 @@ class DormantRelay:
             if binding or current == "failed":
                 reason = self.ledger.profile_rejection(request_id)
                 if reason is not None:
-                    return {"status":current,"reason":reason}
+                    detail = self.ledger.profile_rejection_detail(request_id)
+                    return {"status":current,"reason":reason, **({"admission_detail": detail} if detail else {})}
             return current
         payload = {"operation":"submit","node":row["node"],
                    "request_id":request_id,"command":row["command"]}
@@ -884,8 +901,19 @@ class DormantRelay:
             return {"status": "failed", "reason": "capacity_exhausted"}
         if (binding and response.get("status") == "rejected"
                 and response.get("reason") == "capacity_or_admission"):
-            self.ledger.record_profile_rejection(request_id, profile)
-            return {"status":"failed", "reason":"capacity_or_admission"}
+            detail = response.get("admission_detail")
+            expected = {"node", "request_id", "status", "reason"} | set(profile_wire_fields(binding))
+            if "admission_detail" in response:
+                if type(detail) is not str or detail not in PROFILE_ADMISSION_DETAILS:
+                    self.ledger.mark_dispatched(request_id, confirmed=False)
+                    return "uncertain"
+                expected.add("admission_detail")
+            if set(response) != expected:
+                self.ledger.mark_dispatched(request_id, confirmed=False)
+                return "uncertain"
+            self.ledger.record_profile_rejection(request_id, profile, detail)
+            return {"status":"failed", "reason":"capacity_or_admission",
+                    **({"admission_detail":detail} if detail else {})}
         if response.get("status") not in {"accepted","queued","running","succeeded"}:
             self.ledger.mark_dispatched(request_id, confirmed=False)
             return "uncertain"
@@ -906,8 +934,10 @@ class DormantRelay:
         reason = self.ledger.profile_rejection(row["request_id"])
         if reason is None:
             return None
+        detail = self.ledger.profile_rejection_detail(row["request_id"])
         return {"node":row["node"], "request_id":row["request_id"],
                 "status":"failed", "reason":reason, "result_available":False,
+                **({"admission_detail":detail} if detail else {}),
                 **(profile_wire_fields(binding) if binding else {})}
 
     def result(self, request_id, cursor=0):
