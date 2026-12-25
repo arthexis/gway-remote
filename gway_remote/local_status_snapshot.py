@@ -92,14 +92,14 @@ def _write_projection(path, snapshot):
                     raise ValueError("unsafe snapshot")
                 try:
                     previous = json.loads(old.read(MAX_BYTES + 1))
-                    if (previous.get("schema") == SCHEMA and previous.get("node") == snapshot["node"]
+                    if (previous.get("schema") == snapshot["schema"] and previous.get("node") == snapshot["node"]
                             and _instant(previous["observed_at"]) > _instant(snapshot["observed_at"])):
                         return False
                 except (AttributeError, KeyError, TypeError, ValueError):
                     pass
         temp = None
         try:
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix="." + NAME, delete=False) as output:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix="." + path.name, delete=False) as output:
                 temp = Path(output.name)
                 output.write(raw)
             os.replace(temp, path)

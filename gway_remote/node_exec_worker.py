@@ -325,6 +325,83 @@ class ExecutorBusy(RuntimeError):
     """Admission reached a capacity guard before claiming a new job."""
 
 
+CAPACITY_NAME = "gway-remote-capacity.json"
+CAPACITY_SCHEMA = "gway-remote/execution-capacity/v1"
+
+
+def capacity_snapshot(db, capacity):
+    """One read snapshot of the same reservations charged by active_slots."""
+    import socket
+    from .node_exec_contract import EXPERIMENTAL_RUNTIME_PROFILES
+
+    observed = utcnow()
+    profiles = {seconds: name for name, seconds in EXPERIMENTAL_RUNTIME_PROFILES.items()}
+    profiles[None] = "default"  # No extended binding is the ordinary worker.
+    counts = dict.fromkeys(PROFILE_SLOT_COSTS, 0)
+    used = cleanup = unknown = reserved = 0
+    rows = db.execute("""
+        SELECT j.status, j.created_at, r.seconds AS runtime_seconds, c.outcome
+        FROM jobs j LEFT JOIN job_runtime_profile r ON r.id=j.id
+        LEFT JOIN job_cleanup c ON c.id=j.id
+        WHERE j.status IN ('queued','running')""")
+    for row in rows:
+        profile = profiles[row["runtime_seconds"]]
+        cost = PROFILE_SLOT_COSTS[profile]
+        used += cost
+        if row["outcome"] is not None:
+            cleanup += cost
+        elif _is_stale(row):
+            unknown += cost
+        else:
+            counts[profile] += 1
+            reserved += int(row["status"] == "queued")
+    return {"schema": CAPACITY_SCHEMA, "node": socket.gethostname().split(".")[0],
+            "observed_at": observed, "ttl_seconds": 60, "capacity": capacity,
+            "used": used, "profiles": counts, "reserved": reserved,
+            "cleanup_slots": cleanup, "unknown_slots": unknown}
+
+
+def publish_capacity(jobs, db=None):
+    """Reuse the private tmpfs publisher without refreshing deployment evidence."""
+    try:
+        from .local_status_snapshot import runtime_directory, _write_projection
+        if jobs.path != state_dir(selected_user()) / "jobs.sqlite3":
+            return False
+        path = runtime_directory() / CAPACITY_NAME
+        if db is None:
+            # Periodic observation must not create, migrate or reconcile anything.
+            from contextlib import closing
+            info = jobs.path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                return False
+            with closing(sqlite3.connect(jobs.path.as_uri() + "?mode=ro", uri=True, timeout=0)) as reader:
+                reader.row_factory = sqlite3.Row
+                # Use the same read transaction for the maintenance fence and
+                # reservations. Busy, absent or incompatible ledgers cannot renew.
+                reader.execute("BEGIN")
+                if reader.execute("SELECT 1 FROM job_admission_gate LIMIT 1").fetchone():
+                    return False
+                if not reader.execute("SELECT 1 FROM gway_exec_schema_stamp "
+                                      "WHERE namespace='node_jobs' AND revision=3").fetchone():
+                    return False
+                snapshot = capacity_snapshot(reader, jobs.max_active)
+        else:
+            snapshot = capacity_snapshot(db, jobs.max_active)
+        return _write_projection(path, snapshot)
+    except Exception:
+        # Display failures must never turn a committed reservation into a failed launch.
+        return False
+
+
+def refresh_local_capacity():
+    """In-process hook for the existing, priority-gated system-info timer."""
+    try:
+        jobs = Jobs()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return publish_capacity(jobs)
+
+
 class Jobs:
     def __init__(self, path=None, *, max_active=None):
         self.path = Path(path if path is not None else state_dir(selected_user()) / "jobs.sqlite3")
@@ -344,7 +421,7 @@ class Jobs:
             raise PermissionError("job database must not be symlink")
 
     @contextmanager
-    def connection(self):
+    def connection(self, *, observe=False):
         self._validate_dir()
         if self.path.exists():
             info = self.path.lstat()
@@ -360,6 +437,9 @@ class Jobs:
             ensure_schema(db, "node_jobs", 3, _migrate_schema)
             with db:
                 yield db
+            if observe:
+                # Only committed state, outside the admission write lock.
+                publish_capacity(self, db)
         finally:
             db.close()
 
@@ -481,7 +561,7 @@ class Jobs:
                 stale = db.execute("SELECT j.id FROM jobs j JOIN periodic_health_jobs p ON j.id=p.id WHERE j.status IN ('queued','running') AND j.created_at < ? ORDER BY j.created_at LIMIT 1",(cutoff,)).fetchone()
             if stale:
                 self.reconcile(stale['id'])
-        with self.connection() as db:
+        with self.connection(observe=True) as db:
             db.execute("BEGIN IMMEDIATE")
             # Retire only expired terminal periodic records, never ordinary jobs.
             if is_periodic:
@@ -598,7 +678,7 @@ class Jobs:
             diagnostic = launch_failure(exc)
             if isinstance(exc, RuntimeError):
                 diagnostic = "executor user manager unavailable"
-            with self.connection() as db:
+            with self.connection(observe=True) as db:
                 if isinstance(exc, subprocess.TimeoutExpired):
                     # systemd may have accepted the unit before the ACK was lost.
                     # Preserve the queued claim so a late worker can start once.
@@ -698,7 +778,7 @@ class Jobs:
                 return False
         if not _cleanup_evidence(job_id, record):
             return False
-        with self.connection() as db:
+        with self.connection(observe=True) as db:
             db.execute("BEGIN IMMEDIATE")
             # Re-read under the write lock: a concurrent stage may have won.
             current = db.execute("SELECT * FROM job_cleanup WHERE id=?", (job_id,)).fetchone()
@@ -1030,7 +1110,7 @@ class Jobs:
                  and row["started_at"] is None and row["cancel_requested"]
                  else "unknown")
         # A concurrent claim or terminal commit must not be overwritten.
-        with self.connection() as db:
+        with self.connection(observe=True) as db:
             db.execute("BEGIN IMMEDIATE")
             _permit_profile_transition(db, job_id, True)
             db.execute("UPDATE jobs SET status=?, finished_at=? "
@@ -1076,7 +1156,7 @@ def _stop_group(process):
 
 
 def _save_outcome(jobs, job_id, state, code, output, truncated, *, managed):
-    with jobs.connection() as db:
+    with jobs.connection(observe=True) as db:
         db.execute("BEGIN IMMEDIATE")
         item = db.execute("SELECT cancel_requested,status FROM jobs WHERE id=?", (job_id,)).fetchone()
         if item["status"] != "running":
@@ -1109,7 +1189,7 @@ def worker(database, job_id, *, managed=False):
     budget = _runtime_seconds(row)
     binding = _capture_cgroup(job_id) if managed else None
     profiled = row["runtime_seconds"] is not None
-    with jobs.connection() as db:
+    with jobs.connection(observe=True) as db:
         db.execute("BEGIN IMMEDIATE")
         if profiled:
             _permit_profile_transition(db, job_id, True)

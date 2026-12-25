@@ -246,8 +246,8 @@ class NodeExecRobustness981(unittest.TestCase):
                 return result
 
         @contextmanager
-        def fault():
-            with original() as db:
+        def fault(**kwargs):
+            with original(**kwargs) as db:
                 yield Connection(db)
 
         with patch.object(self.jobs, "connection", side_effect=fault):
@@ -287,8 +287,8 @@ class Connection:
                 os.kill(os.getpid(), signal.SIGKILL)
         return result
 @contextmanager
-def fault():
-    with original() as db:
+def fault(**kwargs):
+    with original(**kwargs) as db:
         proxy = Connection(db)
         yield proxy
     if proxy.terminal and phase == 'after':
@@ -507,8 +507,8 @@ class Connection:
                 os.kill(os.getpid(), signal.SIGKILL)
         return result
 @contextmanager
-def fault():
-    with original() as db:
+def fault(**kwargs):
+    with original(**kwargs) as db:
         proxy = Connection(db)
         yield proxy
     if proxy.hit and when == "after":
