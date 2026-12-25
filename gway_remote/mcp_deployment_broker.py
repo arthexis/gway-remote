@@ -625,10 +625,44 @@ def accept(application, request_id, *, expected_revision, state_dir=STATE_DIR,
         return receipt
 
 
+@contextmanager
+def _transition_scope(state_dir, *, exclusive=False):
+    """Cooperating writers share the existing private directory inode.
+
+    Never wait while holding other locks. Exclusive mode is for isolated
+    coverage tests only. It proves neither legacy coverage nor admission.
+    """
+    _private_state(state_dir)
+    fd = os.open(state_dir, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    live = True
+    try:
+        def check():
+            if not live:
+                raise RuntimeError("worker fence expired")
+            _private_state(state_dir)
+            info = os.fstat(fd)
+            if (not os.path.samestat(info, state_dir.lstat())
+                    or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+                raise PermissionError("worker fence identity changed")
+            return True
+
+        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        check()
+        yield check
+        check()
+    finally:
+        live = False
+        os.close(fd)
+
+
 def worker(application, request_id, *, state_dir=STATE_DIR,
            resolve=resolve_deployment, jobs=None):
-    """Managed worker; never re-launches another request."""
-    _private_state(state_dir)
+    """Fence even a previously accepted worker before any claim or write."""
+    with _transition_scope(state_dir):
+        return _run_worker(application, request_id, state_dir=state_dir, resolve=resolve, jobs=jobs)
+
+
+def _run_worker(application, request_id, *, state_dir, resolve, jobs):
     lock_path = state_dir / (".request-lock-" + _request_path(request_id, state_dir).stem)
     if lock_path.is_symlink():
         raise PermissionError("symlink worker lock denied")
