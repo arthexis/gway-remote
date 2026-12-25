@@ -1,17 +1,17 @@
 """Disposable cooperation contract. No live adapter, admission or historical inference."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager
 import fcntl
 import json
-import os
 from pathlib import Path
-import stat
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
 from gway_remote import mcp_deployment_broker as broker
+from gway_remote.mcp_source_registry import SourceRegistration
+from tests.support.provider_coverage import EFFECTS, collect, held_writers, registration_pins
 
 
 @contextmanager
@@ -23,34 +23,8 @@ def coverage_fixture(state, jobs, token, expected, observe):
     its full mapping to outstanding effects. Empty tuples mean observed clear.
     This cannot discover unregistered producers or fence old binaries.
     """
-    if not expected or not jobs.maintenance_gate_idle(token):
-        raise ValueError("missing scope")
     bindings = dict(expected)
-    with ExitStack() as stack:
-        directory = stack.enter_context(broker._transition_scope(state, exclusive=True))
-        held = {}
-        for key, (path, original) in sorted(bindings.items()):
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            stack.callback(os.close, fd)
-            info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or info.st_uid != os.geteuid() or info.st_mode & 0o077
-                    or not os.path.samestat(info, original)
-                    or any(os.path.samestat(info, os.fstat(other)) for other in held.values())):
-                raise ValueError("unsafe or duplicate lock")
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            held[key] = fd
-
-        def verify():
-            directory()
-            if not jobs.maintenance_gate_idle(token) or os.path.lexists(state / broker.PENDING):
-                raise ValueError("gate lost or cleanup pending")
-            for key, fd in held.items():
-                path, original = bindings[key]
-                if (not os.path.samestat(original, os.fstat(fd))
-                        or path.lstat() != original):
-                    raise ValueError("writer identity changed")
-
+    with held_writers(state, jobs, token, bindings) as verify:
         def check():
             verify()
             actual = observe()
@@ -174,3 +148,51 @@ class TransitionTests(unittest.TestCase):
         with self.assertRaises(PermissionError), self.scope():
             self.state.rename(self.state.with_suffix(".old"))
             self.state.mkdir(mode=0o700)
+
+    def collector(self):
+        return collect(self.state, self.jobs, self.token, self.pins, self.expected,
+                       self.readers, discover=lambda: self.sources)
+
+    def prepare_owner(self):
+        self.sources = [SourceRegistration("demo", "a"*40, "/demo", ("/demo",), "owner", True)]
+        self.pins = registration_pins(lambda: self.sources)
+        self.effects = {name: dict.fromkeys(EFFECTS, False) for name in ("installer", "detached")}
+        self.readers = {"demo": lambda challenge: dict(owner="demo", registration=self.pins["demo"],
+                                                      challenge=challenge, writers=self.effects)}
+
+    def test_held_collector_rechecks_registry_and_rejects_replay(self):
+        self.prepare_owner()
+        with self.assertRaisesRegex(ValueError, "registration changed"), self.collector() as sample:
+            self.assertEqual(sample(), dict(owners=1, writers=2, backup_admitted=False))
+            self.sources.append(SourceRegistration("extra", "e"*40, "/extra", ("/extra",), "owner", True))
+        self.sources.pop()
+        with self.assertRaises(RuntimeError):
+            sample()
+        reader = self.readers["demo"]
+        saved = []
+        def replay(challenge):
+            saved.append(reader(challenge))
+            return saved[0]
+        self.readers["demo"] = replay
+        with self.assertRaisesRegex(ValueError, "unbound"), self.collector():
+            pass
+
+    def test_every_effect_requires_positive_observation(self):
+        self.prepare_owner()
+        for field in EFFECTS:
+            for unknown in (True, None, 0):
+                with self.subTest(field=field, value=unknown), patch.dict(
+                        self.effects["installer"], {field: unknown}), self.assertRaises(ValueError), self.collector():
+                    self.fail("unverified effect")
+        self.effects["detached"].pop("lease")
+        with self.assertRaises(ValueError), self.collector():
+            self.fail("missing lease observation")
+
+    def test_moving_owner_or_unreviewed_reader_blocks(self):
+        self.prepare_owner()
+        with self.assertRaises(ValueError), self.collector():
+            self.effects["unlisted"] = dict.fromkeys(EFFECTS, False)
+        self.effects.pop("unlisted")
+        self.readers.clear()
+        with self.assertRaises(ValueError), self.collector():
+            self.fail("no provider contract")
