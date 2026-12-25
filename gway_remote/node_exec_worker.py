@@ -369,13 +369,21 @@ def publish_capacity(jobs, db=None):
             return False
         path = runtime_directory() / CAPACITY_NAME
         if db is None:
-            # A deep status can bootstrap after restart. Never create or migrate.
+            # Periodic observation must not create, migrate or reconcile anything.
             from contextlib import closing
             info = jobs.path.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
                 return False
             with closing(sqlite3.connect(jobs.path.as_uri() + "?mode=ro", uri=True, timeout=0)) as reader:
                 reader.row_factory = sqlite3.Row
+                # Use the same read transaction for the maintenance fence and
+                # reservations. Busy, absent or incompatible ledgers cannot renew.
+                reader.execute("BEGIN")
+                if reader.execute("SELECT 1 FROM job_admission_gate LIMIT 1").fetchone():
+                    return False
+                if not reader.execute("SELECT 1 FROM gway_exec_schema_stamp "
+                                      "WHERE namespace='node_jobs' AND revision=3").fetchone():
+                    return False
                 snapshot = capacity_snapshot(reader, jobs.max_active)
         else:
             snapshot = capacity_snapshot(db, jobs.max_active)
@@ -383,6 +391,15 @@ def publish_capacity(jobs, db=None):
     except Exception:
         # Display failures must never turn a committed reservation into a failed launch.
         return False
+
+
+def refresh_local_capacity():
+    """In-process hook for the existing, priority-gated system-info timer."""
+    try:
+        jobs = Jobs()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return publish_capacity(jobs)
 
 
 class Jobs:

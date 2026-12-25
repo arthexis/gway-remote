@@ -31,8 +31,12 @@ The same private tmpfs publisher writes a separate sibling
 `gway-remote-capacity.json` so executor transitions cannot refresh deployment
 timestamps. Only the canonical executor ledger is eligible. A committed
 reservation, worker claim, launch failure, staged outcome or release publishes
-a new aggregate. Existing deep local status also samples an existing ledger
-read-only, without creating it or running reconciliation. No LCD-triggered work.
+a new aggregate. The existing LCD system-info timer calls Remote’s
+`refresh_local_capacity()` in-process every 30 seconds after its priority and
+backup checks. This hook opens only the canonical existing ledger using
+SQLite mode=ro with zero busy timeout. A maintenance admission gate, missing
+schema or read failure prevents renewal. No deep status, reconciliation,
+migration, subprocess, renderer polling or persistent cache is required.
 
 Example for schema `gway-remote/execution-capacity/v1`
 
@@ -51,7 +55,7 @@ cleanup_slots and unknown_slots respectively. Used equals the weighted sum
 capacity. No commands, identifiers, or AgentOps worker data are exported.
 
 Consumers must share the executor UID, validate owner, node and age, and
-discard counts at 60 seconds, including during long jobs without a new
-observation. Missing, unreadable or invalid data means unknown. A new boot
+discard counts at 60 seconds, even if a long job was previously
+observed. Missing, unreadable or invalid data means unknown. A new boot
 requires a real observation before displaying zero. This display has no role
 in admission, authorization or cleanup.

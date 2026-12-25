@@ -69,3 +69,59 @@ class CapacityTests(unittest.TestCase):
             job = self.submit(1)
         self.assertEqual(self.jobs.row(job)["status"], "queued")
         self.assertFalse(self.path.exists())
+
+    def test_periodic_idle_and_long_running_survive_multiple_lifetimes(self):
+        from datetime import datetime, timezone, timedelta
+
+        class Clock(datetime):
+            tick = 0
+
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=cls.tick)
+
+        with patch.object(worker, "datetime", Clock), patch.object(worker, "configured_max_active", return_value=8):
+            with self.jobs.connection():
+                pass
+            for running in (False, True):
+                if running:
+                    job = self.submit(301)
+                    with self.jobs.connection() as db:
+                        worker._permit_profile_transition(db, job, True)
+                        db.execute("UPDATE jobs SET status='running' WHERE id=?", (job,))
+                        worker._permit_profile_transition(db, job, False)
+                before = self.jobs.path.stat().st_mtime_ns
+                for _ in range(5):
+                    Clock.tick += 30
+                    with patch.object(worker, "ensure_schema", side_effect=AssertionError), \
+                            patch.object(worker.subprocess, "run", side_effect=AssertionError):
+                        self.assertTrue(worker.refresh_local_capacity())
+                    data = self.read()
+                    self.assertEqual(data["observed_at"], worker.utcnow())
+                    self.assertEqual(data["used"], 3 if running else 0)
+                    self.assertEqual(data["profiles"]["extended"], int(running))
+                    self.assertEqual(data["reserved"], 0)
+                self.assertEqual(self.jobs.path.stat().st_mtime_ns, before)
+            Clock.tick += 1000
+            self.path.unlink()  # restart with a still-charged, overdue claim
+            self.assertTrue(worker.refresh_local_capacity())
+            self.assertEqual(self.read()["unknown_slots"], 3)
+
+    def test_periodic_cannot_renew_missing_busy_or_frozen_ledger(self):
+        self.assertFalse(worker.refresh_local_capacity())
+        self.assertFalse(self.jobs.path.exists())
+        self.assertFalse(self.path.exists())
+        with self.jobs.connection():
+            pass
+        self.assertTrue(worker.refresh_local_capacity())
+        before = self.path.read_bytes()
+        with self.jobs.connection() as db:
+            db.execute("BEGIN EXCLUSIVE")
+            self.assertFalse(worker.refresh_local_capacity())
+        self.jobs.freeze_admission("a" * 32)
+        self.assertFalse(worker.refresh_local_capacity())
+        self.assertEqual(self.path.read_bytes(), before)
+        self.jobs.path.unlink()
+        self.assertFalse(worker.refresh_local_capacity())
+        self.assertFalse(self.jobs.path.exists())
+        self.assertEqual(self.path.read_bytes(), before)
