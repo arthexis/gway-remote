@@ -49,8 +49,8 @@ class MaintenanceAdmissionTests(unittest.TestCase):
         reopened.thaw_admission(token)
         self.insert("queued")
 
-    def test_busy_or_unknown_never_freezes(self):
-        for state in ("queued", "running", "unknown"):
+    def test_busy_never_freezes(self):
+        for state in ("queued", "running"):
             with self.subTest(state=state):
                 self.insert(state)
                 self.assertFalse(self.jobs.try_freeze_idle_for_maintenance("b"*32))
@@ -66,7 +66,49 @@ class MaintenanceAdmissionTests(unittest.TestCase):
         with self.jobs.connection() as db:
             db.execute("DELETE FROM job_cleanup")
             db.execute("INSERT INTO job_tombstones VALUES (?,?,?,?)", ("a"*32,"fixture","0"*64,"unknown"))
-        self.assertFalse(self.jobs.try_freeze_idle_for_maintenance("b"*32))
+        with patch.object(gate, "units_drained", return_value=False):
+            self.assertFalse(self.jobs.try_freeze_idle_for_maintenance("b"*32))
+        with patch.object(gate, "units_drained", return_value=True), patch.object(
+                gate, "legacy_dispatchers_drained", return_value=True):
+            self.assertTrue(self.jobs.try_freeze_idle_for_maintenance("b"*32))
+            self.assertTrue(self.jobs.maintenance_gate_idle("b"*32))
+            with self.jobs.connection() as db:
+                self.assertEqual(db.execute("SELECT status FROM job_tombstones").fetchone()[0], "unknown")
+            self.jobs.thaw_admission("b"*32)
+
+    def test_unknown_live_history_needs_fresh_kernel_and_legacy_drain(self):
+        self.insert("unknown")
+        token = "b"*32
+        for units, legacy in ((False, True), (True, False)):
+            with patch.object(gate, "units_drained", return_value=units), patch.object(
+                    gate, "legacy_dispatchers_drained", return_value=legacy):
+                self.assertFalse(self.jobs.try_freeze_idle_for_maintenance(token))
+        with patch.object(gate, "units_drained", side_effect=OSError("unavailable")):
+            self.assertFalse(self.jobs.try_freeze_idle_for_maintenance(token))
+        with patch.object(gate, "units_drained", return_value=True), patch.object(
+                gate, "legacy_dispatchers_drained", return_value=True):
+            self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(token))
+            self.assertTrue(self.jobs.maintenance_gate_idle(token))
+            with patch.object(gate, "units_drained", return_value=False):
+                self.assertFalse(self.jobs.maintenance_gate_idle(token))
+            with self.jobs.connection() as db:
+                self.assertEqual(db.execute("SELECT status FROM jobs").fetchone()[0], "unknown")
+            self.jobs.thaw_admission(token)
+
+    def test_unknown_with_cleanup_or_nonterminal_never_claims_even_if_drained(self):
+        self.insert("unknown")
+        token = "b"*32
+        with patch.object(gate, "units_drained", return_value=True), patch.object(
+                gate, "legacy_dispatchers_drained", return_value=True):
+            with self.jobs.connection() as db:
+                db.execute("INSERT INTO job_cleanup(id,cgroup,boot,namespace) VALUES (?,?,?,?)",
+                           ("a"*32,"fixture","boot","ns"))
+            self.assertFalse(self.jobs.try_freeze_idle_for_maintenance(token))
+            with self.jobs.connection() as db:
+                db.execute("DELETE FROM job_cleanup")
+                db.execute("INSERT INTO jobs(id,node,command,status,created_at) VALUES (?,?,?,?,?)",
+                           ("d"*32, "fixture", "fixture", "queued", "2026-12-16T00:00:00Z"))
+            self.assertFalse(self.jobs.try_freeze_idle_for_maintenance(token))
 
     def test_concurrent_claim(self):
         barrier = threading.Barrier(2)
