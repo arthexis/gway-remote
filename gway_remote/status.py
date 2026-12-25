@@ -16,6 +16,7 @@ from .catalog_shadow import load_catalog
 from .probe_registry import probe_for
 from .bastion_status import read_bastion_evidence
 from .deployment_evidence import adapt_component
+from .local_status_snapshot import publish as publish_local_status
 from .power_status import probe as power_probe, format_power
 from .watchdog import inspect as watchdog_inspect, format_watchdog
 
@@ -173,9 +174,13 @@ def status(directory=DEFAULT_DIR, probe=component_health, *, depth="deep"):
     total_ms = round((perf_counter_ns() - started_ns) / 1_000_000, 2)
     _LOG.info("status timing total_ms=%.2f journal_ms=%.2f probe_ms=%s",
               total_ms, journal_ms, probe_durations)
-    return {"schema": "gway-remote/status/v1", "depth": depth, "node": platform.node(),
+    report = {"schema": "gway-remote/status/v1", "depth": depth, "node": platform.node(),
             "checked_at": checked_at,
             "components": components, "power": power_probe(), "watchdog": watchdog_inspect()}
+    # Only genuine local deep observations refresh the shared volatile view.
+    if depth == "deep" and directory == DEFAULT_DIR and probe is component_health:
+        publish_local_status(report)
+    return report
 
 
 def format_status(report):
