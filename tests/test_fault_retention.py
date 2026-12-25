@@ -1,4 +1,5 @@
 import os
+import json
 from pathlib import Path
 import tempfile
 import time
@@ -79,6 +80,25 @@ class FaultTests(unittest.TestCase):
         self.assertEqual(f.classify({"MESSAGE":[]}),[])
         v=f.classify(rec("é"*2000,priority=3))[0]
         self.assertLessEqual(len(v.detail.encode()),f.MAX_MESSAGE_BYTES)
+
+    def test_volatile_fault_summary_only_counts_recent_accepted_faults(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            store = f.Store(directory / "faults.sqlite3")
+            try:
+                store.write([f.Fault("old", (NOW-901)*1000000, BOOT, "private", "hardware", "secret"),
+                             f.Fault("new", (NOW-10)*1000000, BOOT, "private", "hardware", "secret"),
+                             f.Fault("future", (NOW+1)*1000000, BOOT, "private", "hardware", "secret")],
+                            now=NOW)
+                path = directory / "summary.json"
+                self.assertTrue(f.publish_fault_summary(store, path=path, now=NOW))
+                self.assertEqual(json.loads(path.read_text()), {
+                    "schema":"gway-remote/fault-summary/v1", "node":"gway-001",
+                    "observed_at_epoch": NOW, "window_seconds":900, "fault_count":1})
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                self.assertFalse(f.publish_fault_summary(store, path=directory/"missing"/"summary.json", now=NOW))
+            finally:
+                store.close()
 
 if __name__=="__main__":
     unittest.main()
