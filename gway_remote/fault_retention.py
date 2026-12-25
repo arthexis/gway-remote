@@ -10,6 +10,7 @@ import signal
 import socket
 import sqlite3
 import subprocess
+import tempfile
 import time
 
 NODE = "gway-001"
@@ -158,6 +159,46 @@ class Store:
                                 (cap[0]+excess,*end))
 
 
+
+FAULT_SUMMARY_PATH = Path("/run/gway-fault-retention/summary.json")
+FAULT_WINDOW_SECONDS = 900
+FAULT_SUMMARY_INTERVAL = 60
+
+
+def publish_fault_summary(store, *, path=FAULT_SUMMARY_PATH, now=None):
+    """Publish only a bounded count from the existing recorder.
+
+    The service's systemd RuntimeDirectory owns this path. Never publish the
+    private unit, detail, cursor, identity or raw journal records.
+    """
+    now = time.time() if now is None else now
+    cutoff = int((now - FAULT_WINDOW_SECONDS) * 1_000_000)
+    count = store.db.execute(
+        "SELECT count(*) FROM faults WHERE epoch_us >= ? AND epoch_us <= ?",
+        (cutoff, int(now * 1_000_000))).fetchone()[0]
+    data = {"schema": "gway-remote/fault-summary/v1", "node": NODE,
+            "observed_at_epoch": int(now), "window_seconds": FAULT_WINDOW_SECONDS,
+            "fault_count": count}
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                dir=path.parent, prefix=".summary-", delete=False) as stream:
+            temp = Path(stream.name)
+            json.dump(data, stream, separators=(",", ":"))
+            stream.write("\\n")
+            os.fchmod(stream.fileno(), 0o644)
+        os.replace(temp, path)
+        return True
+    except OSError:
+        return False
+    finally:
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def stop_handler(*_args):
     global STOP
     STOP = True
@@ -171,6 +212,7 @@ def run(store):
     fd = proc.stdout.fileno()
     pending, buffer = [], b""
     due, prune = time.monotonic()+1, time.monotonic()
+    summary_due = time.monotonic()+1
     try:
         while not STOP:
             if select.select([fd], [], [], .5)[0]:
@@ -197,6 +239,12 @@ def run(store):
                 if now >= prune:
                     prune = now + 3600
                 due = now + 1
+            if now >= summary_due:
+                try:
+                    publish_fault_summary(store)
+                except sqlite3.Error:
+                    pass  # The optional projection must not disrupt retention.
+                summary_due = now + FAULT_SUMMARY_INTERVAL
     finally:
         if pending:
             store.write(pending)
