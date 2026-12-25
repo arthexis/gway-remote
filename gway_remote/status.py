@@ -180,6 +180,12 @@ def status(directory=DEFAULT_DIR, probe=component_health, *, depth="deep"):
     # Only genuine local deep observations refresh the shared volatile view.
     if depth == "deep" and directory == DEFAULT_DIR and probe is component_health:
         publish_local_status(report)
+        try:
+            from .node_exec_worker import Jobs, publish_capacity
+            publish_capacity(Jobs())
+        except Exception:
+            # Some status hosts have no local executor or cannot read its ledger.
+            pass
     return report
 
 
