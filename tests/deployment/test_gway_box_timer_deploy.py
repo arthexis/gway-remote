@@ -107,7 +107,7 @@ class BoxDeployTests(unittest.TestCase):
         for fragment in ("workflow_dispatch:", "github.actor == 'arthexis'",
                          "github.triggering_actor == 'arthexis'", "github.ref == 'refs/heads/main'",
                          "runs-on: [self-hosted, Linux, ARM64, gway-001]", "needs: admission",
-                         "operator_deploy_lock_acquire", "--verify-only", "--install"):
+                         "group: gway-box-timer-deploy", "--verify-only", "--install"):
             self.assertIn(fragment, workflow)
         for forbidden in ("pull_request_target:", "  push:", "secrets.", "node_exec", "--config"):
             self.assertNotIn(forbidden, workflow)
@@ -137,6 +137,20 @@ class RecoveryRuntimeTests(unittest.TestCase):
     def verify(self):
         return box.check_installed(self.checkout, target_root=self.installed,
                                    uid=os.getuid(), gid=os.getgid())
+
+    def test_runtime_transaction_is_independent_and_releases_on_failure(self):
+        owner = SimpleNamespace(pw_dir=str(self.root), pw_uid=os.geteuid())
+        old = self.root / ".local/state/gway-remote/deploy.lock"
+        old.parent.mkdir(parents=True)
+        with old.open("w") as unrelated:
+            box.fcntl.flock(unrelated, box.fcntl.LOCK_EX)
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                with box.runtime_publication(owner):
+                    with self.assertRaises(BlockingIOError), box.runtime_publication(owner):
+                        self.fail("duplicate Box writer")
+                    raise RuntimeError("interrupted")
+            with box.runtime_publication(owner):
+                pass
 
     def test_exact_recovery_closure_and_all_file_receipt(self):
         self.assertEqual(len(box.FILES), 34)
@@ -215,7 +229,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
         with patch.object(box.os, "geteuid", return_value=1000), \
              patch.object(box.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="arthe",pw_dir=str(self.root))), \
              patch.object(box.socket, "gethostname", return_value="gway-001"), \
-             patch.object(box, "require_operator_lock"), \
+             patch.object(box, "runtime_publication"), \
              patch.object(box, "api", return_value={"commit":{"sha":rev}}), \
              patch.object(box, "verify_release", return_value=evidence) as gate, \
              patch.object(box.subprocess, "run", side_effect=run), \

@@ -170,15 +170,20 @@ observed movement, without promising an atomic cross-service snapshot.
   direct recovery, initial waits, federated receipts and quota resumption.
   New work needs provider-owned invocation deduplication and native workspace
   isolation before the central protocol can be retired. No synthetic grant.
-* deploy_entrypoint and the Box timer validate descriptor 9 and its named
-  inode. stage-mcp-runtime uses that exclusion through recovery and rollback.
-  broker_history and broker_generation protect administrative transitions.
-  Backend, appliance, Score, AgentOps cutover, timer, simulator, remote workloads,
-  satellite runtime, Watchtower Odoo mutations, routing and webOS remain
-  queued. Score and webOS have native installer locks, but the current Box
-  adapter still assumes publications cannot cross its base capture. Verify
-  generation pinning and rollback at each publisher before removing that
-  shared dependency. Health and revision checks remain local safety controls.
+* Score, webOS and the simulator use their native installer transactions.
+  The inactive Box timer publisher takes a lock specific to that runtime
+  during final validation, installation and file verification. All four
+  workflows keep health and revision gates and have independent queues.
+  Drain old workflow runs before upgrading. The timer lock cannot undo
+  partial Ansible changes. An interrupted install requires exact file
+  verification before activation.
+* The backend, stage-mcp-runtime, HTTPS cutover and gateway routing paths
+  still share mutable gateway resources. Keep the exact descriptor contract
+  until all writers of the same configuration and service migrate together.
+* Legacy Watchtower exchange accepts independent invocation identities for
+  the same issue. The old issue index is dropped transactionally. Quota
+  probes and external repository writers retain their resource checks.
+  Do not roll back to an exclusive index with overlapping active rows.
 * Legacy status probes, pinned executable paths, deployment aliases, public
   receipt schemas and opt-in notifications still use explicit mappings. Replacing
   a privileged executable or trust binding with provider-supplied data would

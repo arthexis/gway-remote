@@ -54,10 +54,14 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(self.ledger.resolve(NODES[0],intent(HIST))["state"],"replayed")
         self.assertEqual(self.ledger.counts(),{"historical":1,"released":1,"reserved":1})
 
-    def test_issue_scope_admits_two_issues_but_one_owner_per_issue(self):
+    def test_same_issue_concurrent_invocations_keep_distinct_receipts(self):
         first = {**intent("1"*64, "1"*32), "issue_key": "a"*64}
         duplicate = {**intent("2"*64, "2"*32), "issue_key": "a"*64}
         other = {**intent("3"*64, "3"*32), "issue_key": "b"*64}
+        with sqlite3.connect(self.path) as db:
+            if "issue_key" not in {row[1] for row in db.execute("PRAGMA table_info(reservations)")}:
+                db.execute("ALTER TABLE reservations ADD COLUMN issue_key TEXT")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS active_issue_key ON reservations(repo,issue_key) WHERE state='reserved' AND issue_key IS NOT NULL")
         gate = Barrier(2)
         def attempt(pair):
             node, row = pair
@@ -65,27 +69,27 @@ class CoordinationTests(unittest.TestCase):
             return self.ledger.resolve(node, row)
         with ThreadPoolExecutor(max_workers=2) as pool:
             admitted = list(pool.map(attempt, zip(NODES, [first, duplicate])))
-        self.assertEqual(sorted(row["state"] for row in admitted), ["busy", "reserved"])
+        self.assertEqual(sorted(row["state"] for row in admitted), ["reserved", "reserved"])
         winner = next(i for i, row in enumerate(admitted) if row["state"] == "reserved")
         self.assertEqual(self.ledger.resolve(NODES[1-winner], other)["state"], "reserved")
         rival = [first, duplicate][1-winner]
         # Terminal evidence for the other issue cannot release the winning claim.
         self.assertEqual(self.ledger.resolve(NODES[1-winner], {**other, "state": "terminal"})["state"], "released")
-        self.assertEqual(self.ledger.resolve(NODES[1-winner], rival)["state"], "busy")
+        self.assertEqual(self.ledger.resolve(NODES[1-winner], rival)["state"], "reserved")
         claim = {**admitted[winner], "state": "terminal"}
         with self.assertRaises(ValueError):
             self.ledger.resolve(NODES[winner], {**claim, "issue_key": "b"*64})
         self.assertEqual(self.ledger.resolve(NODES[winner], claim)["state"], "released")
         self.assertEqual(self.ledger.resolve(NODES[1-winner], rival)["state"], "reserved")
 
-    def test_legacy_and_repo_wide_claims_do_not_cross_issue_cutover(self):
+    def test_legacy_metadata_does_not_exclude_issues_but_external_writers_still_conflict(self):
         legacy = intent("1"*64, "1"*32)
         scoped = {**intent("2"*64, "2"*32), "issue_key": "a"*64}
         self.assertEqual(self.ledger.resolve(NODES[0], legacy)["state"], "reserved")
-        self.assertEqual(self.ledger.resolve(NODES[1], scoped)["state"], "busy")
+        self.assertEqual(self.ledger.resolve(NODES[1], scoped)["state"], "reserved")
         self.assertEqual(self.ledger.resolve(NODES[0], {**legacy, "state": "terminal"})["state"], "released")
         self.assertEqual(self.ledger.resolve(NODES[1], scoped)["state"], "reserved")
-        self.assertEqual(self.ledger.resolve(NODES[0], intent("3"*64, "3"*32))["state"], "busy")
+        self.assertEqual(self.ledger.resolve(NODES[0], intent("3"*64, "3"*32))["state"], "reserved")
         external = {**intent("4"*64, "4"*32), "kind": "external_repository"}
         enabled = c.Ledger(self.path, epoch=EPOCH, members=NODES, external_enabled=True)
         self.assertEqual(enabled.resolve(NODES[0], external)["state"], "busy")

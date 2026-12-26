@@ -120,9 +120,9 @@ class Ledger:
                 db.execute("ALTER TABLE reservations ADD COLUMN kind TEXT NOT NULL DEFAULT 'issue' CHECK(kind IN ('issue','external_repository'))")
             if "issue_key" not in columns:
                 db.execute("ALTER TABLE reservations ADD COLUMN issue_key TEXT")
-            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS active_issue_key
-                       ON reservations(repo,issue_key)
-                       WHERE state='reserved' AND issue_key IS NOT NULL""")
+            # Legacy issue labels are correlation data only. The exact
+            # invocation identity and external writer checks remain intact.
+            db.execute("DROP INDEX IF EXISTS active_issue_key")
             db.execute("""CREATE TABLE IF NOT EXISTS quota_probes (
                 identity TEXT PRIMARY KEY, account TEXT NOT NULL, node TEXT NOT NULL,
                 token TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','released')),
@@ -227,10 +227,8 @@ class Ledger:
                 require(db.execute("SELECT 1 FROM quota_probes WHERE identity=?", (identity,)).fetchone() is None)
                 conflicting = db.execute(
                     """SELECT 1 FROM reservations WHERE repo=? AND state='reserved'
-                       AND (?='external_repository' OR kind='external_repository'
-                            OR issue_key=? OR (issue_key IS NULL AND ? IS NOT NULL)
-                            OR (issue_key IS NOT NULL AND ? IS NULL)) LIMIT 1""",
-                    (repo,kind,issue_key,issue_key,issue_key)).fetchone()
+                       AND (?='external_repository' OR kind='external_repository') LIMIT 1""",
+                    (repo,kind)).fetchone()
                 if conflicting:
                     state="busy"
                 else:

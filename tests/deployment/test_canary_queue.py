@@ -16,9 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class QueueTests(unittest.TestCase):
     def test_mutating_workflows(self):
-        for name in ("deploy-backend", "remote", "gway-box-timer-deploy",
-                     "agentops-status-https-cutover", "aeon-score-deploy", "webos-tv-deploy",
-                     "ocpp-simulator-deploy"):
+        for name in ("deploy-backend", "remote", "agentops-status-https-cutover"):
             with self.subTest(name=name):
                 raw = (ROOT / f".github/workflows/{name}.yml").read_text()
                 policy = raw.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
@@ -28,6 +26,17 @@ class QueueTests(unittest.TestCase):
                 if name not in ("remote", "appliance-deploy", "deploy-backend"):
                     self.assertLess(raw.index("operator_deploy_lock_acquire"),
                                     raw.index("gway_remote/canary_deploy.py"))
+
+    def test_independent_application_publications(self):
+        for name in ("aeon-score-deploy", "webos-tv-deploy", "ocpp-simulator-deploy",
+                     "gway-box-timer-deploy"):
+            with self.subTest(name=name):
+                raw = (ROOT / f".github/workflows/{name}.yml").read_text()
+                self.assertIn("group: " + name + "\n", raw)
+                self.assertNotIn("operator-deploy-lock", raw)
+                self.assertNotIn("gway-001-deployment", raw)
+                self.assertIn("gway_remote/canary_deploy.py", raw)
+                self.assertIn("queue: max", raw)
 
     def test_only_passive_report_and_receiver_plan_leave_deployment_queue(self):
         for name, selector, operation in (
