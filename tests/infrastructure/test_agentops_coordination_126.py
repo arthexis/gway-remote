@@ -184,7 +184,9 @@ class CoordinationTests(unittest.TestCase):
                 serve_one(json.dumps({**req,"command":"anything"}).encode(),hostname=NODES[0],trusted_relay=True)
 
     def test_quota_wire_matches_supported_outcomes(self):
-        self.assertEqual(wire.QUOTA_OUTCOMES, set(c.QUOTA_BACKOFF))
+        self.assertEqual(wire.QUOTA_OUTCOMES, {"eligible","denied","unknown"})
+        with self.assertRaises(ValueError):
+            wire.entry({**intent(),"kind":"quota_probe","state":"terminal","outcome":"invalid"})
 
     def test_wire_correlation_and_bound_input(self):
         transport=Mock()
@@ -358,6 +360,9 @@ class IndependentDestinationTests(unittest.TestCase):
         with current.transaction() as db:
             self.assertEqual(db.execute("SELECT state FROM quota_probes").fetchone()[0],"reserved")
             db.execute("UPDATE quota_probes SET token='broken'")
-        for action in ("owner","freeze"):
-            with self.assertRaises(ValueError):
-                current.transition_gate(action,token)
+        self.assertTrue(current.transition_gate("owner",token)["ready"])
+        current.transition_gate("freeze",token)
+        current.transition_gate("thaw",token)
+        with current.transaction() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,token FROM quota_probes").fetchone()),
+                             ("reserved","broken"))

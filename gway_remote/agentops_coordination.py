@@ -108,23 +108,11 @@ class Ledger:
             db.close()
 
     def _quota_busy(self, db):
-        """A compatible relay update carries live account effects in place."""
-        rows = db.execute("""SELECT identity,account,node,token,outcome,released_at
-                             FROM quota_probes WHERE state='reserved'""")
-        if not self.dispatch_retired:
-            return rows.fetchone() is not None
-        # No account is freed or reissued by a runtime switch. Validate the
-        # native authority before relying on it across process replacement.
-        accounts = set()
-        for identity, account, node, token, outcome, released_at in rows:
-            require(matches(HEX,identity) and matches(HEX,account) and matches(TOKEN,token)
-                    and node in self.members and outcome is None and released_at is None
-                    and account not in accounts)
-            accounts.add(account)
-        if accounts:
-            index = db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='active_quota_probe'").fetchone()
-            require(index and index[0] == "CREATE UNIQUE INDEX active_quota_probe ON quota_probes(account) WHERE state='reserved'")
-        return False
+        # Only an isolated legacy transition can own these records. Production
+        # does not interpret, release or reissue AgentOps account effects.
+        if self.dispatch_retired:
+            return False
+        return db.execute("SELECT 1 FROM quota_probes WHERE state='reserved' LIMIT 1").fetchone() is not None
 
     def _inspect_gate(self, operation, token):
         """Observe one committed snapshot, including a freshly seeded ledger."""

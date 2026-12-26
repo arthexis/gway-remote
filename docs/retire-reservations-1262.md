@@ -289,3 +289,11 @@ can fail and must never trigger a retry of the mutation.
 HTTPS verification filters gateway journal evidence by systemd invocation
 and rejects a process change during the check. A denied filtered query
 fails verification. Never fall back to another invocation's evidence.
+
+### Quota recovery
+
+AgentOps verifies local authorization, demand, account, cooldown, cleanup
+and resume evidence. Watchtower does not grant, release or schedule probes.
+An older destination that expects central grants needs its own upgrade.
+Each installation enforces its local reader limit independently. Concurrent
+reads on separate installations using the same account remain possible.
