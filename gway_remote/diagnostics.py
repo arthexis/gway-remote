@@ -44,8 +44,6 @@ def classify(component, systemd):
     health = component.get("health")
     attempted = component.get("attempted_sha")
     installed = component.get("installed_sha")
-    if installation == "unknown":
-        return "unknown", "No terminal installer result was observed"
     if installation in {"failed", "interrupted"}:
         return "installation-failed", "Latest installation attempt did not complete successfully"
     if attempted and installed and attempted[:12].lower() != installed[:12].lower():
@@ -78,7 +76,7 @@ def diagnose(name=None, *, directory=None, lines=30):
     return diagnose_snapshot({**report, "components": selected}, recent)
 
 
-def diagnose_snapshot(report, recent):
+def diagnose_snapshot(report, recent, *, concurrent_report=False):
     """Use the same catalog-validated attempt rows and log identities as the caller."""
     findings = []
     for component in report["components"]:
@@ -87,7 +85,11 @@ def diagnose_snapshot(report, recent):
         snippet = recent(target)
         item["recent_installer_log"] = sanitize(snippet or "")[-MAX_OUTPUT:]
         item["systemd"] = _systemd(probe_for(target).service)
-        item["diagnosis"], item["diagnosis_reason"] = classify(item, item["systemd"])
+        if concurrent_report and item.get("installation") == "unknown":
+            item["diagnosis"] = "unknown"
+            item["diagnosis_reason"] = "No terminal installer result was observed"
+        else:
+            item["diagnosis"], item["diagnosis_reason"] = classify(item, item["systemd"])
         findings.append(item)
     return {"schema": "gway-remote/diagnosis/v1", "node": report["node"],
             "checked_at": report["checked_at"], "components": findings}

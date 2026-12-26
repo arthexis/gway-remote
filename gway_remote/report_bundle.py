@@ -7,6 +7,7 @@ from .logs import artifact, export_log, matches_attempt, sanitize
 from .status import status
 from .diagnostics import diagnose_snapshot as diagnose
 
+
 def bundle(destination, directory=DEFAULT_DIR, probe=None):
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
@@ -41,7 +42,7 @@ def bundle(destination, directory=DEFAULT_DIR, probe=None):
         public["components"].append(entry)
     (destination / "status.json").write_text(json.dumps(public, indent=2) + "\n", encoding="utf-8")
     # Every workflow report also carries automatic generic troubleshooting evidence.
-    diagnostics = diagnose(public, snippets.get)
+    diagnostics = diagnose(public, snippets.get, concurrent_report=True)
     (destination / "diagnostics.json").write_text(json.dumps(diagnostics, indent=2) + "\n", encoding="utf-8")
     (destination / "summary.json").write_text(json.dumps({
         "schema": "gway-remote/report/v1", "node": public["node"],
