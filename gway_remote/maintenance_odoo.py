@@ -118,19 +118,24 @@ def _lock(path, fd, original):
     raise ValueError("odoo-exclusion-lost")
 
 
+def index_digest(index):
+    require(type(index) is tuple and len(index) <= 4096, "odoo-ledger-unknown")
+    require(all(type(row) is tuple and len(row) == 4 and all(map(digest, row))
+                for row in index), "odoo-ledger-invalid")
+    require(len({row[:3] for row in index}) == len(index), "odoo-effect-duplicate")
+    return broker._declaration_digest(sorted(index))
+
+
 def reconcile(expected, settled):
     """Join independent effect and final-receipt indexes, never infer a result.
 
     Keys are request, attempt and target/payload binding digests. Values bind
     the independently expected final evidence to the observed receipt digest.
     """
-    for index in (expected, settled):
-        require(type(index) is tuple and len(index) <= 4096, "odoo-ledger-unknown")
-        require(all(type(row) is tuple and len(row) == 4 and all(map(digest, row))
-                    for row in index), "odoo-ledger-invalid")
-        require(len({row[:3] for row in index}) == len(index), "odoo-effect-duplicate")
-    require(set(expected) == set(settled), "odoo-effect-unreconciled")
-    return broker._declaration_digest(sorted(expected))
+    expected_digest = index_digest(expected)
+    require(expected_digest == index_digest(settled) and set(expected) == set(settled),
+            "odoo-effect-unreconciled")
+    return expected_digest
 
 
 @contextmanager

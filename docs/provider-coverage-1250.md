@@ -190,3 +190,38 @@ inventory and authenticated effect readers. Test its native and helper
 paths with private synthetic fixtures, including interruption, missing
 receipts, descriptor substitution and concurrent direct installers. No
 database server or customer connection is required for those contract tests.
+
+### Provenance and hold lifetime
+
+The offline supervisor in `maintenance_odoo_evidence.py` opens existing
+owner lock inodes once, in the supplied reviewed order. It does not create
+locks, pass descriptors to evidence producers or reacquire between samples.
+The same descriptors remain held through the final observation. The lower
+level borrowed-descriptor reader alone cannot guarantee this lifetime.
+Use only one acquisition layer. Simulated contention establishes the kernel
+lock behavior, not participation of direct installers or privileged writers.
+
+The trusted supervisor supplies the existing authenticated principal, node,
+repository revision, request, source and resource plan independently.
+MaintenanceFence provenance checks use a local boot and monotonic sample.
+Each owner response needs a separate authenticated digest lookup for the
+specific role and challenge. No response can name the digest verifier or
+pass its own digest to that lookup. Configuration, selection and lock-set
+bindings travel with every observation. A shorter owner lease shortens the
+whole observation. A changed service generation, executable, upstream or
+fallback inventory invalidates the reviewed route.
+
+The inventory owner supplies a checkpoint over all reviewed effect keys and
+their independent settlement bindings. Intent and settlement readers must
+each match it, even if both would otherwise omit the same pending effect.
+Producers must supply a canonical list ordered by request, attempt and
+target. The owner must prove completeness from native durable sequencing,
+including crash recovery, before authenticating the checkpoint.
+
+Only test doubles currently supply the independent channels. In particular
+a locally recomputed digest does not authenticate an issuer. No issuer,
+new key, network protocol, additional authority or live provider has been
+installed. Integration is blocked until independent existing authority can
+supply each role, the in-memory route, an atomic complete ledger checkpoint,
+and proof all writers participate for the entire capture. The checks only
+consume such evidence and never issue it.
