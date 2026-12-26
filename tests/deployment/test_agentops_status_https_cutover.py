@@ -14,6 +14,20 @@ spec.loader.exec_module(cutover)
 
 
 class CutoverTests(unittest.TestCase):
+    def test_gateway_evidence_is_bound_to_checked_invocation(self):
+        first = (b"a" * 32, b"42")
+        second = (b"b" * 32, b"43")
+        with patch.object(cutover, "task_process", side_effect=[first, first, first, second, None]), \
+             patch.object(cutover, "admin", return_value=b"receipt") as admin:
+            self.assertEqual(cutover.gateway_receipts(lambda: None), b"receipt")
+            self.assertIn("_SYSTEMD_INVOCATION_ID=" + "a" * 32, admin.call_args.args)
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                cutover.gateway_receipts(lambda: None)
+            with self.assertRaisesRegex(RuntimeError, "not active"):
+                cutover.gateway_receipts(lambda: None)
+            self.assertEqual(admin.call_count, 2)
+
+
     def test_typed_routes_are_fixed_and_independently_reversible(self):
         for name in ("recurring-get", "task-cancel", "github-commit-checks", "github-workflow-runs", "github-branch-rules"):
             _, flag, _, _, path, content = cutover.next_route_spec("node", name)

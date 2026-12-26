@@ -285,3 +285,7 @@ verification outside gateway publication. Each still checks the approved
 runner, revision, health and phase evidence. The verify-enable step changes
 worker activation and therefore remains a writer. A read during a change
 can fail and must never trigger a retry of the mutation.
+
+HTTPS verification filters gateway journal evidence by systemd invocation
+and rejects a process change during the check. A denied filtered query
+fails verification. Never fall back to another invocation's evidence.

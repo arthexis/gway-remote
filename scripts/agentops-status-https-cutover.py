@@ -328,10 +328,26 @@ def stage_v2(role):
     print(f"cutover_v2_staged={role}", flush=True)
 
 
+def gateway_journal_args(process):
+    if process is None:
+        raise RuntimeError("gateway is not active")
+    return ("/usr/bin/journalctl", "--no-pager", "-o", "cat", "-u", GATEWAY,
+            "--since", "5 minutes ago", "-n", "600",
+            "_SYSTEMD_INVOCATION_ID=" + process[0].decode("ascii"))
+
+
+def gateway_receipts(check):
+    process = task_process(GATEWAY)
+    args = gateway_journal_args(process)
+    check()
+    journal = admin(*args)
+    if task_process(GATEWAY) != process:
+        raise RuntimeError("gateway changed during verification")
+    return journal
+
+
 def verify_v2(runtime):
-    verify_runtime("watchtower", runtime)
-    journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
-                    "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+    journal = gateway_receipts(lambda: verify_runtime("watchtower", runtime))
     counts = {"android_status": 0, "github_workflow_status": 0}
     for line in journal.decode(errors="replace").splitlines():
         match = re.fullmatch(r"gway_outbound_read operation=(android_status|github_workflow_status) "
@@ -448,9 +464,7 @@ def restart_v3(runtime):
 
 
 def verify_v3(runtime):
-    verify_runtime("watchtower", runtime)
-    journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
-                    "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+    journal = gateway_receipts(lambda: verify_runtime("watchtower", runtime))
     count = sum(re.fullmatch(rb"gway_outbound_read operation=agentops_assignment_candidates "
                              rb"outcome=returned elapsed_ms=[0-9]{1,5}", line) is not None
                 for line in journal.splitlines())
@@ -930,10 +944,8 @@ def task_status_phase(phase, runtime):
         if phase == "watchtower-inspect-task-status":
             print("task_status_inspect_watchtower " + task_inspection("watchtower", runtime), flush=True)
         elif phase in ("watchtower-verify-task-status", "watchtower-verify-task-status-current"):
-            check_task_service("watchtower", runtime, True,
-                               current=phase == "watchtower-verify-task-status-current")
-            journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
-                            "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+            journal = gateway_receipts(lambda: check_task_service(
+                "watchtower", runtime, True, current=phase == "watchtower-verify-task-status-current"))
             receipts = sum(re.fullmatch(rb"gway_outbound_read operation=agentops_task_status "
                                        rb"outcome=returned elapsed_ms=[0-9]{1,5}", line) is not None
                            for line in journal.splitlines())
@@ -1046,8 +1058,7 @@ def schedule_preflight(role, runtime):
                      ("/usr/bin/systemctl", "restart", service)):
             run("/usr/bin/sudo", "-n", "-l", "--", *args)
     if role == "watchtower":
-        run("/usr/bin/sudo", "-n", "-l", "--", "/usr/bin/journalctl", "--no-pager", "-o", "cat",
-            "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+        run("/usr/bin/sudo", "-n", "-l", "--", *gateway_journal_args(task_process(GATEWAY)))
     print(f"scheduled_get_preflight_{role}=ok", flush=True)
 
 
@@ -1134,15 +1145,14 @@ def schedule_phase(phase, runtime):
             print("scheduled_get_watchtower=disabled", flush=True)
     elif action == "verify-scheduled-get":
         require_schedule_runtime(role, runtime)
-        schedule_ready(role, True)
         if role == "watchtower":
-            journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
-                            "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
+            journal = gateway_receipts(lambda: schedule_ready(role, True))
             timings = [match[1] for line in journal.splitlines()
                        if (match := re.fullmatch(rb"gway_outbound_read operation=agentops_scheduled_get "
                                                 rb"outcome=returned elapsed_ms=([0-9]{1,5})", line))]
             print("scheduled_get_https_ms=" + ",".join(value.decode("ascii") for value in timings[-10:]), flush=True)
         else:
+            schedule_ready(role, True)
             receipt = remote("watchtower-verify-scheduled-get", runtime=runtime).strip()
             if re.fullmatch(rb"scheduled_get_https_ms=[0-9]{1,5}(?:,[0-9]{1,5}){0,9}", receipt) is None:
                 raise RuntimeError("no recent scheduled_get HTTPS receipt")
@@ -1218,8 +1228,7 @@ def next_route_preflight(role, name):
             args.extend([("/usr/bin/rm", "--", str(file)), ("/usr/bin/cat", "--", str(file)),
                          ("/usr/bin/stat", "--format=%F:%u:%G:%a", "--", str(file))])
         if role == "watchtower":
-            args.append(("/usr/bin/journalctl", "--no-pager", "-o", "cat",
-                         "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600"))
+            args.append(gateway_journal_args(task_process(GATEWAY)))
         for argv in args:
             run("/usr/bin/sudo", "-n", "-l", "--", *argv)
     next_route_ready(role, name, False)
@@ -1360,11 +1369,9 @@ def next_route_phase(phase, runtime):
             if not nested:
                 peer(receipt)
     else:
-        next_route_ready(role, name, True)
         if nested:
+            journal = gateway_receipts(lambda: next_route_ready(role, name, True))
             operation, _, scope, _, _, _ = next_route_spec(role, name)
-            journal = admin("/usr/bin/journalctl", "--no-pager", "-o", "cat",
-                            "-u", GATEWAY, "--since", "5 minutes ago", "-n", "600")
             pattern = rb"gway_outbound_" + scope + rb" operation=" + operation.encode("ascii")
             timings = [m[1] for line in journal.splitlines()
                        if (m := re.fullmatch(pattern + rb" outcome=returned elapsed_ms=([0-9]{1,5})", line))]
@@ -1372,6 +1379,7 @@ def next_route_phase(phase, runtime):
                 raise RuntimeError("no recent typed-route HTTPS call receipt")
             print(receipt + ":" + ",".join(n.decode("ascii") for n in timings[-10:]), flush=True)
             return
+        next_route_ready(role, name, True)
         proof = remote(remote_phase, runtime=runtime).strip()
         if re.fullmatch(receipt.encode("ascii") + rb":[0-9]{1,5}(?:,[0-9]{1,5}){0,9}", proof) is None:
             raise RuntimeError("no recent typed-route HTTPS call receipt")
