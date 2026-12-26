@@ -9,7 +9,12 @@ For a node with old records, an empty decision batch on the pinned route
 asks whether the local cut completed. Only explicit confirmation from that
 node and epoch removes its rows. Silence, an empty snapshot and a lost
 reply never count. No new dispatch depends on cleanup. Retired rows do
-not block gateway updates. Live account effects still do.
+not block gateway updates. Live account effects remain in
+the same database across gateway replacement. The gateway checks active
+identities, membership and account exclusion before carrying them forward.
+A missing or malformed active authorization fails closed. The new process
+can settle a pending withdrawal using the original token. It cannot initiate
+a second read on that account during the transition.
 
 Old binaries requiring central grants cannot start new coordinated work
 until locally upgraded. Scoped quota probes need both wire implementations.

@@ -135,6 +135,25 @@ class Ledger:
         finally:
             db.close()
 
+    def _quota_busy(self, db):
+        """A compatible relay update carries live account effects in place."""
+        rows = db.execute("""SELECT identity,account,node,token,outcome,released_at
+                             FROM quota_probes WHERE state='reserved'""")
+        if not self.dispatch_retired:
+            return rows.fetchone() is not None
+        # No account is freed or reissued by a runtime switch. Validate the
+        # native authority before relying on it across process replacement.
+        accounts = set()
+        for identity, account, node, token, outcome, released_at in rows:
+            require(matches(HEX,identity) and matches(HEX,account) and matches(TOKEN,token)
+                    and node in self.members and outcome is None and released_at is None
+                    and account not in accounts)
+            accounts.add(account)
+        if accounts:
+            index = db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='active_quota_probe'").fetchone()
+            require(index and index[0] == "CREATE UNIQUE INDEX active_quota_probe ON quota_probes(account) WHERE state='reserved'")
+        return False
+
     def _inspect_gate(self, operation, token):
         """Observe one committed snapshot, including a freshly seeded ledger."""
         self._check()
@@ -151,8 +170,7 @@ class Ledger:
                 "SELECT 1 FROM reservations WHERE state='reserved' LIMIT 1").fetchone()
             if "quota_probes" in tables:
                 require(tables["quota_probes"] == "table")
-                quota = db.execute("SELECT 1 FROM quota_probes WHERE state='reserved' LIMIT 1").fetchone()
-                busy = busy or quota
+                busy = self._quota_busy(db) or busy
             gate = "coordination_transition_gate"
             frozen = False
             triggers = dict(db.execute("SELECT lower(name), lower(tbl_name) FROM sqlite_master "
@@ -183,19 +201,19 @@ class Ledger:
                            "BEGIN SELECT RAISE(ABORT,'coordination admission closed'); END")
             owner=db.execute("SELECT token FROM coordination_transition_gate").fetchone()
             require(owner is None or owner["token"]==token)
-            # A retired dispatch record is not a live gateway effect.
-            tables = ("quota_probes",) if self.dispatch_retired else ("reservations","quota_probes")
-            active=sum(db.execute("SELECT count(*) FROM "+table+" WHERE state='reserved'").fetchone()[0]
-                       for table in tables)
+            active = self._quota_busy(db)
+            if not self.dispatch_retired:
+                active = active or bool(db.execute(
+                    "SELECT 1 FROM reservations WHERE state='reserved' LIMIT 1").fetchone())
             if operation=="freeze":
-                require(active==0)
+                require(not active)
                 db.execute("INSERT OR IGNORE INTO coordination_transition_gate VALUES (1,?)",(token,))
                 return {"frozen":True,"ready":True}
             if operation=="thaw":
                 if owner is not None:
-                    require(active==0)
+                    require(not active)
                     db.execute("DELETE FROM coordination_transition_gate WHERE token=?",(token,))
-                return {"frozen":False,"ready":active==0}
+                return {"frozen":False,"ready":not active}
             raise ValueError("invalid coordination transition operation")
 
     def resolve(self,node,row):

@@ -341,13 +341,13 @@ class ScopedQuotaTests(unittest.TestCase):
         old.resolve(NODES[0],writer)
         old.resolve(NODES[1],intent("f"*64,repo="1"*64))
         current=c.Ledger(self.path,epoch=EPOCH,members=NODES,dispatch_retired=True,quota_enabled=True)
-        # Gateway transitions wait for account effects, never for the other installer.
+        # Gateway transitions preserve account effects without waiting on a destination.
         token="a"*32
         self.assertTrue(current.transition_gate("owner",token)["ready"])
         current.transition_gate("freeze",token)
         current.transition_gate("thaw",token)
         current.resolve(NODES[1],self.probe)
-        self.assertFalse(current.transition_gate("owner",token)["ready"])
+        self.assertTrue(current.transition_gate("owner",token)["ready"])
         with self.assertRaises(ValueError):
             current.resolve(NODES[0],writer)
 
@@ -382,7 +382,29 @@ class ScopedQuotaTests(unittest.TestCase):
         wire.lost=False
         c.tick(current,wire)
         self.assertEqual(current.counts(),{})
-        self.assertFalse(current.transition_gate("owner",token)["ready"])
+        self.assertTrue(current.transition_gate("owner",token)["ready"])
+
+    def test_gateway_replacement_keeps_account_exclusion_and_token(self):
+        def reopen():
+            return c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True,dispatch_retired=True)
+        old=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True)
+        old.resolve(NODES[0],self.probe)
+        token="d"*32
+        other={**self.probe,"identity":"6"*64,"token":"1"*32}
+        self.assertTrue(reopen().transition_gate("freeze",token)["ready"])
+        self.assertTrue(reopen().transition_gate("status",token)["frozen"])
+        self.assertTrue(reopen().transition_gate("thaw",token)["ready"])
+        self.assertEqual(reopen().resolve(NODES[1],other)["state"],"busy")
+        terminal={**self.probe,"state":"terminal","outcome":"unknown","withdraw":True}
+        with self.assertRaises(ValueError):
+            reopen().resolve(NODES[0],{**terminal,"token":"4"*32})
+        self.assertEqual(reopen().resolve(NODES[0],terminal)["state"],"released")
+        self.assertEqual(reopen().resolve(NODES[1],other)["state"],"reserved")
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE quota_probes SET token='broken' WHERE state='reserved'")
+        for action in ("owner","freeze"):
+            with self.assertRaises(ValueError):
+                reopen().transition_gate(action,token)
 
     def test_scope_rejects_other_node_and_duplicate_issue(self):
         for scopes in ([{**self.scope,"node":NODES[1]}],
