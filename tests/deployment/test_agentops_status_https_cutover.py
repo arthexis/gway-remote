@@ -71,6 +71,26 @@ class CutoverTests(unittest.TestCase):
                 cutover.require_schedule_runtime("watchtower", "a" * 40)
             verify.assert_not_called()
 
+    def test_unconfirmed_gateway_change_never_authorizes_compensation(self):
+        for outcome in (BlockingIOError(), TimeoutError(), b"invalid receipt"):
+            with (patch.object(cutover, "schedule_preflight"),
+                  patch.object(cutover, "schedule_apply") as apply,
+                  patch.object(cutover, "remote", side_effect=[outcome]) as remote):
+                with self.assertRaises((OSError, RuntimeError)):
+                    cutover.schedule_phase("enable-scheduled-get", cutover.SCHEDULE_RUNTIME)
+                apply.assert_not_called()
+                self.assertEqual(remote.call_count, 1)
+            with (patch.object(cutover, "verify_runtime"),
+                  patch.object(cutover, "require_task_provider"),
+                  patch.object(cutover, "next_route_preflight"),
+                  patch.object(cutover, "next_route_apply") as apply,
+                  patch.object(cutover, "remote", side_effect=[
+                      b"typed_route_preflight=task-cancel", outcome]) as remote):
+                with self.assertRaises((OSError, RuntimeError)):
+                    cutover.next_route_phase("enable-task-cancel", "a" * 40)
+                apply.assert_not_called()
+                self.assertEqual(remote.call_count, 2)
+
     def test_scheduled_pilot_rolls_back_watchtower_on_node_error(self):
         with (patch.object(cutover, "schedule_preflight"),
               patch.object(cutover, "schedule_apply", side_effect=RuntimeError("worker failed")),

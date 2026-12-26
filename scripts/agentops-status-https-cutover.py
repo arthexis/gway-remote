@@ -1120,13 +1120,13 @@ def schedule_phase(phase, runtime):
             schedule_apply(role, runtime, True)
             return
         schedule_preflight(role, runtime)
+        # A rejected or lost enable cannot authorize removing a peer's configuration.
+        reply = remote("watchtower-enable-scheduled-get", runtime=runtime).splitlines()
+        if reply != [b"scheduled_get_preflight_watchtower=ok", b"scheduled_get_watchtower=enabled"]:
+            raise RuntimeError("Watchtower enable lacked a receipt")
         try:
-            reply = remote("watchtower-enable-scheduled-get", runtime=runtime).splitlines()
-            if reply != [b"scheduled_get_preflight_watchtower=ok", b"scheduled_get_watchtower=enabled"]:
-                raise RuntimeError("Watchtower enable lacked a receipt")
             schedule_apply(role, runtime, True)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            # Includes transport loss after a possible successful remote restart.
             try:
                 remote("watchtower-rollback-scheduled-get", runtime=runtime)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
@@ -1351,8 +1351,8 @@ def next_route_phase(phase, runtime):
             if remote("watchtower-preflight-" + name, runtime=runtime).strip() != (
                     "typed_route_preflight=" + name).encode("ascii"):
                 raise RuntimeError("Watchtower typed-route preflight did not match")
+            peer(receipt)
             try:
-                peer(receipt)
                 next_route_apply(role, name, True)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 try:

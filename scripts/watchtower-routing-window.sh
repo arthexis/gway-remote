@@ -532,7 +532,9 @@ fi
 case "$mode" in start|start_reuse|start_warm|start_navigation|report|stop|ssh_compare|status_concurrency) ;; *) exit 2 ;; esac
 case "$sha" in *[!0-9a-f]*|'') exit 2 ;; esac
 [ "${#sha}" -eq 40 ] && [ "$(id -un)" = ubuntu ] || exit 2
-if [ "$mode" != status_concurrency ]; then
+if [ "$mode" = report ]; then
+  [ "$#" -eq 4 ] || exit 2
+elif [ "$mode" != status_concurrency ]; then
   [ "$#" -eq 3 ] || exit 2
 else
   [ "$#" -eq 5 ] || exit 2
@@ -993,6 +995,10 @@ os.execv('/bin/sh', ['/bin/sh', '-ec', *sys.argv[1:]])" 'p=/run/systemd/system/g
   sudo -n systemctl daemon-reload
   sudo -n systemctl restart "$unit"
   wait_health
+  invocation=$(systemctl show "$unit" --property=InvocationID --value)
+  case "$invocation" in *[!0-9a-f]*|'') exit 3 ;; esac
+  [ "${#invocation}" -eq 32 ] || exit 3
+  printf 'routing_invocation=%s\n' "$invocation"
   printf 'watchtower_routing_timers=ready\n'
   if [ "$mode" = start_reuse ]; then
     # Confirm systemd loaded this run's own drop-in without exposing its environment.
@@ -1012,6 +1018,7 @@ fi
 invocation=$(systemctl show "$unit" --property=InvocationID --value)
 case "$invocation" in *[!0-9a-f]*|'') exit 3 ;; esac
 [ "${#invocation}" -eq 32 ] || exit 3
+[ "$invocation" = "$4" ] || exit 3
 # Process only this ephemeral gateway instance and emit aggregate numbers only.
 sudo -n journalctl --quiet --no-pager -o cat -n 2000 "_SYSTEMD_INVOCATION_ID=$invocation" |
 python3 -c '

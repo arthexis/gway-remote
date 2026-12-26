@@ -48,6 +48,17 @@ print("entered", flush=True)
             with self.assertRaises(PermissionError):
                 acquire(link, os.getuid())
 
+    def test_routing_payload_and_invocation(self):
+        workflow = (SCRIPTS.parent / ".github/workflows/watchtower-routing-window.yml").read_text()
+        bundle = workflow.split("receipt=$(", 1)[1].split(" | ssh -T", 1)[0]
+        payload = subprocess.check_output(["bash", "-ec", bundle], cwd=SCRIPTS.parent, text=True)
+        subprocess.run(["sh", "-n"], input=payload, text=True, check=True)
+        self.assertIn(GUARD.read_text(), payload)
+        self.assertIn("fd = gateway_transaction(cleanup=True)", payload)
+        self.assertLess(payload.index("operator_deploy_lock_acquire existing"), payload.index('tee "$dropin"'))
+        self.assertIn('[ "$invocation" = "$4" ] || exit 3', payload)
+        self.assertIn("steps.window.outputs.invocation", workflow)
+
     def test_ssh_publishers_guard_writes_only(self):
         for name, write, read in (
             ("agentops-status-https-cutover", ["watchtower-stage-v2", "a" * 40],

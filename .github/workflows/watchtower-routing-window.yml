@@ -41,6 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Open short timing window
+        id: window
         if: inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial' || inputs.operation == 'ssh_warm_navigation_trial'
         env:
           MODE: ${{ inputs.operation }}
@@ -55,7 +56,7 @@ jobs:
             ssh_warm_navigation_trial) action=start_navigation ;;
             *) exit 2 ;;
           esac
-          {
+          receipt=$({
             cat scripts/operator-deploy-lock.sh
             echo "gateway_guard=\$(cat <<'GATEWAY_PY'"
             cat scripts/gateway_config_transaction.py
@@ -63,16 +64,23 @@ jobs:
             echo ')'
             cat scripts/watchtower-routing-window.sh
           } | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
-            gelectriic.com "sh -s -- $action $DEPLOYED_SHA $GITHUB_RUN_ID"
+            gelectriic.com "sh -s -- $action $DEPLOYED_SHA $GITHUB_RUN_ID")
+          printf '%s\n' "$receipt"
+          invocation=$(printf '%s\n' "$receipt" | sed -n 's/^routing_invocation=//p')
+          [[ "$invocation" =~ ^[0-9a-f]{32}$ ]]
+          echo "invocation=$invocation" >> "$GITHUB_OUTPUT"
       - name: Collect routing phase summary
+        env:
+          INVOCATION: ${{ steps.window.outputs.invocation }}
         if: inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial' || inputs.operation == 'ssh_warm_navigation_trial'
         shell: bash
         run: |
           set -euo pipefail
           [[ "$DEPLOYED_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$INVOCATION" =~ ^[0-9a-f]{32}$ ]]
           sleep 105
           ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
-            gelectriic.com "sh -s -- report $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
+            gelectriic.com "sh -s -- report $DEPLOYED_SHA $GITHUB_RUN_ID $INVOCATION" < scripts/watchtower-routing-window.sh
       - name: Restore gateway and verify health
         if: always() && (inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial' || inputs.operation == 'ssh_warm_navigation_trial')
         shell: bash
