@@ -102,6 +102,17 @@ def manager(unit, deadline):
                          capture_output=True, text=True, env=env).stdout
     check(len(raw) <= 16384 and len(raw.splitlines()) == len(PROPERTIES))
     row = dict(line.split("=", 1) for line in raw.splitlines())
+    if row.get("Job") == "":
+        # A blank human-readable Job is not evidence. Require the manager's
+        # complete live job table, including waiting and queued transitions.
+        jobs = _show(argv[:argv.index("show")] + ["list-jobs", "--plain", "--full",
+                     "--no-pager", "--no-legend"], check=True, env=env, timeout=budget,
+                     stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        check(not jobs.stderr and len(jobs.stdout) <= 1048576)
+        for line in jobs.stdout.splitlines():
+            parts = line.split()
+            check(len(parts) >= 4 and parts[0].isdecimal() and parts[1] != name)
+        row["Job"] = "0"
     check(set(row) == set(PROPERTIES) and row["Id"] == name
           and row["LoadState"] == "loaded" and row["NeedDaemonReload"] == "no"
           and row["DropInPaths"] == "" and row["Job"] == "0"
