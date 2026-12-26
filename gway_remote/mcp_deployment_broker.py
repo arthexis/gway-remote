@@ -455,6 +455,12 @@ def request_status(application, request_id, *, state_dir=STATE_DIR,
             or result.get("state") not in
             {"accepted", "running", "succeeded", "failed", "uncertain"}):
         raise PermissionError("deployment request binding mismatch")
+    if "revocation" in result:
+        # Never return the embedded private audit over the node protocol.
+        if result["state"] != "uncertain":
+            raise PermissionError("invalid revoked deployment claim")
+        return {key: result[key] for key in ("request_id", "application", "revision",
+                "declaration_sha256", "state", "mutated", "recorded_state", "started_at")}
     if "archive_sha256" in result:
         from .broker_history import lookup
         return lookup(state_dir, result)
