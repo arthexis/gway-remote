@@ -101,6 +101,19 @@ def _plan(auth, review, requirements):
         if writer.resource != "@base" or writer.kind == "publish":
             protected.add(writer.resource)
     require(protected == resources, "uncovered-resource")
+    # The installed AgentOps report timer is an independent systemd entry.
+    # The selected durable agent state includes the outbox and delivery cursor.
+    # reporting.flush takes this exact gate before the first local transition
+    # and defers on contention. It does not take the deployment lock.
+    if any(group["members"].get("agent-state", {}).get("owner") == "gway-agent-ops"
+           for group in groups.values()):
+        root = Path(pwd.getpwuid(auth.uid).pw_dir) / ".local/share/gway-agent-ops/dispatch"
+        for gate in (root / "report.lock", root / "requests/submission.lock"):
+            require(any(w.lock == gate and w.kind == "mutate"
+                        and w.resource in ("@base", "agent-state") for w in auth.writers),
+                    "agent-writer-gate-unbound")
+        # The actual fds, inode identities and kernel ownership are checked
+        # in reserve(), including before and after every effects challenge.
     return locks
 
 

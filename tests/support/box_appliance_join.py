@@ -1,6 +1,7 @@
 """Hosted CI only. Actual Remote installer, pinned owner release and Ansible."""
 from dataclasses import asdict
 import json
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -89,6 +90,21 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" -e "agentops_checkout_owner=$(id -
             workspace = [str(home / ".local/bin/agent"), "workspace-run", "--actor", "remote",
                          "--cwd", str(source), "arthexis/gway-agent-ops", "--", "/usr/bin/true"]
             subprocess.run(workspace, check=True, timeout=10)
+            # Exercise the actual timer command, offline and with no reports.
+            # No substitute receipt, manager status or Box authorization.
+            dispatch = agent / "dispatch"
+            (dispatch / "outbox").mkdir(mode=0o700, exist_ok=True)
+            report = [workspace[0], "report", "--json"]
+            subprocess.run(report, check=True, timeout=5, capture_output=True)
+            delivered = dispatch / "delivered"
+            delivered.rename(dispatch / "first-empty-delivery-directory")
+            with (dispatch / "report.lock").open("rb") as gate_file:
+                fcntl.flock(gate_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                subprocess.run(report, check=True, timeout=5, capture_output=True)
+                owner.assertFalse(delivered.exists())
+            subprocess.run(report, check=True, timeout=5, capture_output=True)
+            owner.assertTrue(delivered.is_dir())
+            print("Installed agent report deferred under its native gate and resumed")
             gate = agent / "dispatch/requests/submission.lock"
             spec["writers"].append(dict(operation="workspace", resource="@base", kind="mutate",
                                         lock=str(gate), identity=identity(gate)))

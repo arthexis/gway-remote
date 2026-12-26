@@ -416,3 +416,18 @@ during a detached write, followed by successful rehearsal after return.
 This covers command descendants only. Jobs handed to another manager or
 writers outside workspace-run still require their independent settlement
 source. Never synthesize an empty index or infer coverage from inactivity.
+
+### AgentOps report and dispatch gates
+
+For selected agent-state owned by gway-agent-ops, bind both existing
+dispatch/report.lock and dispatch/requests/submission.lock as mutate
+writers with independently reviewed device/inode identities. Both are
+relative to the selected account's .local/share/gway-agent-ops. The
+gway-agent-report.service entrypoint (agent report --json) takes the
+first before mutating its delivery cursor, queued records and receipts.
+A competing run defers under that lock. The second excludes new workspace
+writer admission. Neither the service's inactive state nor the timer's
+enabled state is settlement. Keep all existing producer and lease checks.
+The quota display refresh already attempts the operator and release locks
+in shared mode. The reconcile tick updates the task ledger, so it still
+requires verified SQLite or owner-contract coverage for the actual file.
