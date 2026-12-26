@@ -256,6 +256,18 @@ class ScopedQuotaTests(unittest.TestCase):
         self.ledger.initialize([])
         self.probe={**intent("8"*64,token="9"*32,repo="7"*64),"kind":"quota_probe"}
 
+    def test_general_mode_cannot_bypass_scoped_identity_or_retry_checks(self):
+        ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True,
+                        quota_scopes=[self.scope],dispatch_retired=True)
+        scoped={**self.probe,"issue_identity":IDENT}
+        for attempt in range(2):
+            for invalid in (self.probe,{**scoped,"issue_identity":"f"*64}):
+                with self.assertRaises(c.QuotaScopeDenied):
+                    ledger.resolve(NODES[0],invalid)
+            self.assertEqual(ledger.resolve(NODES[0],scoped)["state"],"reserved")
+        self.assertEqual(ledger.resolve(NODES[0],{**self.probe,"state":"terminal",
+                                                "outcome":"unknown"})["state"],"released")
+
     def test_older_destination_requires_live_exact_authorization(self):
         current=c.Ledger(self.path,epoch=EPOCH,members=NODES,dispatch_retired=True,
                          quota_scopes=[self.scope])

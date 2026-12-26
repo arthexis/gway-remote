@@ -267,6 +267,33 @@ class Ledger:
         with self.transaction() as db:
             old=db.execute("SELECT * FROM quota_probes WHERE identity=?",(ident,)).fetchone()
             same=bool(old and (old["account"],old["node"],old["token"])==(account,node,token))
+            # Exact delegation also constrains general mode and retries.
+            # Settlement remains possible after revocation or expiry.
+            if row["state"] == "pending" and (not old or old["state"] == "reserved"):
+                if (not self.quota_enabled or "issue_identity" in row
+                        or any(scope["probe_identity"] == ident for scope in self.quota_scopes)):
+                    allowed = False
+                    for scope in self.quota_scopes:
+                        if (scope["node"], scope["account_partition"], scope["probe_identity"]) != (node, account, ident):
+                            continue
+                        if datetime.now(timezone.utc) >= datetime.fromisoformat(scope["expires_at"].replace("Z", "+00:00")):
+                            continue
+                        if "issue_identity" in row:
+                            # An explicit mismatch is never eligible for fallback.
+                            allowed = row["issue_identity"] == scope["issue_identity"]
+                        else:
+                            # An older destination cannot attest local acceptance.
+                            # Only its already-authorized, still-live invocation
+                            # can support this exact one-shot probe. No grants
+                            # are created, refreshed or issued by this lookup.
+                            allowed = db.execute(
+                                """SELECT 1 FROM reservations
+                                   WHERE identity=? AND node=? AND kind='issue'
+                                   AND state='reserved'""",
+                                (scope["issue_identity"],node)).fetchone() is not None
+                        break
+                    if not allowed:
+                        raise QuotaScopeDenied("quota_scope_not_authorized")
             if row.get("withdraw"):
                 # The node atomically closed admission before any read. Fence an
                 # in-flight duplicate using the existing account protocol.
@@ -296,29 +323,6 @@ class Ledger:
             elif old:
                 state="reserved" if same and old["state"]=="reserved" else "replayed"
             else:
-                if not self.quota_enabled or "issue_identity" in row:
-                    allowed = False
-                    for scope in self.quota_scopes:
-                        if (scope["node"], scope["account_partition"], scope["probe_identity"]) != (node, account, ident):
-                            continue
-                        if datetime.now(timezone.utc) >= datetime.fromisoformat(scope["expires_at"].replace("Z", "+00:00")):
-                            continue
-                        if "issue_identity" in row:
-                            # An explicit mismatch is never eligible for fallback.
-                            allowed = row["issue_identity"] == scope["issue_identity"]
-                        else:
-                            # An older destination cannot attest local acceptance.
-                            # Only its already-authorized, still-live invocation
-                            # can support this exact one-shot probe. No grants
-                            # are created, refreshed or issued by this lookup.
-                            allowed = db.execute(
-                                """SELECT 1 FROM reservations
-                                   WHERE identity=? AND node=? AND kind='issue'
-                                   AND state='reserved'""",
-                                (scope["issue_identity"],node)).fetchone() is not None
-                        break
-                    if not allowed:
-                        raise QuotaScopeDenied("quota_scope_not_authorized")
                 require(db.execute("SELECT 1 FROM reservations WHERE identity=?",(ident,)).fetchone() is None)
                 cooldown=db.execute("SELECT not_before FROM quota_cooldowns WHERE account=?",(account,)).fetchone()
                 if ((cooldown and time.time()<cooldown[0]) or
