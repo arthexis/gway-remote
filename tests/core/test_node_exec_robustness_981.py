@@ -49,6 +49,20 @@ class NodeExecRobustness981(unittest.TestCase):
         with patch.object(worker, "Jobs", return_value=self.jobs):
             return worker.worker(self.path, key)
 
+    def test_new_dispatch_runs_after_history_compaction(self):
+        effect = self.path.parent / "new-request"
+        command = "printf x >> " + shlex.quote(str(effect))
+        with patch.object(worker, "MAX_HISTORY", 1):
+            first = self.submit(command)
+            self.assertEqual(self.run_worker(first), 0)
+            second = self.submit("true")
+            self.assertEqual(self.run_worker(second), 0)
+            fresh = self.submit(command)
+            self.assertEqual(self.run_worker(fresh), 0)
+            self.jobs.submit("gway-001", command, request_id=fresh, execute=self.launch)
+        self.assertEqual(effect.read_bytes(), b"xx")
+        self.assertEqual(self.launch.call_count, 3)
+
     def test_restore_before_effect_loses_duplicate_protection(self):
         # Negative control for #1262. Never feed a restored queue to a worker
         # without reconciliation. Only a disposable file is affected here.

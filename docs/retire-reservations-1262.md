@@ -206,23 +206,23 @@ gateway invocation. They can run during publication. A receipt describes
 recent route use within that invocation, never acceptance of a candidate
 release, installation health or authority to roll back.
 
-### Offline dispatch pair and independent history
+### Clean AgentOps dispatch cut
 
-Box 683350ef2f9c929d2a431340bc66f85a29352dae tests the installed AgentOps
-477e87f758f0292aa6ae8f49506a96e79b42e6c1 interface. Use the Box dispatch
-adapter on isolated copies only. Preserve the earlier artifact and a separate
-cutover artifact with independently authenticated digests and counts. Keep
-the affected dispatch offline through reconciliation. Neither revision
-makes Remote's legacy Box upgrade compatible.
+Box 192ebc984a74e0d40bad035e83d1e37549f1f706 invokes AgentOps
+79046060cbc8067143227317ccf7263b3d2e93a8 on an empty, private offline
+dispatch destination. Use initialize for a clean cut. Omit the old queue,
+delayed deliveries, scheduled requests and per-request history. Do not
+import an inventory. AgentOps records only the cutoff and accepts a new
+authorized submission with a later timestamp for the same issue.
+Quiesce old producers and isolate their inputs first. In particular, a
+future-dated message cannot be classified by timestamp alone.
 
-A complete cutover inventory must account for every frozen issue reference
-and UTC timestamp through the last accepted submission on every origin,
-including scheduled, manual, local, federated and continuation requests.
-Compare the surviving producers' exports against independently retained
-caller receipts and scheduler records. Require destination evidence of any
-ambiguous external effects. The coordinator sees opaque identities only for
-coordinated requests. It cannot reconstruct all timestamps or account for
-local dispatch. A second copy of the same backup cannot establish freshness.
-No complete independent archive is established by these repositories.
-Missing coverage, conflicting results or an empty v1 source leave affected
-dispatch offline. Preserve unrelated applications' own recovery decisions.
+This path needs no independent submission history or manual reconciliation.
+The separate archive protocol only applies to retained dispatch data.
+Initializing a destination does not erase a running source, revoke external
+effects or authorize installation. Preserve enrollment, quota, trust and
+ordinary in-session retry protections. Remote does not read the cutoff,
+select dispatch identities or decide whether an AgentOps request is new.
+The Remote executor's job receipts protect retries of its own live request
+IDs. They do not represent AgentOps issue reservations. A fresh dispatch
+does not require restoring a previous AgentOps queue or its per-issue records.
