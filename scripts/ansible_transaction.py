@@ -8,14 +8,43 @@ import sys
 import time
 
 
-def supervise(argv, fd, timeout):
-    os.fstat(fd)
+def adopt_orphans():
     # Detached grandchildren (even after setsid and close_fds) are reparented
     # here. This dedicated process has no other children or waiters.
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
         raise OSError(ctypes.get_errno(), "cannot supervise Ansible descendants")
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+
+
+def drain():
+    orphaned = False
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            break
+        orphaned = True
+        if pid:
+            continue
+        # Only signal adopted children. With no other waiter their PIDs
+        # cannot be recycled before waitpid. Elevated helpers may require
+        # a natural exit. Keep the descriptor until they actually exit.
+        try:
+            children = Path("/proc/thread-self/children").read_text().split()
+        except OSError:
+            children = []
+        for child in children:
+            try:
+                os.kill(int(child), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        time.sleep(0.05)
+    return orphaned
+
+
+def supervise(argv, fd, timeout, parent):
+    adopt_orphans()
     cancelled = False
 
     def cancel(*_):
@@ -26,10 +55,9 @@ def supervise(argv, fd, timeout):
         signal.signal(sig, cancel)
     deadline = time.monotonic() + timeout if timeout else None
     process = subprocess.Popen(argv, start_new_session=True, pass_fds=(fd,))
-    orphaned = False
     try:
         while True:
-            if deadline is not None and time.monotonic() >= deadline:
+            if os.getppid() != parent or (deadline is not None and time.monotonic() >= deadline):
                 cancelled = True
             if cancelled:
                 # An unreaped leader pins its process group ID.
@@ -45,27 +73,7 @@ def supervise(argv, fd, timeout):
                 continue
     finally:
         process.wait()
-        while True:
-            try:
-                pid, _ = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            orphaned = True
-            if pid:
-                continue
-            # Only signal adopted children. With no other waiter their PIDs
-            # cannot be recycled before waitpid. Elevated helpers may require
-            # a natural exit. Keep the descriptor until they actually exit.
-            try:
-                children = Path("/proc/thread-self/children").read_text().split()
-            except OSError:
-                children = []
-            for child in children:
-                try:
-                    os.kill(int(child), signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-            time.sleep(0.05)
+        orphaned = drain()
     if cancelled:
         return 124
     if orphaned:
@@ -73,5 +81,38 @@ def supervise(argv, fd, timeout):
     return process.returncode if process.returncode >= 0 else 128 - process.returncode
 
 
+def run(argv, fd, timeout):
+    # Two holders of the SAME open file description. If the supervisor
+    # dies, its entire subtree is adopted here. If this parent dies, the
+    # supervisor still owns the fd and cancels on reparenting.
+    os.fstat(fd)
+    adopt_orphans()
+    parent = os.getpid()
+    cancelled = False
+
+    def cancel(*_):
+        nonlocal cancelled
+        cancelled = True
+
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, cancel)
+    child = os.fork()
+    if not child:
+        return supervise(argv, fd, timeout, parent)
+    while True:
+        pid, status = os.waitpid(child, os.WNOHANG)
+        if pid:
+            break
+        if cancelled:
+            os.kill(child, signal.SIGTERM)
+        time.sleep(0.05)
+    orphaned = drain()
+    if cancelled:
+        return 124
+    if orphaned or not os.WIFEXITED(status):
+        return 125
+    return os.WEXITSTATUS(status)
+
+
 if __name__ == "__main__":
-    raise SystemExit(supervise(sys.argv[3:], int(sys.argv[1]), float(sys.argv[2])))
+    raise SystemExit(run(sys.argv[3:], int(sys.argv[1]), float(sys.argv[2])))

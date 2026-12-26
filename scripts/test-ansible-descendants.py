@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -64,13 +65,22 @@ def exercise(mode):
                 command = [sys.executable, "-IB", str(SUPERVISOR), str(fd), "5", *playbook]
                 with subprocess.Popen(command, pass_fds=(fd,)) as process:
                     holder.close()  # Only the real supervisor keeps the transaction.
-                    if mode == "cancel":
+                    if mode in ("cancel", "kill-supervisor", "kill-parent"):
                         for _ in range(80):
                             if (root / "ready").exists():
                                 break
                             time.sleep(0.05)
-                        process.terminate()
-                    assert process.wait(timeout=15) == 124
+                        assert (root / "ready").exists()
+                        if mode == "kill-supervisor":
+                            children = Path(f"/proc/{process.pid}/task/{process.pid}/children")
+                            supervisor, = children.read_text().split()
+                            os.kill(int(supervisor), signal.SIGKILL)
+                        elif mode == "kill-parent":
+                            process.kill()
+                        else:
+                            process.terminate()
+                    expected = {"kill-supervisor": 125, "kill-parent": -signal.SIGKILL}
+                    assert process.wait(timeout=15) == expected.get(mode, 124)
             assert (root / "ready").exists(), "Ansible never started the detached writer"
         with (root / "transaction").open() as next_writer:
             for _ in range(100):
@@ -78,7 +88,7 @@ def exercise(mode):
                     fcntl.flock(next_writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
                 except BlockingIOError:
-                    if mode != "control":
+                    if mode not in ("control", "kill-parent"):
                         raise
                     time.sleep(0.05)
             else:
@@ -128,6 +138,79 @@ def elevated_helper():
     print("ansible-descendants elevated helper drained before next writer", flush=True)
 
 
+def independent_services():
+    # Exercise services deliberately launched outside the supervisor tree.
+    # Map their declared state directories to a disposable fixture. Leave
+    # PrivateTmp off so even the root probe sees the same publication.
+    units = SUPERVISOR.parents[1] / "deploy/mcp-bearer"
+    scopes = {
+        "gateway": ["/var/lib/gway-mcp-exec"],
+        "link": ["/var/lib/gway-mcp-auth"],
+        "health-monitor": ["/var/lib/gway-mcp-monitor", "/var/lib/gway-mcp-monitor-public"],
+    }
+    probe = """
+import errno, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+state = root / sys.argv[2]
+for _ in range(300):
+    if (root / 'release').exists():
+        break
+    time.sleep(0.05)
+else:
+    raise SystemExit(1)
+try:
+    (root / ('published-' + state.name)).touch()
+except OSError as exc:
+    if exc.errno != errno.EROFS:
+        raise
+    outcome = 'read-only'
+else:
+    outcome = 'writable'
+(state / 'result').write_text(outcome)
+"""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        tasks = []
+        for name in ("control", *scopes):
+            state = root / name
+            state.mkdir()
+            argv = ["sudo", "-n", "systemd-run", "--collect", "--quiet",
+                    "--property=Type=exec", "--property=RuntimeMaxSec=25s"]
+            if name != "control":
+                lines = (units / f"gway-mcp-{name}.service").read_text().splitlines()
+                assert "ProtectSystem=strict" in lines and "NoNewPrivileges=true" in lines
+                assert [v.split("=", 1)[1] for v in lines if v.startswith("ReadWritePaths=")] == scopes[name]
+                if name == "health-monitor":
+                    assert "CapabilityBoundingSet=~CAP_SYS_ADMIN" in lines
+                else:
+                    argv.append("--uid=" + str(os.getuid()))
+                argv += ["--property=" + v for v in lines if v.startswith(
+                    ("ProtectSystem=", "NoNewPrivileges=", "CapabilityBoundingSet="))]
+                argv.append("--property=ReadWritePaths=" + str(state))
+            argv += ["/usr/bin/python3", "-IB", "-c", probe, folder, name]
+            tasks.append({"ansible.builtin.command": {"argv": argv}})
+        play = root / "units.json"
+        play.write_text(json.dumps([{"hosts": "localhost", "gather_facts": False, "tasks": tasks}]))
+        with (root / "transaction").open("w") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            fd = holder.fileno()
+            subprocess.run([sys.executable, "-IB", str(SUPERVISOR), str(fd), "30",
+                            "ansible-playbook", "-i", "localhost,", "-c", "local", str(play)],
+                           pass_fds=(fd,), check=True, timeout=40)
+        (root / "release").touch()
+        for name in ("control", *scopes):
+            result = root / name / "result"
+            for _ in range(100):
+                if result.exists() and result.stat().st_size:
+                    break
+                time.sleep(0.05)
+            assert result.read_text() == ("writable" if name == "control" else "read-only")
+            assert (root / ("published-" + name)).exists() == (name == "control")
+            print("independent-service", name, result.read_text(), flush=True)
+
+
+independent_services()
 elevated_helper()
-for case in ("control", "timeout", "cancel"):
+for case in ("control", "timeout", "cancel", "kill-supervisor", "kill-parent"):
     exercise(case)
