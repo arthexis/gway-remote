@@ -13,11 +13,6 @@ permissions:
   actions: read
   pull-requests: read
 
-concurrency:
-  group: remote-backend-pair
-  cancel-in-progress: false
-  queue: max
-
 jobs:
   admission:
     name: Authorize explicit deployment (hosted, read-only)

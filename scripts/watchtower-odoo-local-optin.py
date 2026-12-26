@@ -462,12 +462,15 @@ def watchtower_upgrade(revision, label="crm"):
 
 def gateway_payload():
     source = Path(__file__)
-    return source.with_name("gateway_config_transaction.py").read_text() + "\n" + source.read_text()
+    return "\n".join(p.read_text() for p in (
+        source.with_name("gateway_config_transaction.py"),
+        source.with_name("odoo_reader_transaction.py"), source))
 
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1].startswith("watchtower-") and not sys.argv[1].startswith("watchtower-verify"):
         gateway_transaction()
+        reader_transaction()
     upgrades = {"upgrade": "crm", "upgrade-vehicles": "vehicle", "upgrade-quotes": "quote", "upgrade-blog": "blog", "upgrade-preview": "preview"}
     phases = {*upgrades, *("watchtower-" + p for p in upgrades)}
     if len(sys.argv) == 3 and sys.argv[1] in phases:

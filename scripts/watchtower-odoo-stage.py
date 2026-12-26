@@ -27,9 +27,9 @@ SSH = ("ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
 MAX_FILE = 192 * 1024
 
 
-def execute(*argv, payload=None, timeout=20):
+def execute(*argv, payload=None, timeout=20, pass_fds=()):
     return subprocess.run(argv, input=payload, capture_output=True, check=True,
-                          timeout=timeout).stdout
+                          timeout=timeout, pass_fds=pass_fds).stdout
 
 
 def github(path):
@@ -105,10 +105,11 @@ def stage_watchtower(revision, files):
             if state.returncode not in (0, 3, 4):
                 raise RuntimeError("unverified socket state")
             return state.returncode == 0
+        reader_fd = reader_transaction()
         original = socket_active()
         execute("ansible-playbook", "-i", "localhost,", "-c", "local",
                 str(source / "ansible/watchtower-read.yml"), "-e", "odoo_target=watchtower",
-                "-e", "odoo_reviewed_transfer=true", "-e", "odoo_revision=" + revision, timeout=100)
+                "-e", "odoo_reviewed_transfer=true", "-e", "odoo_revision=" + revision, timeout=100, pass_fds=(reader_fd,))
         if socket_active() != original:
             raise RuntimeError("stage unexpectedly changed active service")
         print("watchtower_odoo_staged=" + revision, flush=True)
@@ -129,7 +130,9 @@ def main():
     files = read_pinned_files(revision)
     # Only verified code bytes cross the established, pinned operator channel.
     # Never forward the GitHub credential, Odoo records, or any runtime secret.
-    code = ("FILES = " + repr(files) + "\n" + Path(__file__).read_text()).encode()
+    source = Path(__file__)
+    guard = source.with_name("odoo_reader_transaction.py").read_text()
+    code = ("FILES = " + repr(files) + "\n" + guard + "\n" + source.read_text()).encode()
     data = execute(*SSH, "/usr/bin/python3 -I - watchtower " + revision, payload=code, timeout=120)
     receipt = "watchtower_odoo_staged=" + revision
     if data.decode().splitlines().count(receipt) != 1:

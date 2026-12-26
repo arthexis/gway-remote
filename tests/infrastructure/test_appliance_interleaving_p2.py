@@ -22,14 +22,6 @@ DEPLOY_SH = ROOT / "deploy.sh"
 WATCHTOWER_SH = ROOT / "scripts/watchtower-auto-deploy.sh"
 
 
-def group(path):
-    text = path.read_text(encoding="utf-8")
-    match = re.search(r"(?m)^concurrency:\n  group: ([a-z0-9-]+)\n  cancel-in-progress: false$", text)
-    if not match:
-        raise ValueError("unknown workflow-level concurrency contract")
-    return match.group(1)
-
-
 def ordered_interleavings():
     """All six possible shuffles of start/finish for two abstract activities."""
     for positions in combinations(range(4), 2):
@@ -77,7 +69,6 @@ class InterleavingContractP2Tests(unittest.TestCase):
         groups = re.findall(r"(?m)^      group: (appliance-[a-z0-9-]+)$", text)
         self.assertEqual(len(groups), 8)
         self.assertEqual(len(set(groups)), 8)
-        self.assertNotIn(group(BACKEND), groups)
 
     def test_report_can_overlap_a_publication(self):
         report = REPORT.read_text()
@@ -127,7 +118,6 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertIn("needs: admission", backend)
         self.assertIn("scripts/deploy-backend-pair.py", backend)
         self.assertIn("needs.admission.outputs.deploy == 'true'", backend)
-        self.assertNotIn(group(BACKEND), APPLIANCE.read_text())
 
     def test_watch_apply_checks_appliance_only_not_backend(self):
         watcher = WATCH.read_text(encoding="utf-8")
@@ -149,7 +139,7 @@ class InterleavingContractP2Tests(unittest.TestCase):
         appliance = APPLIANCE.read_text()
         self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", backend)
         self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", appliance)
-        self.assertEqual(group(BACKEND), "remote-backend-pair")
+        self.assertNotIn("concurrency:", backend)
         self.assertNotIn("gway-001-deployment", appliance)
         # Sharing a label doesn't tell us the physical runner count. A P3/P4
         # admission change needs a separate runtime evidence gate.

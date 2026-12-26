@@ -35,9 +35,7 @@ class QueueTests(unittest.TestCase):
 
     def test_mutating_workflows(self):
         backend = (ROOT / ".github/workflows/deploy-backend.yml").read_text()
-        self.assertIn("group: remote-backend-pair", backend)
-        self.assertIn("queue: max", backend)
-        self.assertIn("cancel-in-progress: false", backend)
+        self.assertNotIn("concurrency:", backend)
         raw = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
         self.assertLess(raw.index("operator_deploy_lock_acquire"), raw.index("gway_remote/canary_deploy.py"))
 
@@ -47,8 +45,8 @@ class QueueTests(unittest.TestCase):
             return {name for name, raw in workflows.items() if group in raw}
 
         self.assertFalse(participants("gway-001-deployment"))
-        self.assertEqual(participants("watchtower-odoo-reader"),
-                         {"watchtower-odoo-stage", "watchtower-odoo-local-optin"})
+        for workflow in ("watchtower-odoo-stage", "watchtower-odoo-local-optin", "deploy-backend"):
+            self.assertNotIn("concurrency:", workflows[workflow])
         self.assertFalse(participants("watchtower-gateway-service"))
         self.assertNotIn("    concurrency:", workflows["deploy-backend"])
         self.assertIn("format('profile-{0}', github.run_id)", workflows["satellite-runtime-profile"])

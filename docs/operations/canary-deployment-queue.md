@@ -1,14 +1,16 @@
 # Deployment admission on gway-001
 
-Only paired backend releases use `remote-backend-pair` to keep baseline,
-publication and verification ordered. The Watchtower gateway has no Actions queue.
+Each backend target checks the active revision against its admitted checkout
+inside its local transaction. A stale publisher cannot replace a newer
+revision. The Watchtower gateway has no Actions queue.
 Its backend, HTTPS and Odoo configuration publishers and routing trial
 start use the existing Watchtower operator descriptor locally. A busy
 transaction fails before configuration changes. The autonomous cleanup
 waits on that descriptor and checks the trial marker before removing it.
 No descriptor is held during measurement. A restart can interrupt the
-sample, which covers only the reported service invocation. Reader staging
-and opt-in retain the Odoo reader scope. Worker changes use the node's
+sample, which covers only the reported service invocation. Odoo stage and opt-in share
+only the destination reader directory transaction. No Actions queue
+orders either application. Worker changes use the node's
 local Remote transaction.
 
 The system-health task has a separate group. Appliance Report uses

@@ -13,10 +13,6 @@ on:
 run-name: Stage Watchtower Odoo · ${{ inputs.request_id }}
 permissions:
   contents: read
-concurrency:
-  group: watchtower-odoo-reader
-  queue: max
-  cancel-in-progress: false
 jobs:
   stage:
     if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'

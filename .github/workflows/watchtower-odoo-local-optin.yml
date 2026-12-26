@@ -16,11 +16,6 @@ on:
 run-name: Watchtower Odoo read · ${{ inputs.phase }} · ${{ inputs.request_id }}
 permissions:
   contents: read
-concurrency:
-  group: ${{ startsWith(inputs.phase, 'verify') && format('observation-{0}', github.run_id) || 'watchtower-odoo-reader' }}
-  cancel-in-progress: false
-  queue: max
-
 jobs:
   verify:
     if: >-

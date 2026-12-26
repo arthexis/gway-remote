@@ -737,6 +737,9 @@ def supervised_deploy(source, revision, lock_path, owner_uid):
             actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
             if actual != revision:
                 raise RuntimeError("supervised checkout revision mismatch")
+            # Re-read current after fd handoff, immediately before publication.
+            subprocess.run(["/usr/bin/python3", "-IB", str(checkout / "scripts/backend_publication.py"),
+                            "watchtower", revision], cwd=checkout, check=True)
             supervisor_phase("ansible")
             subprocess.run(["ansible-playbook", str(checkout / "ansible/playbooks/watchtower-mcp.yml"),
                             "-i", "localhost,", "-c", "local", "-e", "mcp_supervised=true"],

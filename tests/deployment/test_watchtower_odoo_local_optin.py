@@ -46,15 +46,11 @@ class OptInTests(unittest.TestCase):
 
 
 class PublicationTests(unittest.TestCase):
-    def test_only_observation_phases_leave_the_queue(self):
+    def test_reader_publication_is_local(self):
         workflow = (ROOT / ".github/workflows/watchtower-odoo-local-optin.yml").read_text()
         header, jobs = workflow.split("\njobs:\n")
         verify, publish = jobs.split("\n  optin:\n")
-        self.assertNotIn("concurrency:", verify)
-        self.assertIn("startsWith(inputs.phase, 'verify') && format('observation-{0}', github.run_id) || 'watchtower-odoo-reader'", header)
-        self.assertNotIn("concurrency:", publish)
-        self.assertIn("queue: max", header)
-        self.assertIn("cancel-in-progress: false", header)
+        self.assertNotIn("concurrency:", workflow)
         self.assertIn("verify|verify-vehicles|verify-quotes|verify-blog|verify-preview) ;;", verify)
         for job in (verify, publish):
             self.assertIn("github.actor == 'arthexis'", job)
