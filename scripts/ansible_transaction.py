@@ -54,6 +54,8 @@ def supervise(argv, fd, timeout, parent):
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, cancel)
     deadline = time.monotonic() + timeout if timeout else None
+    if cancelled or os.getppid() != parent:
+        return 124
     process = subprocess.Popen(argv, start_new_session=True, pass_fds=(fd,))
     try:
         while True:
@@ -96,6 +98,8 @@ def run(argv, fd, timeout):
 
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, cancel)
+    if cancelled:
+        return 124
     child = os.fork()
     if not child:
         return supervise(argv, fd, timeout, parent)

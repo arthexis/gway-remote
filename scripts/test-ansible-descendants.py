@@ -210,6 +210,18 @@ else:
             print("independent-service", name, result.read_text(), flush=True)
 
 
+def lost_before_launch():
+    # Model reparenting before Popen in a dedicated process. The executable
+    # deliberately does not exist: attempting to launch it fails the test.
+    code = """
+import os, runpy, sys
+supervise = runpy.run_path(sys.argv[1])["supervise"]
+assert supervise(["/missing-ansible-fixture"], 0, 1, os.getpid()) == 124
+"""
+    subprocess.run([sys.executable, "-IB", "-c", code, str(SUPERVISOR)], check=True)
+
+
+lost_before_launch()
 independent_services()
 elevated_helper()
 for case in ("control", "timeout", "cancel", "kill-supervisor", "kill-parent"):
