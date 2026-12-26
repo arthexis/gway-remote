@@ -7,6 +7,12 @@ no deployment queue. Each invocation writes its own private directory,
 omits live installer output and skips shared cache publication. A report is
 a set of observations. It cannot authorize a deployment or certify a backup.
 
+The satellite receiver plan and passive Watchtower journal report use the
+unique workflow run ID. They neither wait for nor delay deployment jobs.
+Receiver changes, gateway changes and active routing trials still serialize.
+A plan cannot certify that a later installation is safe. Apply repeats the
+revision and resource checks.
+
 The 15-minute limit starts when the operator requests the local lock, after
 GitHub queue and runner scheduling. It is independent of the installation
 budget. The outer installer holds `~/.local/state/gway-remote/deploy.lock`
