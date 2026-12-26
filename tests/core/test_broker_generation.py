@@ -27,6 +27,9 @@ class Generation(unittest.TestCase):
             pass
         self.jobs.path.chmod(0o600)
         (self.state / broker.LOCK_NAME).touch(mode=0o600)
+        self.prepare_request()
+
+    def prepare_request(self):
         self.rid = "e"*32
         self.root = self.state.parent
         self.operator = self.root / "operator.lock"

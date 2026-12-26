@@ -49,3 +49,25 @@ simultaneous image of independent stores, nor prove a release was fully
 published. For coupled resources require an existing provider transaction or
 immutable generation and restore evidence. Defer the affected capture when
 unavailable. Do not use a shared lock, provider file census or invented proof.
+
+## Other paths requiring a separate migration decision
+
+* The internal AgentOps coordination service is a second, real workflow
+  authority. node_exec_protocol restricts snapshot/apply to the trusted relay.
+  AgentOps coordination.py persists pending intents and awaits reserved state
+  before launch. Remote agentops_coordination.py resolves repository and issue
+  claims and separately manages account quota probes. This patch does not
+  retire that exchange. Dropping responses strands clients. Faking grants
+  loses replay and external-writer protection. Migrate launchers, terminal
+  reconciliation and outstanding intents together, preserving authentication,
+  quota budgets and durable invocation identity.
+* canary_deploy.transaction and scripts/operator-deploy-lock.sh still share
+  deploy.lock across broker and workflow installs (including Score and the
+  Box timer). deployment_progress reports waiting_for_reservation. Removing
+  this cross-application lock needs verified native protection of shared
+  installation paths and rollback, including concurrent versions of the
+  same installer. Preserve revision, power, temperature and watchdog checks.
+* appliance_watch writes a per-target SHA before dispatch to handle an
+  ambiguous GitHub response. This is a retry journal with no holder or lease.
+  Worker active slots and Watchtower request budgets likewise track actual
+  execution capacity. None is evidence that another application is busy.
