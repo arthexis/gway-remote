@@ -153,6 +153,8 @@ git init -q "$source_root"
 mkdir -p "$source_root/ansible/playbooks" "$source_root/scripts" \
     "$source_root/gway_remote" "$source_root/deploy/mcp-bearer"
 cp "$stager" "$source_root/scripts/stage-mcp-runtime.py"
+# Exercise the same ancestry check against this isolated target's pointer.
+sed "s|/opt/gway-mcp/current|$root/active-backend|g" "$PWD/scripts/backend_publication.py" > "$source_root/scripts/backend_publication.py"
 cp "$PWD/gway_remote/release_artifacts.py" "$source_root/gway_remote/"
 touch "$source_root/gway_remote/__init__.py"
 cp "$PWD/gway_remote/node_exec_contract.py" "$source_root/gway_remote/"
@@ -210,6 +212,7 @@ YML
 git -C "$source_root" add .
 git -C "$source_root" -c user.name=Fixture -c user.email=test@example.invalid commit -qm reviewed
 revision=$(git -C "$source_root" rev-parse HEAD)
+ln -s "releases/$revision" "$root/active-backend"
 echo 'invalid playbook' > "$play"
 git -C "$source_root" -c user.name=Fixture -c user.email=test@example.invalid commit -qam subsequent
 cat > "$root/handoff.py" <<'PY'
