@@ -1,4 +1,4 @@
-"""Authenticated quota relay. Synthetic dispatch is isolated to the canary.
+"""Authenticated receipt transport. Synthetic dispatch is isolated to the canary.
 Production initializes from validated membership with no dispatch history.
 """
 from __future__ import annotations
@@ -12,12 +12,10 @@ import secrets
 import sqlite3
 import stat
 import subprocess
-import time
 
 from .agentops_wire import HEX, TOKEN, NODE, OPS, batch, entry, matches, require
 
 MAX_HISTORY = 100000
-QUOTA_BACKOFF = {'eligible': 60, 'denied': 300, 'unknown': 120}
 CONFIG = Path("/etc/gway-mcp/agentops-coordination.json")
 DATABASE = Path("/var/lib/gway-mcp-exec/agentops-coordination.sqlite3")
 CANARY_CONFIG = CONFIG.with_name("agentops-coordination-canary.json")
@@ -34,40 +32,14 @@ def membership(epoch, members):
             and all(matches(NODE, node) for node in members))
 
 
-class QuotaScopeDenied(ValueError):
-    """No new grant; a stale request must not block other valid decisions."""
-
-
-def validate_quota_scopes(scopes, members):
-    require(type(scopes) is list and len(scopes) <= 16)
-    seen = set()
-    issues = set()
-    for scope in scopes:
-        require(type(scope) is dict and set(scope) == {
-            "node", "issue_identity", "account_partition", "probe_identity", "expires_at"})
-        require(scope["node"] == "gway-001" and scope["node"] in members and all(matches(HEX, scope[k]) for k in
-                ("issue_identity", "account_partition", "probe_identity")))
-        require(scope["issue_identity"] != scope["probe_identity"]
-                and scope["probe_identity"] not in seen
-                and scope["issue_identity"] not in issues
-                and type(scope["expires_at"]) is str)
-        stamp = datetime.fromisoformat(scope["expires_at"].replace("Z", "+00:00"))
-        require(stamp.tzinfo is not None and stamp.utcoffset().total_seconds() == 0)
-        seen.add(scope["probe_identity"])
-        issues.add(scope["issue_identity"])
-    return scopes
-
-
 class Ledger:
-    def __init__(self, path, *, epoch, members, external_enabled=False, quota_enabled=False, quota_scopes=None, dispatch_retired=False):
+    def __init__(self, path, *, epoch, members, external_enabled=False, dispatch_retired=False):
         membership(epoch,members)
         self.path = Path(path)
         self.epoch = epoch
         self.members = sorted(members)
         self.dispatch_retired = dispatch_retired is True
         self.external_enabled = external_enabled is True
-        self.quota_enabled = quota_enabled is True
-        self.quota_scopes = validate_quota_scopes(quota_scopes if quota_scopes is not None else [], members)
 
     def _check(self, *, exists=True):
         info = self.path.parent.lstat()
@@ -222,9 +194,8 @@ class Ledger:
         repo,identity,token = row["repo"],row["identity"],row["token"]
         kind = row.get("kind", "issue")
         issue_key = row.get("issue_key")
-        require(not self.dispatch_retired or kind == "quota_probe" or row["state"] == "terminal")
-        if kind == "quota_probe":
-            return self.resolve_quota(node,row)
+        require(kind != "quota_probe")
+        require(not self.dispatch_retired or row["state"] == "terminal")
         with self.transaction() as db:
             # Migrate legacy ledgers in the same validated transaction. The
             # identity primary key and exact owner/token remain authoritative.
@@ -259,83 +230,6 @@ class Ledger:
                     state="reserved"
         return {**row,"state":state}
 
-    def resolve_quota(self,node,row):
-        """Separate account authority; never release an issue/repository claim."""
-        require(node in self.members and row.get("kind")=="quota_probe")
-        entry(row)
-        account,ident,token=row["repo"],row["identity"],row["token"]
-        with self.transaction() as db:
-            old=db.execute("SELECT * FROM quota_probes WHERE identity=?",(ident,)).fetchone()
-            same=bool(old and (old["account"],old["node"],old["token"])==(account,node,token))
-            # Exact delegation also constrains general mode and retries.
-            # Settlement remains possible after revocation or expiry.
-            if row["state"] == "pending" and (not old or old["state"] == "reserved"):
-                if (not self.quota_enabled or "issue_identity" in row
-                        or any(scope["probe_identity"] == ident for scope in self.quota_scopes)):
-                    allowed = False
-                    for scope in self.quota_scopes:
-                        if (scope["node"], scope["account_partition"], scope["probe_identity"]) != (node, account, ident):
-                            continue
-                        if datetime.now(timezone.utc) >= datetime.fromisoformat(scope["expires_at"].replace("Z", "+00:00")):
-                            continue
-                        if "issue_identity" in row:
-                            # An explicit mismatch is never eligible for fallback.
-                            allowed = row["issue_identity"] == scope["issue_identity"]
-                        else:
-                            # An older destination cannot attest local acceptance.
-                            # Only its already-authorized, still-live invocation
-                            # can support this exact one-shot probe. No grants
-                            # are created, refreshed or issued by this lookup.
-                            allowed = db.execute(
-                                """SELECT 1 FROM reservations
-                                   WHERE identity=? AND node=? AND kind='issue'
-                                   AND state='reserved'""",
-                                (scope["issue_identity"],node)).fetchone() is not None
-                        break
-                    if not allowed:
-                        raise QuotaScopeDenied("quota_scope_not_authorized")
-            if row.get("withdraw"):
-                # The node atomically closed admission before any read. Fence an
-                # in-flight duplicate using the existing account protocol.
-                if old:
-                    require(same and (old["state"] == "reserved" or old["outcome"] == "unknown"))
-                    db.execute("UPDATE quota_probes SET state='released',outcome='unknown',released_at=? WHERE identity=? AND state='reserved'",
-                               (time.time(),ident))
-                else:
-                    require(db.execute("SELECT count(*) FROM quota_probes").fetchone()[0]<MAX_HISTORY)
-                    require(db.execute("SELECT 1 FROM reservations WHERE identity=?",(ident,)).fetchone() is None)
-                    db.execute("INSERT INTO quota_probes VALUES (?,?,?,?,'released','unknown',?)",
-                               (ident,account,node,token,time.time()))
-                state="released"
-            elif row["state"]=="terminal":
-                require(same)
-                outcome=row["outcome"]
-                if old["state"]=="released":
-                    require(old["outcome"]==outcome)
-                else:
-                    stamp=time.time()
-                    db.execute("UPDATE quota_probes SET state='released',outcome=?,released_at=? WHERE identity=?",
-                               (outcome,stamp,ident))
-                    db.execute("""INSERT INTO quota_cooldowns(account,not_before) VALUES (?,?)
-                        ON CONFLICT(account) DO UPDATE SET not_before=MAX(not_before,excluded.not_before)""",
-                        (account,stamp+QUOTA_BACKOFF[outcome]))
-                state="released"
-            elif old:
-                state="reserved" if same and old["state"]=="reserved" else "replayed"
-            else:
-                require(db.execute("SELECT 1 FROM reservations WHERE identity=?",(ident,)).fetchone() is None)
-                cooldown=db.execute("SELECT not_before FROM quota_cooldowns WHERE account=?",(account,)).fetchone()
-                if ((cooldown and time.time()<cooldown[0]) or
-                        db.execute("SELECT 1 FROM quota_probes WHERE account=? AND state='reserved'",(account,)).fetchone()):
-                    state="busy"
-                else:
-                    require(db.execute("SELECT count(*) FROM quota_probes").fetchone()[0]<MAX_HISTORY)
-                    db.execute("INSERT INTO quota_probes VALUES (?,?,?,?,'reserved',NULL,NULL)",
-                               (ident,account,node,token))
-                    state="reserved"
-        row = {k:v for k,v in row.items() if k not in ("issue_identity","withdraw")}
-        return {**row,"state":state}
-
     def counts(self):
         with self.transaction() as db:
             return {r[0]:r[1] for r in db.execute("SELECT state,count(*) FROM reservations GROUP BY state")}
@@ -364,10 +258,7 @@ def exchange(transport,node,epoch,operation,decisions=None):
 
 
 def tick(ledger,transport,*,canary=False):
-    """One bounded internal poll; no retries of worker launches, no public RPC.
-    A committed grant survives an uncertain response. Re-reading the identical
-    pending intent returns exactly that grant; terminal proof is idempotent.
-    """
+    """Only settle pre-cut writers. Quota decisions belong to the provider."""
     if not canary:
         # Never infer a remote cut from silence or an empty snapshot.
         # Only destinations with old evidence need the extra exchange.
@@ -376,33 +267,29 @@ def tick(ledger,transport,*,canary=False):
             remaining={r[0] for r in db.execute("SELECT DISTINCT node FROM reservations")}
     outcomes={}
     for node in ledger.members:
+        if not canary and node not in remaining:
+            outcomes[node]={"state":"ok","intents":0}
+            continue
         try:
             rows=exchange(transport,node,ledger.epoch,"agentops_coordination_snapshot")
             results=[]
-            denied=0
             unsupported=0
             for row in rows:
                 # An older writer can still acknowledge parking with its
                 # original token. Never issue or replay a dispatch grant.
-                if not canary and row.get("kind") != "quota_probe" and row["state"] != "terminal":
+                if row.get("kind")=="quota_probe" or (not canary and row["state"]!="terminal"):
                     unsupported+=1
                     continue
-                try:
-                    results.append(ledger.resolve(node,row))
-                except QuotaScopeDenied:
-                    # Preserve the pending intent; do not fabricate a grant.
-                    denied+=1
+                results.append(ledger.resolve(node,row))
             if results:
                 exchange(transport,node,ledger.epoch,"agentops_coordination_apply",results)
             if not canary and node in remaining and exchange(
                     transport,node,ledger.epoch,"agentops_coordination_apply",[]):
                 with ledger.transaction() as db:
                     db.execute("DELETE FROM reservations WHERE node=?",(node,))
-            outcomes[node]={"state":"unavailable" if denied or unsupported else "ok","intents":len(rows)}
+            outcomes[node]={"state":"unavailable" if unsupported else "ok","intents":len(rows)}
             if unsupported:
                 outcomes[node]["unsupported"]=unsupported
-            if denied:
-                outcomes[node]["quota_denied"]=denied
         except (OSError,ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError):
             outcomes[node]={"state":"unavailable"}
     return outcomes
@@ -423,7 +310,9 @@ def load_config(path=CONFIG):
             and type(data.get("external_repository_leases", False)) is bool
             and type(data.get("quota_probe_coordination", False)) is bool)
     membership(data["epoch"],data["members"])
-    validate_quota_scopes(data.get("quota_probe_scopes", []), data["members"])
+    # Accept retired configuration keys on upgrade, never consult them.
+    data.pop("quota_probe_scopes",None)
+    data.pop("quota_probe_coordination",None)
     return data
 
 
@@ -437,12 +326,9 @@ def main():
     parser.add_argument("--canary",action="store_true")
     args=parser.parse_args()
     cfg=load_config(CANARY_CONFIG if args.canary else CONFIG)
-    require(not args.canary or not cfg.get("quota_probe_scopes"))
     ledger=Ledger(CANARY_DATABASE if args.canary else DATABASE,
                   epoch=cfg["epoch"],members=cfg["members"],dispatch_retired=not args.canary,
-                  external_enabled=cfg.get("external_repository_leases", False),
-                  quota_enabled=cfg.get("quota_probe_coordination", False),
-                  quota_scopes=cfg.get("quota_probe_scopes", []))
+                  external_enabled=args.canary and cfg.get("external_repository_leases",False))
     if args.counts:
         print(json.dumps(ledger.counts(),sort_keys=True))
         return 0

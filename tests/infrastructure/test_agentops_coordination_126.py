@@ -243,82 +243,19 @@ class ExternalClaims(unittest.TestCase):
         self.assertEqual(disabled.resolve(NODES[0],{**external,"state":"terminal"})["state"],"released")
 
 
-class ScopedQuotaTests(unittest.TestCase):
+class IndependentDestinationTests(unittest.TestCase):
     def setUp(self):
-        from datetime import datetime, timedelta, timezone
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path=Path(tmp.name)/"state.sqlite3"
-        self.scope={"node":NODES[0],"issue_identity":IDENT,"account_partition":"7"*64,
-                    "probe_identity":"8"*64,
-                    "expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()}
-        self.ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_scopes=[self.scope])
+        self.ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES)
         self.ledger.initialize([])
         self.probe={**intent("8"*64,token="9"*32,repo="7"*64),"kind":"quota_probe"}
 
-    def test_general_mode_cannot_bypass_scoped_identity_or_retry_checks(self):
-        ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True,
-                        quota_scopes=[self.scope],dispatch_retired=True)
-        scoped={**self.probe,"issue_identity":IDENT}
-        for attempt in range(2):
-            for invalid in (self.probe,{**scoped,"issue_identity":"f"*64}):
-                with self.assertRaises(c.QuotaScopeDenied):
-                    ledger.resolve(NODES[0],invalid)
-            self.assertEqual(ledger.resolve(NODES[0],scoped)["state"],"reserved")
-        self.assertEqual(ledger.resolve(NODES[0],{**self.probe,"state":"terminal",
-                                                "outcome":"unknown"})["state"],"released")
-
-    def test_older_destination_requires_live_exact_authorization(self):
-        current=c.Ledger(self.path,epoch=EPOCH,members=NODES,dispatch_retired=True,
-                         quota_scopes=[self.scope])
-        with self.assertRaises(c.QuotaScopeDenied):
-            current.resolve(NODES[0],self.probe)
-        original=self.ledger.resolve(NODES[0],intent())
-        with current.transaction() as db:
-            before=tuple(db.execute("SELECT * FROM reservations").fetchone())
-        for node,probe in [(NODES[1],self.probe),
-                           (NODES[0],{**self.probe,"issue_identity":"5"*64}),
-                           (NODES[0],{**self.probe,"repo":"4"*64}),
-                           (NODES[0],{**self.probe,"identity":"3"*64})]:
-            with self.assertRaises(c.QuotaScopeDenied):
-                current.resolve(node,probe)
-        self.assertEqual(current.resolve(NODES[0],self.probe)["state"],"reserved")
-        with current.transaction() as db:
-            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM reservations")],[before])
-        current.resolve(NODES[0],{**original,"state":"terminal"})
-        current.resolve(NODES[0],{**self.probe,"state":"terminal","outcome":"unknown"})
-        self.assertEqual(current.resolve(NODES[0],self.probe)["state"],"replayed")
-
-    def test_older_destination_cannot_use_released_or_foreign_evidence(self):
-        original=self.ledger.resolve(NODES[1],intent())
-        for phase in ("foreign","released"):
-            if phase=="released":
-                self.ledger.resolve(NODES[1],{**original,"state":"terminal"})
-            with self.assertRaises(c.QuotaScopeDenied):
-                self.ledger.resolve(NODES[0],self.probe)
-
-    def test_exact_destination_acceptance_and_single_probe(self):
-        scoped={**self.probe,"issue_identity":IDENT}
-        for node,row in [(NODES[0],self.probe),(NODES[1],scoped),
-                         (NODES[0],{**scoped,"repo":"6"*64}),
-                         (NODES[0],{**scoped,"issue_identity":"6"*64}),
-                         (NODES[0],{**scoped,"identity":"5"*64})]:
-            with self.assertRaises(ValueError):
-                self.ledger.resolve(node,row)
-        self.assertEqual(self.ledger.resolve(NODES[0],scoped),{**self.probe,"state":"reserved"})
-        self.assertEqual(self.ledger.counts(),{})
-        # Existing global authority is unchanged; same account still exclusive.
-        broad=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True)
-        self.assertEqual(broad.resolve(NODES[1],{**self.probe,"identity":"5"*64})["state"],"busy")
-        revoked=c.Ledger(self.path,epoch=EPOCH,members=NODES)
-        self.assertEqual(revoked.resolve(NODES[0],{**self.probe,"state":"terminal","outcome":"eligible"})["state"],"released")
-        self.assertEqual(self.ledger.resolve(NODES[0],self.probe)["state"],"replayed")
-
-    def test_expired_or_revoked_scope_denied(self):
-        for scopes in ([],[{**self.scope,"expires_at":"2000-01-01T00:00:00Z"}]):
-            ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_scopes=scopes)
-            with self.assertRaises(ValueError):
-                ledger.resolve(NODES[0],{**self.probe,"issue_identity":IDENT})
+    def seed_old_account(self,ledger):
+        with ledger.transaction() as db:
+            db.execute("INSERT INTO quota_probes VALUES (?,?,?,?,'reserved',NULL,NULL)",
+                       (self.probe["identity"],self.probe["repo"],NODES[1],self.probe["token"]))
 
     def test_clean_start_and_cut_preserve_only_account_authority(self):
         fresh=self.path.with_name("fresh.db")
@@ -327,9 +264,9 @@ class ScopedQuotaTests(unittest.TestCase):
             self.assertEqual(c.main(),0)
             with self.assertRaises(FileExistsError):
                 c.main()
-        ledger=c.Ledger(fresh,epoch=EPOCH,members=NODES,external_enabled=True,quota_enabled=True)
+        ledger=c.Ledger(fresh,epoch=EPOCH,members=NODES,external_enabled=True)
         ledger.resolve(NODES[0],{**intent(),"kind":"external_repository"})
-        ledger.resolve(NODES[1],self.probe)
+        self.seed_old_account(ledger)
         self.assertEqual(ledger.counts(),{"reserved":1})
         class Empty:
             def invoke(self,p):
@@ -341,20 +278,8 @@ class ScopedQuotaTests(unittest.TestCase):
                 return {"node":p["node"],"request_id":p["request_id"],"result":data}
         c.tick(ledger,Empty())
         self.assertEqual(ledger.counts(),{})
-        self.assertEqual(ledger.resolve(NODES[0],{**self.probe,"identity":"4"*64})["state"],"busy")
-
-    def test_withdrawal_before_read_handles_lost_grant(self):
-        scoped={**self.probe,"issue_identity":IDENT}
-        self.ledger.resolve(NODES[0],scoped)
-        withdraw={**self.probe,"state":"terminal","outcome":"unknown","withdraw":True}
-        with self.assertRaises(ValueError):
-            self.ledger.resolve(NODES[1],withdraw)
-        for item in (withdraw,{**withdraw,"identity":"2"*64}):
-            receipt=self.ledger.resolve(NODES[0],item)
-            self.assertEqual(receipt["state"],"released")
-            self.assertNotIn("withdraw",receipt)
-            self.assertEqual(self.ledger.resolve(NODES[0],item),receipt)
-        self.assertEqual(self.ledger.resolve(NODES[0],scoped)["state"],"replayed")
+        with ledger.transaction() as db:
+            self.assertEqual(db.execute("SELECT state FROM quota_probes").fetchone()[0],"reserved")
 
     def test_denied_pending_does_not_block_independent_ack(self):
         self.ledger.resolve(NODES[0],intent())
@@ -371,8 +296,7 @@ class ScopedQuotaTests(unittest.TestCase):
                     data={"node":node,"epoch":EPOCH,"applied":len(p["decisions"])}
                 return {"node":node,"request_id":p["request_id"],"result":data}
         result=c.tick(self.ledger,Wire())
-        self.assertEqual(result[NODES[0]]["quota_denied"],1)
-        self.assertEqual(result[NODES[0]]["unsupported"],1)
+        self.assertEqual(result[NODES[0]]["unsupported"],2)
         self.assertEqual(applied,[])
         self.assertEqual(self.ledger.counts(),{"reserved":1})
 
@@ -381,13 +305,13 @@ class ScopedQuotaTests(unittest.TestCase):
         writer={**intent(),"kind":"external_repository"}
         old.resolve(NODES[0],writer)
         old.resolve(NODES[1],intent("f"*64,repo="1"*64))
-        current=c.Ledger(self.path,epoch=EPOCH,members=NODES,dispatch_retired=True,quota_enabled=True)
+        current=c.Ledger(self.path,epoch=EPOCH,members=NODES,dispatch_retired=True)
         # Gateway transitions preserve account effects without waiting on a destination.
         token="a"*32
         self.assertTrue(current.transition_gate("owner",token)["ready"])
         current.transition_gate("freeze",token)
         current.transition_gate("thaw",token)
-        current.resolve(NODES[1],self.probe)
+        self.seed_old_account(current)
         self.assertTrue(current.transition_gate("owner",token)["ready"])
         with self.assertRaises(ValueError):
             current.resolve(NODES[0],writer)
@@ -425,30 +349,15 @@ class ScopedQuotaTests(unittest.TestCase):
         self.assertEqual(current.counts(),{})
         self.assertTrue(current.transition_gate("owner",token)["ready"])
 
-    def test_gateway_replacement_keeps_account_exclusion_and_token(self):
-        def reopen():
-            return c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True,dispatch_retired=True)
-        old=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True)
-        old.resolve(NODES[0],self.probe)
+    def test_gateway_replacement_carries_legacy_evidence_without_granting(self):
+        current=c.Ledger(self.path,epoch=EPOCH,members=NODES,dispatch_retired=True)
+        self.seed_old_account(current)
         token="d"*32
-        other={**self.probe,"identity":"6"*64,"token":"1"*32}
-        self.assertTrue(reopen().transition_gate("freeze",token)["ready"])
-        self.assertTrue(reopen().transition_gate("status",token)["frozen"])
-        self.assertTrue(reopen().transition_gate("thaw",token)["ready"])
-        self.assertEqual(reopen().resolve(NODES[1],other)["state"],"busy")
-        terminal={**self.probe,"state":"terminal","outcome":"unknown","withdraw":True}
-        with self.assertRaises(ValueError):
-            reopen().resolve(NODES[0],{**terminal,"token":"4"*32})
-        self.assertEqual(reopen().resolve(NODES[0],terminal)["state"],"released")
-        self.assertEqual(reopen().resolve(NODES[1],other)["state"],"reserved")
-        with sqlite3.connect(self.path) as db:
-            db.execute("UPDATE quota_probes SET token='broken' WHERE state='reserved'")
+        for action in ("freeze","status","thaw"):
+            self.assertTrue(current.transition_gate(action,token)["ready"])
+        with current.transaction() as db:
+            self.assertEqual(db.execute("SELECT state FROM quota_probes").fetchone()[0],"reserved")
+            db.execute("UPDATE quota_probes SET token='broken'")
         for action in ("owner","freeze"):
             with self.assertRaises(ValueError):
-                reopen().transition_gate(action,token)
-
-    def test_scope_rejects_other_node_and_duplicate_issue(self):
-        for scopes in ([{**self.scope,"node":NODES[1]}],
-                       [self.scope,{**self.scope,"probe_identity":"5"*64}]):
-            with self.assertRaises(ValueError):
-                c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_scopes=scopes)
+                current.transition_gate(action,token)

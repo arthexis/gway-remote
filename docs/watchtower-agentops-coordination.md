@@ -9,26 +9,12 @@ For a node with old records, an empty decision batch on the pinned route
 asks whether the local cut completed. Only explicit confirmation from that
 node and epoch removes its rows. Silence, an empty snapshot and a lost
 reply never count. No new dispatch depends on cleanup. Retired rows do
-not block gateway updates. Live account effects remain in
-the same database across gateway replacement. The gateway checks active
-identities, membership and account exclusion before carrying them forward.
-A missing or malformed active authorization fails closed. The new process
-can settle a pending withdrawal using the original token. It cannot initiate
-a second read on that account during the transition.
-
-Old binaries requiring central grants cannot start new coordinated work
-until locally upgraded. An older destination may finish an already
-authorized scoped probe. Its pinned node, live issue identity, account,
-probe and expiry must match the existing delegation. This lookup cannot
-create or extend dispatch authority. A supplied but mismatched identity
-always fails. An older relay cannot validate a new local-only acceptance.
-An unsupported message fails closed. Never infer permission from a timeout.
-Only the isolated synthetic canary uses issue-grant exchanges.
-
-The authenticated relay still checks node, epoch and the exact delegated
-quota scope. A pre-read withdrawal closes only its own account-probe token,
-even when the initial response was lost. Running or uncertain account reads
-keep their existing protection. No global lock is acquired for this change.
+not block gateway updates. AgentOps owns quota policy, observation, pacing and resume
+evidence. Remote never requests, authorizes or settles a quota probe.
+Legacy account records remain inert during replacement. Retired quota
+settings grant no authority. Only AgentOps needs updating for local reads.
+A destination with an old binary still requiring grants must upgrade its
+own reader. No corresponding Watchtower upgrade is required.
 
 ## Historical dispatch protocol
 
