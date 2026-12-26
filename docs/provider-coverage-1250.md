@@ -497,3 +497,36 @@ ownership, full sequence and durable retention before sealing it.
 No checkpoint is created by the writer or by rehearsal. No unpaired log
 is compacted. The successor generation identifies its archived prefix.
 Missing archive authority causes refusal at capacity, never eviction.
+
+### Independent initial observation
+
+Use only on the reviewed, installed root-owned supervisor outside the
+executor. The operator pins a separate private review containing initial.
+Invoke the same administrative entry point with --initialize-sha256
+instead of --review-sha256. The ordinary rehearsal rejects initial inputs.
+This command never installs a policy, authorizes I/O or writes a settlement
+index. The supervisor issues a current observation on the third held
+challenge. Only its expired digest is reported after successful teardown.
+
+The independent root inventory and review must have identical initial
+objects with contract held-current-v1, selection, policy, registry,
+expires (the same monotonic deadline_ns), and bindings. For each native
+publisher map each applicable role to a nonempty list of distinct real
+held-writer-v1 operations. The external reference must be one of its
+external_workspace operations. Pin actual programs and manager fragments,
+not fabricated locks or marker files. The inventory reviewer must establish
+that every mapped writer takes the named lock before its first mutation,
+finishes all effects before releasing it, and has no unaccounted delegated
+work. Never enroll unknown, independently detached or noncooperating
+writers. Keep existing separate settlement evidence for other operations.
+AgentOps and LCD require actual appliance receipts. AgentOps also requires
+the privileged Ansible pair. Manager and renderer bindings require units.
+
+The root parent checks its own live child's kernel lock set and namespace,
+separately queries managers, checks the protected registrations, and binds
+each fresh challenge to the reviewed producer sequences and native payloads.
+A transient AgentOps unit or queued job in scope, unstable release, missing
+role, writer proof, lock or digest invalidates the session. No result
+is reusable for a later attempt. The hosted test uses real kernel locks,
+user systemd, a staged Repo release and disposable role bindings. It does
+not establish the appliance's inventory or represent a full Box deployment.

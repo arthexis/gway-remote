@@ -55,7 +55,7 @@ def owner():
             pin = spec["effects"][0]["sequence"]
             tip = box_release_proof.sequence(root, ident(root / ".deploy.lock"), pin)
             samples = {op: [command, r.digest([tip, current])]}
-            live = box_writer_runtime.sample(spec["effects"][1:], spec["writers"], {}, samples,
+            live = box_writer_runtime.sample(spec["effects"][1:], spec["writers"], {"groups": {}}, samples,
                                              spec["deadline_ns"])
             print(json.dumps([samples, live]), flush=True)
 
@@ -94,7 +94,10 @@ def main():
                             programs=[dict(path=str(target), sha256=r.sha(target.read_bytes()))]))
     effects = [dict(method="owner-release-v1", operations=[op], external=roles[0], sequence=sequence),
                dict(method="held-writer-v1", operations=roles, entries=entries)]
-    pins = dict(selection=r.digest(writers), policy=r.digest(roles), registry=r.sha(raw))
+    executable = root / "releases" / revision / "bin/gway-repo-mcp"
+    registration = dict(source_id="repo", revision=revision, executable=str(executable),
+                        argv=[str(executable)])
+    pins = dict(selection=r.digest(writers), policy=r.digest(roles), registry=r.digest(registration))
     deadline = time.monotonic_ns() + 24000000000
     initial = dict(contract="held-current-v1", bindings={op: {role:[role] for role in roles}},
                    expires=deadline, **pins)
@@ -102,6 +105,9 @@ def main():
     data = dict(uid=uid, node=node, boot=r.boot(), registry=pins["registry"], initial=initial,
                 effects=effects, writers=writers, system_units=[])
     directory = Path(subprocess.check_output(["mktemp", "-d", "/run/box-init.XXXXXXXX"], text=True).strip())
+    registered = directory / "repo.json"
+    registered.write_bytes(json.dumps(registration).encode())
+    registered.chmod(0o600)
     path = directory / "inventory"
     path.write_bytes(json.dumps(data).encode())
     path.chmod(0o600)
@@ -117,22 +123,40 @@ def main():
             print(command, file=proc.stdin, flush=True)
         request(json.dumps(spec))
         issuer = r.InitialCheckpoint(proc, spec, pin)
-        for _ in range(3):
+        rejected = r.InitialCheckpoint(proc, spec, pin)
+        assert issuer.checkpoint is None
+        for step in range(3):
             request(revision)
             samples, live = json.loads(proc.stdout.readline())
             challenge = secrets.token_hex(32)
-            issuer.sample(challenge, samples, live, {"publisher:repo": r.sha(raw)})
-        refuse(lambda: issuer.sample(challenge, samples, live, {op:r.sha(raw)}))
+            assert r.inventory(spec, initializing=True) == writers
+            registrations = {op: r.sha(r.protected(registered))}
+            issuer.sample(challenge, samples, live, registrations)
+            if step == 0:
+                rejected.sample(challenge, samples, live, registrations)
+                refuse(lambda: rejected.sample(challenge, samples, live, registrations))
+                assert rejected.closed and rejected.checkpoint is None
+        assert r.HEX.fullmatch(issuer.checkpoint)
+        request("end")
+        assert proc.wait(5) == 0
+        assert r.HEX.fullmatch(issuer.seal())
+        refuse(issuer.seal)
+    with subprocess.Popen(["/usr/bin/python3", "-B", "-m", "tests.support.box_initial_join", "owner"],
+                          text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, **options) as proc:
+        request(json.dumps(spec))
+        request(revision)
+        samples, live = json.loads(proc.stdout.readline())
+        rejected = r.InitialCheckpoint(proc, spec, pin)
         ctl("start")
-        refuse(lambda: r.current_managers(spec))
+        refuse(lambda: rejected.sample(secrets.token_hex(32), samples, live, registrations))
+        assert rejected.closed and rejected.checkpoint is None
         ctl("stop")
         request("unlock")
         assert proc.stdout.readline().strip() == "unlocked"
         refuse(lambda: r.kernel_locks(proc.pid, spec))
         request("end")
         assert proc.wait(5) == 0
-        assert r.HEX.fullmatch(issuer.seal())
-        refuse(issuer.seal)
+        refuse(rejected.seal)
     print("Root held checkpoint verified. Active service, missing lock, incomplete coverage and replay refused")
 
 

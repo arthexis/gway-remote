@@ -264,10 +264,13 @@ class InitialCheckpoint:
         self.observation = None
         self.challenges = set()
         self.closed = False
+        self.checkpoint = None
 
     def sample(self, challenge, samples, live, registrations):
+        check(not self.closed)
+        self.closed = True  # Any exception irreversibly invalidates this session.
         m = self.manifest
-        check(not self.closed and self.proc.poll() is None and challenge not in self.challenges
+        check(HEX.fullmatch(challenge) and self.proc.poll() is None and challenge not in self.challenges
               and m["boot"] == boot() and m["node"] == os.uname().nodename.split(".")[0]
               and time.monotonic_ns() < m["deadline_ns"])
         covered = enroll(m)
@@ -281,12 +284,18 @@ class InitialCheckpoint:
         check(self.observation is None or self.observation == facts)
         self.observation = facts
         self.challenges.add(challenge)
+        if len(self.challenges) >= 3:
+            # Issue while the owner waits on this challenge. After release
+            # only the expired observation digest may leave this process.
+            self.checkpoint = digest(["initial-held-v1", facts, sorted(self.challenges)])
+        self.closed = False
 
     def seal(self):
         check(not self.closed and len(self.challenges) >= 3 and self.observation is not None
               and self.proc.poll() == 0 and time.monotonic_ns() < self.manifest["deadline_ns"])
         self.closed = True
-        return digest(["initial-held-v1", self.observation, sorted(self.challenges)])
+        check(self.checkpoint is not None)
+        return self.checkpoint
 
 
 def inventory(spec, *, initializing=False):
