@@ -158,3 +158,25 @@ WAL capture and restored data are real temporary resources. Before adoption,
 prove that the actual publisher and direct entrypoints cannot cross the
 held boundary and an interrupted publish remains visible after process exit.
 No media operation or replay of historical requests is part of that test.
+
+### Native publisher validation
+
+For Repo, LCD/Sound and AgentOps the reviewed writer identities must bind
+the canonical installer lock for the selected account. LCD uses a shared
+observer lock because an exclusive ancestor lock would itself authorize a
+nested installer. Keep the independent effects witness, including direct
+root writes, partially removed releases, untracked queues and managers.
+A marker can veto capture. Its absence cannot establish coverage.
+
+With reviewed checkouts of gway-repo #32 (666a844e), gway-lcd-sound #154
+(e06dd720) and gway-agent-ops #258 (b0e23a17), put the absolute Repo src,
+LCD scripts and AgentOps package root on PYTHONPATH. Run as a non-root user:
+
+    python3 -B -m tests.support.box_native_writers
+
+This invokes Remote broker.run, Repo's actual publication supervisor,
+AgentOps prune and the LCD prune entrypoint under contention. A disposable
+child exits with 71 inside the publication supervisor after release of the
+reservation. The next reservation must reject its preserved intent.
+The fixture redirects the account, registry and owner state. It does not
+invoke privileged Ansible or establish live service or external writer coverage.

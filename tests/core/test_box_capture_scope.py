@@ -156,3 +156,36 @@ class CaptureTests(unittest.TestCase):
         self.sources.append(replace(self.sources[0], source_id="other"))
         with self.assertRaisesRegex(ValueError, "unmapped-provider"), self.hold():
             self.fail()
+
+    def test_native_publisher_cannot_substitute_unrelated_lock(self):
+        self.rows += (replace(self.rows[0], operation="publisher:repo"),)
+        self.auth = replace(self.auth, writers=self.rows)
+        with self.assertRaisesRegex(ValueError, "wrong-native-lock"), self.hold():
+            self.fail()
+
+    def test_broker_run_cannot_enter_during_capture(self):
+        runner = self.state.parent / "runner"
+        runner.write_text("#!/bin/sh\nexit 1\n")
+        runner.chmod(0o700)
+        declaration = dict(checkout=str(self.state.parent), runner=str(runner), revision="a"*40)
+        with self.hold(), self.assertRaises(BlockingIOError):
+            broker.run("demo", request_id="b"*32, state_dir=self.state,
+                       resolve=lambda _: declaration, jobs=self.jobs)
+
+    def test_native_ledger_of_interrupted_publication_is_preserved(self):
+        from types import SimpleNamespace
+        home = self.state.parent
+        with patch.object(scope.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home))), \
+             patch.object(Path, "home", return_value=home):
+            path = home / scope.NATIVE["publisher:repo"]
+            path.parent.mkdir(mode=0o700, parents=True)
+            path.touch(mode=0o600)
+            self.rows += (replace(self.rows[0], operation="publisher:repo",
+                                  lock=path, identity=identity(path)),)
+            self.auth = replace(self.auth, writers=self.rows)
+            marker = path.parent / ".deploy.pending"
+            with self.assertRaisesRegex(ValueError, "publication-pending"), self.hold():
+                marker.write_bytes(b"unfinished")
+            with self.assertRaisesRegex(ValueError, "publication-pending"), self.hold():
+                self.fail()
+            self.assertEqual(marker.read_bytes(), b"unfinished")

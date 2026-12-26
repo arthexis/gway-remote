@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import stat
@@ -112,6 +113,62 @@ def _named(path, identity, directory=False):
             and not info.st_mode & 0o077, "capture-identity")
 
 
+# Source-owned paths used by the actual installers. An authority must pin
+# the corresponding existing inode separately, even without MCP publication.
+NATIVE = {
+    "publisher:repo": ".local/share/gway-repo/.deploy.lock",
+    "publisher:agentops": ".local/share/gway-agent-ops/.deploy.lock",
+    "publisher:lcd_sound": ".local/state/gway-lcd-sound/deploy.lock",
+}
+
+
+def _native(auth):
+    rows = {w.operation: w for w in auth.writers if w.operation in NATIVE}
+    if not rows:
+        return None
+    home = Path(pwd.getpwuid(auth.uid).pw_dir)
+    require(home == Path.home() and home.resolve(strict=True) == home, "capture-home")
+    for operation, writer in rows.items():
+        require(writer.kind == "publish" and writer.resource == "@base"
+                and writer.lock == home / NATIVE[operation], "wrong-native-lock")
+    return home
+
+
+def _absent(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    raise ValueError("publication-pending")
+
+
+def _native_pending(auth, home):
+    if home is None:
+        return
+    require(_native(auth) == home, "capture-home-changed")
+    share = home / ".local/share"
+    for writer in auth.writers:
+        if writer.operation == "publisher:repo":
+            _absent(writer.lock.parent / ".deploy.pending")
+        elif writer.operation == "publisher:lcd_sound":
+            root = share / "gway-lcd-sound"
+            require(root.resolve(strict=True) == root and root.is_dir()
+                    and root.stat().st_uid == auth.uid and not root.stat().st_mode & 0o022,
+                    "lcd-publication-root")
+            for name in ("activation.pending.json", "renderer-restart.pending", "prune.pending.json"):
+                _absent(root / name)
+        elif writer.operation == "publisher:agentops":
+            root = writer.lock.parent
+            releases = root / "releases"
+            require(releases.resolve(strict=True) == releases and releases.is_dir()
+                    and releases.stat().st_uid == auth.uid and not releases.stat().st_mode & 0o022,
+                    "agentops-release-root")
+            for index, release in enumerate(releases.iterdir()):
+                require(index < 4096 and re.fullmatch("[0-9a-f]{40}", release.name)
+                        and stat.S_ISDIR(release.lstat().st_mode), "unknown-agentops-release")
+                _absent(release / ".agentops-build-pending")
+
+
 @contextmanager
 def reserve(auth, review, requirements, *, jobs, token, witness):
     """Borrow the Jobs freeze. Keep locks through caller teardown, never thaw.
@@ -121,6 +178,7 @@ def reserve(auth, review, requirements, *, jobs, token, witness):
     transitions and incomplete publications. Missing observation is fatal.
     """
     locks = _plan(auth, review, requirements)
+    home = _native(auth)
     state = broker.STATE_DIR
     publication = state / broker.LOCK_NAME
     pid = os.getpid()
@@ -145,8 +203,11 @@ def reserve(auth, review, requirements, *, jobs, token, witness):
             _named(path, identity)
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             stack.callback(os.close, fd)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            held[identity] = path, fd
+            # LCD nested installers treat an ancestor WRITE flock as permission.
+            # A shared observer blocks writers without granting that authority.
+            shared = home is not None and path == home / NATIVE["publisher:lcd_sound"]
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+            held[identity] = path, fd, "READ" if shared else "WRITE"
 
         def guard():
             bound()
@@ -160,21 +221,18 @@ def reserve(auth, review, requirements, *, jobs, token, witness):
                                     for row in catalog), "unmapped-provider")
             current = digest([asdict(source) for source in sorted(sources, key=lambda s: s.source_id)])
             require(current == auth.registry_sha256, "registry-changed")
-            for (dev, ino), (path, fd) in held.items():
+            for (dev, ino), (path, fd, mode) in held.items():
                 _named(path, (dev, ino))
                 info = os.fstat(fd)
                 device = f"{os.major(dev):02x}:{os.minor(dev):02x}:{ino}"
-                expected = ["FLOCK", "ADVISORY", "WRITE", str(pid), device, "0", "EOF"]
+                expected = ["FLOCK", "ADVISORY", mode, str(pid), device, "0", "EOF"]
                 require((info.st_dev, info.st_ino) == (dev, ino) and any(
                     line.startswith("lock:") and line.split()[2:] == expected
                     for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()),
                     "capture-lock-lost")
             bound()
-            try:
-                (state / broker.PENDING).lstat()
-            except FileNotFoundError:
-                return
-            raise ValueError("publication-pending")
+            _absent(state / broker.PENDING)
+            _native_pending(auth, home)
 
         def check():
             nonlocal live
