@@ -42,6 +42,21 @@ class AgentSubmitMcpTests(unittest.TestCase):
         call.assert_called_once_with(self.registration, "submit", ARGS, SUBMIT,
                                      authorized_scope="execute")
 
+    def test_resubmission_forwards_fresh_provider_result_during_publication(self):
+        import tempfile
+        from pathlib import Path
+        from gway_remote.best_effort import appliance_lock
+        results = [{"state": "discarded"}, {"state": "awaiting_dispatch", "at": "provider-time"}]
+        with tempfile.TemporaryDirectory() as directory, patch(
+                "gway_remote.best_effort.DEFAULT_DIR", Path(directory)), patch.object(
+                mcp_agent, "call_source_tool", side_effect=results) as call:
+            with appliance_lock(Path(directory) / "appliance.lock"):
+                for expected in results:
+                    self.assertEqual(mcp_agent.call_tool("agentops__submit", dict(ARGS),
+                                                         authorized_scope="execute"), expected)
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(call.call_args_list[0], call.call_args_list[1])
+
     def test_read_scope_and_legacy_name_never_dispatch(self):
         with patch.object(mcp_agent, "call_source_tool") as call:
             with self.assertRaisesRegex(ValueError, "mcp_execute_scope_required"):
