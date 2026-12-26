@@ -460,7 +460,14 @@ def watchtower_upgrade(revision, label="crm"):
     print(f"watchtower_odoo_{label}_upgrade=staged")
 
 
+def gateway_payload():
+    source = Path(__file__)
+    return source.with_name("gateway_config_transaction.py").read_text() + "\n" + source.read_text()
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1].startswith("watchtower-") and not sys.argv[1].startswith("watchtower-verify"):
+        gateway_transaction()
     upgrades = {"upgrade": "crm", "upgrade-vehicles": "vehicle", "upgrade-quotes": "quote", "upgrade-blog": "blog", "upgrade-preview": "preview"}
     phases = {*upgrades, *("watchtower-" + p for p in upgrades)}
     if len(sys.argv) == 3 and sys.argv[1] in phases:
@@ -475,7 +482,7 @@ def main():
                 or run("hostname", "-s").strip() != b"gway-001"):
             raise PermissionError("unapproved operator")
         output = run(*SSH, "/usr/bin/python3 -I - watchtower-" + phase + " " + revision,
-                     payload=Path(__file__).read_bytes(), timeout=95)
+                     payload=gateway_payload().encode(), timeout=95)
         prefix = f"watchtower_odoo_{label}_upgrade=".encode()
         if output.strip() not in (prefix + b"staged", prefix + b"already_staged"):
             raise RuntimeError("no unique CRM upgrade receipt")
@@ -497,7 +504,7 @@ def main():
     identity = read_approved_identity() if prepared else None
     # Inputs encrypted in the strict host-key-pinned SSH connection; no
     # password in command arguments, environment, workflow inputs or outputs.
-    code = ("IDENTITY = " + repr(identity) + "\n" + Path(__file__).read_text()).encode()
+    code = ("IDENTITY = " + repr(identity) + "\n" + gateway_payload()).encode()
     output = run(*SSH, "/usr/bin/python3 -I - watchtower-" + sys.argv[1], payload=code, timeout=52)
     rules = {
         "prepare": rb"watchtower_odoo_local_prepare=passed",

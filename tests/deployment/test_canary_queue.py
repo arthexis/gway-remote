@@ -18,10 +18,7 @@ class QueueTests(unittest.TestCase):
     def test_https_reads_do_not_wait_for_publication(self):
         import textwrap
         raw = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
-        group = raw.split("concurrency:\n  group: ", 1)[1].splitlines()[0]
-        self.assertIn("inputs.phase != 'verify-enable'", group)
-        for prefix in ("verify-", "preflight-", "inspect-"):
-            self.assertIn(f"startsWith(inputs.phase, '{prefix}')", group)
+        self.assertNotIn("\nconcurrency:", raw)
         snippet = raw.split('          case "$PHASE" in', 1)[1].split(
             "          python3 -IB gway_remote/canary_deploy.py", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
@@ -37,16 +34,12 @@ class QueueTests(unittest.TestCase):
                 self.assertEqual(actual.strip(), "" if read else "writer", phase)
 
     def test_mutating_workflows(self):
-        for name in ("deploy-backend", "agentops-status-https-cutover"):
-            with self.subTest(name=name):
-                raw = (ROOT / f".github/workflows/{name}.yml").read_text()
-                policy = raw.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
-                self.assertIn("  queue: max", policy)
-                self.assertIn("  cancel-in-progress: false", policy)
-                self.assertIn("remote-backend-pair" if name == "deploy-backend" else "watchtower-gateway-service", policy)
-                if name not in ("remote", "appliance-deploy", "deploy-backend"):
-                    self.assertLess(raw.index("operator_deploy_lock_acquire"),
-                                    raw.index("gway_remote/canary_deploy.py"))
+        backend = (ROOT / ".github/workflows/deploy-backend.yml").read_text()
+        self.assertIn("group: remote-backend-pair", backend)
+        self.assertIn("queue: max", backend)
+        self.assertIn("cancel-in-progress: false", backend)
+        raw = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
+        self.assertLess(raw.index("operator_deploy_lock_acquire"), raw.index("gway_remote/canary_deploy.py"))
 
     def test_gateway_publication_scopes(self):
         workflows = {p.stem: p.read_text() for p in (ROOT / ".github/workflows").glob("*.yml")}
@@ -56,18 +49,8 @@ class QueueTests(unittest.TestCase):
         self.assertFalse(participants("gway-001-deployment"))
         self.assertEqual(participants("watchtower-odoo-reader"),
                          {"watchtower-odoo-stage", "watchtower-odoo-local-optin"})
-        service = "watchtower-gateway-service"
-        self.assertEqual(participants(service), {
-            "deploy-backend", "watchtower-odoo-local-optin",
-            "watchtower-routing-window", "agentops-status-https-cutover"})
-        backend = workflows["deploy-backend"]
-        self.assertEqual(backend.count(service), 2)
-        for mode in ("parallel", "sequential"):
-            self.assertIn(f"  deploy-watchtower-{mode}:\n    concurrency:\n      group: {service}\n"
-                          "      cancel-in-progress: false\n      queue: max", backend)
-        https = workflows["agentops-status-https-cutover"]
-        self.assertIn("""contains(fromJSON('["verify-enable","start-worker","stop-worker","restart-v2","restart-v3"]'), inputs.phase) && format('worker-{0}', github.run_id)""", https)
-        self.assertIn("inputs.phase == 'trace-task-status'", https)
+        self.assertFalse(participants("watchtower-gateway-service"))
+        self.assertNotIn("    concurrency:", workflows["deploy-backend"])
         self.assertIn("format('profile-{0}', github.run_id)", workflows["satellite-runtime-profile"])
 
     def test_independent_application_publications(self):
@@ -90,12 +73,7 @@ class QueueTests(unittest.TestCase):
         self.assertIn("inputs.phase == 'node-apply' && format('receiver-{0}', inputs.node)", satellite)
         self.assertIn("inputs.phase == 'node-plan' && format('observation-{0}', github.run_id)", satellite)
         routing = (ROOT / ".github/workflows/watchtower-routing-window.yml").read_text()
-        group = routing.split("concurrency:\n  group: ", 1)[1].splitlines()[0]
-        for operation in ("status_concurrency","ssh_compare","https_compare","outbound_https_canary"):
-            self.assertIn(f"inputs.operation == '{operation}'", group)
-        for operation in ("routing_window","ssh_reuse_trial","ssh_warm_status_trial","ssh_warm_navigation_trial"):
-            self.assertNotIn(operation, group)
-        self.assertIn("format('observation-{0}', github.run_id)", group)
+        self.assertNotIn("\nconcurrency:", routing)
 
     def test_admission_under_lock_after_wait(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(gate, "local", return_value=True), \

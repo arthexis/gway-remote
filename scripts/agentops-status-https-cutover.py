@@ -206,7 +206,7 @@ def remote(phase, spec=None, runtime=RUNTIME):
                      *("watchtower-" + phase for phase in NEXT_ROUTE_PHASES)):
         raise ValueError("unreviewed Watchtower operation")
     # Fixed operator workflow, strict known_hosts, no credential in arguments.
-    script = "SPEC = " + repr(spec) + "\n" + Path(__file__).read_text()
+    script = "SPEC = " + repr(spec) + "\n" + gateway_payload()
     command = 'test "$(id -un)" = ubuntu && /usr/bin/python3 -I - ' + phase + " " + runtime
     limit = 100 if phase.startswith("watchtower-enable-") else 55
     return run(*SSH, command, data=script.encode(), limit=limit)
@@ -1388,8 +1388,18 @@ def next_route_phase(phase, runtime):
     print(receipt, flush=True)
 
 
+def gateway_payload():
+    source = Path(__file__)
+    return source.with_name("gateway_config_transaction.py").read_text() + "\n" + source.read_text()
+
+
 def main():
     phase, runtime = sys.argv[1:]
+    if (phase == "watchtower" or phase.startswith("watchtower-")) and not (
+            phase.startswith(("watchtower-preflight-", "watchtower-inspect-", "watchtower-verify-"))
+            or phase in ("watchtower-evidence", "watchtower-ready-v3",
+                         "watchtower-trace-task-status", "watchtower-task-startup-evidence")):
+        gateway_transaction()
     if phase.removeprefix("watchtower-") in NEXT_ROUTE_PHASES:
         try:
             next_route_phase(phase, runtime)

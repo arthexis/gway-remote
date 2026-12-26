@@ -957,6 +957,11 @@ PY
 fi
 
 if [ "$mode" = start ] || [ "$mode" = start_reuse ] || [ "$mode" = start_warm ] || [ "$mode" = start_navigation ]; then
+  # The reviewed start payload includes the same gateway transaction as
+  # backend publication. Stop delegates to the independent cleanup unit.
+  : "${gateway_guard:?missing gateway transaction}"
+  operator_deploy_lock_acquire existing
+  [ "$(readlink /opt/gway-mcp/current)" = "releases/$sha" ] || exit 3
   health
   [ ! -e "$dropin" ] && [ ! -L "$dropin" ] || exit 3
   if systemctl is-active --quiet "$cleanup.timer"; then
@@ -964,7 +969,11 @@ if [ "$mode" = start ] || [ "$mode" = start_reuse ] || [ "$mode" = start_warm ] 
   fi
   # Arm cleanup before writing the transient override, including if SSH/CI dies.
   sudo -n systemd-run --quiet --unit="$cleanup" --on-active=180s \
-    /bin/sh -ec 'p=/run/systemd/system/gway-mcp-gateway.service.d/96-routing-benchmark.conf
+    /usr/bin/python3 -I -B -c "$gateway_guard
+import sys
+fd = gateway_transaction(cleanup=True)
+os.set_inheritable(fd, True)
+os.execv('/bin/sh', ['/bin/sh', '-ec', *sys.argv[1:]])" 'p=/run/systemd/system/gway-mcp-gateway.service.d/96-routing-benchmark.conf
       if [ -f "$p" ] && [ ! -L "$p" ] && /bin/grep -Fxq "$1" "$p"; then
         /bin/rm -- "$p"
         /bin/systemctl daemon-reload

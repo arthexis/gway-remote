@@ -49,10 +49,6 @@ jobs:
     if: >-
       github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main' &&
       contains(fromJSON('["prepare","reconcile","upgrade","upgrade-vehicles","upgrade-quotes","upgrade-blog","upgrade-preview"]'), inputs.phase)
-    concurrency:
-      group: watchtower-gateway-service
-      queue: max
-      cancel-in-progress: false
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 5
     steps:

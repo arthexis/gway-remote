@@ -1,15 +1,15 @@
 # Deployment admission on gway-001
 
 Only paired backend releases use `remote-backend-pair` to keep baseline,
-publication and verification ordered. Both Watchtower publish jobs also
-use `watchtower-gateway-service` during the service transition. Routing
-experiments, HTTPS gateway changes and Odoo opt-in share that service
-scope. Worker-only writes use the local Remote transaction. Odoo stage and
-reader changes use `watchtower-odoo-reader`. Opt-in needs both because
-prepare and upgrades also stage systemd overrides that a concurrent
-gateway restart could load before compensation completes.
-These scopes queue writers without cancelling active work. A concurrent
-restart can invalidate an observation. Repeat the read to obtain evidence.
+publication and verification ordered. The Watchtower gateway has no Actions queue.
+Its backend, HTTPS and Odoo configuration publishers and routing trial
+start use the existing Watchtower operator descriptor locally. A busy
+transaction fails before configuration changes. The autonomous cleanup
+waits on that descriptor and checks the trial marker before removing it.
+No descriptor is held during measurement. A restart can interrupt the
+sample, which covers only the reported service invocation. Reader staging
+and opt-in retain the Odoo reader scope. Worker changes use the node's
+local Remote transaction.
 
 The system-health task has a separate group. Appliance Report uses
 no deployment queue. Each invocation writes its own private directory,

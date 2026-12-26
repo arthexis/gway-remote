@@ -28,10 +28,6 @@ on:
 run-name: Watchtower routing benchmark · ${{ inputs.request_id }}
 permissions:
   contents: read
-concurrency:
-  group: ${{ (inputs.operation == 'status_concurrency' || inputs.operation == 'ssh_compare' || inputs.operation == 'https_compare' || inputs.operation == 'outbound_https_canary') && format('observation-{0}', github.run_id) || 'watchtower-gateway-service' }}
-  queue: max
-  cancel-in-progress: false
 
 jobs:
   timing:
@@ -59,8 +55,15 @@ jobs:
             ssh_warm_navigation_trial) action=start_navigation ;;
             *) exit 2 ;;
           esac
-          ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
-            gelectriic.com "sh -s -- $action $DEPLOYED_SHA $GITHUB_RUN_ID" < scripts/watchtower-routing-window.sh
+          {
+            cat scripts/operator-deploy-lock.sh
+            echo "gateway_guard=\$(cat <<'GATEWAY_PY'"
+            cat scripts/gateway_config_transaction.py
+            echo 'GATEWAY_PY'
+            echo ')'
+            cat scripts/watchtower-routing-window.sh
+          } | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+            gelectriic.com "sh -s -- $action $DEPLOYED_SHA $GITHUB_RUN_ID"
       - name: Collect routing phase summary
         if: inputs.operation == 'routing_window' || inputs.operation == 'ssh_reuse_trial' || inputs.operation == 'ssh_warm_status_trial' || inputs.operation == 'ssh_warm_navigation_trial'
         shell: bash

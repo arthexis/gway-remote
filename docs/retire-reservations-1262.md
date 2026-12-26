@@ -277,8 +277,11 @@ Drain old workers and pending effects before either upgrade or rollback.
 Older readers cannot see the new per-application pending receipts.
 
 LCD and CSMS workflow calls use their existing appliance queues. Receiver
-installation runs per satellite. Gateway mutation continues to serialize
-with other writers of its service configuration.
+installation runs per satellite. Gateway changes use the gateway's existing local publication transaction
+through verification and compensation. No GitHub Actions group spans
+gateway consumers. Contention can reject a writer. A failed remote
+response is not proof of rollback. Inspect the effective configuration
+before explicitly requesting another change.
 
 The AgentOps HTTPS cutover runs inspections, preflight and read-only
 verification outside gateway publication. Each still checks the approved
