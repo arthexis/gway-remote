@@ -530,3 +530,17 @@ role, writer proof, lock or digest invalidates the session. No result
 is reusable for a later attempt. The hosted test uses real kernel locks,
 user systemd, a staged Repo release and disposable role bindings. It does
 not establish the appliance's inventory or represent a full Box deployment.
+
+### Owner attestation for systemd writers
+
+Box and the provider review the effective configuration and its effect on
+writer exclusion. In the authenticated held-writer-v1 inventory, include
+each approved drop-in in the existing `programs` pins (path and SHA-256)
+alongside the writer executable. Supply their exact systemd order as
+`unit.drop_in_paths`. Omission requires an empty list. Never derive approval
+from the live manager response. Ambiguous whitespace and escaping fail closed.
+
+Remote compares the manager's ordered paths and checks the existing generic
+measurements under exclusion, including file identity across challenges.
+It does not interpret directives or decide which settings are safe to back up.
+The service must still be inactive, drained and free of pending reloads.

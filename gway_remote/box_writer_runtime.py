@@ -45,10 +45,18 @@ def layout(source, writers):
             check(set(pin) == {"path", "sha256"} and HEX.fullmatch(pin["sha256"]))
         unit = entry["unit"]
         if unit is not None:
-            check(set(unit) == {"manager", "name", "fragment_sha256"}
+            check(set(unit) - {"drop_in_paths"} == {"manager", "name", "fragment_sha256"}
                   and unit["manager"] in ("user", "system")
                   and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@-]*\.service", unit["name"])
                   and HEX.fullmatch(unit["fragment_sha256"]))
+            # The owner supplies the effective order and authenticates files
+            # through existing program pins. Never enroll from systemctl.
+            paths = unit.get("drop_in_paths", [])
+            check(type(paths) is list and len(paths) < len(programs))
+            for path in paths:
+                check(type(path) is str and path.startswith("/") and path.isprintable()
+                      and not any(c.isspace() for c in path) and "\\" not in path
+                      and paths.count(path) == 1 and sum(p["path"] == path for p in programs) == 1)
         outcome = entry["outcome"]
         if outcome.get("publisher") in NATIVE:
             check(set(outcome) == {"publisher"} and row["resource"] == "@base")
@@ -115,7 +123,7 @@ def manager(unit, deadline):
         row["Job"] = "0"
     check(set(row) == set(PROPERTIES) and row["Id"] == name
           and row["LoadState"] == "loaded" and row["NeedDaemonReload"] == "no"
-          and row["DropInPaths"] == "" and row["Job"] == "0"
+          and row["DropInPaths"] == " ".join(unit.get("drop_in_paths", [])) and row["Job"] == "0"
           and row["ActiveState"] == "inactive" and row["SubState"] == "dead"
           and row["MainPID"] == row["ControlPID"] == "0"
           and not row["ControlGroup"] and row["KillMode"] in ("control-group", "mixed")
