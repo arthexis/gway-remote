@@ -24,8 +24,9 @@ from .mcp_https_read_contract import (AGENTOPS, NODE, BASE_READS, STATUS_READS, 
                                      COMMIT_CHECKS, WORKFLOW_RUNS, BRANCH_RULES, REPO_CONTEXT_CHECKS, REPO_READS, TASK_LIST, WORKSPACE_STATUS,
                                      LEDGER_PAGES, SCHEDULED_LIST, RECURRING_LIST,
                                      DAILY_HEALTH_STATUS, WORKFLOW_LIST, REPO_PR,
-                                     REPO_ISSUE, WORKFLOW_HEALTH, REVIEW_SUMMARY, OBSERVE_SUMMARY,
-                                     observe_summary_evidence, poll_offers, read_request)
+                                     REPO_ISSUE, REPO_PRS, WORKFLOW_HEALTH, REVIEW_SUMMARY, OBSERVE_SUMMARY,
+                                     observe_summary_evidence, repo_prs_evidence, repo_prs_provider_compatible,
+                                     poll_offers, read_request)
 _PRIVATE_V4 = tuple(ipaddress.IPv4Network(cidr) for cidr in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 PATH = "/internal/agentops-status/v1"
@@ -58,6 +59,7 @@ REPO_FLAGS = {
     WORKFLOW_LIST: "GWAY_REPO_HTTPS_WORKFLOW_LIST",
     REPO_PR: "GWAY_REPO_HTTPS_PR",
     REPO_ISSUE: "GWAY_REPO_HTTPS_ISSUE",
+    REPO_PRS: "GWAY_REPO_HTTPS_PRS",
     WORKFLOW_HEALTH: "GWAY_REPO_HTTPS_WORKFLOW_HEALTH",
     REVIEW_SUMMARY: "GWAY_REPO_HTTPS_REVIEW_SUMMARY",
 }
@@ -203,6 +205,8 @@ class StatusChannel:
                     # Keep the original error/result for the caller. It is not
                     # a successful cutover sample and must never be replayed.
                     outcome = "invalid_summary"
+                elif operation == REPO_PRS and not repo_prs_evidence(slot.result, request_plan["arguments"]):
+                    outcome = "invalid_result"
                 else:
                     outcome = "returned"
                 return slot.result
@@ -556,11 +560,25 @@ def _run_https_execute(operation, arguments, request):
 def _run_https_provider(contract, request):
     from .node_exec_protocol import serve_one
     payload = {"node": NODE, "request_id": request, **contract}
-    response = serve_one(json.dumps(payload).encode(), trusted_relay=True)
+    # Internal-only guard: the node checks the same registered release it will
+    # dispatch, not a prior discovery snapshot or caller-supplied revision.
+    options = {"trusted_relay": True}
+    if contract["provider"] == "repo" and contract["tool"] == "prs":
+        options["require_reviewed_repo_prs"] = True
+    response = serve_one(json.dumps(payload).encode(), **options)
     if (response.get("node") != NODE or response.get("request_id") != request
             or type(response.get("result")) is not dict):
         raise ValueError("invalid outbound read reply")
     return response["result"]
+
+
+def _repo_prs_available():
+    from .mcp_installed_providers import discover_installed_providers
+    try:
+        return repo_prs_provider_compatible(discover_installed_providers())
+    except (OSError, ValueError, TypeError, RuntimeError, RecursionError):
+        # Only withdraw the new offer; other routes retain their own admission.
+        return False
 
 
 def worker_session(connection, read_status=_agentops_status, *, max_age=45, clock=time.monotonic,
@@ -610,7 +628,7 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
         offers = offers | {WORKSPACE_STATUS}
     if task_list:
         offers = offers | {TASK_LIST}
-    poll = {"poll": True, **({"offers": sorted(offers)} if page_reads else {})}
+    advertised = None
     initial_poll = True
     def exchange(value, *, ensure_ascii=True, sending_limit=limit):
         body = json.dumps(value, ensure_ascii=ensure_ascii, separators=(",", ":"), allow_nan=False).encode()
@@ -641,6 +659,15 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
     expires = clock() + max_age
     seen = set()
     while clock() < expires and len(seen) < 256:
+        current = offers
+        if REPO_PRS in current and not _repo_prs_available():
+            current = current - {REPO_PRS}
+        if advertised is not None and advertised != current:
+            # Capabilities are fixed for a TLS connection. Reconnect to publish
+            # a new offer set; no request is outstanding at this point.
+            return
+        advertised = current
+        poll = {"poll": True, **({"offers": sorted(advertised)} if page_reads else {})}
         msg = exchange(poll)
         initial_poll = False
         if msg is None:
@@ -659,7 +686,7 @@ def worker_session(connection, read_status=_agentops_status, *, max_age=45, cloc
         repo_result = page_reads and isinstance(msg["operation"], str) and msg["operation"] in repo_reads
         try:
             if extended_reads:
-                if type(msg["operation"]) is not str or msg["operation"] not in offers:
+                if type(msg["operation"]) is not str or msg["operation"] not in advertised:
                     raise ValueError("operation was not offered")
                 if msg["operation"] == TASK_CANCEL:
                     execute_request(msg["operation"], msg["arguments"], trusted_scope="execute")

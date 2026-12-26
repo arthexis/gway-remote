@@ -1159,6 +1159,7 @@ NEXT_ROUTES = {
     "github-workflow-list": ("github_workflow_list", b"GWAY_REPO_HTTPS_WORKFLOW_LIST=1", b"read"),
     "github-pr": ("github_pr", b"GWAY_REPO_HTTPS_PR=1", b"read"),
     "github-issue": ("github_issue", b"GWAY_REPO_HTTPS_ISSUE=1", b"read"),
+    "github-issue-prs": ("github_issue_prs", b"GWAY_REPO_HTTPS_PRS=1", b"read"),
     "github-workflow-health": ("github_workflow_health", b"GWAY_REPO_HTTPS_WORKFLOW_HEALTH=1", b"read"),
     "github-review-summary": ("github_review_summary", b"GWAY_REPO_HTTPS_REVIEW_SUMMARY=1", b"read"),
     "scheduled-list": ("agentops_scheduled_list", b"GWAY_AGENTOPS_STATUS_SCHEDULED_LIST=1", b"read"),
@@ -1302,6 +1303,37 @@ def advertises_observe_summary(tool):
             and tool.get("inputSchema", {}).get("properties", {}).get("summary_only", {}).get("type") == "boolean")
 
 
+def require_repo_prs_provider(runtime):
+    # The operator script runs in isolation, including when streamed to the
+    # peer. Import only from the exact already-selected immutable node release,
+    # never from the workflow checkout or a Python search path supplied by a caller.
+    if re.fullmatch(r"[0-9a-f]{40}", runtime) is None:
+        raise ValueError("invalid linked-PR cutover runtime")
+    account = pwd.getpwuid(os.geteuid())
+    worker_user = run("/usr/bin/systemctl", "show", "-p", "User", "--value", WORKER).decode().strip()
+    if (os.geteuid() == 0 or account.pw_name != ROLE["node"]
+            or worker_user != account.pw_name or Path.home() != Path(account.pw_dir)):
+        raise PermissionError("linked-PR preflight identity does not match worker")
+    target = "releases/" + runtime
+    if os.readlink(STAGED) != target:
+        raise RuntimeError("unexpected active release")
+    release = STAGED.parent / target
+    bootstrap = """import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import gway_remote
+expected = Path(sys.argv[1]) / "gway_remote/__init__.py"
+if gway_remote.__file__ is None or Path(gway_remote.__file__).resolve() != expected:
+    raise SystemExit(1)
+from gway_remote.mcp_repo_prs_preflight import require_repo_prs_provider
+require_repo_prs_provider()
+print("repo_prs_provider=reviewed")
+"""
+    reply = run("/usr/bin/python3", "-B", "-I", "-c", bootstrap, str(release), limit=15)
+    if reply != b"repo_prs_provider=reviewed\n" or os.readlink(STAGED) != target:
+        raise RuntimeError("reviewed repo provider proof did not match")
+
+
 def next_route_phase(phase, runtime):
     if re.fullmatch(r"[0-9a-f]{40}", runtime) is None:
         raise ValueError("invalid typed-route runtime")
@@ -1314,6 +1346,8 @@ def next_route_phase(phase, runtime):
     verify_runtime(role, runtime)
     if not nested and name == "observe-summary" and action != "rollback":
         require_observe_summary_provider()
+    elif not nested and name == "github-issue-prs" and action != "rollback":
+        require_repo_prs_provider(runtime)
     elif not nested and not name.startswith("github-") and action != "rollback":
         provider = {
             "task-list": TASK_LIST_PROVIDER,

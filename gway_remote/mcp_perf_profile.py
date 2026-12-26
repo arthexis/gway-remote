@@ -12,7 +12,7 @@ TOOLS = frozenset({
     "agentops__recurring_get", "agentops__recurring_list",
     "agentops__workspace_session_status", "agentops__daily_health_status",
     "repo__context", "repo__github_workflow_list", "repo__pr",
-    "repo__issue", "repo__github_workflow_health", "repo__reviews", "agentops__observe",
+    "repo__issue", "repo__prs", "repo__github_workflow_health", "repo__reviews", "agentops__observe",
     "repo__github_workflow_status", "repo__github_workflow_runs",
     "repo__github_commit_checks", "repo__github_branch_effective_rules",
     "odoo__quotation_search", "odoo__crm_opportunity_search", "android__status",

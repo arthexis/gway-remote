@@ -14,6 +14,15 @@ from gway_remote import agentops_status_channel as sc
 from gway_remote.mcp_gateway_federation import FederatedProviders
 
 
+def _repo_registration(revision="ccbc9ef7f95b2c1f0177f5175f1cbefc0d72e820", *, executable=None):
+    from gway_remote.mcp_source_registry import SourceRegistration
+
+    if executable is None:
+        executable = str(Path.home() / ".local/share/gway-repo/releases" /
+                         revision / "bin/gway-repo-mcp")
+    return SourceRegistration("repo", revision, executable, (executable,), "arthe", True)
+
+
 class WireModeTests(unittest.TestCase):
     def test_repo_operations_have_independent_v3_flags(self):
         self.assertEqual(sc.repo_reads_enabled({}), frozenset())
@@ -22,6 +31,103 @@ class WireModeTests(unittest.TestCase):
             self.assertEqual(sc.repo_reads_enabled({**env, flag: "1"}), {op})
             with self.assertRaises(ValueError):
                 sc.repo_reads_enabled({flag: "1"})
+
+    def test_all_known_https_operations_fit_in_one_offer(self):
+        from gway_remote.mcp_https_read_contract import poll_offers
+
+        offers = (sc.TASK_READS | sc.REPO_READS | sc.LEDGER_PAGES |
+                  {sc.TASK_CANCEL, sc.SCHEDULED_GET, sc.RECURRING_GET, sc.WORKSPACE_STATUS,
+                   sc.TASK_LIST, sc.DAILY_HEALTH_STATUS, sc.OBSERVE_SUMMARY})
+        self.assertEqual(len(offers), 24)
+        self.assertEqual(poll_offers(sorted(offers), task_reads=True, task_cancel=True,
+                                    scheduled_get=True, recurring_get=True, repo_reads=sc.REPO_READS,
+                                    workspace_status=True, task_list=True, ledger_pages=sc.LEDGER_PAGES,
+                                    daily_health=True, observe_summary=True), offers)
+
+    def test_repo_prs_offer_requires_current_reviewed_registration(self):
+        with patch("gway_remote.mcp_installed_providers.discover_installed_providers") as discover:
+            reviewed = _repo_registration()
+            legacy = _repo_registration("32a5aee13d02943a893a099cfe895dcea5f60f2f")
+            mismatched = _repo_registration(executable=legacy.executable)
+            for registry, expected in (((), False), ((legacy,), False),
+                                       ((mismatched,), False), ((reviewed, reviewed), False),
+                                       ((reviewed,), True), ((legacy,), False)):
+                discover.return_value = registry
+                with self.subTest(registry=registry):
+                    self.assertIs(sc._repo_prs_available(), expected)
+            discover.side_effect = PermissionError("untrusted registry")
+            self.assertFalse(sc._repo_prs_available())
+
+    def test_repo_prs_dispatch_checks_same_live_registry_and_leaves_ssh_unchanged(self):
+        from gway_remote.node_exec_protocol import serve_one
+        from gway_remote.mcp_https_read_contract import read_request
+
+        args = {"repository": "arthexis/gway-remote", "number": 981}
+        rid = "c" * 32
+        reviewed = (_repo_registration(),)
+        legacy = (_repo_registration("32a5aee13d02943a893a099cfe895dcea5f60f2f"),)
+        result = {"content": [{"type": "text", "text": "synthetic"}]}
+        with (patch("gway_remote.node_exec_protocol.require_account"),
+              patch("gway_remote.node_exec_protocol.socket.gethostname", return_value="gway-001"),
+              patch("gway_remote.mcp_installed_providers.discover_installed_providers") as discover,
+              patch("gway_remote.mcp_node_providers.dispatch_node_provider_request",
+                    return_value=result) as dispatch):
+            discover.return_value = reviewed
+            self.assertTrue(sc._repo_prs_available())
+            # The release changes after it was offered, before dispatch.
+            discover.return_value = legacy
+            with self.assertRaisesRegex(PermissionError, "reviewed repo prs release unavailable"):
+                sc._run_https_read(sc.REPO_PRS, args, rid)
+            dispatch.assert_not_called()
+            discover.return_value = ()
+            with self.assertRaises(PermissionError):
+                sc._run_https_read(sc.REPO_PRS, args, rid)
+            dispatch.assert_not_called()
+            # Ordinary SSH uses the original verb and no HTTPS-only pin.
+            discover.return_value = legacy
+            raw = json.dumps({"node": "gway-001", "request_id": rid,
+                              **read_request(sc.REPO_PRS, args)}).encode()
+            self.assertEqual(serve_one(raw, trusted_relay=True)["result"], result)
+            self.assertIs(dispatch.call_args.args[0], legacy)
+            dispatch.reset_mock()
+            discover.return_value = reviewed
+            self.assertEqual(sc._run_https_read(sc.REPO_PRS, args, rid), result)
+            self.assertIs(dispatch.call_args.args[0], reviewed)
+            self.assertEqual(dispatch.call_args.kwargs["trusted_scope"], "read")
+
+    def test_repo_prs_evidence_rejects_wrong_issue_counts_and_mcp_error(self):
+        from gway_remote.mcp_https_read_contract import repo_prs_evidence
+
+        args = {"repository": "arthexis/GWay-Remote", "number": 981}
+        payload = {"repository": "arthexis/gway-remote", "issue": 981,
+                   "kind": "issue_pull_requests",
+                   "summary": {"pull_requests": 0, "events_scanned": 2, "timeline_truncated": False},
+                   "pull_requests": [], "pull_requests_truncated": False}
+
+        def envelope(value, error=False):
+            return {"content": [{"type": "text", "text": json.dumps(value)}], "isError": error}
+
+        self.assertTrue(repo_prs_evidence(envelope(payload), args))
+        self.assertTrue(repo_prs_evidence(envelope({
+            **payload, "summary": {"pull_requests": 21, "events_scanned": 300, "timeline_truncated": True},
+            "pull_requests": [{"repository": "arthexis/gway-remote", "number": n}
+                              for n in range(1, 21)], "pull_requests_truncated": True,
+        }), args))
+        for changed in ({"issue": 982}, {"repository": "other/gway-remote"},
+                        {"pull_requests_truncated": 0}, {"pull_requests": [{}]},
+                        {"summary": {**payload["summary"], "events_scanned": 301}}):
+            self.assertFalse(repo_prs_evidence(envelope({**payload, **changed}), args))
+        self.assertFalse(repo_prs_evidence(envelope(payload, error=True), args))
+        linked = {**payload, "summary": {**payload["summary"], "pull_requests": 2}}
+        first = {"repository": "arthexis/gway-remote", "number": 17}
+        valid = {"repository": "arthexis/gway-box", "number": 17}
+        self.assertTrue(repo_prs_evidence(envelope({**linked, "pull_requests": [first, valid]}), args))
+        for invalid in ({}, {**first, "number": True}, {**first, "number": -1},
+                        {**first, "repository": "arthexis/.."},
+                        {**first, "repository": "Arthexis/GWay-Remote"}):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(repo_prs_evidence(
+                    envelope({**linked, "pull_requests": [first, invalid]}), args))
 
     def test_ledger_pages_have_separate_flags_and_require_v3(self):
         self.assertEqual(sc.ledger_pages_enabled({}), frozenset())
@@ -415,6 +521,9 @@ class RoutingTests(unittest.TestCase):
                  [repo, {**repo, "limit": 11}, {**repo, "limit": True}, {**repo, "limit": 5, "page": 51}]),
                 ("repo", "issue", sc.REPO_ISSUE, {**repo, "number": 981},
                  [repo, {**repo, "number": True}, {**repo, "number": 981, "path": "."}]),
+                ("repo", "prs", sc.REPO_PRS, {**repo, "number": 981},
+                 [repo, {**repo, "number": True}, {**repo, "number": 2**31},
+                  {**repo, "number": 981, "event_limit": 1000}]),
                 ("repo", "github_workflow_health", sc.WORKFLOW_HEALTH,
                  {**repo, "branch": "main", "limit": 5},
                  [repo, {**repo, "limit": 21}, {**repo, "limit": 5, "page": 2}]),
@@ -905,10 +1014,92 @@ class LoopbackTLS(unittest.TestCase):
                                   (sc.WORKFLOW_LIST, {"limit": 5, "page": 1}),
                                   (sc.REPO_PR, {"number": 977}),
                                   (sc.REPO_ISSUE, {"number": 981}),
+                                  (sc.REPO_PRS, {"number": 981}),
                                   (sc.WORKFLOW_HEALTH, {"limit": 5, "branch": "main"}),
                                   (sc.REVIEW_SUMMARY, {"number": 977, "summary_only": True})):
             self._assert_exact_tls_lookup(operation, "repo_reads",
                                           {"repository": "arthexis/gway-remote", **params}, data)
+
+    def test_repo_prs_changed_revision_reconnects_without_losing_other_offers(self):
+        self.channel.extended_reads = self.channel.page_reads = True
+        self.channel.repo_reads = frozenset({sc.REPO_PRS, sc.REPO_ISSUE})
+        args = {"repository": "arthexis/gway-remote", "number": 981}
+        approved = threading.Event()
+        approved.set()
+        handled = threading.Event()
+
+        def read(op, arguments, _request):
+            self.assertEqual(arguments, args)
+            if op == sc.REPO_PRS:
+                approved.clear()
+            else:
+                self.assertEqual(op, sc.REPO_ISSUE)
+                handled.set()
+            return {"synthetic": True}
+
+        with (patch.object(sc, "_repo_prs_available", side_effect=approved.is_set),
+              ThreadPoolExecutor() as pool):
+            first = self.connect()
+            worker = pool.submit(sc.worker_session, first, extended_reads=True,
+                                 page_reads=True, repo_reads=self.channel.repo_reads,
+                                 read_extended=read)
+            self.assertTrue(self.waiting.wait(2))
+            self.assertEqual(self.channel.call(sc.REPO_PRS, args), {"synthetic": True})
+            # Capability changes cannot be published on an active connection.
+            worker.result(2)
+            first.close()
+            with self.channel._lock:
+                self.assertTrue(self.channel._lock.wait_for(
+                    lambda: not self.channel._active, timeout=2))
+            self.waiting.clear()
+            second = self.connect()
+            worker = pool.submit(sc.worker_session, second, extended_reads=True,
+                                 page_reads=True, repo_reads=self.channel.repo_reads,
+                                 read_extended=read, clock=lambda: 60 if handled.is_set() else 0)
+            self.assertTrue(self.waiting.wait(2))
+            with self.assertRaises(sc.NotDispatched):
+                self.channel.call(sc.REPO_PRS, args)
+            self.assertEqual(self.channel.call(sc.REPO_ISSUE, args), {"synthetic": True})
+            worker.result(2)
+            second.close()
+
+    def test_repo_prs_tls_receipt_preserves_result_and_rejects_invalid_evidence(self):
+        self.channel.extended_reads = self.channel.page_reads = True
+        self.channel.repo_reads = frozenset({sc.REPO_PRS})
+        args = {"repository": "arthexis/gway-remote", "number": 981}
+        base = {"repository": args["repository"], "issue": args["number"],
+                "kind": "issue_pull_requests", "pull_requests_truncated": False,
+                "summary": {"pull_requests": 1, "events_scanned": 1, "timeline_truncated": False},
+                "pull_requests": [{"repository": "arthexis/gway-box", "number": 17}]}
+        for changes, envelope, outcome in (({}, {}, "returned"),
+                                            ({"pull_requests": [{}]}, {}, "invalid_result"),
+                                            ({"issue": 982}, {}, "invalid_result"),
+                                            ({}, {"isError": True}, "invalid_result")):
+            with self.subTest(outcome=outcome, changes=changes, envelope=envelope):
+                connection = self.connect()
+                self.waiting.clear()
+                with ThreadPoolExecutor() as pool, patch("sys.stderr") as stderr:
+                    waiting = pool.submit(self.exchange, connection,
+                        {"poll": True, "offers": [*sorted(sc.BASE_READS), sc.REPO_PRS]}, sc.PATH_V3)
+                    self.assertTrue(self.waiting.wait(2))
+                    pending = pool.submit(self.channel.call, sc.REPO_PRS, args)
+                    status, raw = waiting.result(2)
+                    self.assertEqual(status, 200)
+                    rid = json.loads(raw)["request"]
+                    result = {"content": [{"type": "text", "text": json.dumps({**base, **changes})}],
+                              **envelope}
+                    self.assertEqual(self.exchange(connection, {"request": rid, "result": result},
+                                                   sc.PATH_V3), (204, b""))
+                    self.assertEqual(pending.result(2), result)
+                    evidence = "".join(str(call.args[0]) for call in stderr.write.call_args_list)
+                    self.assertIn("operation=github_issue_prs outcome=" + outcome, evidence)
+                    self.assertNotIn(args["repository"], evidence)
+                    self.assertNotIn("arthexis/gway-box", evidence)
+                    self.assertNotIn(rid, evidence)
+                connection.close()
+                with self.channel._lock:
+                    self.assertTrue(self.channel._lock.wait_for(
+                        lambda: not self.channel._active, timeout=2))
 
     def test_observe_summary_requires_both_https_opt_ins(self):
         self.channel.extended_reads = self.channel.page_reads = True
@@ -977,7 +1168,8 @@ class LoopbackTLS(unittest.TestCase):
                 handled.set()
                 return synthetic
 
-            with ThreadPoolExecutor() as pool:
+            with (patch.object(sc, "_repo_prs_available", return_value=True),
+                  ThreadPoolExecutor() as pool):
                 worker = pool.submit(sc.worker_session, connection, extended_reads=True,
                                      page_reads=True, **options,
                                      read_extended=lambda op, a, r: read(op, a, r) if op == operation
