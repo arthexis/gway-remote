@@ -238,6 +238,13 @@ def deadline(*_):
 
 
 def exercise(message, jobs, exchange):
+    with held_observation(message, jobs, exchange) as guard:
+        guard()
+
+
+@contextmanager
+def held_observation(message, jobs, exchange, *, operator_fd=None):
+    """Continuous owner checks. No persisted or transferable admission token."""
     from . import box_capture_scope as scope
     from . import mcp_deployment_broker as broker
     spec, review, plan, end = message
@@ -288,8 +295,9 @@ def exercise(message, jobs, exchange):
         raise RuntimeError("executor unavailable")
     try:
         signal.setitimer(signal.ITIMER_REAL, max(0.001, (end-time.monotonic_ns())/1e9))
-        with scope.reserve(auth, review, plan, jobs=jobs, token=token, witness=witness) as guard:
-            guard()
+        with scope.reserve(auth, review, plan, jobs=jobs, token=token, witness=witness,
+                           operator_fd=operator_fd) as guard:
+            yield guard
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         scope._named(jobs.path, auth.ledger_id)
@@ -394,8 +402,13 @@ def _handshake(channel, message, verify, stack):
     send(channel, message)
     challenges = set()
     baseline = None
-    for _ in range(3):
-        challenge, samples, live = receive(channel)
+    while True:
+        response = receive(channel)
+        if response == "released":
+            check(len(challenges) >= 3)
+            break
+        check(len(challenges) < 4096 and time.monotonic_ns() < end)
+        challenge, samples, live = response
         expected = [op for source in spec.get("runtime", []) for op in source["operations"]]
         check(type(live) is dict and len(live) == len(expected) and set(live) == set(expected)
               and all(HEX.fullmatch(value) for value in live.values()))
@@ -419,7 +432,6 @@ def _handshake(channel, message, verify, stack):
         observed = verify()
         check(time.monotonic_ns() < end)
         send(channel, [challenge, digest(plan), digest(spec), observed])
-    check(receive(channel) == "released")
     check(time.monotonic_ns() < end)
 
 

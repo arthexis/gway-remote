@@ -1,4 +1,5 @@
 """Private socket with real executor transaction, kernel locks and cleanup."""
+from contextlib import contextmanager
 from dataclasses import asdict
 import fcntl
 import os
@@ -21,6 +22,10 @@ class Rehearsal(unittest.TestCase):
         case = self.case = fixture.CaptureTests("test_both_modes")
         self.addCleanup(case.doCleanups)
         case.setUp()
+        self.bind(case)
+
+    def bind(self, case):
+        self.case = case
         case.jobs.thaw_admission(case.token)
         case.jobs = r.existing_jobs(fixture.identity(case.jobs.path), case.jobs.path, max_active=1)
         case.review["selection_sha256"] = "f"*64
@@ -48,6 +53,11 @@ class Rehearsal(unittest.TestCase):
         self.addCleanup(signal.signal, signal.SIGALRM, old)
 
     def pair(self, verify, seconds=5):
+        with self.session(verify, seconds) as (message, exchange):
+            r.exercise(message, self.case.jobs, exchange)
+
+    @contextmanager
+    def session(self, verify, seconds=5):
         case = self.case
         errors = []
         message = [self.spec, case.review, case.plan, time.monotonic_ns()+int(seconds*1e9)]
@@ -68,7 +78,7 @@ class Rehearsal(unittest.TestCase):
                         r.send(channel, nonce)
                         return r.receive(channel)
 
-                    r.exercise(r.receive(channel), case.jobs, exchange)
+                    yield r.receive(channel), exchange
                     r.send(channel, "released")
             finally:
                 thread.join(3)
@@ -80,6 +90,22 @@ class Rehearsal(unittest.TestCase):
         jobs = self.case.jobs
         self.assertTrue(jobs.try_freeze_idle_for_maintenance(self.case.token))
         jobs.thaw_admission(self.case.token)
+
+    def test_must_hold_exact_operator_description(self):
+        lock = self.spec["writers"][-1]["lock"]
+        with open(lock, "rb") as fd:
+            with self.assertRaisesRegex(ValueError, "capture-lock-lost"), self.session(
+                    lambda: self.spec["writers"]) as (message, exchange):
+                with r.held_observation(message, self.case.jobs, exchange, operator_fd=fd.fileno()):
+                    self.fail("borrowed unlocked operator descriptor")
+            self.free()
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(ValueError, "capture-lock-lost"), self.session(
+                    lambda: self.spec["writers"]) as (message, exchange):
+                with r.held_observation(message, self.case.jobs, exchange, operator_fd=fd.fileno()) as check:
+                    check()
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            self.free()
 
     def test_success(self):
         for mode in ("manual", "scheduled"):

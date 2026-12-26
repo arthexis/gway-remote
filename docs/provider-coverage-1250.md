@@ -359,3 +359,29 @@ under the scoped locks, checks WAL recovery and verifies historical refusal
 before and after. Runtime use still requires the actual covered writers
 and independent settlement evidence. This PR does not switch the installed
 backup gate.
+
+### Continuous observations through candidate verification
+
+The owner context held_observation uses the same scoped reservation and
+private socket for each check. The supervisor rechecks protected evidence
+on every fresh challenge until release (3 to 4096 challenges within the
+original deadline). The installed rehearsal exercises three and exits
+without opening a device. When Box already owns the deployment flock,
+the same process can lend its descriptor. The guard checks the exact
+reviewed inode, effective owner and kernel WRITE lock under the current
+PID on entry, each recheck and exit. It never releases the caller's lock.
+An unlocked descriptor, foreign lock or loss of continuity invalidates
+the observation.
+
+The disposable join uses the actual Box coordinator, the executor ledger,
+the original deployment lock, a synthetic single publisher with separate
+intent/settlement files, a private supervisor socket and a WAL database.
+It substitutes the protected file reader and installed registry in the
+fixture account. A superseded unknown and an unverified terminal are both
+preserved, neither is eligible for archival. A held writer or unmatched
+intent refuses before base construction. Both triggers verify a candidate
+only for a settled, protected fixture. This does not authorize production
+capture or attest external writers. Before field use the installer must
+supply the independent writer inventory and current external settlement
+source required by inventory() and effects(). A reviewer cannot derive
+those from the selected paths, a quiet service or an empty journal.

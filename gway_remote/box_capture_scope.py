@@ -173,7 +173,7 @@ def _native_pending(auth, home):
 
 
 @contextmanager
-def reserve(auth, review, requirements, *, jobs, token, witness):
+def reserve(auth, review, requirements, *, jobs, token, witness, operator_fd=None):
     """Borrow the Jobs freeze. Keep locks through caller teardown, never thaw.
 
     The trusted inventory witness runs under exclusion and returns the exact
@@ -201,9 +201,21 @@ def reserve(auth, review, requirements, *, jobs, token, witness):
         bound()
         transition = stack.enter_context(broker._transition_scope(state, exclusive=True))
         held = {}
+        operator = next((w for w in auth.writers if w.operation == "operator-deployment"), None)
+        if operator_fd is not None:
+            require(type(operator_fd) is int and operator_fd >= 3 and operator is not None
+                    and operator.resource == "@base" and operator.kind == "publish"
+                    and operator.lock == Path(pwd.getpwuid(auth.uid).pw_dir) /
+                    ".local/state/gway-remote/deploy.lock", "operator-binding")
         for path, identity in [(publication, auth.publication_id), *sorted(locks.items())]:
             require(identity not in held, "capture-lock-alias")
             _named(path, identity)
+            if operator_fd is not None and path == operator.lock:
+                # A second open would conflict with Box itself. Never duplicate,
+                # unlock or close its descriptor. The kernel FLOCK, owner PID,
+                # path and inode are verified before any observation and on exit.
+                held[identity] = path, operator_fd, "WRITE"
+                continue
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             stack.callback(os.close, fd)
             # LCD nested installers treat an ancestor WRITE flock as permission.
