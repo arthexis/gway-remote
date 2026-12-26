@@ -447,3 +447,24 @@ The boot of the current rehearsal is checked separately. No matching files
 can be issued for an installation predating the producer. Never backfill.
 The pair covers only the playbook's manifest operation. Preserve the
 independent external inventory for every other direct or delegated writer.
+
+### Additional base writers
+
+The private review and independent inventory must agree on local_publications.
+Enroll reports for the diagnostic archive and publication tree, and catalog
+for the repository catalog. Each entry has path and identity [device,inode].
+The site with both intersections must include both. Never skip enrollment
+because a timer is inactive. Verify the installed program versions and
+effective directories before approving these bindings.
+
+* Reports uses the existing /var/lib/ocpp-reports/diagnostics directory
+  inode, owned by ocpp-reports. Require ocpp-reports #363 on the import
+  CLI, HTTP handler and publication paths before relying on this lock.
+  Refuse staged or previous publication trees. The base database discovery
+  and native restore check remain required for index.sqlite3.
+* Catalog uses the selected account's .local/state/arthexis-catalog/refresh.lock
+  from sync-repository-catalog.py. Refuse a different effective XDG root
+  or group-writable lock. The catalog's typed files retain their Box proofs.
+
+These holds exclude concurrent transitions. They cannot certify a completed
+rollback, a remote delivery or completeness of the publisher inventory.

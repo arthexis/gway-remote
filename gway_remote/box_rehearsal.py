@@ -124,7 +124,10 @@ def inventory(spec):
     raw = protected(Path(spec["inventory_path"]))
     check(sha(raw) == spec["inventory_sha256"])
     row = parse(raw)
-    check(set(row) == {"node", "boot", "uid", "registry", "writers", "system_units", "effects"}
+    keys = {"node", "boot", "uid", "registry", "writers", "system_units", "effects"}
+    if "local_publications" in spec:
+        keys.add("local_publications")
+    check(set(row) == keys
           and all(digest(value) == digest(spec[key]) for key, value in row.items()))
     effects(row)
     return row["writers"]
@@ -549,6 +552,76 @@ def admin_hold(binding):
         os.close(fd)
 
 
+@contextmanager
+def local_publications(bindings, account):
+    # These two existing writers affect the reviewed local-system base.
+    # The independent inventory fixes the actual inode and scope.
+    # This is a contention and continuity check, not a cleanup receipt.
+    expected = {
+        "reports": (Path("/var/lib/ocpp-reports/diagnostics"),
+                    "ocpp-reports", True),
+        "catalog": (Path(account.pw_dir) / ".local/state/arthexis-catalog/refresh.lock",
+                    account.pw_name, False),
+    }
+    check(type(bindings) is dict and set(bindings) <= set(expected))
+
+    def check_enrollment():
+        # An existing producer at an unbound canonical path is a conflict.
+        # Missing paths cannot cancel a binding in the reviewed inventory.
+        for name, (path, _, _) in expected.items():
+            if name not in bindings:
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    continue
+                raise ValueError("local publisher omitted")
+
+    check_enrollment()
+    with ExitStack() as stack:
+        held = []
+        for name in sorted(bindings):
+            path, owner, folder = expected[name]
+            uid = pwd.getpwnam(owner).pw_uid
+            binding = bindings[name]
+            check(path.resolve(strict=True) == path and str(path) == binding["path"])
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW |
+                         (os.O_DIRECTORY if folder else 0))
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            check(uid > 0 and info.st_uid == uid and not info.st_mode & 0o002
+                  and [info.st_dev, info.st_ino] == binding["identity"]
+                  and (stat.S_ISDIR(info.st_mode) if folder else
+                       stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o020))
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held.append((fd, path, info))
+
+        def verify():
+            check_enrollment()
+            for fd, path, info in held:
+                check(path.resolve(strict=True) == path and os.path.samestat(info, path.lstat())
+                      and info.st_ctime_ns == os.fstat(fd).st_ctime_ns)
+                device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+                check(any(line.startswith("lock:") and line.split()[2:] ==
+                          ["FLOCK", "ADVISORY", "WRITE", str(os.getpid()), device, "0", "EOF"]
+                          for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()))
+            if "reports" not in bindings:
+                return
+            public = Path("/var/lib/ocpp-reports/diagnostics-public")
+            try:
+                public_info = public.lstat()
+            except FileNotFoundError:
+                return
+            check(stat.S_ISDIR(public_info.st_mode) and public.resolve(strict=True) == public)
+            with os.scandir(public) as scan:
+                for i, item in enumerate(scan):
+                    check(i < 4096 and not item.name.startswith(".staged-")
+                          and not item.name.endswith(".previous"))
+
+        verify()
+        yield verify
+        verify()
+
+
 def run(pin, stage):
     check(os.getresuid() == (0, 0, 0) and sys.flags.isolated and sys.dont_write_bytecode
           and HEX.fullmatch(pin))
@@ -595,7 +668,8 @@ def run(pin, stage):
     spec["native"] = [source["operations"][0] for source in manifest["effects"]
                       if source.get("method") == "owner-release-v1"]
     stage[0] = "package-or-admin-lock"
-    with packages.hold_debian_packages() as held, admin_hold(manifest["admin"]) as admin:
+    with (packages.hold_debian_packages() as held, admin_hold(manifest["admin"]) as admin,
+          local_publications(manifest["local_publications"], account) as local):
         def verify():
             stage[0] = "continuity"
             held.recheck()
@@ -603,7 +677,9 @@ def run(pin, stage):
             check(protected(path) == raw and project(box, manifest) == (review, plan)
                   and time.monotonic_ns() < manifest["deadline_ns"])
             stage[0] = "writer-inventory-or-effects"
+            local()
             rows = inventory(manifest)
+            local()
             admin()
             held.recheck()
             stage[0] = "owner-or-release"
