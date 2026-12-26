@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from gway_remote.mcp_source_registry import SourceRegistration
-from gway_remote import box_capture_scope as scope
+from tests.support.legacy_box import box_capture_scope as scope
 from gway_remote import mcp_deployment_broker as broker
 
 
@@ -31,7 +31,8 @@ class CaptureTests(unittest.TestCase):
         selected = patch.object(broker, "STATE_DIR", self.state)
         selected.start()
         self.addCleanup(selected.stop)
-        self.jobs = broker.Jobs(root / "jobs.sqlite3")
+        from tests.support.legacy_box.worker import Jobs
+        self.jobs = Jobs(root / "jobs.sqlite3")
         self.token = "c"*32
         self.assertTrue(self.jobs.try_freeze_idle_for_maintenance(self.token))
         self.jobs.path.chmod(0o600)

@@ -8,7 +8,7 @@ import tempfile
 
 from gway_agent_ops import release_effect, release_state
 from gway_repo import release_guard
-from gway_remote.box_release_proof import sequence
+from tests.support.legacy_box.box_release_proof import sequence
 
 
 def rejected(call):

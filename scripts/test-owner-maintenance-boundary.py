@@ -14,8 +14,8 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from gway_remote.node_exec_worker import Jobs
-from gway_remote import node_exec_update_gate as gate
+from tests.support.legacy_box.worker import Jobs
+from tests.support.legacy_box import gate
 from gway_agent_ops import background, workspace_access, capacity, dispatch as owner_dispatch, coordination
 from gway_agent_ops import maintenance_boundary as owner_boundary
 from gway_remote import node_exec_identity, mcp_deployment_broker

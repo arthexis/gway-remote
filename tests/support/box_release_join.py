@@ -6,7 +6,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from gway_remote import box_rehearsal as r
+from tests.support.legacy_box import box_rehearsal as r
 from gway_remote.mcp_source_registry import SourceRegistration
 from tests.core.test_box_capture_scope import identity
 from tests.core.test_box_rehearsal import Rehearsal

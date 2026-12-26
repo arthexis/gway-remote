@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class QueueTests(unittest.TestCase):
     def test_mutating_workflows(self):
-        for name in ("deploy-backend", "appliance-deploy", "remote", "gway-box-timer-deploy",
+        for name in ("deploy-backend", "remote", "gway-box-timer-deploy",
                      "agentops-status-https-cutover", "aeon-score-deploy", "webos-tv-deploy",
                      "ocpp-simulator-deploy"):
             with self.subTest(name=name):
@@ -28,6 +28,15 @@ class QueueTests(unittest.TestCase):
                 if name not in ("remote", "appliance-deploy", "deploy-backend"):
                     self.assertLess(raw.index("operator_deploy_lock_acquire"),
                                     raw.index("gway_remote/canary_deploy.py"))
+
+    def test_only_passive_report_and_receiver_plan_leave_deployment_queue(self):
+        for name, selector, operation in (
+                ("watchtower-routing-window", "operation", "status_concurrency"),
+                ("satellite-runtime-profile", "phase", "node-plan")):
+            workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
+            group = workflow.split("concurrency:\n  group: ", 1)[1].splitlines()[0]
+            self.assertEqual(group, "${{ inputs." + selector + " == '" + operation +
+                             "' && format('observation-{0}', github.run_id) || 'gway-001-deployment' }}")
 
     def test_admission_under_lock_after_wait(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(gate, "local", return_value=True), \

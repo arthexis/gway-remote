@@ -10,33 +10,44 @@ from unittest.mock import patch
 
 from gway_remote import broker_generation as generation
 from gway_remote import mcp_deployment_broker as broker
-from tests.core import test_box_capture_scope as fixture
+from pathlib import Path
+import tempfile
 
 
 class Generation(unittest.TestCase):
     def setUp(self):
-        case = self.case = fixture.CaptureTests("test_both_modes")
-        self.addCleanup(case.doCleanups)
-        case.setUp()
-        case.jobs.thaw_admission(case.token)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.state = root / "broker"
+        self.state.mkdir(mode=0o700)
+        self.jobs = broker.Jobs(root / "jobs.sqlite3")
+        self.token = "c"*32
+        with self.jobs.connection():
+            pass
+        self.jobs.path.chmod(0o600)
+        (self.state / broker.LOCK_NAME).touch(mode=0o600)
+        self.prepare_request()
+
+    def prepare_request(self):
         self.rid = "e"*32
-        self.root = case.state.parent
+        self.root = self.state.parent
         self.operator = self.root / "operator.lock"
         self.operator.touch(mode=0o600)
         runner = self.root / "publish"
         runner.write_text("#!/bin/sh\nexit 87\n")
         runner.chmod(0o700)
         decl = dict(checkout=str(self.root), runner=str(runner), revision="a"*40)
-        self.opts = dict(state_dir=case.state, jobs=case.jobs, resolve=lambda _: decl)
+        self.opts = dict(state_dir=self.state, jobs=self.jobs, resolve=lambda _: decl)
         with patch.object(broker, "_require_current_package"):
             broker.accept("demo", self.rid, expected_revision="a"*40,
                           spawn=lambda *a, **kw: None, **self.opts)
-        self.path = broker._request_path(self.rid, case.state)
+        self.path = broker._request_path(self.rid, self.state)
         self.raw = self.path.read_bytes()
-        self.pin = generation.preview(case.state, self.rid)["approval"]
+        self.pin = generation.preview(self.state, self.rid)["approval"]
 
     def revoke(self):
-        return generation.revoke(self.case.state, self.case.jobs, self.rid, self.pin, self.operator)
+        return generation.revoke(self.state, self.jobs, self.rid, self.pin, self.operator)
 
     def verify_retired(self):
         result = self.revoke()
@@ -55,11 +66,8 @@ class Generation(unittest.TestCase):
         with self.assertRaises(PermissionError):
             broker.worker("demo", self.rid, **self.opts)
         self.assertEqual(self.path.read_bytes(), saved)
-        self.assertTrue(self.case.jobs.try_freeze_idle_for_maintenance(self.case.token))
-        self.assertFalse(broker.maintenance_broker_idle(self.case.token, jobs=self.case.jobs,
-                                                       state_dir=self.case.state))
 
-    def test_restart_and_capture_independence(self):
+    def test_restart_preserves_revocation(self):
         self.verify_retired()
         # Fresh interpreter, legacy broker claim path without the new module.
         script = """import sys
@@ -71,33 +79,21 @@ except PermissionError as exc:
     if str(exc) == 'deployment worker already claimed':
         sys.exit(0)
 raise SystemExit(1)"""
-        subprocess.run([sys.executable, "-B", "-c", script, str(self.case.state), self.rid],
+        subprocess.run([sys.executable, "-B", "-c", script, str(self.state), self.rid],
                        check=True, timeout=5)
-        with self.case.hold() as check:
-            check()
-        with self.assertRaisesRegex(ValueError, "capture-expired"), self.case.hold() as check:
-            check()
-            self.case.effects = ("unfinished-publication",)
-            with self.assertRaises(ValueError):
-                check()
-            self.case.effects = ()
-            with self.assertRaises(ValueError):
-                check()
-            # Invalidated scope must also reject teardown.
 
     def test_busy_locks_lease_and_pending(self):
-        case = self.case
-        for path in (case.state / broker.LOCK_NAME, self.operator,
-                     case.state / (".request-lock-" + self.path.stem)):
+        for path in (self.state / broker.LOCK_NAME, self.operator,
+                     self.state / (".request-lock-" + self.path.stem)):
             path.touch(mode=0o600, exist_ok=True)
             with path.open() as fd, self.assertRaises(BlockingIOError):
                 fcntl.flock(fd, fcntl.LOCK_EX)
                 self.revoke()
-        case.jobs.freeze_admission(case.token)
+        self.jobs.freeze_admission(self.token)
         with self.assertRaises(ValueError):
             self.revoke()
-        case.jobs.thaw_admission(case.token)
-        (case.state / broker.PENDING).touch(mode=0o600)
+        self.jobs.thaw_admission(self.token)
+        (self.state / broker.PENDING).touch(mode=0o600)
         with self.assertRaises(ValueError):
             self.revoke()
         self.assertEqual(self.path.read_bytes(), self.raw)
@@ -124,7 +120,7 @@ raise SystemExit(1)"""
         with patch.object(broker, "_write_receipt", side_effect=OSError), self.assertRaises(OSError):
             self.revoke()
         self.assertEqual(self.path.read_bytes(), self.raw)
-        with broker._transition_scope(self.case.state), self.assertRaises(BlockingIOError):
+        with broker._transition_scope(self.state), self.assertRaises(BlockingIOError):
             self.revoke()
         self.path.write_bytes(self.raw + b" ")
         with self.assertRaises(ValueError):
@@ -143,4 +139,3 @@ raise SystemExit(1)"""
             self.revoke()
         with self.assertRaises(PermissionError):
             broker._run_worker("demo", self.rid, **self.opts)
-

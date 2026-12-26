@@ -70,15 +70,26 @@ def diagnose(name=None, *, directory=None, lines=30):
         raise ValueError("lines must be between 1 and 100")
     report = status() if directory is None else status(directory)
     selected = [c for c in report["components"] if name is None or c["name"] == name]
+    def recent(target):
+        return read_log(name=target, lines=lines) if directory is None else read_log(directory, name=target, lines=lines)
+
+    return diagnose_snapshot({**report, "components": selected}, recent)
+
+
+def diagnose_snapshot(report, recent, *, concurrent_report=False):
+    """Use the same catalog-validated attempt rows and log identities as the caller."""
     findings = []
-    for component in selected:
+    for component in report["components"]:
         item = dict(component)
         target = item["name"]
-        # No directory override means the actual local appliance journal.
-        snippet = read_log(name=target, lines=lines) if directory is None else read_log(directory, name=target, lines=lines)
+        snippet = recent(target)
         item["recent_installer_log"] = sanitize(snippet or "")[-MAX_OUTPUT:]
         item["systemd"] = _systemd(probe_for(target).service)
-        item["diagnosis"], item["diagnosis_reason"] = classify(item, item["systemd"])
+        if concurrent_report and item.get("installation") == "unknown":
+            item["diagnosis"] = "unknown"
+            item["diagnosis_reason"] = "No terminal installer result was observed"
+        else:
+            item["diagnosis"], item["diagnosis_reason"] = classify(item, item["systemd"])
         findings.append(item)
     return {"schema": "gway-remote/diagnosis/v1", "node": report["node"],
             "checked_at": report["checked_at"], "components": findings}

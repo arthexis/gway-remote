@@ -29,7 +29,7 @@ run-name: Watchtower routing benchmark · ${{ inputs.request_id }}
 permissions:
   contents: read
 concurrency:
-  group: gway-001-deployment
+  group: ${{ inputs.operation == 'status_concurrency' && format('observation-{0}', github.run_id) || 'gway-001-deployment' }}
   queue: max
   cancel-in-progress: false
 

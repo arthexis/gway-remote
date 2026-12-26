@@ -122,20 +122,30 @@ def locked(path):
         os.close(fd)
 
 
-@contextmanager
-def transaction():
+def publication_checks():
+    """Validate the actual publishing process, including its approved checkout."""
     if not local():
         if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_NAME") == NODE:
             raise RuntimeError("unexpected deployment hostname")
+        return
+    if Path.home() != Path(pwd.getpwuid(os.geteuid()).pw_dir):
+        raise PermissionError("unexpected deployment home")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        revision()
+    health()
+
+
+@contextmanager
+def transaction():
+    if not local():
+        publication_checks()
         yield
         return
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
     if Path.home() != home:
         raise PermissionError("unexpected deployment home")
     with locked(home / ".local/state/gway-remote/deploy.lock"):
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            revision()
-        health()
+        publication_checks()
         yield
 
 

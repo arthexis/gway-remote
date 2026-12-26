@@ -7,7 +7,7 @@ Neither this module nor its audit is a source of maintenance evidence.
 """
 import argparse
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -20,8 +20,48 @@ import sqlite3
 import stat
 
 from . import mcp_deployment_broker as broker
-from .box_rehearsal import boot, existing_jobs, parse
-from .box_capture_scope import digest
+
+
+def digest(value):
+    raw = json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False)
+    return hashlib.sha256((raw + "\n").encode("ascii")).hexdigest()
+
+
+def unique(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs))
+    return result
+
+
+def parse(data):
+    return json.loads(data, object_pairs_hook=unique)
+
+def boot():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def existing_jobs(expected, *args, **kwargs):
+    from .node_exec_worker import Jobs
+
+    class ExistingJobs(Jobs):
+        @contextmanager
+        def connection(self, *, observe=False):
+            # No creation, migration, recovery or capacity publication.
+            require(not observe)
+            self._validate_dir()
+            require(identity(self.path) == expected)
+            db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=1)
+            try:
+                require(identity(self.path) == expected)
+                db.row_factory = sqlite3.Row
+                require(db.execute("SELECT 1 FROM gway_exec_schema_stamp,pragma_schema_version "
+                                 "WHERE namespace='node_jobs' AND revision=3 AND cookie=schema_version").fetchone())
+                with db:
+                    yield db
+            finally:
+                db.close()
+
+    return ExistingJobs(*args, **kwargs)
 
 
 def require(ok):
@@ -123,7 +163,7 @@ def revoke(state, jobs, rid, approval, operator_lock):
         db = stack.enter_context(active.connection())
         db.execute("BEGIN IMMEDIATE")
         require(not db.execute("SELECT 1 FROM job_admission_gate").fetchone()
-                and active._maintenance_ledger_idle(db))
+                and active._executor_idle(db))
         # May not yet exist when the manager has queued a worker. Use the
         # worker's own permanent inode, never unlink or substitute a lock.
         checks.append(hold(stack, state / (".request-lock-" + path.stem), create=True))

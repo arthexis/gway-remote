@@ -16,20 +16,45 @@ on:
 run-name: Watchtower Odoo read · ${{ inputs.phase }} · ${{ inputs.request_id }}
 permissions:
   contents: read
-concurrency:
-  group: gway-001-deployment
-  queue: max
-  cancel-in-progress: false
 jobs:
-  optin:
-    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
+  verify:
+    if: >-
+      github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["verify","verify-vehicles","verify-quotes","verify-blog","verify-preview"]'), inputs.phase)
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Prepare or verify only the approved local opportunity read
+      - name: Read only the current gateway invocation
+        shell: bash
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(id -un)" = arthe
+          case "$PHASE" in
+            verify|verify-vehicles|verify-quotes|verify-blog|verify-preview) ;;
+            *) exit 2 ;;
+          esac
+          /usr/bin/timeout -k 5 110 /usr/bin/python3 -I scripts/watchtower-odoo-local-optin.py "$PHASE"
+  optin:
+    if: >-
+      github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["prepare","reconcile","upgrade","upgrade-vehicles","upgrade-quotes","upgrade-blog","upgrade-preview"]'), inputs.phase)
+    concurrency:
+      group: gway-001-deployment
+      queue: max
+      cancel-in-progress: false
+    runs-on: [self-hosted, Linux, ARM64, gway-001]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish or reconcile the approved Odoo route
         shell: bash
         env:
           ODOO_REVISION: ${{ inputs.odoo_revision }}

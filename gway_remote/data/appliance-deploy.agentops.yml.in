@@ -2,6 +2,10 @@
     name: Deploy @@TARGET@@
     needs: [admission, @@PREV@@]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == '@@TARGET@@') }}
+    concurrency:
+      group: appliance-@@TARGET@@
+      cancel-in-progress: false
+      queue: max
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 46
     steps:

@@ -376,7 +376,7 @@ def publish_capacity(jobs, db=None):
                 return False
             with closing(sqlite3.connect(jobs.path.as_uri() + "?mode=ro", uri=True, timeout=0)) as reader:
                 reader.row_factory = sqlite3.Row
-                # Use the same read transaction for the maintenance fence and
+                # Use the same read transaction for the executor update gate and
                 # reservations. Busy, absent or incompatible ledgers cannot renew.
                 reader.execute("BEGIN")
                 if reader.execute("SELECT 1 FROM job_admission_gate LIMIT 1").fetchone():
@@ -823,7 +823,7 @@ class Jobs:
                 "capacity_retained": True}
 
     @staticmethod
-    def _maintenance_ledger_idle(db):
+    def _executor_idle(db):
         # A terminal unknown preserves uncertainty about the command's
         # outcome; it is not an active reservation. Older compacted entries
         # can lack cgroup cleanup evidence. Require independent live drain
@@ -845,32 +845,6 @@ class Jobs:
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 return False
         return True
-
-    def maintenance_gate_idle(self, token):
-        """Recheck the exact owned gate and known ledger idleness together."""
-        validate_request_id(token)
-        with self.connection() as db:
-            db.execute("BEGIN")
-            row = db.execute("SELECT token FROM job_admission_gate").fetchone()
-            return row is not None and row["token"] == token and self._maintenance_ledger_idle(db)
-
-    def try_freeze_idle_for_maintenance(self, token):
-        """Acquire the existing local admission gate only when the ledger is idle.
-
-        This is the executor-side primitive, not node-wide backup authority.
-        Never take over an existing freeze (even with a repeated token),
-        cancel jobs, discard cleanup evidence or automatically release a gate.
-        """
-        validate_request_id(token)
-        with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM job_admission_gate").fetchone():
-                return False
-            # Unknown receipts require independent live drain evidence.
-            if not self._maintenance_ledger_idle(db):
-                return False
-            db.execute("INSERT INTO job_admission_gate VALUES (1,?)", (token,))
-            return True
 
     def freeze_admission(self, token):
         validate_request_id(token)

@@ -1,9 +1,23 @@
 # Deployment admission on gway-001
 
-The GWay Remote workflows use the repository concurrency group
+Backend deployment workflows use the repository concurrency group
 `gway-001-deployment` with maximum queuing and no cancellation of an active
-run. Relay and reporting workflows that previously shared backend concurrency
-remain serialized. The system-health task has a separate group.
+run. The system-health task has a separate group. Appliance Report uses
+no deployment queue. Each invocation writes its own private directory,
+omits live installer output and skips shared cache publication. A report is
+a set of observations. It cannot authorize a deployment or certify a backup.
+
+The satellite receiver plan and passive Watchtower journal report use the
+unique workflow run ID. They neither wait for nor delay deployment jobs.
+Receiver changes, gateway changes and active routing trials still serialize.
+A plan cannot certify that a later installation is safe. Apply repeats the
+revision and resource checks.
+
+Appliance Deploy has one Actions queue per target, including when dispatching
+all targets. It validates the same host, inventory, revision and power policy.
+Component receipts use separate transactions. Backend and broker transactions
+remain separate from this path. The report directory includes the run and
+attempt IDs.
 
 The 15-minute limit starts when the operator requests the local lock, after
 GitHub queue and runner scheduling. It is independent of the installation

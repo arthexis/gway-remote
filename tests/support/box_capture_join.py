@@ -7,8 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from gway_remote import box_rehearsal as r, mcp_deployment_broker as broker
-from tests.core.test_box_capture_scope import identity
+from gway_remote import mcp_deployment_broker as broker
+from tests.support.legacy_box import box_rehearsal as r
+from tests.core.test_box_capture_scope import identity, CaptureTests
 from tests.core.test_box_rehearsal import Rehearsal
 from tests.core.test_broker_generation import Generation
 
@@ -48,13 +49,17 @@ def fixture_inventory(root, case, spec, fault):
 def run(mode, fault=None):
     from test_live_capture import LiveCapture
     case = LiveCapture("test_" + mode)
-    generation = Generation("test_restart_and_capture_independence")
+    generation = Generation("test_restart_preserves_revocation")
+    owner = CaptureTests("test_both_modes")
     channel = Rehearsal("test_success")
     try:
         case.setUp()
-        generation.setUp()
-        owner = generation.case
+        owner.setUp()
+        owner.jobs.thaw_admission(owner.token)
+        generation.state, generation.jobs = owner.state, owner.jobs
+        generation.prepare_request()
         generation.verify_retired()
+        owner.jobs.freeze_admission(owner.token)
         channel.bind(owner)
         terminal = owner.state / ("request-" + "d"*32 + ".json")
         terminal.write_text(json.dumps(dict(request_id="d"*32, application="demo",
@@ -137,6 +142,7 @@ def run(mode, fault=None):
     finally:
         channel.doCleanups()
         generation.doCleanups()
+        owner.doCleanups()
         case.doCleanups()
 
 
@@ -144,4 +150,3 @@ if __name__ == "__main__":
     for mode in ("manual", "scheduled"):
         for fault in ("pending", "busy", None):
             run(mode, fault)
-

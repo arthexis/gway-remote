@@ -151,7 +151,7 @@ def operate(state, jobs, rid, consent=None):
         # freeze or thaw the ledger. Closing the connection rolls back.
         db.execute("BEGIN IMMEDIATE")
         require(not db.execute("SELECT 1 FROM job_admission_gate").fetchone()
-                and jobs._maintenance_ledger_idle(db))
+                and jobs._executor_idle(db))
 
         def recheck():
             fence()
