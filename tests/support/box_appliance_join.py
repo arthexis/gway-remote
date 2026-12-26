@@ -79,6 +79,13 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" -e "agentops_checkout_owner=$(id -
             attempt = json.loads((directory / "attempts.json").read_bytes())["gway-agent-ops"]
             owner.assertEqual(row["revision"], PIN)
             owner.assertEqual(attempt["status"], "installed")
+            journal = directory / ".publication-effects"
+            prefix = row["nonce"] + "."
+            owner.assertEqual((journal / (prefix + "operation")).read_bytes(), marker.read_bytes())
+            for kind in ("intent", "settled"):
+                proof = json.loads((journal / (prefix + kind)).read_bytes())
+                owner.assertEqual(proof["kind"], kind)
+                owner.assertEqual(proof["entries"][0][1], "direct_install")
             caller = "appliance:agentops"
             publisher = "publisher:agentops"
             pin = r.digest([row, attempt])
@@ -209,7 +216,10 @@ while not (root / "release").exists():
                     install(prior)
                 owner.assertEqual(json.loads(manifest.read_bytes())["revision"], PIN)
                 owner.assertEqual(json.loads(marker.read_bytes()), row)
-                owner.assertEqual(len(list(directory.glob(".publication-pending-gway-agent-ops-*"))), 1)
+                pending, = directory.glob(".publication-pending-gway-agent-ops-*")
+                failed = json.loads(pending.read_bytes())["nonce"]
+                owner.assertTrue((journal / (failed + ".intent")).is_file())
+                owner.assertFalse((journal / (failed + ".settled")).exists())
                 with owner.assertRaises(ValueError):
                     owner.pair(verify, 20)
                 owner.free()

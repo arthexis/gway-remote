@@ -1,5 +1,6 @@
 """Durable intent of Remote's synchronous appliance publication invokers."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,27 @@ def sync(directory):
         os.close(fd)
 
 
+def index(raw, kind):
+    def digest(value):
+        return hashlib.sha256(value).hexdigest()
+
+    operation = digest(raw)
+    generation = digest(b"appliance-invoker-v1:" + raw)
+    final = digest(b"verified-installer-return:" + raw)
+    return json.dumps(dict(generation=generation, kind=kind,
+                           entries=[[1, "direct_install", operation, final]]),
+                      sort_keys=True, separators=(",", ":")).encode()
+
+
+def append(path, raw):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(fd)
+    sync(path.parent)
+
+
 def begin(directory, name, revision, handle):
     """Before invoking the owner. An exception cannot settle this intent."""
     if name not in COMPONENTS.values():
@@ -46,7 +68,8 @@ def begin(directory, name, revision, handle):
     nonce = secrets.token_hex(16)
     started = read_attempts(directory)[name]
     require(started["status"] == "started" and started["sha"] == revision.lower())
-    data = dict(schema=1, component=name, revision=revision.lower(), nonce=nonce,
+    data = dict(schema=2, uid=os.geteuid(), node=os.uname().nodename,
+                boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(), component=name, revision=revision.lower(), nonce=nonce,
                 lock=owner, log=started["log"], started=started["at"])
     raw = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
     path = directory / (".publication-pending-" + name + "-" + nonce)
@@ -58,6 +81,15 @@ def begin(directory, name, revision, handle):
         original = os.fstat(fd)
     sync(directory)
 
+    from .box_release_proof import directory as fingerprint, file
+    journal = directory / ".publication-effects"
+    journal.mkdir(mode=0o700, exist_ok=True)
+    sync(directory)
+    fingerprint(journal)
+    append(journal / (nonce + ".operation"), raw)
+    append(journal / (nonce + ".intent"), index(raw, "intent"))
+    pinned = fingerprint(journal)
+
     def returned():
         # Only this invocation can publish its return. Other unresolved
         # generations remain visible even after a subsequent success.
@@ -67,6 +99,9 @@ def begin(directory, name, revision, handle):
                 and result["log"] == started["log"])
         require(os.path.samestat(original, path.lstat()) and path.lstat().st_nlink == 1
                 and path.read_bytes() == raw)
+        require(fingerprint(journal) == pinned and file(journal / (nonce + ".operation")) == raw
+                and file(journal / (nonce + ".intent")) == index(raw, "intent"))
+        append(journal / (nonce + ".settled"), index(raw, "settled"))
         os.replace(path, directory / (".publication-returned-" + name))
         sync(directory)
 
@@ -82,9 +117,16 @@ def inspect(directory, app, revision, stream):
     data = file(directory / (".publication-returned-" + name))
     row = json.loads(data)
     require(json.dumps(row, sort_keys=True, separators=(",", ":")).encode() == data
-            and set(row) == {"schema", "component", "revision", "nonce", "lock", "log", "started"}
-            and row["schema"] == 1 and row["component"] == name and row["lock"] == key
+            and set(row) == {"schema", "uid", "node", "boot", "component", "revision", "nonce", "lock", "log", "started"}
+            and row["uid"] == os.geteuid() and row["node"] == os.uname().nodename
+            and re.fullmatch(r"[a-f0-9-]{36}", row["boot"])
+            and row["schema"] == 2 and row["component"] == name and row["lock"] == key
             and re.fullmatch("[0-9a-f]{32}", row["nonce"]) and row["revision"] == revision)
+    journal = directory / ".publication-effects"
+    prefix = row["nonce"] + "."
+    require(file(journal / (prefix + "operation")) == data)
+    for kind in ("intent", "settled"):
+        require(file(journal / (prefix + kind)) == index(data, kind))
     attempt = json.loads(file(directory / "attempts.json"))[name]
     require(attempt["status"] == "installed" and attempt["sha"] == revision
             and attempt["log"] == row["log"] and "error" not in attempt)
