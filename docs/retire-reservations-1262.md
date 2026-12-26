@@ -111,10 +111,10 @@ observed movement, without promising an atomic cross-service snapshot.
   commit for one and after for the other, followed by restore-sqlite.py,
   produced (1,2). Both passed integrity_check. No committed pair matched.
 * remote-continuation includes remote-jobs, executor-jobs, deployment receipts
-  and registration. A pending projection from the first store can precede a
-  completed effect in another. Equal captured and restored projections cannot
-  prove safe restart. A provider must reconcile the job identity against
-  effect evidence before replay, or export an immutable correlated generation.
+  and registration. Even a single immutable generation can predate a
+  completed external effect. Equal captured and restored projections cannot
+  prove safe restart. Reconcile the job identity against surviving effect
+  evidence before replay, including after a consistent point-in-time restore.
   Preserve uncertain outcomes. Mail's ambiguous sends still need independent
   reconciliation. No automatic retry follows snapshot verification.
 * The Git group seal detects changed selected trees and the base checks detect
@@ -164,7 +164,9 @@ The worker commits queued → running before spawning the shell and records
 the result separately. A backup at queued can predate a successful append.
 Running the restored job appends twice even if every member was captured at
 one instant. The second test interrupts outcome recording. Reopening the
-original ledger and reconciling the lost unit yields unknown and suppresses
+original ledger and simulating an inactive unit in unmanaged mode yields
+unknown. Managed cleanup may require additional evidence and time. The
+retained unknown suppresses
 resubmission. Rolling back that ledger loses the protection. A transport ACK,
 a missing receipt and equal round-trip hashes cannot settle this ambiguity.
 
