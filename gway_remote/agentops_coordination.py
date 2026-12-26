@@ -59,11 +59,12 @@ def validate_quota_scopes(scopes, members):
 
 
 class Ledger:
-    def __init__(self, path, *, epoch, members, external_enabled=False, quota_enabled=False, quota_scopes=None):
+    def __init__(self, path, *, epoch, members, external_enabled=False, quota_enabled=False, quota_scopes=None, dispatch_retired=False):
         membership(epoch,members)
         self.path = Path(path)
         self.epoch = epoch
         self.members = sorted(members)
+        self.dispatch_retired = dispatch_retired is True
         self.external_enabled = external_enabled is True
         self.quota_enabled = quota_enabled is True
         self.quota_scopes = validate_quota_scopes(quota_scopes if quota_scopes is not None else [], members)
@@ -146,7 +147,8 @@ class Ledger:
             tables = dict(db.execute("SELECT lower(name), type FROM sqlite_master "
                                      "WHERE type IN ('table','view')"))
             require(tables.get("reservations") == "table")
-            busy = db.execute("SELECT 1 FROM reservations WHERE state='reserved' LIMIT 1").fetchone()
+            busy = not self.dispatch_retired and db.execute(
+                "SELECT 1 FROM reservations WHERE state='reserved' LIMIT 1").fetchone()
             if "quota_probes" in tables:
                 require(tables["quota_probes"] == "table")
                 quota = db.execute("SELECT 1 FROM quota_probes WHERE state='reserved' LIMIT 1").fetchone()
@@ -181,8 +183,10 @@ class Ledger:
                            "BEGIN SELECT RAISE(ABORT,'coordination admission closed'); END")
             owner=db.execute("SELECT token FROM coordination_transition_gate").fetchone()
             require(owner is None or owner["token"]==token)
+            # A retired dispatch record is not a live gateway effect.
+            tables = ("quota_probes",) if self.dispatch_retired else ("reservations","quota_probes")
             active=sum(db.execute("SELECT count(*) FROM "+table+" WHERE state='reserved'").fetchone()[0]
-                       for table in ("reservations","quota_probes"))
+                       for table in tables)
             if operation=="freeze":
                 require(active==0)
                 db.execute("INSERT OR IGNORE INTO coordination_transition_gate VALUES (1,?)",(token,))
@@ -200,6 +204,7 @@ class Ledger:
         repo,identity,token = row["repo"],row["identity"],row["token"]
         kind = row.get("kind", "issue")
         issue_key = row.get("issue_key")
+        require(not self.dispatch_retired or kind == "quota_probe" or row["state"] == "terminal")
         if kind == "quota_probe":
             return self.resolve_quota(node,row)
         with self.transaction() as db:
@@ -317,6 +322,10 @@ def exchange(transport,node,epoch,operation,decisions=None):
     if operation=="agentops_coordination_snapshot":
         require(set(data)=={"epoch","node","intents"})
         return batch(data["intents"])
+    if decisions == []:
+        require(set(data) in ({"epoch","node","applied"},{"epoch","node","applied","dispatch_cut"})
+                and type(data["applied"]) is int and data["applied"]==0)
+        return data.get("dispatch_cut") is True
     require(set(data)=={"epoch","node","applied"} and data["applied"]==len(decisions))
     return data["applied"]
 
@@ -327,10 +336,11 @@ def tick(ledger,transport,*,canary=False):
     pending intent returns exactly that grant; terminal proof is idempotent.
     """
     if not canary:
-        # All destination installers cut their issue queues. Do not retain
-        # orphan grants, seed history or answer delayed issue submissions.
+        # Never infer a remote cut from silence or an empty snapshot.
+        # Only destinations with old evidence need the extra exchange.
         with ledger.transaction() as db:
-            db.execute("DELETE FROM reservations")
+            db.execute("DELETE FROM reservations WHERE state='historical'")
+            remaining={r[0] for r in db.execute("SELECT DISTINCT node FROM reservations")}
     outcomes={}
     for node in ledger.members:
         try:
@@ -339,7 +349,9 @@ def tick(ledger,transport,*,canary=False):
             denied=0
             unsupported=0
             for row in rows:
-                if not canary and row.get("kind") != "quota_probe":
+                # An older writer can still acknowledge parking with its
+                # original token. Never issue or replay a dispatch grant.
+                if not canary and row.get("kind") != "quota_probe" and row["state"] != "terminal":
                     unsupported+=1
                     continue
                 try:
@@ -349,6 +361,10 @@ def tick(ledger,transport,*,canary=False):
                     denied+=1
             if results:
                 exchange(transport,node,ledger.epoch,"agentops_coordination_apply",results)
+            if not canary and node in remaining and exchange(
+                    transport,node,ledger.epoch,"agentops_coordination_apply",[]):
+                with ledger.transaction() as db:
+                    db.execute("DELETE FROM reservations WHERE node=?",(node,))
             outcomes[node]={"state":"unavailable" if denied or unsupported else "ok","intents":len(rows)}
             if unsupported:
                 outcomes[node]["unsupported"]=unsupported
@@ -390,7 +406,7 @@ def main():
     cfg=load_config(CANARY_CONFIG if args.canary else CONFIG)
     require(not args.canary or not cfg.get("quota_probe_scopes"))
     ledger=Ledger(CANARY_DATABASE if args.canary else DATABASE,
-                  epoch=cfg["epoch"],members=cfg["members"],
+                  epoch=cfg["epoch"],members=cfg["members"],dispatch_retired=not args.canary,
                   external_enabled=cfg.get("external_repository_leases", False),
                   quota_enabled=cfg.get("quota_probe_coordination", False),
                   quota_scopes=cfg.get("quota_probe_scopes", []))

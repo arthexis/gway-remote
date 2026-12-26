@@ -292,8 +292,12 @@ class ScopedQuotaTests(unittest.TestCase):
         self.assertEqual(ledger.counts(),{"reserved":1})
         class Empty:
             def invoke(self,p):
-                return {"node":p["node"],"request_id":p["request_id"],
-                        "result":{"node":p["node"],"epoch":EPOCH,"intents":[]}}
+                data={"node":p["node"],"epoch":EPOCH}
+                if p["operation"].endswith("snapshot"):
+                    data["intents"]=[]
+                else:
+                    data.update(applied=0,dispatch_cut=True)
+                return {"node":p["node"],"request_id":p["request_id"],"result":data}
         c.tick(ledger,Empty())
         self.assertEqual(ledger.counts(),{})
         self.assertEqual(ledger.resolve(NODES[0],{**self.probe,"identity":"4"*64})["state"],"busy")
@@ -329,7 +333,56 @@ class ScopedQuotaTests(unittest.TestCase):
         self.assertEqual(result[NODES[0]]["quota_denied"],1)
         self.assertEqual(result[NODES[0]]["unsupported"],1)
         self.assertEqual(applied,[])
-        self.assertEqual(self.ledger.counts(),{})
+        self.assertEqual(self.ledger.counts(),{"reserved":1})
+
+    def test_independent_cut_orders_and_lost_reply(self):
+        old=c.Ledger(self.path,epoch=EPOCH,members=NODES,external_enabled=True)
+        writer={**intent(),"kind":"external_repository"}
+        old.resolve(NODES[0],writer)
+        old.resolve(NODES[1],intent("f"*64,repo="1"*64))
+        current=c.Ledger(self.path,epoch=EPOCH,members=NODES,dispatch_retired=True,quota_enabled=True)
+        # Gateway transitions wait for account effects, never for the other installer.
+        token="a"*32
+        self.assertTrue(current.transition_gate("owner",token)["ready"])
+        current.transition_gate("freeze",token)
+        current.transition_gate("thaw",token)
+        current.resolve(NODES[1],self.probe)
+        self.assertFalse(current.transition_gate("owner",token)["ready"])
+        with self.assertRaises(ValueError):
+            current.resolve(NODES[0],writer)
+
+        class Mixed:
+            confirmed={NODES[1]}
+            pending=[{**writer,"state":"terminal"}]
+            lost=False
+            def invoke(self,p):
+                node=p["node"]
+                data={"node":node,"epoch":EPOCH}
+                if p["operation"].endswith("snapshot"):
+                    data["intents"]=self.pending if node==NODES[0] else []
+                elif p["decisions"]:
+                    self.receipt=p["decisions"]
+                    self.pending=[]
+                    data["applied"]=len(p["decisions"])
+                else:
+                    data["applied"]=0
+                    if node in self.confirmed:
+                        if self.lost:
+                            raise OSError("lost cut reply")
+                        data["dispatch_cut"]=True
+                return {"node":node,"request_id":p["request_id"],"result":data}
+        wire=Mixed()
+        c.tick(current,wire)
+        self.assertEqual(wire.receipt,[{**writer,"state":"released"}])
+        self.assertEqual(current.counts(),{"released":1})
+        wire.confirmed.add(NODES[0])
+        wire.lost=True
+        self.assertEqual(c.tick(current,wire)[NODES[0]]["state"],"unavailable")
+        self.assertEqual(current.counts(),{"released":1})
+        wire.lost=False
+        c.tick(current,wire)
+        self.assertEqual(current.counts(),{})
+        self.assertFalse(current.transition_gate("owner",token)["ready"])
 
     def test_scope_rejects_other_node_and_duplicate_issue(self):
         for scopes in ([{**self.scope,"node":NODES[1]}],

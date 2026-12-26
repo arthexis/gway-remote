@@ -1,10 +1,19 @@
 # Production cutover
 
-Stop old dispatch producers and park issued checkouts before switching the
-pair offline. Do not mix versions. AgentOps installation drops pending work
-and local mailbox rows. Production Watchtower starts without a history seed,
-clears old issue and external-writer grants under validated membership and
-never renews them. A downgraded binary cannot reconstruct discarded work.
+Upgrade destinations and Watchtower in either order. Each destination
+cuts its own pending requests during installation. Active checkout writes
+remain protected locally. Watchtower never grants old dispatch requests.
+It may acknowledge a terminal release only with the original token.
+
+For a node with old records, an empty decision batch on the pinned route
+asks whether the local cut completed. Only explicit confirmation from that
+node and epoch removes its rows. Silence, an empty snapshot and a lost
+reply never count. No new dispatch depends on cleanup. Retired rows do
+not block gateway updates. Live account effects still do.
+
+Old binaries requiring central grants cannot start new coordinated work
+until locally upgraded. Scoped quota probes need both wire implementations.
+An unsupported message fails closed. Never infer permission from a timeout.
 Only the isolated synthetic canary uses issue-grant exchanges.
 
 The authenticated relay still checks node, epoch and the exact delegated
