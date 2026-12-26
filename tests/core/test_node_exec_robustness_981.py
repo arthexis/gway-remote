@@ -57,6 +57,8 @@ class NodeExecRobustness981(unittest.TestCase):
             self.assertEqual(self.run_worker(first), 0)
             second = self.submit("true")
             self.assertEqual(self.run_worker(second), 0)
+            with self.jobs.connection() as db:
+                self.assertEqual([row["id"] for row in db.execute("SELECT id FROM jobs")], [second])
             fresh = self.submit(command)
             self.assertEqual(self.run_worker(fresh), 0)
             self.jobs.submit("gway-001", command, request_id=fresh, execute=self.launch)
