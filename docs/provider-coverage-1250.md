@@ -385,3 +385,32 @@ capture or attest external writers. Before field use the installer must
 supply the independent writer inventory and current external settlement
 source required by inventory() and effects(). A reviewer cannot derive
 those from the selected paths, a quiet service or an empty journal.
+
+### Appliance invocations under rehearsal
+
+Remote's manual run, automatic AgentOps installation and scheduled/batch
+installers acquire appliance.lock. For gway-agent-ops and gway-lcd-sound
+they persist a unique pending intent before invoking the owner and replace
+only that generation with a return after verification and durable installed
+status. A crash or failed rollback cannot be settled by another deployment.
+
+For appliance:agentops or appliance:lcd_sound bind the caller to the
+operator-deployment lock and declare appliance-publication-v1 with the
+single operation and receipt_sha256 (canonical digest of the returned
+object and corresponding attempts.json entry in a two-element array).
+The independently reviewed inventory must pin this pair. The observer
+holds the additional appliance flock, verifies its inode and checks the
+current owner release and privileged registration on every challenge.
+There is no legacy marker backfill. AgentOps additionally needs its real
+dispatch/requests/submission.lock as an @base mutate writer. Inspect raw
+workspace-writers intents and lease directories under that gate. The
+pinned CI installation exercises agent workspace-run before, during and
+after exclusion, deploy.sh, ansible/publish-mcp.yml, and failed readback.
+
+This covers synchronous returns only. In particular workspace_access.run
+passes the repository descriptor to the immediate command. A subprocess
+can outlive that command without inheriting this descriptor. Neither
+retirement of its workspace record nor an empty current lock set proves
+that such a descendant settled. Keep the independent external checkpoint
+mandatory and reject zero high-water indexes. Unrestricted command trees
+need supervisor-owned lifetime evidence before enrollment.

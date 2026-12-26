@@ -192,7 +192,7 @@ def effects(spec):
         check("method" not in source)
         for operation in coverage:
             indexed[operation] = source
-        check(type(source["high_water"]) is int and 0 <= source["high_water"] <= 65536
+        check(type(source["high_water"]) is int and 0 < source["high_water"] <= 65536
               and HEX.fullmatch(source["generation"]))
         check(source["roles"] and type(source["roles"]) is list
               and all(type(role) is str and role for role in source["roles"]))
@@ -232,10 +232,8 @@ def effects(spec):
                   and bindings[external]["kind"] in ("publish", "mutate")
                   and bindings[external]["identity"] != bindings[op]["identity"])
             roles = set(indexed[external]["roles"])
-            check({"ansible", "external_workspace"} <= roles)
-            # Only the Remote direct invocation can be split out of this
-            # index. All detached writers still require their own settlement.
-            check("direct_install" in roles or "appliance:" + op.split(":")[1] in pins)
+            # A Remote invocation never settles other direct installations.
+            check({"direct_install", "ansible", "external_workspace"} <= roles)
             if op == "publisher:lcd_sound":
                 check({"renderer", "activation", "rollback", "prune", "manager"} <= roles)
             if op == "publisher:agentops":

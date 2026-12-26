@@ -83,6 +83,13 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" -e "agentops_checkout_owner=$(id -
             spec["writers"].extend([dict(spec["writers"][-1], operation=caller),
                 dict(operation=publisher, resource="@base", kind="publish",
                      lock=str(lock), identity=identity(lock))])
+            git("remote", "set-url", "origin", "https://github.com/arthexis/gway-agent-ops.git")
+            workspace = [str(home / ".local/bin/agent"), "workspace-run", "--actor", "remote",
+                         "--cwd", str(source), "arthexis/gway-agent-ops", "--", "/usr/bin/true"]
+            subprocess.run(workspace, check=True, timeout=10)
+            gate = agent / "dispatch/requests/submission.lock"
+            spec["writers"].append(dict(operation="workspace", resource="@base", kind="mutate",
+                                        lock=str(gate), identity=identity(gate)))
             declared = [dict(method="owner-release-v1", operations=[publisher], external="workspace"),
                         dict(method="appliance-publication-v1", operations=[caller], receipt_sha256=pin)]
             spec["appliance"] = r.appliance_pins(dict(spec, effects=declared))
@@ -106,12 +113,16 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" -e "agentops_checkout_owner=$(id -
             def verify():
                 with owner.assertRaises(RuntimeError), batch.appliance_lock(directory / "appliance.lock"):
                     owner.fail("publication not excluded")
+                attempt = subprocess.run(workspace, timeout=5, capture_output=True)
+                owner.assertEqual(attempt.returncode, 1)
+                owner.assertIn(b"workspace writer unavailable", attempt.stderr)
                 return spec["writers"]
 
             # Substitute only the registry location and access to the root file.
             with patch.object(r, "REGISTRY", registry), patch.object(r, "protected", side_effect=read):
                 owner.pair(verify, 20)
                 owner.free()
+                subprocess.run(workspace, check=True, timeout=10)
                 # Real rollback after a forced Ansible read-back failure.
                 os.environ["FIXTURE_FAULT"] = "true"
                 with owner.assertRaises(subprocess.CalledProcessError):

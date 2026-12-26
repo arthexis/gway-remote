@@ -147,6 +147,27 @@ def _native_pending(auth, home):
         return
     require(_native(auth) == home, "capture-home-changed")
     share = home / ".local/share"
+    if any(w.operation == "appliance:agentops" for w in auth.writers):
+        # workspace_access.writer admits and retires under this exact gate.
+        # Check the original intent files, NOT active() which hides orphans.
+        # This is additional protection, never settlement for detached work.
+        root = share / "gway-agent-ops/dispatch"
+        gate = root / "requests/submission.lock"
+        require(any(w.lock == gate and w.resource == "@base" and w.kind == "mutate"
+                    for w in auth.writers), "workspace-gate-unbound")
+        for path in (root, gate.parent, root / "workspace-writers",
+                     root / "repository-leases", root / "distributed-leases", root / "reservation-adapter"):
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                require(path not in (root, gate.parent, root / "workspace-writers"),
+                        "workspace-state-unavailable")
+                continue
+            require(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode)
+                    and info.st_uid == auth.uid and not info.st_mode & 0o077, "workspace-identity")
+            if path not in (root, gate.parent):
+                with os.scandir(path) as items:
+                    require(next(items, None) is None, "workspace-effect-pending")
     for writer in auth.writers:
         if writer.operation == "publisher:repo":
             _absent(writer.lock.parent / ".deploy.pending")
