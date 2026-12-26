@@ -169,7 +169,7 @@ def revoke(state, jobs, rid, approval, operator_lock):
         checks.append(hold(stack, state / (".request-lock-" + path.stem), create=True))
         raw = read(path)
         claim = describe(state, rid, raw)
-        require(digest(claim) == approval and not os.path.lexists(state / broker.PENDING))
+        require(digest(claim) == approval and not broker.cleanup_outstanding(state))
         status = broker._receipt_path(claim["application"], state)
         if os.path.lexists(status):
             current = parse(read(status))
@@ -187,7 +187,7 @@ def revoke(state, jobs, rid, approval, operator_lock):
         for check in checks:
             check()
         require(identity(jobs.path) == ledger and db.in_transaction and read(path) == raw
-                and not os.path.lexists(state / broker.PENDING))
+                and not broker.cleanup_outstanding(state))
         broker._write_receipt(path, record)
         require(checked_original(parse(read(path)), rid) == raw)
         return preview(state, rid)

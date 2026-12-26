@@ -264,3 +264,18 @@ select dispatch identities or decide whether an AgentOps request is new.
 The Remote executor's job receipts protect retries of its own live request
 IDs. They do not represent AgentOps issue reservations. A fresh dispatch
 does not require restoring a previous AgentOps queue or its per-issue records.
+
+### Broker publication and cleanup
+
+Deployments of separate checkouts can run together. Each application has
+its own pending receipt and publication transaction. The existing brief
+executor admission transaction checks overlapping checkout paths before
+writing the binding. No installer runs inside that transaction. Only
+kernel cleanup evidence allows publication of a final result. Package
+drain checks every pending receipt, including the legacy single receipt.
+Drain old workers and pending effects before either upgrade or rollback.
+Older readers cannot see the new per-application pending receipts.
+
+LCD and CSMS workflow calls use their existing appliance queues. Receiver
+installation runs per satellite. Gateway mutation continues to serialize
+with other writers of its service configuration.

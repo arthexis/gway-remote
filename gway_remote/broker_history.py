@@ -158,7 +158,7 @@ def operate(state, jobs, rid, consent=None):
             for check in checks:
                 check()
             require(db.in_transaction and os.path.samestat(identity, private(jobs.path))
-                    and not os.path.lexists(state / broker.PENDING) and read(path) == raw)
+                    and not broker.cleanup_outstanding(state) and read(path) == raw)
             return preview_digest(state, row, preview)
 
         pin = recheck()

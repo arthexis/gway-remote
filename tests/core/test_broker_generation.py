@@ -105,7 +105,7 @@ raise SystemExit(1)"""
             if not release.wait(3):
                 raise RuntimeError("timeout")
             raise RuntimeError("disposable worker ended")
-        with patch.object(broker.canary_deploy, "transaction", side_effect=pause), ThreadPoolExecutor(1) as pool:
+        with patch.object(broker.canary_deploy, "publication_checks", side_effect=pause), ThreadPoolExecutor(1) as pool:
             task = pool.submit(broker.worker, "demo", self.rid, **self.opts)
             try:
                 self.assertTrue(claimed.wait(3))

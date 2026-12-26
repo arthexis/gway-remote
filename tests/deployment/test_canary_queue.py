@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class QueueTests(unittest.TestCase):
     def test_mutating_workflows(self):
-        for name in ("deploy-backend", "remote", "agentops-status-https-cutover"):
+        for name in ("deploy-backend", "agentops-status-https-cutover"):
             with self.subTest(name=name):
                 raw = (ROOT / f".github/workflows/{name}.yml").read_text()
                 policy = raw.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
@@ -38,14 +38,16 @@ class QueueTests(unittest.TestCase):
                 self.assertIn("gway_remote/canary_deploy.py", raw)
                 self.assertIn("queue: max", raw)
 
-    def test_only_passive_report_and_receiver_plan_leave_deployment_queue(self):
-        for name, selector, operation in (
-                ("watchtower-routing-window", "operation", "status_concurrency"),
-                ("satellite-runtime-profile", "phase", "node-plan")):
-            workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
-            group = workflow.split("concurrency:\n  group: ", 1)[1].splitlines()[0]
-            self.assertEqual(group, "${{ inputs." + selector + " == '" + operation +
-                             "' && format('observation-{0}', github.run_id) || 'gway-001-deployment' }}")
+    def test_receiver_and_workload_queues_follow_the_mutated_resource(self):
+        remote = (ROOT / ".github/workflows/remote.yml").read_text()
+        self.assertNotIn("gway-001-deployment", remote)
+        for name in ("appliance-gway-lcd-sound", "appliance-ocpp-csms", "remote-system-health"):
+            self.assertIn(name, remote)
+        satellite = (ROOT / ".github/workflows/satellite-runtime-profile.yml").read_text()
+        self.assertIn("inputs.phase == 'node-apply' && format('receiver-{0}', inputs.node)", satellite)
+        self.assertIn("inputs.phase == 'node-plan' && format('observation-{0}', github.run_id)", satellite)
+        routing = (ROOT / ".github/workflows/watchtower-routing-window.yml").read_text()
+        self.assertIn("inputs.operation == 'status_concurrency' && format('observation-{0}', github.run_id)", routing)
 
     def test_admission_under_lock_after_wait(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(gate, "local", return_value=True), \

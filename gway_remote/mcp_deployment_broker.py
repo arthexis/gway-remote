@@ -6,7 +6,7 @@ runner paths, arbitrary arguments, or environment variables.
 """
 import argparse
 import ast
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import fcntl
 import hashlib
 import json
@@ -124,8 +124,20 @@ def _cleanup_id(request_id):
     return hashlib.sha256(("provider-deployment:" + request_id).encode()).hexdigest()[:32]
 
 
-def _read_pending(state_dir):
-    path = state_dir / PENDING
+def _pending_path(state_dir, application=None):
+    if application is None:
+        return state_dir / PENDING
+    if not re.fullmatch(r"[a-z][a-z0-9_]{1,39}", application):
+        raise ValueError("invalid deployment application")
+    return state_dir / ("pending-cleanup-" + application + ".json")
+
+
+def cleanup_outstanding(state_dir):
+    return os.path.lexists(state_dir / PENDING) or any(state_dir.glob("pending-cleanup-*.json"))
+
+
+def _read_pending(state_dir, application=None):
+    path = _pending_path(state_dir, application)
     if not path.exists() and not path.is_symlink():
         return None
     _trusted(path)
@@ -139,12 +151,14 @@ def _read_pending(state_dir):
             or not re.fullmatch(r"[a-z][a-z0-9_]{1,39}", result["application"])
             or type(result.get("binding")) is not dict):
         raise ValueError("invalid deployment cleanup receipt")
+    if application is not None and result["application"] != application:
+        raise ValueError("cleanup application mismatch")
     return result
 
 
-def _finalize_pending(state_dir):
+def _finalize_pending(state_dir, application=None):
     """Caller holds the provider lock. Never publish before kernel evidence."""
-    pending = _read_pending(state_dir)
+    pending = _read_pending(state_dir, application)
     if pending is None:
         return True
     rid = pending["request_id"]
@@ -182,7 +196,7 @@ def _finalize_pending(state_dir):
     else:
         _write_receipt(path, terminal)
     _write_receipt(_receipt_path(pending["application"], state_dir), terminal)
-    (state_dir / PENDING).unlink()
+    _pending_path(state_dir, application).unlink()
     directory_fd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(directory_fd)
@@ -194,9 +208,9 @@ def _finalize_pending(state_dir):
 
 
 
-def _provider_lock(state_dir):
+def _provider_lock(state_dir, name=LOCK_NAME, *, shared=False):
     _private_state(state_dir)
-    lock_path = state_dir / LOCK_NAME
+    lock_path = state_dir / name
     if lock_path.is_symlink():
         raise PermissionError("symlink lock denied")
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -204,27 +218,42 @@ def _provider_lock(state_dir):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise PermissionError("untrusted lock")
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if info.st_nlink != 1 or not os.path.samestat(info, lock_path.lstat()):
+            raise PermissionError("deployment lock identity changed")
+        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         return fd
     except BaseException:
         os.close(fd)
         raise
 
 
+@contextmanager
+def _publication(state_dir, application):
+    _pending_path(state_dir, application)
+    with ExitStack() as stack:
+        # Old writers, upgrade drain and administrative transitions take
+        # exclusive access. Ordinary publishers can all proceed together.
+        stack.callback(os.close, _provider_lock(state_dir, shared=True))
+        stack.callback(os.close, _provider_lock(state_dir, ".publication-" + application))
+        yield
+
+
 def _reconcile_pending(state_dir, application, request_id):
-    if not (state_dir / PENDING).exists() and not (state_dir / PENDING).is_symlink():
+    legacy = os.path.lexists(state_dir / PENDING)
+    if not legacy and not os.path.lexists(_pending_path(state_dir, application)):
         return
-    try:
-        fd = _provider_lock(state_dir)
-    except BlockingIOError:
-        return
-    try:
-        pending = _read_pending(state_dir)
-        if (pending and pending["request_id"] == request_id
-                and pending["application"] == application):
-            _finalize_pending(state_dir)
-    finally:
-        os.close(fd)
+    with ExitStack() as stack:
+        try:
+            if legacy:
+                stack.callback(os.close, _provider_lock(state_dir))
+            else:
+                stack.enter_context(_publication(state_dir, application))
+        except BlockingIOError:
+            return
+        key = None if legacy else application
+        pending = _read_pending(state_dir, key)
+        if pending and (pending["request_id"], pending["application"]) == (request_id, application):
+            _finalize_pending(state_dir, key)
 
 
 @contextmanager
@@ -266,6 +295,9 @@ def deployments_drained(state_dir=STATE_DIR):
     try:
         if not _finalize_pending(state_dir):
             return False
+        for path in state_dir.glob("pending-cleanup-*.json"):
+            if not _finalize_pending(state_dir, path.stem.removeprefix("pending-cleanup-")):
+                return False
         for path in state_dir.glob("status-*.json"):
             _trusted(path)
             if json.loads(path.read_text()).get("state") not in {
@@ -296,15 +328,20 @@ def run(application, *, request_id=None, state_dir=STATE_DIR, resolve=resolve_de
     if request_id is None:
         raise PermissionError("typed deployment request required")
     declaration = _eligible(application, resolve=resolve)
-    fd = _provider_lock(state_dir)
-    try:
-        if not _finalize_pending(state_dir):
+    with _publication(state_dir, application):
+        if os.path.lexists(state_dir / PENDING):
+            raise BlockingIOError("legacy deployment cleanup pending")
+        if not _finalize_pending(state_dir, application):
             raise BlockingIOError("deployment cleanup pending")
-        # A legacy interrupted run has no kernel binding. Do not guess.
         for path in state_dir.glob("status-*.json"):
             _trusted(path)
-            if json.loads(path.read_text()).get("state") == "running":
-                raise BlockingIOError("legacy deployment cleanup unverified")
+            previous = json.loads(path.read_text())
+            if previous.get("state") == "running":
+                other = path.stem.removeprefix("status-")
+                if (other == application or
+                        (not os.path.lexists(_pending_path(state_dir, other))
+                         and json.loads(path.read_text()).get("state") == "running")):
+                    raise BlockingIOError("legacy deployment cleanup unverified")
         if (_eligible(application, resolve=resolve) != declaration
                 or declaration["revision"] != expected_revision
                 or _declaration_digest(declaration) != expected_declaration_sha256):
@@ -321,12 +358,28 @@ def run(application, *, request_id=None, state_dir=STATE_DIR, resolve=resolve_de
             _require_current_package()
             binding = dict(zip(("cgroup", "boot", "namespace"),
                                _capture_cgroup(_cleanup_id(request_id)), strict=True))
-            pending = {**receipt, "binding": binding, "phase": "staging", "mutated": None}
-            _write_receipt(state_dir / PENDING, pending)
+            # The existing short SQLite admission transaction serializes the
+            # check and publication of checkout bindings, never the installer.
+            checkout = str(Path(declaration["checkout"]).resolve())
+            for path in state_dir.glob("pending-cleanup-*.json"):
+                other = path.stem.removeprefix("pending-cleanup-")
+                try:
+                    previous = _read_pending(state_dir, other)
+                except FileNotFoundError:
+                    continue  # finalized with independent cleanup evidence
+                if previous is not None:
+                    if (type(previous.get("checkout")) is not str
+                            or not Path(previous["checkout"]).is_absolute()):
+                        raise ValueError("missing cleanup checkout binding")
+                    prior = Path(previous["checkout"])
+                    if prior.is_relative_to(checkout) or Path(checkout).is_relative_to(prior):
+                        raise BlockingIOError("deployment checkout still in use")
+            pending = {**receipt, "checkout": checkout, "binding": binding, "phase": "staging", "mutated": None}
+            _write_receipt(_pending_path(state_dir, application), pending)
             _write_receipt(_receipt_path(application, state_dir), receipt)
         before = evidence.installed(application)
         pending.update(activation_at=evidence.stamp(), phase="activating")
-        _write_receipt(state_dir / PENDING, pending)
+        _write_receipt(_pending_path(state_dir, application), pending)
         started = time.monotonic()
         try:
             result = invoke([declaration["runner"]], cwd=declaration["checkout"],
@@ -344,16 +397,14 @@ def run(application, *, request_id=None, state_dir=STATE_DIR, resolve=resolve_de
             outcome = {"state": "failed", "exit_code": None, "reason": "runner_error"}
         else:
             pending.update(phase="verifying", verification_at=evidence.stamp(), outcome=outcome)
-            _write_receipt(state_dir / PENDING, pending)
+            _write_receipt(_pending_path(state_dir, application), pending)
             # Respect the original unit deadline even after a slow installer.
             if time.monotonic() - started < DEPLOYMENT_SECONDS - 45:
                 outcome.update(verification_at=pending["verification_at"],
                                **evidence.observe(application, before))
-        _write_receipt(state_dir / PENDING, {**pending, "outcome": outcome,
+        _write_receipt(_pending_path(state_dir, application), {**pending, "outcome": outcome,
                                             "outcome_at": datetime.now(timezone.utc).isoformat()})
         return {**receipt, "cleanup_pending": True}
-    finally:
-        os.close(fd)
 
 
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}")
@@ -407,7 +458,7 @@ def request_status(application, request_id, *, state_dir=STATE_DIR,
     if "archive_sha256" in result:
         from .broker_history import lookup
         return lookup(state_dir, result)
-    pending = _read_pending(state_dir)
+    pending = _read_pending(state_dir, application) or _read_pending(state_dir)
     if pending and pending["request_id"] == request_id and result["state"] == "running":
         return {**result, "cleanup_pending": True,
                 "phase": "verifying" if "outcome" in pending else pending.get("phase"),
@@ -635,11 +686,11 @@ def _run_worker(application, request_id, *, state_dir, resolve, jobs):
                 "reason": "revision_mismatch", "exit_code": None, "finished_at": evidence.stamp()})
             raise PermissionError("deployment declaration changed since acceptance")
         receipt.update(state="running", worker_at=evidence.stamp(),
-                       phase="waiting_for_reservation" if canary_deploy.local() else "preflight")
+                       phase="preflight")
         _write_receipt(_request_path(request_id, state_dir), receipt)
         try:
-            with canary_deploy.transaction():
-                result = run(application, request_id=request_id, state_dir=state_dir, resolve=resolve,
+            canary_deploy.publication_checks()
+            result = run(application, request_id=request_id, state_dir=state_dir, resolve=resolve,
                              expected_revision=receipt["revision"],
                              expected_declaration_sha256=receipt["declaration_sha256"], jobs=jobs)
             if result.get("cleanup_pending"):
@@ -647,7 +698,7 @@ def _run_worker(application, request_id, *, state_dir, resolve, jobs):
             receipt["state"] = result["state"]
             receipt["exit_code"] = result["exit_code"]
         except (OSError, ValueError, RuntimeError) as exc:
-            pending = _read_pending(state_dir)
+            pending = _read_pending(state_dir, application)
             if pending and pending["request_id"] == request_id:
                 return {**receipt, "cleanup_pending": True}
             receipt.update(state="failed", reason=evidence.failure(exc), mutated=False,
