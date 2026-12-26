@@ -18,7 +18,7 @@ child = subprocess.Popen([sys.executable, str(root / 'late.py'), str(root)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 (root / 'started').write_text(str(child.pid))
 for _ in range(200):
-    if (root / 'release').exists():
+    if (root / 'parent-timeout').exists():
         break
     time.sleep(0.05)
 """
@@ -28,7 +28,7 @@ from pathlib import Path
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 root = Path(sys.argv[1])
 (root / 'ready').touch()
-for _ in range(200):
+for _ in range(400):
     if (root / 'release').exists():
         with (root / 'transaction').open() as fd:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -55,7 +55,9 @@ def exercise(mode):
                 try:
                     subprocess.run(playbook, pass_fds=(fd,), timeout=5, check=True)
                 except subprocess.TimeoutExpired:
-                    pass
+                    # Ansible forks can still own copies of the descriptor.
+                    # Allow the module to finish while the detached writer waits.
+                    (root / "parent-timeout").touch()
                 else:
                     raise AssertionError("expected the original launcher to time out")
             else:
@@ -71,7 +73,16 @@ def exercise(mode):
                     assert process.wait(timeout=15) == 124
             assert (root / "ready").exists(), "Ansible never started the detached writer"
         with (root / "transaction").open() as next_writer:
-            fcntl.flock(next_writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for _ in range(100):
+                try:
+                    fcntl.flock(next_writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if mode != "control":
+                        raise
+                    time.sleep(0.05)
+            else:
+                raise AssertionError("Ansible forks did not release the fixture descriptor")
         child = int((root / "started").read_text())
         if mode != "control":
             assert not Path(f"/proc/{child}").exists(), "writer survived transaction release"
@@ -84,5 +95,39 @@ def exercise(mode):
         print("ansible-descendants", mode, "late-write", (root / "late-write").exists(), flush=True)
 
 
+def elevated_helper():
+    # Exercise the exact SSH -c entry point. The bounded helper only sleeps
+    # and prints its identity. It cannot be killed by the unprivileged guard.
+    import select
+    assert os.geteuid() != 0
+    helper = "import os,time,signal; signal.signal(signal.SIGHUP, signal.SIG_IGN); print(os.getpid(), os.geteuid(), flush=True); time.sleep(2)"
+    with tempfile.TemporaryFile() as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        fd = holder.fileno()
+        # Reopen rather than dup so the contender has its own flock identity.
+        with open(f"/proc/self/fd/{fd}", "rb") as contender:
+            command = [sys.executable, "-IB", "-c", SUPERVISOR.read_text(), str(fd), "10",
+                       "sudo", "-n", "/usr/bin/python3", "-IB", "-c", helper]
+            with subprocess.Popen(command, pass_fds=(fd,), stdout=subprocess.PIPE, text=True) as guard:
+                holder.close()
+                assert select.select([guard.stdout], [], [], 5)[0]
+                pid, uid = map(int, guard.stdout.readline().split())
+                assert uid == 0
+                guard.terminate()
+                time.sleep(0.35)
+                assert guard.poll() is None and Path(f"/proc/{pid}").exists()
+                try:
+                    fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise AssertionError("transaction released during elevated work")
+                assert guard.wait(timeout=8) == 124
+                assert not Path(f"/proc/{pid}").exists()
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print("ansible-descendants elevated helper drained before next writer", flush=True)
+
+
+elevated_helper()
 for case in ("control", "timeout", "cancel"):
     exercise(case)
