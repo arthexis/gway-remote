@@ -10,8 +10,8 @@ import os
 from pathlib import Path
 import time
 
-from .maintenance_odoo import _file, _lock, broker, digest, require
-from .mcp_installed_providers import discover_installed_providers
+from .maintenance_odoo import _file, _lock, _stamp, broker, digest, require
+from .mcp_installed_providers import INSTALL_DIR, discover_installed_providers
 from .mcp_source_policy import load_source_policy
 
 ROOT = Path("/sys/fs/cgroup")
@@ -42,9 +42,26 @@ def _registrations(entries):
     return rows
 
 
+def _publication(policy):
+    """Reject generation drift even when a rename restores identical bytes."""
+    root = Path(INSTALL_DIR)
+    require(root.resolve(strict=True) == root and policy.resolve(strict=True) == policy,
+            "provider-path")
+    before = _stamp(root.lstat()), _stamp(policy.parent.lstat()), _stamp(policy.lstat())
+    manifests = {}
+    with os.scandir(root) as entries:
+        for index, entry in enumerate(entries):
+            require(index < 128, "provider-registry-size")
+            if entry.name.endswith(".json"):
+                require(entry.is_file(follow_symlinks=False), "provider-manifest")
+                manifests[entry.name] = _stamp(entry.stat(follow_symlinks=False))
+    return before, tuple(sorted(manifests.items()))
+
+
 def _registry(path, checksum, pins):
     policy = Path(path)
     require(policy.resolve(strict=True) == policy and digest(checksum), "provider-policy")
+    observed = _publication(policy)
     sources, _ = load_source_policy(path, expected_sha256=checksum)
     installed = _registrations(discover_installed_providers())
     gateway = _registrations(sources)
@@ -52,6 +69,8 @@ def _registry(path, checksum, pins):
     for name, pin in pins.items():
         require((installed.get(name), gateway.get(name)) == (pin.installed, pin.gateway),
                 "provider-identity")
+    require(observed == _publication(policy), "provider-publication-race")
+    return observed
 
 
 def _host():
@@ -126,6 +145,7 @@ def observe(*, pins, host, policy_path, policy_sha256, held, deadline_ns):
             and len({(dev, ino) for _, dev, ino in trees}) == len(trees), "provider-subtrees")
     pid = os.getpid()
     live = True
+    generation = None
 
     def guard():
         require(live and os.getpid() == pid and _host() == host, "provider-context")
@@ -134,14 +154,18 @@ def observe(*, pins, host, policy_path, policy_sha256, held, deadline_ns):
                 "provider-locks-or-timeout")
 
     def sample():
-        nonlocal live
+        nonlocal live, generation
         try:
             guard()
-            _registry(policy_path, policy_sha256, pins)
+            observed = _registry(policy_path, policy_sha256, pins)
+            if generation is None:
+                generation = observed
+            require(observed == generation, "provider-publication-changed")
             for tree in trees:
                 require(time.monotonic_ns() < deadline_ns, "provider-timeout")
                 _empty(*tree)
-            _registry(policy_path, policy_sha256, pins)
+            require(_registry(policy_path, policy_sha256, pins) == generation,
+                    "provider-publication-changed")
             guard()
             return {"registrations": len(pins), "empty_subtrees": len(trees),
                     "effects": "unverified", "backup_admitted": False}

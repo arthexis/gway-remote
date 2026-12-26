@@ -16,8 +16,12 @@ class ProviderFactsTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.policy = self.root / "policy"
+        (self.root / "etc").mkdir()
+        self.policy = self.root / "etc/policy"
         self.policy.touch()
+        self.registry = self.root / "registry"
+        self.registry.mkdir()
+        (self.registry / "agentops.json").write_bytes(b"fixture")
         self.host = ("test-boot", (), "10")
         self.rows, self.pins, self.held = [], {}, {}
         for name in ("@registry", "agentops", "lcd_sound", "repo", "aeon_score", "odoo"):
@@ -40,7 +44,7 @@ class ProviderFactsTests(unittest.TestCase):
             actual = facts._registrations((row,))[name]
             info = folder.stat()
             self.pins[name] = facts.Pin(actual, actual, ((name, info.st_dev, info.st_ino),))
-        for name, value in (("ROOT", self.root), ("_host", lambda: self.host),
+        for name, value in (("INSTALL_DIR", str(self.registry)), ("ROOT", self.root), ("_host", lambda: self.host),
                             ("discover_installed_providers", lambda: self.rows),
                             ("load_source_policy", lambda *a, **k: (self.rows, {}))):
             override = patch.object(facts, name, value)
@@ -118,3 +122,21 @@ class ProviderFactsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "provider-boundaries"):
             with self.observe():
                 self.fail()
+
+    def test_publication_restores_same_content_with_another_inode(self):
+        path = self.registry / "agentops.json"
+        with self.assertRaisesRegex(ValueError, "provider-publication-changed"):
+            with self.observe():
+                replacement = self.registry / "replacement"
+                replacement.write_bytes(path.read_bytes())
+                replacement.replace(path)
+
+    def test_change_during_registry_load(self):
+        def publish():
+            (self.registry / "agentops.json").rename(self.registry / "other.json")
+            return self.rows
+
+        with patch.object(facts, "discover_installed_providers", publish):
+            with self.assertRaisesRegex(ValueError, "provider-publication-race"):
+                with self.observe():
+                    self.fail()

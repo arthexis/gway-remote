@@ -252,3 +252,10 @@ additional non-MCP writers and durable effects require independent coverage.
 The reader reports only counts with effects unverified. The five names
 in tests are synthetic. Neither fixture success nor the absence of a
 registered provider establishes live scope. There is no caller in admission.
+
+Publication measurements include the policy file, containing directories and
+manifest identities across the series, even for replacement with identical
+bytes. Metadata is a reason to reject detected churn, never proof of continuous
+exclusion. Treat unsupported hierarchy, namespace or registry layouts as
+unverified. The kernel subtree check requires a single unshadowed cgroup v2
+mount and an independently reviewed host identity.
