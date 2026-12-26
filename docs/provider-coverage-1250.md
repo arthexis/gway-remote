@@ -118,3 +118,43 @@ a complete dependency order, independent discovery of writers and proof of
 state continuity through capture and release. No inventory of synthetic
 writers, caller-supplied boot string or absence of activity proves those
 properties. Unknown historical outcomes stay unknown.
+
+### Box #144 scoped reservation (unregistered)
+
+`box_capture_scope.reserve` belongs inside the existing authenticated owner
+supervisor, after its exact Jobs freeze and before reading the first base byte.
+It does not call thaw or install a broker exception. The caller retains package
+and operator locks and must keep the reservation around all dependent groups,
+restoration checks and final direct Git reads. A failure poisons the context.
+The outer durable owner handles interruption. Never treat a released flock
+as proof of cleanup.
+
+Supply a locally verified Authority for the node, boot, selected UID, ledger,
+provider registry, policy digest and exact per-run Box projection. Obtain
+the baseline lock identities independently from the selected runtime. Bind
+all direct writers and external publication paths, even where the registry
+has no deployment declaration. The compatible read class must have no
+effects. Native SQLite DML is compatible only for a reviewed, independent
+standalone resource with no group coupling. Schema changes still need a
+separate held lock. The existing Jobs gate remains conservative for work
+submitted through that executor. The reservation adds no permission to run it.
+
+The independent in-process witness must enumerate the current operation
+inventory under these locks, return the fresh challenge, approved projection
+digest, complete observed Writer tuple and all outstanding incompatible
+effects. This includes queued work capable of crossing the boundary,
+detached writers, incomplete publication, rollback and leases. A challenge
+is freshness only. Never use a provider assertion or echo the expected list
+in production. No live issuer or mapping is installed by this PR. Do not
+nest a second acquisition of a provider lock. Shared-only or delegated
+locks need their reviewed native adapter before use.
+
+Run the disposable join with the Box tests directory at
+af9b8ab4214066ec36ee43110b8db8c47a415bf5 on PYTHONPATH using
+`python3 -B -m tests.support.box_capture_join`. This exercises the same
+installed dispatch and candidate fixture in both modes. Registry, node,
+writers and current-effect observations are simulated. Jobs, lock contention,
+WAL capture and restored data are real temporary resources. Before adoption,
+prove that the actual publisher and direct entrypoints cannot cross the
+held boundary and an interrupted publish remains visible after process exit.
+No media operation or replay of historical requests is part of that test.
