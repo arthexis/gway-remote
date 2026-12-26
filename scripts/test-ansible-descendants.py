@@ -303,6 +303,19 @@ ExecStart=/usr/bin/touch {state}/started
                     result = subprocess.run(["sudo", "-n", "systemctl", "start", unit], timeout=15)
                     assert result.returncode and not (state / "started").exists()
                 print("local-override", change.split("=")[0], "admitted", admitted, flush=True)
+            # A restored pre-upgrade unit has no pre-start command at all.
+            sudo("tee", str(base), data=content.replace(f"ExecStartPre=/usr/bin/python3 -IB {script}\\n", ""))
+            sudo("tee", str(drop), data="[Service]\\nEnvironment=FIXTURE=1\\n")
+            sudo("systemctl", "daemon-reload")
+            verify(unit, "root", {str(state)}, str(script), restore=base.parent)
+            sudo("tee", str(drop), data=f"[Service]\\nReadWritePaths={root}\\n")
+            sudo("systemctl", "daemon-reload")
+            try:
+                verify(unit, "root", {str(state)}, str(script), restore=base.parent)
+            except SystemExit:
+                print("legacy-rollback unsafe write path rejected", flush=True)
+            else:
+                raise AssertionError("unsafe legacy rollback")
         finally:
             subprocess.run(["sudo", "-n", "systemctl", "reset-failed", unit], check=False)
             sudo("rm", "-f", str(drop), str(base))

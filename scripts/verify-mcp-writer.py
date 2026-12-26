@@ -11,7 +11,7 @@ WRITERS = {
 CHECK = "/usr/local/libexec/gway-mcp-writer-policy"
 
 
-def verify(unit, user, writable, check, *, restore=False):
+def verify(unit, user, writable, check, *, restore=None):
     keys = ("LoadState", "FragmentPath", "AmbientCapabilities", "User", "NoNewPrivileges", "ProtectSystem",
             "ReadWritePaths", "BindPaths", "ExecStartPre", "CapabilityBoundingSet",
             "StateDirectory", "LogsDirectory", "CacheDirectory", "ConfigurationDirectory")
@@ -22,11 +22,13 @@ def verify(unit, user, writable, check, *, restore=False):
     # Query the effective loaded policy. A timestamp flag alone cannot
     # certify permissions or tell whether a drop-in changed the write set.
     legacy = False
-    if restore:
-        original = Path("/etc/systemd/system") / unit
+    if restore is not None:
+        original = restore / unit
         if props.get("FragmentPath") != str(original):
             raise SystemExit("Unexpected restored MCP fragment")
         legacy = CHECK not in original.read_text()
+        if legacy:
+            props.setdefault("ExecStartPre", "")  # Empty command arrays may be omitted.
     if (not set(keys) <= props.keys() or props["LoadState"] != "loaded"
             or props["User"] != user
             or props["ProtectSystem"] != "strict" or props["NoNewPrivileges"] != "yes"
@@ -42,4 +44,5 @@ def verify(unit, user, writable, check, *, restore=False):
 if __name__ == "__main__":
     restoring = sys.argv[1:2] == ["--restore"]
     for role in sys.argv[2 if restoring else 1:]:
-        verify("gway-mcp-" + role + ".service", *WRITERS[role], CHECK + " " + role, restore=restoring)
+        verify("gway-mcp-" + role + ".service", *WRITERS[role], CHECK + " " + role,
+               restore=Path("/etc/systemd/system") if restoring else None)
