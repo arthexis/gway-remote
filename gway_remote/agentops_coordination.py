@@ -248,7 +248,20 @@ class Ledger:
         with self.transaction() as db:
             old=db.execute("SELECT * FROM quota_probes WHERE identity=?",(ident,)).fetchone()
             same=bool(old and (old["account"],old["node"],old["token"])==(account,node,token))
-            if row["state"]=="terminal":
+            if row.get("withdraw"):
+                # The node atomically closed admission before any read. Fence an
+                # in-flight duplicate using the existing account protocol.
+                if old:
+                    require(same and (old["state"] == "reserved" or old["outcome"] == "unknown"))
+                    db.execute("UPDATE quota_probes SET state='released',outcome='unknown',released_at=? WHERE identity=? AND state='reserved'",
+                               (time.time(),ident))
+                else:
+                    require(db.execute("SELECT count(*) FROM quota_probes").fetchone()[0]<MAX_HISTORY)
+                    require(db.execute("SELECT 1 FROM reservations WHERE identity=?",(ident,)).fetchone() is None)
+                    db.execute("INSERT INTO quota_probes VALUES (?,?,?,?,'released','unknown',?)",
+                               (ident,account,node,token,time.time()))
+                state="released"
+            elif row["state"]=="terminal":
                 require(same)
                 outcome=row["outcome"]
                 if old["state"]=="released":
@@ -286,7 +299,7 @@ class Ledger:
                     db.execute("INSERT INTO quota_probes VALUES (?,?,?,?,'reserved',NULL,NULL)",
                                (ident,account,node,token))
                     state="reserved"
-        row = {k:v for k,v in row.items() if k != "issue_identity"}
+        row = {k:v for k,v in row.items() if k not in ("issue_identity","withdraw")}
         return {**row,"state":state}
 
     def counts(self):
@@ -312,18 +325,27 @@ def exchange(transport,node,epoch,operation,decisions=None):
     return data["applied"]
 
 
-def tick(ledger,transport):
+def tick(ledger,transport,*,canary=False):
     """One bounded internal poll; no retries of worker launches, no public RPC.
     A committed grant survives an uncertain response. Re-reading the identical
     pending intent returns exactly that grant; terminal proof is idempotent.
     """
+    if not canary:
+        # All destination installers cut their issue queues. Do not retain
+        # orphan grants, seed history or answer delayed issue submissions.
+        with ledger.transaction() as db:
+            db.execute("DELETE FROM reservations WHERE kind='issue'")
     outcomes={}
     for node in ledger.members:
         try:
             rows=exchange(transport,node,ledger.epoch,"agentops_coordination_snapshot")
             results=[]
             denied=0
+            unsupported=0
             for row in rows:
+                if not canary and row.get("kind") != "quota_probe":
+                    unsupported+=1
+                    continue
                 try:
                     results.append(ledger.resolve(node,row))
                 except QuotaScopeDenied:
@@ -331,7 +353,9 @@ def tick(ledger,transport):
                     denied+=1
             if results:
                 exchange(transport,node,ledger.epoch,"agentops_coordination_apply",results)
-            outcomes[node]={"state":"unavailable" if denied else "ok","intents":len(rows)}
+            outcomes[node]={"state":"unavailable" if denied or unsupported else "ok","intents":len(rows)}
+            if unsupported:
+                outcomes[node]["unsupported"]=unsupported
             if denied:
                 outcomes[node]["quota_denied"]=denied
         except (OSError,ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError):
@@ -393,7 +417,7 @@ def main():
         return 0
     from .watchtower_exec_service import load_service
     service=load_service()
-    result=tick(ledger,service.relay.transport)
+    result=tick(ledger,service.relay.transport,canary=args.canary)
     if not args.canary:
         from .agentops_producer_receipts import poll_configured
         receipts=poll_configured(service,ledger.epoch,ledger.members)

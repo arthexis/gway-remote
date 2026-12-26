@@ -30,6 +30,9 @@ def entry(row, *, decision=False):
     keys = {"repo","identity","token","state"}
     if type(row) is dict and row.get("kind") == "quota_probe":
         terminal = row.get("state") == ("released" if decision else "terminal")
+        if "withdraw" in row:
+            require(not decision and terminal and row["withdraw"] is True and row.get("outcome") == "unknown")
+            keys.add("withdraw")
         if "issue_identity" in row:
             require(not decision and not terminal and matches(HEX, row["issue_identity"]))
             keys.add("issue_identity")

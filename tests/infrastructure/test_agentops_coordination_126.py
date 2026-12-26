@@ -129,10 +129,10 @@ class CoordinationTests(unittest.TestCase):
                     data={"node":node,"epoch":EPOCH,"applied":len(p["decisions"])}
                 return {"node":node,"request_id":p["request_id"],"result":data}
         wire=Wire()
-        self.assertEqual(c.tick(self.ledger,wire)[NODES[0]]["state"],"unavailable")
+        self.assertEqual(c.tick(self.ledger,wire,canary=True)[NODES[0]]["state"],"unavailable")
         self.assertEqual(self.ledger.counts()["reserved"],1)
         wire.fail=False
-        self.assertEqual(c.tick(self.ledger,wire)[NODES[0]]["state"],"ok")
+        self.assertEqual(c.tick(self.ledger,wire,canary=True)[NODES[0]]["state"],"ok")
         self.assertEqual(self.ledger.counts()["reserved"],1)
 
     def test_node_exchange_managed_current_requires_exact_registered_revision(self):
@@ -265,7 +265,7 @@ class ScopedQuotaTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.ledger.resolve(node,row)
         self.assertEqual(self.ledger.resolve(NODES[0],scoped),{**self.probe,"state":"reserved"})
-        self.assertEqual(self.ledger.counts()["reserved"],0)
+        self.assertEqual(self.ledger.counts(),{})
         # Existing global authority is unchanged; same account still exclusive.
         broad=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True)
         self.assertEqual(broad.resolve(NODES[1],{**self.probe,"identity":"5"*64})["state"],"busy")
@@ -278,6 +278,19 @@ class ScopedQuotaTests(unittest.TestCase):
             ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_scopes=scopes)
             with self.assertRaises(ValueError):
                 ledger.resolve(NODES[0],{**self.probe,"issue_identity":IDENT})
+
+    def test_withdrawal_before_read_handles_lost_grant(self):
+        scoped={**self.probe,"issue_identity":IDENT}
+        self.ledger.resolve(NODES[0],scoped)
+        withdraw={**self.probe,"state":"terminal","outcome":"unknown","withdraw":True}
+        with self.assertRaises(ValueError):
+            self.ledger.resolve(NODES[1],withdraw)
+        for item in (withdraw,{**withdraw,"identity":"2"*64}):
+            receipt=self.ledger.resolve(NODES[0],item)
+            self.assertEqual(receipt["state"],"released")
+            self.assertNotIn("withdraw",receipt)
+            self.assertEqual(self.ledger.resolve(NODES[0],item),receipt)
+        self.assertEqual(self.ledger.resolve(NODES[0],scoped)["state"],"replayed")
 
     def test_denied_pending_does_not_block_independent_ack(self):
         self.ledger.resolve(NODES[0],intent())
@@ -295,8 +308,9 @@ class ScopedQuotaTests(unittest.TestCase):
                 return {"node":node,"request_id":p["request_id"],"result":data}
         result=c.tick(self.ledger,Wire())
         self.assertEqual(result[NODES[0]]["quota_denied"],1)
-        self.assertEqual(applied,[{**other,"state":"reserved"}])
-        self.assertEqual(self.ledger.counts()["reserved"],2)
+        self.assertEqual(result[NODES[0]]["unsupported"],1)
+        self.assertEqual(applied,[])
+        self.assertEqual(self.ledger.counts(),{})
 
     def test_scope_rejects_other_node_and_duplicate_issue(self):
         for scopes in ([{**self.scope,"node":NODES[1]}],
