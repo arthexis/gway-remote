@@ -44,6 +44,8 @@ def classify(component, systemd):
     health = component.get("health")
     attempted = component.get("attempted_sha")
     installed = component.get("installed_sha")
+    if installation == "unknown":
+        return "unknown", "No terminal installer result was observed"
     if installation in {"failed", "interrupted"}:
         return "installation-failed", "Latest installation attempt did not complete successfully"
     if attempted and installed and attempted[:12].lower() != installed[:12].lower():
@@ -70,12 +72,19 @@ def diagnose(name=None, *, directory=None, lines=30):
         raise ValueError("lines must be between 1 and 100")
     report = status() if directory is None else status(directory)
     selected = [c for c in report["components"] if name is None or c["name"] == name]
+    def recent(target):
+        return read_log(name=target, lines=lines) if directory is None else read_log(directory, name=target, lines=lines)
+
+    return diagnose_snapshot({**report, "components": selected}, recent)
+
+
+def diagnose_snapshot(report, recent):
+    """Use the same catalog-validated attempt rows and log identities as the caller."""
     findings = []
-    for component in selected:
+    for component in report["components"]:
         item = dict(component)
         target = item["name"]
-        # No directory override means the actual local appliance journal.
-        snippet = read_log(name=target, lines=lines) if directory is None else read_log(directory, name=target, lines=lines)
+        snippet = recent(target)
         item["recent_installer_log"] = sanitize(snippet or "")[-MAX_OUTPUT:]
         item["systemd"] = _systemd(probe_for(target).service)
         item["diagnosis"], item["diagnosis_reason"] = classify(item, item["systemd"])

@@ -81,6 +81,12 @@ class InstallerOutputTests(unittest.TestCase):
         self.assertEqual(read_attempts(self.root)[NAME]["status"], "started")
         self.assertEqual(attempted_shas(self.root), {NAME: SHA})
         self.assertIn("last milestone", read_log(self.root, NAME))
+        output = self.root / "report"
+        with patch("gway_remote.diagnostics._systemd", return_value={}):
+            bundle(output, self.root, probe=lambda _: None)
+        log = read_attempts(self.root)[NAME]["log"]
+        self.assertIn("last milestone", (output / "logs" / log).read_text())
+        self.assertIn("last milestone", (output / "diagnostics.json").read_text())
 
     def test_bounded_tail_and_retention_do_not_rotate_legacy_files(self):
         legacy = self.root / "logs" / log_filename(NAME, SHA)

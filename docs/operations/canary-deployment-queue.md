@@ -1,9 +1,11 @@
 # Deployment admission on gway-001
 
-The GWay Remote workflows use the repository concurrency group
+Mutating GWay Remote deployment workflows use the repository concurrency group
 `gway-001-deployment` with maximum queuing and no cancellation of an active
-run. Relay and reporting workflows that previously shared backend concurrency
-remain serialized. The system-health task has a separate group.
+run. The system-health task has a separate group. Appliance Report uses
+no deployment queue. Each invocation writes its own private directory,
+omits live installer output and skips shared cache publication. A report is
+a set of observations. It cannot authorize a deployment or certify a backup.
 
 The 15-minute limit starts when the operator requests the local lock, after
 GitHub queue and runner scheduling. It is independent of the installation

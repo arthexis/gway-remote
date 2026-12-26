@@ -108,7 +108,7 @@ def activated_timestamp(name, revision):
         return None
 
 
-def status(directory=DEFAULT_DIR, probe=component_health, *, depth="deep"):
+def status(directory=DEFAULT_DIR, probe=component_health, *, depth="deep", for_report=False):
     if depth not in ("deep", "quick"):
         raise ValueError("invalid_status_depth")
     """Never deploy, restart services, or infer installed SHA from an attempt."""
@@ -125,6 +125,7 @@ def status(directory=DEFAULT_DIR, probe=component_health, *, depth="deep"):
     journal_ms = (perf_counter_ns() - started_ns) / 1_000_000
     components = []
     probe_durations = {}
+    initial_revisions = {}
     for name in target_names:
         entry = attempts.get(name)
         if journal_error:
@@ -136,6 +137,12 @@ def status(directory=DEFAULT_DIR, probe=component_health, *, depth="deep"):
             installation = ("interrupted" if raw == "started" else raw
                             if raw in ("installed", "failed") else "unknown")
             sha, at, error, log = entry.get("sha"), entry.get("at"), entry.get("error"), entry.get("log")
+        if for_report:
+            # A report can overlap activation. Keep the ordinary status API unchanged.
+            revision = installed_revision(name)
+            initial_revisions[name] = (revision, activated_timestamp(name, revision))
+            if installation == "interrupted":
+                installation = "unknown"
         probe_start_ns = perf_counter_ns()
         evidence = None
         try:
@@ -166,6 +173,12 @@ def status(directory=DEFAULT_DIR, probe=component_health, *, depth="deep"):
                 kiosk_verified = kiosk_activation_evidence(item["installed_sha"])
     for item in components:
         item["activated_at"] = activated_timestamp(item["name"], item["installed_sha"])
+        if for_report:
+            name = item["name"]
+            observed = (item["installed_sha"], item["activated_at"])
+            if initial_revisions[name] != observed or installed_revision(name) != observed[0]:
+                item.update(health="unknown", installed_sha=None, activated_at=None,
+                            staged_sha=None, release_state=None, evidence=None)
     checked_at = datetime.now(timezone.utc).isoformat()
     for item in components:
         item["deployment_evidence"] = adapt_component(
@@ -178,7 +191,7 @@ def status(directory=DEFAULT_DIR, probe=component_health, *, depth="deep"):
             "checked_at": checked_at,
             "components": components, "power": power_probe(), "watchdog": watchdog_inspect()}
     # Only genuine local deep observations refresh the shared volatile view.
-    if depth == "deep" and directory == DEFAULT_DIR and probe is component_health:
+    if not for_report and depth == "deep" and directory == DEFAULT_DIR and probe is component_health:
         publish_local_status(report)
     return report
 

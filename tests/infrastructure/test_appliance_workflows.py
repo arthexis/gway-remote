@@ -65,10 +65,13 @@ class ApplianceWorkflowTests(unittest.TestCase):
         self.assertIn('outcome = results[job]["result"]', jobs["report"])
         self.assertNotIn("exit 0", deploy)
 
-    def test_workflows_share_appliance_concurrency_lock(self):
+    def test_report_has_independent_private_output(self):
         report = (WORKFLOWS / "appliance-report.yml").read_text()
         deploy = (WORKFLOWS / "appliance-deploy.yml").read_text()
-        self.assertIn("group: gway-001-deployment", report)
+        self.assertNotIn("concurrency:", report)
+        self.assertIn('mktemp -d "$RUNNER_TEMP/', report)
+        self.assertIn('path: ${{ steps.export.outputs.directory }}/', report)
+        self.assertIn("github.actor == 'arthexis'", report)
         self.assertIn("group: gway-001-deployment", deploy)
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock, patch
 
-from gway_remote import agentops_coordination as c
+from gway_remote import agentops_coordination as c, agentops_wire as wire
 from gway_remote.node_exec_protocol import serve_one
 
 EPOCH="a"*32
@@ -152,25 +152,25 @@ class CoordinationTests(unittest.TestCase):
         runner=Mock(return_value=SimpleNamespace(returncode=0,stdout=json.dumps(reply)))
         reg=SimpleNamespace(revision=revision,executable=str(current/"bin/agent-mcp"))
         with patch.object(c.Path,"home",return_value=home), patch("gway_remote.mcp_node_providers._registration",return_value=reg):
-            self.assertEqual(c.node_exchange(NODES[0],req,registrations=[],runner=runner),reply)
+            self.assertEqual(wire.node_exchange(NODES[0],req,registrations=[],runner=runner),reply)
             self.assertEqual(runner.call_args.args[0],[str(old/"agent"),"coordination-exchange"])
             reg.executable=str(old/"agent-mcp")
-            self.assertEqual(c.node_exchange(NODES[0],req,registrations=[],runner=runner),reply)
+            self.assertEqual(wire.node_exchange(NODES[0],req,registrations=[],runner=runner),reply)
             reg.executable=str(current/"bin/agent-mcp")
             current.unlink()
             current.symlink_to(new.parent,target_is_directory=True)
             runner.reset_mock()
             with self.assertRaises(ValueError):
-                c.node_exchange(NODES[0],req,registrations=[],runner=runner)
+                wire.node_exchange(NODES[0],req,registrations=[],runner=runner)
             reg.executable=str(new/"agent-mcp")
             with self.assertRaises(ValueError):
-                c.node_exchange(NODES[0],req,registrations=[],runner=runner)
+                wire.node_exchange(NODES[0],req,registrations=[],runner=runner)
             runner.assert_not_called()
 
     def test_node_verb_not_public_and_requires_relay(self):
         req={"operation":"agentops_coordination_snapshot","node":NODES[0],
              "request_id":"e"*32,"epoch":EPOCH}
-        with patch("gway_remote.node_exec_protocol.require_account"), patch("gway_remote.agentops_coordination.node_exchange",return_value={"ok":True}) as call:
+        with patch("gway_remote.node_exec_protocol.require_account"), patch("gway_remote.agentops_wire.node_exchange",return_value={"ok":True}) as call:
             with self.assertRaises(PermissionError):
                 serve_one(json.dumps(req).encode(),hostname=NODES[0],trusted_relay=False)
             call.assert_not_called()
@@ -178,6 +178,9 @@ class CoordinationTests(unittest.TestCase):
             call.assert_called_once_with(NODES[0],req)
             with self.assertRaises(ValueError):
                 serve_one(json.dumps({**req,"command":"anything"}).encode(),hostname=NODES[0],trusted_relay=True)
+
+    def test_quota_wire_matches_supported_outcomes(self):
+        self.assertEqual(wire.QUOTA_OUTCOMES, set(c.QUOTA_BACKOFF))
 
     def test_wire_correlation_and_bound_input(self):
         transport=Mock()

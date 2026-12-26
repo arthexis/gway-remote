@@ -7,7 +7,11 @@ dispatchers both enter recovery-coordinator.py through recovery-installed.py.
 The dropped-privilege recovery-owner-bridge.py calls recovery-owner-reservation.py,
 which opens jobs.sqlite3, takes the operator deploy lock, freezes the executor
 and calls owner_scope_fixture. It would fail before capture with this revision.
-No compatibility stub can truthfully return those ownership flags.
+Box writes active.json before calling the retired acquisition method. The
+executor upgrade capability still reads 4. It cannot detect this API break.
+An exception leaves that private intent in place even if no freeze occurred.
+Do not install either side independently or automatically clear this evidence.
+The timer installer also pins the exact adapter in its runtime closure.
 
 ## Runtime inventory
 
@@ -71,3 +75,78 @@ unavailable. Do not use a shared lock, provider file census or invented proof.
   ambiguous GitHub response. This is a retry journal with no holder or lease.
   Worker active slots and Watchtower request budgets likewise track actual
   execution capacity. None is evidence that another application is busy.
+
+## Decision boundaries and verified limits
+
+Remote authenticates the caller, binds the node and request, validates the
+public tool declaration, enforces read/execute and execution limits, and
+returns the provider result. Transport success alone says nothing about
+capture success. Application inventory, retention and snapshot selection
+belong to the provider. Unknown or missing operation evidence must stay
+unknown. The destination owner still decides whether writes are safe.
+
+The provider contract regression runs two private layouts and a missing
+publication through ProviderTransport, SSHTransport, serve_one and real MCP
+stdio, with SSH looped back to a disposable node receiver. The fixture
+publishes its own capture/status result. The same tool and registration work
+with a flat item or a generation index. A missing item returns isError and
+failed. Read scope cannot capture. The test removes the coordination backend
+from the import path. Ordinary SSH now imports only envelope shapes, and
+private relay validation and receipt forwarding no longer import the ledger.
+Timeouts remain reviewed resource limits in mcp_provider_deadlines. The
+adapter still pins the exact registered executable and verifies tool scope.
+
+Appliance Report leaves the deployment queue. It uses one attempt snapshot
+for status and diagnosis and only the matching sanitized log. Started work
+without a terminal result is unknown. A published failure tail remains
+available. If the release or activation timestamp changes during observation,
+the report drops the associated health and activation evidence. This detects
+observed movement, without promising an atomic cross-service snapshot.
+
+### Native resources tested against Box 9943f81
+
+* One SQLite backup includes committed WAL data and restores independently.
+  In a disposable test two attached databases were committed together at
+  epochs (1,1) and then (2,2). Calling snapshot-sqlite.py before the second
+  commit for one and after for the other, followed by restore-sqlite.py,
+  produced (1,2). Both passed integrity_check. No committed pair matched.
+* remote-continuation includes remote-jobs, executor-jobs, deployment receipts
+  and registration. A pending projection from the first store can precede a
+  completed effect in another. Equal captured and restored projections cannot
+  prove safe restart. A provider must reconcile the job identity against
+  effect evidence before replay, or export an immutable correlated generation.
+  Preserve uncertain outcomes. Mail's ambiguous sends still need independent
+  reconciliation. No automatic retry follows snapshot verification.
+* The Git group seal detects changed selected trees and the base checks detect
+  observed static or mutable drift. Per-tree checks cannot bind a later service
+  activation to the same generation. Keep package closure and native quiescence,
+  separate restoration evidence, media matching and write-time verification.
+* Before rollout test manual and scheduled installed dispatch, interruption
+  on both sides of publication and rollback of the complete pinned pair.
+  No compatible new Box pair has been validated. A rollback of one component
+  alone is unproven.
+
+### Remaining concrete consumers
+
+* AgentOps 7f3f340 uses reserve_submission, reserve_admission, terminal
+  reconciliation, distributed_leases, workspace_sessions and quota_probe.
+  Missing configuration with an enrolled mailbox is refused. The authenticated
+  explicit node-local path excludes managed suspension and scoped continuation.
+  It cannot stand in for all launches. Preserve existing claim settlement for
+  direct recovery, initial waits, federated receipts and quota resumption.
+  New work needs provider-owned invocation deduplication and native workspace
+  isolation before the central protocol can be retired. No synthetic grant.
+* deploy_entrypoint and the Box timer validate descriptor 9 and its named
+  inode. stage-mcp-runtime uses that exclusion through recovery and rollback.
+  broker_history and broker_generation protect administrative transitions.
+  Backend, appliance, Score, AgentOps cutover, timer, simulator, remote workloads,
+  satellite runtime, both Watchtower Odoo workflows, routing and webOS remain
+  queued. Score and webOS have native installer locks, but the current Box
+  adapter still assumes publications cannot cross its base capture. Verify
+  generation pinning and rollback at each publisher before removing that
+  shared dependency. Health and revision checks remain local safety controls.
+* Legacy status probes, pinned executable paths, deployment aliases, public
+  receipt schemas and opt-in notifications still use explicit mappings. Replacing
+  a privileged executable or trust binding with provider-supplied data would
+  change authorization. Prefer independently registered public status tools
+  and immutable publication receipts when those interfaces become available.

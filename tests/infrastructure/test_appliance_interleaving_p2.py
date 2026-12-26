@@ -85,12 +85,12 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertEqual(potential, [])
         # This is a permissive resource model, not an observation of runners.
 
-    def test_appliance_and_report_share_workflow_group(self):
-        self.assertEqual(group(APPLIANCE), group(REPORT))
-        self.assertFalse(any(
-            overlaps(s) and allowed_schedule(
-                s, group_a=group(APPLIANCE), group_b=group(REPORT))
-            for s in ordered_interleavings()))
+    def test_report_can_overlap_a_publication(self):
+        report = REPORT.read_text()
+        self.assertNotIn("concurrency:", report)
+        self.assertNotIn("operator_deploy_lock_acquire", report)
+        self.assertIn("report-bundle", report)
+        self.assertNotIn("deploy-batch", report)
 
     def test_two_appliance_installers_share_flock(self):
         self.assertIn("with appliance_lock(", BEST_EFFORT.read_text())

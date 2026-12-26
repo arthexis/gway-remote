@@ -14,7 +14,7 @@ import secrets
 import stat
 import subprocess
 
-from .agentops_coordination import TOKEN,HEX,NODE,matches,require
+from .agentops_wire import TOKEN,HEX,NODE,matches,require
 from .watchtower_exec_transport import pinned_transport,_digest
 from .mcp_provider_transport import ProviderTransport
 from .mcp_deployment_resolver import normalize_application

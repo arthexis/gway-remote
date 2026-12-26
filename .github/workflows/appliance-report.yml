@@ -5,11 +5,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: gway-001-deployment
-  cancel-in-progress: false
-  queue: max
-
 jobs:
   report:
     name: Gway-001 read-only report
@@ -21,15 +16,18 @@ jobs:
         with:
           persist-credentials: false
       - name: Export read-only sanitized report
+        id: export
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m gway_remote report-bundle --output "$RUNNER_TEMP/gway-remote-report"
-          cat "$RUNNER_TEMP/gway-remote-report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          output="$(mktemp -d "$RUNNER_TEMP/gway-remote-report.XXXXXXXX")"
+          python3 -m gway_remote report-bundle --output "$output"
+          echo "directory=$output" >> "$GITHUB_OUTPUT"
+          cat "$output/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload report and bounded sanitized logs
         uses: actions/upload-artifact@v4
         with:
           name: gway-001-report-${{ github.run_id }}
-          path: ${{ runner.temp }}/gway-remote-report/
+          path: ${{ steps.export.outputs.directory }}/
           retention-days: 14
           if-no-files-found: error
