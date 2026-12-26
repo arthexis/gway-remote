@@ -68,3 +68,66 @@ forwarding (including the backend call). It excludes node labels, caller,
 tool, RPC ID, and arguments, and a skipped phase is null, not zero. Neither
 metric measures raw SSH RTT or implies a latency improvement. Compare
 against the same end-to-end test with concurrency 1/2/4/8.
+
+### Diagnose a manual 001 preflight before handoff
+
+For an authorized, exact-revision AgentOps operation, retain the request ID
+and both output streams. After verifying the node, health, lock metadata,
+CI and approval, use this POSIX shell guard in the same process immediately
+before the existing official command. This fragment ends before dispatch.
+It neither acquires the deployment locks nor replaces any installer checks.
+Keep tracing off. Only fixed stage and result labels belong in the report.
+
+```sh
+set -eu
+deny() { printf 'preflight=%s result=%s\n' "$1" "$2" >&2; exit 1; }
+empty_check() {
+    stage=$1
+    shift
+    rows=$("$@" 2>/dev/null) || deny "$stage" unreadable
+    test -z "$rows" || deny "$stage" busy
+}
+test "$(hostname -s)" = gway-001 || deny hostname mismatch
+test "$(id -un)" = arthe || deny owner mismatch
+uid=$(id -u) || deny uid unreadable
+export XDG_RUNTIME_DIR="/run/user/$uid"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+check_marker() {
+    python3 -IB -c 'import os,sys
+try: os.lstat(sys.argv[1])
+except FileNotFoundError: sys.exit(0)
+except OSError: sys.exit(2)
+sys.exit(1)' "$HOME/.local/state/$2" 2>/dev/null || {
+        case $? in
+            1) deny "$1" present ;;
+            *) deny "$1" unreadable ;;
+        esac
+    }
+}
+check_marker reservation gway-box-owner-reservation/active.json
+check_marker maintenance maintenance.uncertain
+empty_check backup systemctl list-units --no-legend --state=active,activating,deactivating '*gway-box*'
+empty_check user_jobs systemctl --user list-jobs --no-legend
+empty_check system_jobs systemctl list-jobs --no-legend
+names=$(ps -eo comm=) || deny processes unreadable
+test -n "$names" || deny processes unreadable
+if printf '%s\n' "$names" | grep -Eiq 'runner.worker|ansible|backup|gway-box|deploy|^git$|rsync|codex|^agent$'; then
+    deny processes busy
+else
+    test "$?" = 1 || deny processes unreadable
+fi
+"$HOME/.local/share/gway-agent-ops/current/bin/python" -IB -c \
+    'from gway_agent_ops.release_policy import require_idle; require_idle()' \
+    >/dev/null 2>&1 || deny owner_idle unverified
+printf 'preflight=complete\n' >&2
+```
+
+A failed query must stop admission even if it produced empty stdout.
+A busy result is a snapshot. Never attribute a refusal to a nearby service
+event alone. A complete preflight only proves that the wrapper reached
+handoff. The operator lock acquisition message precedes the manual main
+and CI queries. The AgentOps entry in the appliance attempt journal is
+written before invoking the installer. Compare its revision, timestamp
+and status with the active revision and staging evidence. Preserve the
+journal, including failed and started attempts. If the exit stage or effects
+remain ambiguous, stop and reconcile before any further dispatch.
