@@ -1,0 +1,396 @@
+"""Local rehearsal only. Root owns package/admin locks, executor owns Jobs.
+
+The only root entry is direct isolated execution of this reviewed file.
+No capture, device, activation, dispatch installation or recovery authority.
+"""
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import signal
+import socket
+import sqlite3
+import stat
+import struct
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+
+ROOT = Path("/run/gway-box-rehearsal")
+BOX = Path("/opt/gway-box/scripts")
+REMOTE = Path("/usr/local/bin/gway-remote")
+HEX = re.compile("[0-9a-f]{64}")
+LIMIT = 1024 * 1024
+
+
+def check(ok):
+    if not ok:
+        raise ValueError("rehearsal unavailable")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def unique(pairs):
+    result = dict(pairs)
+    check(len(result) == len(pairs))
+    return result
+
+
+def parse(data):
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def protected(path, *, private=True, limit=LIMIT):
+    check(path.is_absolute() and path.resolve(strict=True) == path)
+    for parent in path.parents:
+        info = parent.lstat()
+        check(info.st_uid == 0 and not info.st_mode & 0o022)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        check(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+              and not info.st_mode & (0o077 if private else 0o022)
+              and 0 < info.st_size <= limit)
+        data = stream.read(limit + 1)
+        after = path.lstat()
+        check(len(data) == info.st_size and os.path.samestat(info, after)
+              and info.st_ctime_ns == after.st_ctime_ns)
+        return data
+
+
+def load_box(name):
+    path = BOX / (name + ".py")
+    protected(path, private=False)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def boot():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def project(box, manifest):
+    # An offline copy of the reviewed inputs. Never read or install a grant.
+    raw = {}
+    for key in ("dispatch", "policy"):
+        raw[key] = protected(ROOT / (key + ".json"))
+        check(sha(raw[key]) == manifest[key])
+    bundle = box.validate_recurring(parse(raw["dispatch"]))
+    review = bundle["review"]
+    box._component_bytes(bundle)
+    requirements = box.capture_requirements(
+        bundle, raw["policy"], protected(box.PROVIDER, private=False), review["mode"])
+    check(review["box_id"] == os.uname().nodename.split(".")[0]
+          and review["box_id"] == manifest["node"] and manifest["boot"] == boot()
+          and review["selection_sha256"] == manifest["selection"]
+          and review["policy_sha256"] == manifest["policy"]
+          and requirements["backup_admitted"] is False)
+    return review, requirements
+
+
+def inventory(spec):
+    # An independent installation inventory, distinct from Box's approved
+    # projection. Re-read inside every challenge under the administration lock.
+    raw = protected(Path(spec["inventory_path"]))
+    check(sha(raw) == spec["inventory_sha256"])
+    row = parse(raw)
+    check(set(row) == {"node", "boot", "uid", "registry", "writers", "system_units", "effects"}
+          and all(digest(value) == digest(spec[key]) for key, value in row.items()))
+    effects(row)
+    return row["writers"]
+
+
+def effects(spec):
+    # Existing independent, protected projections. Never create a checkpoint
+    # or infer settlement from an empty directory or process list.
+    writers = {row["operation"] for row in spec["writers"]}
+    check(writers and len(writers) == len(spec["writers"]))
+    seen = set()
+    for source in spec["effects"]:
+        coverage = set(source["operations"])
+        check(coverage and not seen.intersection(coverage))
+        seen.update(coverage)
+        check(type(source["high_water"]) is int and 0 <= source["high_water"] <= 65536
+              and HEX.fullmatch(source["generation"]))
+        check(source["roles"] and type(source["roles"]) is list)
+        if "publisher:agentops" in coverage:
+            check(set(source["roles"]) >= {"direct_install", "ansible", "publication", "activation",
+                  "rollback", "build", "prune", "quarantine", "manager", "external_workspace"})
+        indexes = []
+        for kind in ("intent", "settled"):
+            path = Path(source[kind]["path"])
+            data = protected(path)
+            check(sha(data) == source[kind]["sha256"])
+            index = parse(data)
+            entries = index["entries"]
+            check(set(index) == {"generation", "kind", "entries"}
+                  and index["generation"] == source["generation"] and index["kind"] == kind
+                  and type(entries) is list and len(entries) == source["high_water"])
+            ids = set()
+            for seq, row in enumerate(entries, 1):
+                number, role, operation, receipt = row
+                check(type(number) is int and number == seq and role in source["roles"]
+                      and HEX.fullmatch(operation) and HEX.fullmatch(receipt) and operation not in ids)
+                ids.add(operation)
+            indexes.append(entries)
+        check(indexes[0] == indexes[1])
+    check(seen == writers)
+    check(type(spec["system_units"]) is list and len(spec["system_units"]) <= 128)
+    for unit in spec["system_units"]:
+        check(re.fullmatch(r"[a-zA-Z0-9_.@-]+\.(service|timer|scope)", unit) and unit[0] != "-")
+        result = subprocess.run(
+            ["/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,Job,ControlGroup",
+             "--all", "--", unit], env={"LC_ALL": "C"}, timeout=2, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        check(unique([line.split("=", 1) for line in result.stdout.decode().splitlines()]) ==
+              {"LoadState": "loaded", "ActiveState": "inactive", "Job": "", "ControlGroup": ""})
+
+
+def send(channel, value):
+    data = json.dumps(value, allow_nan=False).encode() + b"\n"
+    check(len(data) <= LIMIT)
+    channel.write(data)
+    channel.flush()
+
+
+def receive(channel):
+    line = channel.readline(LIMIT + 1)
+    check(line.endswith(b"\n") and len(line) <= LIMIT)
+    return parse(line)
+
+
+def deadline(*_):
+    raise TimeoutError("rehearsal timeout")
+
+
+def exercise(message, jobs, exchange):
+    from . import box_capture_scope as scope
+    from . import mcp_deployment_broker as broker
+    spec, review, plan, end = message
+    check(time.monotonic_ns() < end <= time.monotonic_ns() + 25_000_000_000)
+    check(spec["uid"] == os.geteuid() and spec["node"] == review["box_id"]
+          and spec["boot"] == boot() and spec["policy"] == review["policy_sha256"]
+          and spec["selection"] == review["selection_sha256"])
+
+    def observed(rows):
+        return tuple(scope.Writer(row["operation"], row["resource"], row["kind"],
+                                 Path(row["lock"]) if row["lock"] else None,
+                                 tuple(row["identity"]) if row["identity"] else None)
+                    for row in rows)
+
+    writers = observed(spec["writers"])
+    auth = scope.Authority(spec["node"], spec["uid"], spec["boot"], spec["registry"],
+                           spec["policy"], scope.digest(plan), jobs.path, tuple(spec["ledger"]),
+                           tuple(spec["broker"]), tuple(spec["publication"]), writers, end)
+    scope._plan(auth, review, plan)
+    scope._named(jobs.path, auth.ledger_id)
+    scope._named(broker.STATE_DIR, auth.broker_id, True)
+    scope._named(broker.STATE_DIR / broker.LOCK_NAME, auth.publication_id)
+    token = secrets.token_hex(16)
+
+    def witness(challenge):
+        scope._absent(maintenance.lock.with_name("maintenance.uncertain"))
+        info = maintenance.lock.parent.lstat()
+        check(info.st_uid == auth.uid and not info.st_mode & 0o077
+              and stat.S_IMODE(maintenance.lock.lstat().st_mode) == 0o600)
+        nonce, projection, current, rows = exchange(challenge)
+        check(current == scope.digest(spec))
+        return nonce, projection, observed(rows), ()
+
+    maintenance = next(w for w in writers if w.operation == "installation")
+    check(maintenance.lock == Path(pwd.getpwuid(auth.uid).pw_dir) / ".local/state/maintenance.lock"
+          and maintenance.kind == "publish" and maintenance.resource == "@base")
+    check(time.monotonic_ns() < end)
+    if not jobs.try_freeze_idle_for_maintenance(token):
+        raise RuntimeError("executor unavailable")
+    try:
+        signal.setitimer(signal.ITIMER_REAL, max(0.001, (end-time.monotonic_ns())/1e9))
+        with scope.reserve(auth, review, plan, jobs=jobs, token=token, witness=witness) as guard:
+            guard()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        scope._named(jobs.path, auth.ledger_id)
+        jobs.thaw_admission(token)
+    check(time.monotonic_ns() < end)
+
+
+def existing_jobs(identity, *args, **kwargs):
+    from .node_exec_worker import Jobs
+
+    class ExistingJobs(Jobs):
+        @contextmanager
+        def connection(self, *, observe=False):
+            # No creation, migration, recovery or capacity publication.
+            check(not observe)
+            self._validate_dir()
+            from .box_capture_scope import _named
+            _named(self.path, identity)
+            db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=1)
+            try:
+                _named(self.path, identity)
+                db.row_factory = sqlite3.Row
+                check(db.execute("SELECT 1 FROM gway_exec_schema_stamp,pragma_schema_version "
+                                 "WHERE namespace='node_jobs' AND revision=3 AND cookie=schema_version").fetchone())
+                with db:
+                    yield db
+            finally:
+                db.close()
+
+    return ExistingJobs(*args, **kwargs)
+
+
+def owner():
+    from .node_exec_identity import require_account
+    with socket.socket(fileno=0) as sock, sock.makefile("rwb") as channel:
+        pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        check(uid == 0 and pid == os.getppid() and os.geteuid() != 0)
+        message = receive(channel)
+        require_account(message[1]["selected_user"])
+        signal.signal(signal.SIGALRM, deadline)
+
+        def exchange(challenge):
+            send(channel, challenge)
+            return receive(channel)
+
+        # A supervisor interrupt closes the socket. Complete owned cleanup
+        # before honoring group termination. SIGKILL remains indeterminate.
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+        exercise(message, existing_jobs(tuple(message[0]["ledger"])), exchange)
+        send(channel, "released")
+    return 0
+
+
+def digest(value):
+    return sha((json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n").encode())
+
+
+def supervise(channel, message, verify):
+    spec, _, plan, end = message
+    send(channel, message)
+    challenges = set()
+    for _ in range(3):
+        challenge = receive(channel)
+        check(HEX.fullmatch(challenge) and challenge not in challenges)
+        challenges.add(challenge)
+        observed = verify()
+        check(time.monotonic_ns() < end)
+        send(channel, [challenge, digest(plan), digest(spec), observed])
+    check(receive(channel) == "released")
+    check(time.monotonic_ns() < end)
+
+
+@contextmanager
+def admin_hold(binding):
+    path = Path(binding["path"])
+    check(path.is_absolute() and path.resolve(strict=True) == path)
+    for parent in path.parents:
+        info = parent.lstat()
+        check(info.st_uid == 0 and not info.st_mode & 0o022)
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        check(info.st_uid == 0 and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+              and not info.st_mode & 0o077 and [info.st_dev, info.st_ino] == binding["identity"])
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def verify():
+            check(os.path.samestat(info, path.lstat()) and info.st_ctime_ns == path.lstat().st_ctime_ns)
+            key = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+            check(any(line.startswith("lock:") and line.split()[2:] ==
+                      ["FLOCK", "ADVISORY", "WRITE", str(os.getpid()), key, "0", "EOF"]
+                      for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()))
+
+        verify()
+        yield verify
+        verify()
+    finally:
+        os.close(fd)
+
+
+def run(pin):
+    check(os.getresuid() == (0, 0, 0) and sys.flags.isolated and sys.dont_write_bytecode
+          and HEX.fullmatch(pin))
+    # Refuse imports via the caller's environment or writable module paths.
+    check(sys.flags.no_site)
+    start = time.monotonic_ns()
+    end = start + 24_000_000_000
+    signal.signal(signal.SIGALRM, deadline)
+    signal.setitimer(signal.ITIMER_REAL, 29)
+    path = ROOT / "review.json"
+    raw = protected(path)
+    check(sha(raw) == pin)
+    manifest = parse(raw)
+    check(time.monotonic_ns() <= manifest["deadline_ns"] <= start + 300_000_000_000)
+    end = min(end, manifest["deadline_ns"])
+    check(sha(protected(REMOTE, private=False, limit=64 * LIMIT)) == manifest["remote"])
+    def runtime():
+        files = manifest["runtime"]
+        check(len(files) == 34 and "scripts/recovery-installed.py" in files
+              and "scripts/recovery-system-admission.py" in files)
+        for relative, expected in files.items():
+            check(re.fullmatch(r"scripts/[a-z0-9-]+\.py|docs/recovery/policy-v1\.schema\.json", relative)
+                  and sha(protected(BOX.parent / relative, private=False)) == expected)
+        check(sha(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()) == manifest["runtime_sha256"])
+
+    runtime()
+    box = load_box("recovery-installed")
+    packages = load_box("recovery-system-admission")
+    review, plan = project(box, manifest)
+    account = pwd.getpwnam(review["selected_user"])
+    check(account.pw_uid == manifest["uid"] != 0)
+    spec = {k: manifest[k] for k in ("uid", "node", "boot", "selection", "policy", "registry",
+                                     "ledger", "broker", "publication", "writers")}
+    with packages.hold_debian_packages() as held, admin_hold(manifest["admin"]) as admin:
+        def verify():
+            held.recheck()
+            admin()
+            check(protected(path) == raw and project(box, manifest) == (review, plan)
+                  and time.monotonic_ns() < manifest["deadline_ns"])
+            rows = inventory(manifest)
+            admin()
+            held.recheck()
+            return rows
+
+        verify()
+        parent, child = socket.socketpair()
+        with parent, child:
+            parent.settimeout(24)
+            check(time.monotonic_ns() < end)
+            proc = subprocess.Popen(
+                ["/usr/bin/python3", "-IBS", str(REMOTE), "box-rehearsal-owner"],
+                stdin=child, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                user=account.pw_uid, group=account.pw_gid, extra_groups=[], umask=0o077,
+                cwd="/", env={"HOME": account.pw_dir, "PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+            child.close()
+            try:
+                with parent.makefile("rwb") as channel:
+                    supervise(channel, [spec, review, plan, end], verify)
+                check(proc.wait(timeout=2) == 0)
+            finally:
+                parent.close()
+                # Disconnect triggers owner finally. Never kill a thaw in progress.
+                if proc.poll() is None:
+                    proc.wait(timeout=max(.01, 28 - (time.monotonic_ns()-start)/1e9))
+    runtime()
+    check(time.monotonic_ns() < end)
+    print('{"rehearsal":"released","backup_admitted":false}')
+
+
+if __name__ == "__main__":
+    try:
+        check(len(sys.argv) == 3 and sys.argv[1] == "--review-sha256")
+        run(sys.argv[2])
+    except (Exception, KeyboardInterrupt):
+        print('{"rehearsal":"unverified","backup_admitted":false}')
+        sys.exit(1)
+

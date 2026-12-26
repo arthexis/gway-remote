@@ -180,3 +180,54 @@ child exits with 71 inside the publication supervisor after release of the
 reservation. The next reservation must reject its preserved intent.
 The fixture redirects the account, registry and owner state. It does not
 invoke privileged Ansible or establish live service or external writer coverage.
+
+### Local-only rehearsal (uninstalled, no backup admission)
+
+Review invocation for the root-owned source from this exact commit:
+
+    /usr/bin/python3 -IBS /opt/gway-remote-rehearsal/box_rehearsal.py --review-sha256 <independently-approved-SHA256>
+
+The standalone script is not installed by this PR. The reviewed Remote zipapp
+must include the private socket child. It checks a root parent via SO_PEERCRED
+and the existing executor account. Never invoke it as a Remote job. No shell,
+remote tool, timer, new daemon, network, media or erase permission is involved.
+The root side validates a private offline schema-3 template with Box #144,
+not a live dispatch. It never installs or executes that policy.
+
+The pin authenticates root-private /run/gway-box-rehearsal/review.json.
+Only existing independently verified inputs are permitted:
+
+* dispatch and policy pin dispatch.json and policy.json in that directory.
+  remote pins /usr/local/bin/gway-remote. runtime and runtime_sha256 are
+  the exact 34-file installed Box map and official compact manifest digest.
+  node, uid, boot, selection, registry, ledger, broker, publication and
+  writers bind the selected account and existing projection. Lock and
+  ledger identities are [device,inode]. Each writer has operation, kind,
+  resource, lock and identity. Include the canonical installation lock as
+  installation / publish / @base. deadline_ns is a local monotonic expiry
+  at most five minutes away. No evidence is reused after exit.
+* admin binds an existing root-private path and identity for cooperating
+  privileged writers. No creation or inferred adoption. inventory_path and
+  inventory_sha256 pin an independent current root-protected inventory with
+  node, boot, uid, registry, writers, system_units and effects matching the
+  review. Read it again under exclusion at each challenge. Only include
+  incompatible system units whose transitions are fenced. Require inactive,
+  loaded, no queued job or control group. This is not a user-manager probe.
+* effects partitions all operations exactly once into independent checkpoints
+  with operations, roles, generation (SHA-256), high_water, intent and
+  settled. Each index pin has path and sha256. Use the protected canonical
+  projections described in AgentOps #258, including durable starts, manager
+  jobs, leases, descendants and external rollback. Never populate these
+  from the expected writer list, create an empty generation as a substitute,
+  or treat a marker's absence as proof. Producer adoption and authenticated
+  projection issuance are external prerequisites. Without them the rehearsal
+  is unavailable. Root supervision cannot constrain an unrelated root writer.
+
+Budget is 24 seconds for the handshake, 29 for the supervisor with cleanup
+margin. Package installation, conflicting publication and new executor jobs
+may defer. No service is stopped. On disconnect the executor unwinds locks
+and thaws only its own token. No schema creation or migration. An unverified
+result, hard kill, uninterruptible I/O or uncertain thaw requires owner
+reconciliation before retry. Success reports released and backup_admitted
+false. It proves neither physical boot nor permission to capture.
+
