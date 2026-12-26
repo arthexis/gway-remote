@@ -52,7 +52,7 @@ class PublicationTests(unittest.TestCase):
         verify, publish = jobs.split("\n  optin:\n")
         self.assertNotIn("concurrency:", verify)
         self.assertIn("startsWith(inputs.phase, 'verify') && format('observation-{0}', github.run_id) || 'watchtower-odoo-reader'", header)
-        self.assertIn("inputs.phase == 'reconcile' && 'watchtower-gateway-service' || format('reader-{0}', github.run_id)", publish)
+        self.assertIn("group: watchtower-gateway-service", publish)
         self.assertIn("queue: max", publish)
         self.assertIn("cancel-in-progress: false", publish)
         self.assertIn("verify|verify-vehicles|verify-quotes|verify-blog|verify-preview) ;;", verify)

@@ -234,8 +234,9 @@ the crash window. Box must verify the provider result before publication.
 The Odoo stage playbook owns the prepared release. The opt-in publisher
 switches the reader symlink, restarts its service and publishes a gateway
 drop-in. Gateway reconciliation owns loading that configuration. Stage and reader
-publication serialize on the Odoo reader. Only reconcile also changes
-the gateway service and serializes with its other writers. The publisher checks the actual inode and target
+publication serialize on the Odoo reader. Opt-in also serializes with
+gateway writers because prepare and upgrade publish service overrides
+and reconcile restarts the gateway. Stage only needs the reader. The publisher checks the actual inode and target
 before compensation and verifies the restored reader. Changed or missing
 published configuration requires operator reconciliation.
 

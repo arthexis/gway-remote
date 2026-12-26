@@ -3,9 +3,11 @@
 Only paired backend releases use `remote-backend-pair` to keep baseline,
 publication and verification ordered. Both Watchtower publish jobs also
 use `watchtower-gateway-service` during the service transition. Routing
-experiments, HTTPS gateway changes and Odoo reconcile share that service
+experiments, HTTPS gateway changes and Odoo opt-in share that service
 scope. Worker-only writes use the local Remote transaction. Odoo stage and
-reader changes use `watchtower-odoo-reader`. Only reconcile needs both.
+reader changes use `watchtower-odoo-reader`. Opt-in needs both because
+prepare and upgrades also stage systemd overrides that a concurrent
+gateway restart could load before compensation completes.
 These scopes queue writers without cancelling active work. A concurrent
 restart can invalidate an observation. Repeat the read to obtain evidence.
 
