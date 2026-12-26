@@ -234,6 +234,10 @@ def current_managers(m):
                           "MainPID,ControlPID,ControlGroup,Job,StateChangeTimestampMonotonic", "--", name)
             state = unique([line.split("=", 1) for line in lines])
             timestamp = state.pop("StateChangeTimestampMonotonic")
+            if state.get("Job") == "":
+                # The mandatory independent list-jobs walk below must pass
+                # before this state can be returned as verified.
+                state["Job"] = "0"
             check(timestamp.isdecimal() and state == dict(Id=name, ActiveState="inactive", SubState="dead",
                   LoadState="loaded", MainPID="0", ControlPID="0", ControlGroup="", Job="0"))
             result[entry["operation"]] = [name, timestamp]

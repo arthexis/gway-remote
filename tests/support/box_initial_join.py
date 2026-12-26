@@ -173,6 +173,9 @@ if __name__ == "__main__":
         with path.open("x") as f:
             f.write("[Service]\nExecStart=/usr/bin/sleep 120\nKillMode=control-group\n")
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+        subprocess.run(["systemctl", "--user", "show", "--all", "--property=Id,LoadState,"
+                        "ActiveState,SubState,Job,MainPID,ControlPID,ControlGroup,NeedDaemonReload,"
+                        "DropInPaths,StateChangeTimestampMonotonic,KillMode", unit], check=True)
         rev = subprocess.check_output(["git", "-C", src, "rev-parse", "HEAD"], text=True).strip()
         subprocess.run(["bash", src / "deploy.sh", "--expected-sha", rev], check=True)
         for role in ("direct_install", "ansible", "external_workspace"):
