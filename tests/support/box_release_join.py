@@ -78,7 +78,15 @@ def main():
         owner.spec["registry"] = r.digest([asdict(s) for s in sorted(
             owner.case.sources, key=lambda item: item.source_id)])
 
+        registry = home / "registry"
+        registry.mkdir(mode=0o700)
+        hold = r.publication_hold
+
         def registration(path, **_):
+            if path.name == ".agentops-publication-returned":
+                raw = registration(registry / "agentops.json")
+                return json.dumps(dict(schema=1, revision=current, nonce="a"*32,
+                                       directory=identity(registry), manifest_sha256=r.sha(raw))).encode()
             return json.dumps(dict(source_id=path.stem, revision=current)).encode()
 
         def verify():
@@ -88,7 +96,9 @@ def main():
                 owner.fail("concurrent writer")
             return owner.spec["writers"]
 
-        with patch.dict(os.environ, HOME=str(home)), patch.object(r, "protected", side_effect=registration):
+        with patch.dict(os.environ, HOME=str(home)), patch.object(r, "REGISTRY", registry), \
+                patch.object(r, "publication_hold", side_effect=lambda path, uid: hold(path, os.getuid())), \
+                patch.object(r, "protected", side_effect=registration):
             owner.pair(verify)
             owner.free()
             sound = target / "scripts/gway/sound.sh"

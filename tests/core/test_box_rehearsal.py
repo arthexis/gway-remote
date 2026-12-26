@@ -1,5 +1,7 @@
 """Private socket with real executor transaction, kernel locks and cleanup."""
 from dataclasses import asdict
+import fcntl
+import os
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -183,6 +185,28 @@ class Rehearsal(unittest.TestCase):
                 r.effects(spec)
             with patch.dict(source, roles=["publication"]), self.assertRaises(ValueError):
                 r.effects(spec)
+
+    def test_root_publication_hold(self):
+        registry = self.case.state.parent / "registry"
+        registry.mkdir(mode=0o700)
+        revision = "a"*40
+        raw = b"fixture"
+        receipt = json.dumps(dict(schema=1, revision=revision, nonce="0"*32,
+                                  directory=fixture.identity(registry), manifest_sha256=r.sha(raw))).encode()
+        with patch.object(r, "protected", return_value=receipt):
+            with r.publication_hold(registry, os.geteuid()) as verify:
+                verify(raw, revision)
+                with self.assertRaises(ValueError):
+                    verify(raw + b"changed", revision)
+                fd = os.open(registry, os.O_DIRECTORY | os.O_RDONLY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+            (registry / ".agentops-publication-pending-x").touch()
+            with r.publication_hold(registry, os.geteuid()) as verify, self.assertRaises(ValueError):
+                verify(raw, revision)
 
     def test_external_effects(self):
         spec = dict(self.spec, system_units=[])

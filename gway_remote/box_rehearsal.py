@@ -20,7 +20,7 @@ import struct
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 ROOT = Path("/run/gway-box-rehearsal")
 BOX = Path("/opt/gway-box/scripts")
@@ -311,7 +311,49 @@ def digest(value):
     return sha((json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n").encode())
 
 
+@contextmanager
+def publication_hold(directory, uid):
+    """Exclude new AgentOps publication starts and reject unfinished writes."""
+    check(directory.resolve(strict=True) == directory)
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        check(info.st_uid == uid and not info.st_mode & 0o022)
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+        def verify(raw, revision):
+            check(os.path.samestat(info, directory.lstat()) and
+                  info.st_ctime_ns == directory.lstat().st_ctime_ns)
+            device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+            check(any(row.startswith("lock:") and row.split()[2:] ==
+                      ["FLOCK", "ADVISORY", "READ", str(os.getpid()), device, "0", "EOF"]
+                      for row in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()))
+            with os.scandir(fd) as entries:
+                for i, entry in enumerate(entries):
+                    check(i < 128 and not entry.name.startswith(
+                        (".agentops-publication-pending-", ".agentops-rollback-")))
+            receipt = parse(protected(directory / ".agentops-publication-returned"))
+            check(receipt["schema"] == 1 and receipt["revision"] == revision
+                  and receipt["directory"] == [info.st_dev, info.st_ino]
+                  and re.fullmatch("[0-9a-f]{32}", receipt["nonce"])
+                  and receipt["manifest_sha256"] == sha(raw)
+                  and info.st_ctime_ns == directory.lstat().st_ctime_ns)
+
+        yield verify
+    finally:
+        os.close(fd)
+
+
+REGISTRY = Path("/etc/gway-mcp-providers")
+
+
 def supervise(channel, message, verify):
+    with ExitStack() as stack:
+        _handshake(channel, message, verify, stack)
+
+
+def _handshake(channel, message, verify, stack):
+    publication = None
     spec, _, plan, end = message
     send(channel, message)
     challenges = set()
@@ -325,7 +367,11 @@ def supervise(channel, message, verify):
         for op, (revision, evidence) in samples.items():
             check(op in {"publisher:repo", "publisher:agentops", "publisher:lcd_sound"} and HEX.fullmatch(evidence))
             app = op.split(":")[1]
-            raw = protected(Path("/etc/gway-mcp-providers") / (app + ".json"), private=False, limit=8192)
+            if app == "agentops" and publication is None:
+                publication = stack.enter_context(publication_hold(REGISTRY, 0))
+            raw = protected(REGISTRY / (app + ".json"), private=False, limit=8192)
+            if app == "agentops":
+                publication(raw, revision)
             registration = parse(raw)
             check(registration["source_id"] == app and registration["revision"] == revision
                   and re.fullmatch("[0-9a-f]{40}", revision))

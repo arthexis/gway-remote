@@ -275,3 +275,16 @@ state, a simulated registry and a private socket exercise the actual prune
 writer, Repo stage, LCD content digest and the consumer. A child exits at
 the runtime audit event for a prune removal. Rehearsal must reject the
 preserved pending evidence after restart and release only its own freeze.
+
+For AgentOps #260 the existing privileged Ansible playbook also enters a
+directory flock before preparing a manifest write. A private, fsynced
+intent spans the rest of the publication. Success moves only that intent
+to the last-return slot after digest verification. Verified compensation
+uses a different slot. An interrupted preparation remains unresolved.
+The supervisor takes the shared registry lock after the owner locks,
+checks for pending and rollback files and independently compares the
+protected return record to the live manifest and registry inode. No
+receipt is issued for an unchanged manifest. Do not synthesize evidence
+for older installs. The disposable join substitutes the protected receipt
+and registry identity. Hosted AgentOps CI separately exercises privileged
+publication and rollback in its temporary registry.
