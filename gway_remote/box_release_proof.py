@@ -165,6 +165,49 @@ def lcd_mcp(root, revision, entry):
     return before, actual.hexdigest()
 
 
+def sequence(root, lock, pin):
+    """Recompute the independently pinned continuous prefix while owner locks are held."""
+    path = root / ".release-events-v1"
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 4194304
+            and [info.st_dev, info.st_ino] == pin["identity"])
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        require(stamp(os.fstat(fd)) == stamp(info))
+        raw = stream.read(4194305)
+        require(stamp(os.fstat(fd)) == stamp(path.lstat()) == stamp(info)
+                and len(raw) == info.st_size and raw.endswith(b"\n")
+                and hashlib.sha256(raw).hexdigest() == pin["tip"])
+    require(raw.count(b"\n") == pin["events"] and 0 < pin["events"] <= 8192
+            and pin["events"] % 2 == 0)
+    digest = hashlib.sha256()
+    pending = None
+    for number, line in enumerate(raw.splitlines(keepends=True), 1):
+        event = json.loads(line)
+        require(json.dumps(event, separators=(",", ":"), sort_keys=True).encode()+b"\n" == line
+                and set(event) == {"generation", "seq", "operation", "targets", "node", "uid",
+                                   "resource", "lock", "boot", "previous", "kind"}
+                and event["generation"] == pin["generation"]
+                and type(event["seq"]) is int and event.pop("seq") == number
+                and event.pop("previous") == digest.hexdigest()
+                and event["uid"] == os.geteuid() and event["node"] == os.uname().nodename
+                and event["lock"] == list(lock) and event["resource"] == root.name
+                and re.fullmatch("[a-f0-9-]{36}", event["boot"])
+                and event["operation"] in (("stage", "publish", "prune") if root.name == "gway-repo"
+                                           else ("install", "reconcile", "publish", "prune")))
+        kind = event.pop("kind")
+        if number % 2:
+            require(kind == "intent")
+            pending = event
+        else:
+            require(kind == "returned" and pending == event)
+            pending = None
+        digest.update(line)
+    require(pending is None and digest.hexdigest() == pin["tip"])
+    return digest.hexdigest()
+
+
 def observe(auth, selected):
     """Called only inside reserve's checked flock scope, never an authority."""
     if not selected:

@@ -214,6 +214,15 @@ def effects(spec):
             continue
         if source.get("method") == "owner-release-v1":
             keys = {"method", "operations", "external"}
+            if coverage.intersection({"publisher:repo", "publisher:agentops"}):
+                keys.add("sequence")
+                pin = source.get("sequence", {})
+                check(set(pin) == {"generation", "identity", "tip", "events"}
+                      and HEX.fullmatch(pin["generation"]) and HEX.fullmatch(pin["tip"])
+                      and type(pin["events"]) is int and 0 < pin["events"] <= 8192
+                      and pin["events"] % 2 == 0 and type(pin["identity"]) is list
+                      and len(pin["identity"]) == 2
+                      and all(type(n) is int and n >= 0 for n in pin["identity"]))
             if "ansible" in source or ("appliance:agentops" in pins and "publisher:agentops" in coverage):
                 check(coverage == {"publisher:agentops"})
                 check("ansible" in source)
@@ -346,7 +355,7 @@ def held_observation(message, jobs, exchange, *, operator_fd=None):
     scope._named(broker.STATE_DIR / broker.LOCK_NAME, auth.publication_id)
     token = secrets.token_hex(16)
 
-    from .box_release_proof import observe
+    from .box_release_proof import observe, sequence
     from .box_writer_runtime import sample
     from . import appliance_publication
     pins = spec.get("appliance", {})
@@ -358,6 +367,11 @@ def held_observation(message, jobs, exchange, *, operator_fd=None):
         check(info.st_uid == auth.uid and not info.st_mode & 0o077
               and stat.S_IMODE(maintenance.lock.lstat().st_mode) == 0o600)
         samples = observe(auth, spec.get("native", []))
+        for op, pin in spec.get("sequences", {}).items():
+            writer = next(w for w in writers if w.operation == op)
+            check(op in samples)
+            tip = sequence(writer.lock.parent, writer.identity, pin)
+            samples[op][1] = scope.digest([samples[op][1], tip])
         live = sample(spec.get("runtime", []), spec["writers"], plan, samples, end)
         for app, receipt in appliance(samples).items():
             op = "appliance:" + app
@@ -667,6 +681,8 @@ def run(pin, stage):
     spec["runtime"] = [s for s in manifest["effects"] if s.get("method") == "held-writer-v1"]
     spec["native"] = [source["operations"][0] for source in manifest["effects"]
                       if source.get("method") == "owner-release-v1"]
+    spec["sequences"] = {s["operations"][0]: s["sequence"] for s in manifest["effects"]
+                         if s.get("method") == "owner-release-v1" and "sequence" in s}
     stage[0] = "package-or-admin-lock"
     with (packages.hold_debian_packages() as held, admin_hold(manifest["admin"]) as admin,
           local_publications(manifest["local_publications"], account) as local):

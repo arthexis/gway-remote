@@ -265,13 +265,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/gway-agent-ops
-          ref: 1605c8cb65c48154256149cf18d773c989c7e38a
+          ref: 129063c8649d0c427bcd41d9d793ed73d6cb247e
           path: rehearsal/gway-agent-ops
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/gway-repo
-          ref: 0db88a409493437944bba26c3f9ac7b999f581ef
+          ref: fdf03ba3304e5cf310d63e4b2837ea042c22ad08
           path: rehearsal/gway-repo
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -288,12 +288,13 @@ jobs:
           persist-credentials: false
       - name: Exercise scoped rehearsal and current writers on disposable state
         run: |
-          test "$(git -C rehearsal/gway-agent-ops rev-parse HEAD)" = 1605c8cb65c48154256149cf18d773c989c7e38a
-          test "$(git -C rehearsal/gway-repo rev-parse HEAD)" = 0db88a409493437944bba26c3f9ac7b999f581ef
+          test "$(git -C rehearsal/gway-agent-ops rev-parse HEAD)" = 129063c8649d0c427bcd41d9d793ed73d6cb247e
+          test "$(git -C rehearsal/gway-repo rev-parse HEAD)" = fdf03ba3304e5cf310d63e4b2837ea042c22ad08
           test "$(git -C rehearsal/gway-lcd-sound rev-parse HEAD)" = bd54d3b79bc678051452fba0eff9045ab0b2317f
           test "$(git -C rehearsal/gway-box rev-parse HEAD)" = 9943f81c7b3e41a8010dfd311e54b0aef5e0ba05
           PYTHON="$RUNNER_TEMP/owner-fixture-venv/bin/python"
           roots="$PWD:$PWD/rehearsal/gway-box/tests:$PWD/rehearsal/gway-repo/src:$PWD/rehearsal/gway-agent-ops:$PWD/rehearsal/gway-lcd-sound/scripts"
+          PYTHONPATH="$roots" "$PYTHON" -B -m tests.support.box_checkpoint_join
           for suite in box_capture_join box_rehearsal_join box_native_writers box_release_join; do
             sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$roots" "$PYTHON" -B -m "tests.support.$suite"
           done

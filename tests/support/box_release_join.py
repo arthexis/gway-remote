@@ -78,6 +78,13 @@ def main():
         owner.spec["registry"] = r.digest([asdict(s) for s in sorted(
             owner.case.sources, key=lambda item: item.source_id)])
 
+        owner.spec["sequences"] = {}
+        for component, directory_root in [("agentops", agent), ("repo", repo)]:
+            sequence_path = directory_root / ".release-events-v1"
+            raw_sequence = sequence_path.read_bytes()
+            owner.spec["sequences"]["publisher:" + component] = dict(
+                identity=list(identity(sequence_path)), events=len(raw_sequence.splitlines()),
+                generation=json.loads(raw_sequence.splitlines()[0])["generation"], tip=r.sha(raw_sequence))
         registry = home / "registry"
         registry.mkdir(mode=0o700)
         hold = r.publication_hold
@@ -101,6 +108,12 @@ def main():
                 patch.object(r, "protected", side_effect=registration):
             owner.pair(verify)
             owner.free()
+            for key, wrong in (("tip", "0"*64), ("generation", "f"*64), ("events", 4)):
+                with patch.dict(owner.spec["sequences"]["publisher:repo"], {key: wrong}), \
+                        owner.assertRaisesRegex(ValueError, "release-unverified"):
+                    owner.pair(verify)
+                owner.free()
+            print("Held Repo and AgentOps sequence pins rejected replay, tip drift and missing events")
             sound = target / "scripts/gway/sound.sh"
             content = sound.read_bytes()
             sound.write_bytes(b"invalid")

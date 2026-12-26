@@ -15,7 +15,7 @@ from gway_remote.mcp_source_registry import SourceRegistration
 from tests.core.test_box_capture_scope import identity
 from tests.core.test_box_rehearsal import Rehearsal
 
-PIN = "1605c8cb65c48154256149cf18d773c989c7e38a"
+PIN = "129063c8649d0c427bcd41d9d793ed73d6cb247e"
 
 
 def main():
@@ -122,6 +122,13 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" -e "agentops_checkout_owner=$(id -
             with owner.assertRaises(ValueError):
                 r.effects(dict(spec, effects=declared, system_units=[]))
             spec["native"] = [publisher]
+            owner.spec["sequences"] = {}
+            for component, directory_root in [("agentops", agent)]:
+                sequence_path = directory_root / ".release-events-v1"
+                raw_sequence = sequence_path.read_bytes()
+                owner.spec["sequences"]["publisher:" + component] = dict(
+                    identity=list(identity(sequence_path)), events=len(raw_sequence.splitlines()),
+                    generation=json.loads(raw_sequence.splitlines()[0])["generation"], tip=r.sha(raw_sequence))
             manifest = registry / "agentops.json"
             active = json.loads(manifest.read_bytes())
             owner.assertEqual(active["revision"], PIN)
