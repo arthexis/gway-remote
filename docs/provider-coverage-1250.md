@@ -225,3 +225,30 @@ installed. Integration is blocked until independent existing authority can
 supply each role, the in-memory route, an atomic complete ledger checkpoint,
 and proof all writers participate for the entire capture. The checks only
 consume such evidence and never issue it.
+
+### Local identity and descendant measurements
+
+`maintenance_provider_facts.observe` is an unregistered reader. Supply
+independently approved per-source hashes of the installed and gateway
+registrations, including executable bytes and any declared runner bytes.
+A missing side must be explicitly absent. A disabled entry, missing lock,
+unreviewed registration or changed code stops the series. A matching
+registration says nothing about a service's loaded route or imported modules.
+Never derive the approved pins from the invocation being verified.
+
+Supply the host boot ID, namespace identities and mount ID from a trusted
+host supervisor and the expected subtree identities from an independently
+fenced manager inventory for that boot. The reader checks the actual unified
+hierarchy and the kernel's recursive populated field. Missing cgroups are
+unknown, including after a service disappears. For inactive services the
+supervisor would need an existing, dedicated, retained parent subtree or
+a separate reviewed proof. The reader never creates or freezes a group.
+
+Keep the publication and owner locks held across the complete context.
+A working publication fence shared by every publisher has not been
+demonstrated. The kernel checks cannot prove past continuity or prevent
+new starts. Manager jobs, container escape from scope, detached descendants,
+additional non-MCP writers and durable effects require independent coverage.
+The reader reports only counts with effects unverified. The five names
+in tests are synthetic. Neither fixture success nor the absence of a
+registered provider establishes live scope. There is no caller in admission.

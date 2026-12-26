@@ -1,0 +1,120 @@
+"""Disposable files and real flock descriptors. No systemd or provider launch."""
+from dataclasses import replace
+import fcntl
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+from gway_remote import maintenance_provider_facts as facts
+from gway_remote.mcp_source_registry import SourceRegistration
+
+
+class ProviderFactsTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.policy = self.root / "policy"
+        self.policy.touch()
+        self.host = ("test-boot", (), "10")
+        self.rows, self.pins, self.held = [], {}, {}
+        for name in ("@registry", "agentops", "lcd_sound", "repo", "aeon_score", "odoo"):
+            path = self.root / (name + ".lock")
+            path.touch(mode=0o600)
+            stream = path.open("rb")
+            self.addCleanup(stream.close)
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.held[name] = path, stream.fileno(), path.stat()
+            if name == "@registry":
+                continue
+            folder = self.root / name
+            folder.mkdir()
+            (folder / "cgroup.events").write_bytes(b"populated 0\nfrozen 0\n")
+            exe = folder / "provider"
+            exe.write_bytes(b"not executable code")
+            exe.chmod(0o700)
+            row = SourceRegistration(name, "b"*40, str(exe), (str(exe),), "owner", True)
+            self.rows.append(row)
+            actual = facts._registrations((row,))[name]
+            info = folder.stat()
+            self.pins[name] = facts.Pin(actual, actual, ((name, info.st_dev, info.st_ino),))
+        for name, value in (("ROOT", self.root), ("_host", lambda: self.host),
+                            ("discover_installed_providers", lambda: self.rows),
+                            ("load_source_policy", lambda *a, **k: (self.rows, {}))):
+            override = patch.object(facts, name, value)
+            override.start()
+            self.addCleanup(override.stop)
+
+    def observe(self):
+        return facts.observe(pins=self.pins, host=self.host, policy_path=str(self.policy),
+                             policy_sha256="c"*64, held=self.held,
+                             deadline_ns=time.monotonic_ns() + 5_000_000_000)
+
+    def test_partial_facts_never_admit_and_expire(self):
+        with self.observe() as read:
+            self.assertEqual(read(), {"registrations": 5, "empty_subtrees": 5,
+                                      "effects": "unverified", "backup_admitted": False})
+        with self.assertRaises(ValueError):
+            read()
+
+    def test_kernel_unknown_or_populated(self):
+        path = self.root / "repo/cgroup.events"
+        for value in (b"populated 1\n", b"frozen 0\n", b"populated 0",
+                      b"populated 1\npopulated 0\n", b"x"*4097):
+            with self.subTest(value=value[:20]), self.assertRaises(ValueError):
+                path.write_bytes(value)
+                with self.observe():
+                    self.fail()
+
+    def test_caught_failure_invalidates_series(self):
+        path = self.root / "odoo/cgroup.events"
+        with self.assertRaisesRegex(ValueError, "provider-context"):
+            with self.observe() as read:
+                path.write_bytes(b"populated 1\n")
+                with self.assertRaisesRegex(ValueError, "populated"):
+                    read()
+                path.write_bytes(b"populated 0\n")
+
+    def test_boot_or_namespace_change(self):
+        with self.assertRaisesRegex(ValueError, "provider-context"):
+            with self.observe():
+                self.host = ("other", (), "10")
+
+    def test_directory_recycled(self):
+        with self.assertRaisesRegex(ValueError, "cgroup-identity"):
+            with self.observe():
+                (self.root / "agentops").rename(self.root / "old")
+                (self.root / "agentops").mkdir()
+                (self.root / "old/provider").rename(self.root / "agentops/provider")
+
+    def test_lost_registry_lock(self):
+        with self.assertRaisesRegex(ValueError, "exclusion-lost"):
+            with self.observe():
+                fcntl.flock(self.held["@registry"][1], fcntl.LOCK_UN)
+
+    def test_unreviewed_registration_or_changed_code(self):
+        with self.assertRaisesRegex(ValueError, "provider-set"):
+            with self.observe():
+                self.rows.append(replace(self.rows[0], source_id="extra"))
+        self.rows.pop()
+        with self.assertRaisesRegex(ValueError, "provider-identity"):
+            with self.observe():
+                (self.root / "aeon_score/provider").write_bytes(b"different")
+
+    def test_no_matching_gateway(self):
+        with patch.object(facts, "load_source_policy", return_value=([], {})):
+            with self.assertRaisesRegex(ValueError, "provider-identity"):
+                with self.observe():
+                    self.fail()
+
+    def test_no_missing_lock_or_duplicate_subtree(self):
+        self.pins["repo"] = replace(self.pins["repo"], subtrees=self.pins["odoo"].subtrees)
+        with self.assertRaisesRegex(ValueError, "provider-subtrees"):
+            with self.observe():
+                self.fail()
+        self.held.pop("repo")
+        with self.assertRaisesRegex(ValueError, "provider-boundaries"):
+            with self.observe():
+                self.fail()
