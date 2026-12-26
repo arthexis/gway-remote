@@ -223,12 +223,24 @@ def watchtower_reconcile():
 
 
 
+def gateway_invocation():
+    run("systemctl", "is-active", "--quiet", SOCKET)
+    run("systemctl", "is-active", "--quiet", GATEWAY)
+    invocation = run("systemctl", "show", "-p", "InvocationID", "--value", GATEWAY).strip()
+    if not re.fullmatch(rb"[0-9a-f]{32}", invocation) or invocation == b"0" * 32:
+        raise RuntimeError("gateway invocation unavailable")
+    return invocation.decode("ascii")
+
+
 def watchtower_verify(label="local"):
     if pwd.getpwuid(os.geteuid()).pw_name != "ubuntu":
         raise PermissionError("not the existing operator")
-    run("systemctl", "is-active", "--quiet", SOCKET)
-    logs = admin("journalctl", "--no-pager", "-o", "cat", "-u", "gway-mcp-gateway.service",
-                 "--since", "5 minutes ago", "-n", "600")
+    invocation = gateway_invocation()
+    logs = admin("journalctl", "--no-pager", "-o", "cat",
+                 "--since", "5 minutes ago", "-n", "600",
+                 "_SYSTEMD_UNIT=" + GATEWAY, "_SYSTEMD_INVOCATION_ID=" + invocation)
+    if gateway_invocation() != invocation:
+        raise RuntimeError("gateway changed during verification")
     marker = {"local": b"watchtower_odoo_local_read=returned",
               "vehicle": b"watchtower_odoo_vehicle_read=returned",
               "quote": b"watchtower_odoo_quote_search=returned",
@@ -324,6 +336,26 @@ def probe_reads(label):
         raise RuntimeError("unexpected CRM verification receipt")
 
 
+def reader_pin(path):
+    info = path.lstat()
+    if info.st_uid != 0 or not stat.S_ISLNK(info.st_mode):
+        raise PermissionError("untrusted active Odoo pin")
+    return info.st_dev, info.st_ino, path.resolve(strict=True)
+
+
+def require_pin(expected):
+    if reader_pin(READER) != expected:
+        raise RuntimeError("Odoo reader publication changed, reconciliation required")
+
+
+def verify_override(path, flag):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+            or admin("cat", "--", str(path)) != flag):
+        raise RuntimeError("Odoo override changed, reconciliation required")
+    return info.st_dev, info.st_ino
+
+
 def watchtower_upgrade(revision, label="crm"):
     if pwd.getpwuid(os.geteuid()).pw_name != "ubuntu":
         raise PermissionError("not the existing operator")
@@ -362,48 +394,68 @@ def watchtower_upgrade(revision, label="crm"):
     prepared = root / "prepared"
     if prepared.lstat().st_uid != 0 or not prepared.is_symlink() or prepared.resolve() != candidate:
         raise ValueError("exact verified Odoo revision was not staged")
-    if READER.lstat().st_uid != 0 or not READER.is_symlink():
-        raise PermissionError("untrusted active Odoo pin")
-    old = READER.resolve(strict=True)
+    original = reader_pin(READER)
+    old = original[2]
     if not re.fullmatch("[0-9a-f]{40}", old.name) or trusted_release(root, old.name) != old:
         raise ValueError("unexpected active Odoo revision")
     service = "gway-odoo-local-read.service"
     if drop.exists() or drop.is_symlink():
-        if old != candidate or drop.is_symlink() or drop.stat().st_uid != 0 or admin("cat", "--", str(drop)) != flag:
+        if old != candidate:
             raise PermissionError("unexpected Odoo override")
+        existing = verify_override(drop, flag)
         probe_reads(label)
+        require_pin(original)
+        if verify_override(drop, flag) != existing:
+            raise RuntimeError("Odoo override replaced")
         print(f"watchtower_odoo_{label}_upgrade=already_staged")
         return
     tmp = root / f".{label}-upgrade-current"
 
-    def point(target):
+    def point(target, expected):
         admin("ln", "-s", "--", str(target), str(tmp))
         try:
+            staged = reader_pin(tmp)
+            if staged[2] != target:
+                raise RuntimeError("unexpected staged Odoo reader")
+            require_pin(expected)
             admin("mv", "-Tf", "--", str(tmp), str(READER))
+            require_pin(staged)
+            return staged
         finally:
             admin("rm", "-f", "--", str(tmp))
 
-    if old != candidate:
-        point(candidate)
+    published = point(candidate, original) if old != candidate else original
+    installed = None
     drop_started = False
     try:
         admin("systemctl", "restart", service)
         probe_reads(label)
+        require_pin(published)
         require_absent(drop)
         drop_started = True
         run("/usr/bin/sudo", "-n", "/usr/bin/tee", str(drop), payload=flag)
+        installed = verify_override(drop, flag)
         admin("systemctl", "daemon-reload")
+        require_pin(published)
+        if verify_override(drop, flag) != installed:
+            raise RuntimeError("Odoo override replaced")
     except Exception:
-        if drop_started:
+        require_pin(published)
+        if installed is not None and not drop.exists():
+            raise RuntimeError("Odoo override disappeared, reconciliation required") from None
+        if drop_started and (drop.exists() or drop.is_symlink()):
+            if installed is None or verify_override(drop, flag) != installed:
+                raise RuntimeError("Odoo override changed, reconciliation required") from None
             admin("rm", "-f", "--", str(drop))
             admin("systemctl", "daemon-reload")
-        if old != candidate:
-            point(old)
+            require_absent(drop)
+        restored = point(old, published) if old != candidate else original
         admin("systemctl", "restart", service)
         if label != "crm":
             probe_reads({"vehicle": "crm", "quote": "vehicle", "blog": "quote", "preview": "blog"}[label])
         elif admin("/usr/bin/python3", "-I", "-c", PROBE).strip() != b"odoo_read_probe=passed":
             raise RuntimeError("Odoo sidecar rollback probe failed") from None
+        require_pin(restored)
         raise RuntimeError("Odoo sidecar upgrade reverted") from None
     print(f"watchtower_odoo_{label}_upgrade=staged")
 

@@ -140,7 +140,7 @@ observed movement, without promising an atomic cross-service snapshot.
   inode. stage-mcp-runtime uses that exclusion through recovery and rollback.
   broker_history and broker_generation protect administrative transitions.
   Backend, appliance, Score, AgentOps cutover, timer, simulator, remote workloads,
-  satellite runtime, both Watchtower Odoo workflows, routing and webOS remain
+  satellite runtime, Watchtower Odoo mutations, routing and webOS remain
   queued. Score and webOS have native installer locks, but the current Box
   adapter still assumes publications cannot cross its base capture. Verify
   generation pinning and rollback at each publisher before removing that
@@ -188,3 +188,41 @@ Keep completed receipts, hold conflicts and unknowns for reconciliation,
 and admit pending work only through that same idempotent operation. Arbitrary
 shell commands lack this contract. An executor-only journal cannot close
 the crash window. Box must verify the provider result before publication.
+
+
+### Watchtower Odoo publication boundary
+
+The Odoo stage playbook owns the prepared release. The opt-in publisher
+switches the reader symlink, restarts its service and publishes a gateway
+drop-in. Gateway reconciliation owns loading that configuration. All three
+mutations still serialize with gateway deployment. The existing queue is
+needed because checking a symlink before rename is not an atomic comparison
+against another writer. The publisher checks the actual inode and target
+before compensation and verifies the restored reader. Changed or missing
+published configuration requires operator reconciliation.
+
+The five verify phases only count exact journal markers for a single active
+gateway invocation. They can run during publication. A receipt describes
+recent route use within that invocation, never acceptance of a candidate
+release, installation health or authority to roll back.
+
+### Offline dispatch pair and independent history
+
+Box 683350ef2f9c929d2a431340bc66f85a29352dae tests the installed AgentOps
+477e87f758f0292aa6ae8f49506a96e79b42e6c1 interface. Use the Box dispatch
+adapter on isolated copies only. Preserve the earlier artifact and a separate
+cutover artifact with independently authenticated digests and counts. Keep
+the affected dispatch offline through reconciliation. Neither revision
+makes Remote's legacy Box upgrade compatible.
+
+A complete cutover inventory must account for every frozen issue reference
+and UTC timestamp through the last accepted submission on every origin,
+including scheduled, manual, local, federated and continuation requests.
+Compare the surviving producers' exports against independently retained
+caller receipts and scheduler records. Require destination evidence of any
+ambiguous external effects. The coordinator sees opaque identities only for
+coordinated requests. It cannot reconstruct all timestamps or account for
+local dispatch. A second copy of the same backup cannot establish freshness.
+No complete independent archive is established by these repositories.
+Missing coverage, conflicting results or an empty v1 source leave affected
+dispatch offline. Preserve unrelated applications' own recovery decisions.
