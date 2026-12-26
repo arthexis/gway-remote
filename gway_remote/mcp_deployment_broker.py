@@ -136,7 +136,29 @@ def cleanup_outstanding(state_dir):
     return os.path.lexists(state_dir / PENDING) or any(state_dir.glob("pending-cleanup-*.json"))
 
 
+def _checkout_chain(checkout):
+    # Bind mounts may expose one checkout through different absolute paths.
+    path = Path(checkout)
+    chain = []
+    for part in (path, *path.parents):
+        info = part.stat()
+        if not stat.S_ISDIR(info.st_mode):
+            raise PermissionError("invalid deployment checkout")
+        chain.append([info.st_dev, info.st_ino])
+    return chain
+
+
 def _read_pending(state_dir, application=None):
+    try:
+        return _load_pending(state_dir, application)
+    except FileNotFoundError:
+        # Another observer may finish the verified receipt while we poll.
+        if os.path.lexists(_pending_path(state_dir, application)):
+            raise
+        return None
+
+
+def _load_pending(state_dir, application=None):
     path = _pending_path(state_dir, application)
     if not path.exists() and not path.is_symlink():
         return None
@@ -360,23 +382,29 @@ def run(application, *, request_id=None, state_dir=STATE_DIR, resolve=resolve_de
                                _capture_cgroup(_cleanup_id(request_id)), strict=True))
             # The existing short SQLite admission transaction serializes the
             # check and publication of checkout bindings, never the installer.
-            checkout = str(Path(declaration["checkout"]).resolve())
+            checkout = str(Path(declaration["checkout"]).resolve(strict=True))
+            chain = _checkout_chain(checkout)
             for path in state_dir.glob("pending-cleanup-*.json"):
                 other = path.stem.removeprefix("pending-cleanup-")
-                try:
-                    previous = _read_pending(state_dir, other)
-                except FileNotFoundError:
-                    continue  # finalized with independent cleanup evidence
+                previous = _read_pending(state_dir, other)
                 if previous is not None:
                     if (type(previous.get("checkout")) is not str
                             or not Path(previous["checkout"]).is_absolute()):
                         raise ValueError("missing cleanup checkout binding")
                     prior = Path(previous["checkout"])
-                    if prior.is_relative_to(checkout) or Path(checkout).is_relative_to(prior):
+                    previous_chain = previous.get("checkout_chain")
+                    if (type(previous_chain) is not list or not previous_chain
+                            or any(type(pair) is not list or len(pair) != 2
+                                   or any(type(n) is not int for n in pair) for pair in previous_chain)):
+                        raise ValueError("missing checkout identity")
+                    if (prior.is_relative_to(checkout) or Path(checkout).is_relative_to(prior)
+                            or chain[0] in previous_chain or previous_chain[0] in chain):
                         raise BlockingIOError("deployment checkout still in use")
-            pending = {**receipt, "checkout": checkout, "binding": binding, "phase": "staging", "mutated": None}
+            pending = {**receipt, "checkout": checkout, "checkout_chain": chain, "binding": binding, "phase": "staging", "mutated": None}
             _write_receipt(_pending_path(state_dir, application), pending)
             _write_receipt(_receipt_path(application, state_dir), receipt)
+        if _checkout_chain(checkout) != chain:
+            raise PermissionError("deployment checkout changed before invocation")
         before = evidence.installed(application)
         pending.update(activation_at=evidence.stamp(), phase="activating")
         _write_receipt(_pending_path(state_dir, application), pending)
@@ -435,6 +463,7 @@ def request_status(application, request_id, *, state_dir=STATE_DIR,
     path = _request_path(request_id, state_dir)
     if not worker_claim:
         _reconcile_pending(state_dir, application, request_id)
+    pending = _read_pending(state_dir, application) or _read_pending(state_dir)
     if path.is_symlink():
         raise PermissionError("symlink request receipt denied")
     if not path.exists():
@@ -458,7 +487,6 @@ def request_status(application, request_id, *, state_dir=STATE_DIR,
     if "archive_sha256" in result:
         from .broker_history import lookup
         return lookup(state_dir, result)
-    pending = _read_pending(state_dir, application) or _read_pending(state_dir)
     if pending and pending["request_id"] == request_id and result["state"] == "running":
         return {**result, "cleanup_pending": True,
                 "phase": "verifying" if "outcome" in pending else pending.get("phase"),

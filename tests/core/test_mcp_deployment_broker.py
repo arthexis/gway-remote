@@ -10,8 +10,8 @@ from unittest.mock import patch
 from gway_remote import mcp_deployment_broker as broker
 
 SHA = "a" * 40
-DECL = {"schema": 1, "checkout": "/tmp/managed-provider",
-        "runner": "/tmp/managed-provider/deploy.sh",
+DECL = {"schema": 1, "checkout": str(Path(__file__).resolve().parent),
+        "runner": str(Path(__file__).resolve()),
         "revision": SHA}
 
 

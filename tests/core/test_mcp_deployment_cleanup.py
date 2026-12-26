@@ -2,7 +2,7 @@
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import tempfile
 import time
@@ -104,17 +104,50 @@ class DeploymentCleanupTests(unittest.TestCase):
             for name, rid in (("sample", first), ("second", second), ("alias", alias)):
                 broker.accept(name, rid, expected_revision=declaration["revision"],
                               spawn=lambda *a, **kw: None, state_dir=state, resolve=resolve)
+            from threading import Event
+            entered, release = Event(), Event()
+            def invoke(argv, **options):
+                if options["cwd"] == declaration["checkout"]:
+                    entered.set()
+                    assert release.wait(10)
+                return subprocess.CompletedProcess(argv, 0)
+            runner = Mock(side_effect=invoke)
+            real = broker.run
+            def execute_app(name, rid):
+                return broker.worker(name, rid, state_dir=state, resolve=resolve)
             with patch.object(broker, "_capture_cgroup", return_value=("/fixture", "boot", "ns")), \
                  patch.object(broker, "_cleanup_evidence", return_value=False), \
-                 patch.object(broker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as runner:
-                for app, rid in (("sample", first), ("second", second)):
-                    assert broker.worker(app, rid, state_dir=state, resolve=resolve)["cleanup_pending"]
-                assert broker.worker("alias", alias, state_dir=state, resolve=resolve)["state"] == "failed"
-                assert runner.call_count == 2
+                 patch.object(broker, "run", side_effect=lambda *a, **kw: real(*a, **kw, invoke=runner)), \
+                 ThreadPoolExecutor(1) as pool:
+                active = pool.submit(execute_app, "sample", first)
+                try:
+                    assert entered.wait(5)
+                    assert execute_app("second", second)["cleanup_pending"]
+                    assert execute_app("alias", alias)["state"] == "failed"
+                    assert runner.call_count == 2
+                finally:
+                    release.set()
+                assert active.result(timeout=5)["cleanup_pending"]
             with patch.object(broker, "_cleanup_evidence", return_value=True):
                 assert broker.request_status("second", second, state_dir=state, resolve=resolve)["cleanup_verified"]
                 assert broker._pending_path(state, "sample").exists()
                 assert broker.deployments_drained(state)
+
+    def test_other_observer_finishes_during_pending_read(self):
+        rid = "5"*32
+        accept(rid, self.deployment)
+        execute(rid, self.deployment, lambda *a, **k: subprocess.CompletedProcess([], 0))
+        real = broker._trusted
+        pending = broker._pending_path(self.tmp_path, "sample")
+        def retire(path, **kw):
+            if path == pending:
+                with patch.object(broker, "_trusted", side_effect=real), \
+                     patch.object(broker, "_cleanup_evidence", return_value=True):
+                    assert observed(rid, self.deployment)["cleanup_verified"]
+            return real(path, **kw)
+        with patch.object(broker, "_trusted", side_effect=retire):
+            result = broker.request_status("sample", rid, worker_claim=True, **self.deployment[1])
+        assert result["state"] == "succeeded" and result["cleanup_verified"]
 
     def test_timeout_retains_fence_until_independent_proof(self):
         deployment = self.deployment
