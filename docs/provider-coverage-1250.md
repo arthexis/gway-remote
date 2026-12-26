@@ -198,6 +198,7 @@ The pin authenticates root-private /run/gway-box-rehearsal/review.json.
 Only existing independently verified inputs are permitted:
 
 * dispatch and policy pin dispatch.json and policy.json in that directory.
+  supervisor pins this root-owned source file.
   remote pins /usr/local/bin/gway-remote. runtime and runtime_sha256 are
   the exact 34-file installed Box map and official compact manifest digest.
   node, uid, boot, selection, registry, ledger, broker, publication and
@@ -231,3 +232,9 @@ result, hard kill, uninterruptible I/O or uncertain thaw requires owner
 reconciliation before retry. Success reports released and backup_admitted
 false. It proves neither physical boot nor permission to capture.
 
+The optional isolated join uses the same Box #144 tests path and
+`python3 -B -m tests.support.box_rehearsal_join`. It exercises both modes,
+real package POSIX locks on four temporary files, the Box schema-3 review,
+Jobs freeze and release over a socket pair and a changed policy under hold.
+It substitutes the machine identity, component files, registry and independent
+inventory. It makes no statement about the installed node.

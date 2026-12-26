@@ -122,7 +122,8 @@ def effects(spec):
         seen.update(coverage)
         check(type(source["high_water"]) is int and 0 <= source["high_water"] <= 65536
               and HEX.fullmatch(source["generation"]))
-        check(source["roles"] and type(source["roles"]) is list)
+        check(source["roles"] and type(source["roles"]) is list
+              and all(type(role) is str and role for role in source["roles"]))
         if "publisher:agentops" in coverage:
             check(set(source["roles"]) >= {"direct_install", "ansible", "publication", "activation",
                   "rollback", "build", "prune", "quarantine", "manager", "external_workspace"})
@@ -317,7 +318,7 @@ def admin_hold(binding):
         os.close(fd)
 
 
-def run(pin):
+def run(pin, stage):
     check(os.getresuid() == (0, 0, 0) and sys.flags.isolated and sys.dont_write_bytecode
           and HEX.fullmatch(pin))
     # Refuse imports via the caller's environment or writable module paths.
@@ -326,12 +327,17 @@ def run(pin):
     end = start + 24_000_000_000
     signal.signal(signal.SIGALRM, deadline)
     signal.setitimer(signal.ITIMER_REAL, 29)
+    stage[0] = "review"
+    directory = ROOT.lstat()
+    check(directory.st_uid == 0 and stat.S_ISDIR(directory.st_mode)
+          and stat.S_IMODE(directory.st_mode) == 0o700)
     path = ROOT / "review.json"
     raw = protected(path)
     check(sha(raw) == pin)
     manifest = parse(raw)
     check(time.monotonic_ns() <= manifest["deadline_ns"] <= start + 300_000_000_000)
     end = min(end, manifest["deadline_ns"])
+    check(sha(protected(Path(__file__), private=False)) == manifest["supervisor"])
     check(sha(protected(REMOTE, private=False, limit=64 * LIMIT)) == manifest["remote"])
     def runtime():
         files = manifest["runtime"]
@@ -342,23 +348,29 @@ def run(pin):
                   and sha(protected(BOX.parent / relative, private=False)) == expected)
         check(sha(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()) == manifest["runtime_sha256"])
 
+    stage[0] = "runtime"
     runtime()
     box = load_box("recovery-installed")
     packages = load_box("recovery-system-admission")
+    stage[0] = "projection"
     review, plan = project(box, manifest)
     account = pwd.getpwnam(review["selected_user"])
     check(account.pw_uid == manifest["uid"] != 0)
     spec = {k: manifest[k] for k in ("uid", "node", "boot", "selection", "policy", "registry",
                                      "ledger", "broker", "publication", "writers")}
+    stage[0] = "package-or-admin-lock"
     with packages.hold_debian_packages() as held, admin_hold(manifest["admin"]) as admin:
         def verify():
+            stage[0] = "continuity"
             held.recheck()
             admin()
             check(protected(path) == raw and project(box, manifest) == (review, plan)
                   and time.monotonic_ns() < manifest["deadline_ns"])
+            stage[0] = "writer-inventory-or-effects"
             rows = inventory(manifest)
             admin()
             held.recheck()
+            stage[0] = "owner-or-release"
             return rows
 
         verify()
@@ -381,16 +393,18 @@ def run(pin):
                 # Disconnect triggers owner finally. Never kill a thaw in progress.
                 if proc.poll() is None:
                     proc.wait(timeout=max(.01, 28 - (time.monotonic_ns()-start)/1e9))
+    stage[0] = "runtime-recheck"
     runtime()
     check(time.monotonic_ns() < end)
     print('{"rehearsal":"released","backup_admitted":false}')
 
 
 if __name__ == "__main__":
+    stage = ["arguments"]
     try:
         check(len(sys.argv) == 3 and sys.argv[1] == "--review-sha256")
-        run(sys.argv[2])
+        run(sys.argv[2], stage)
     except (Exception, KeyboardInterrupt):
-        print('{"rehearsal":"unverified","backup_admitted":false}')
+        print(json.dumps(dict(rehearsal="unverified", stage=stage[0], backup_admitted=False)))
         sys.exit(1)
 

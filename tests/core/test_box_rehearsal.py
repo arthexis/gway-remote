@@ -146,6 +146,18 @@ class Rehearsal(unittest.TestCase):
         finally:
             db.close()
 
+    def test_reject_mismatched_inventory(self):
+        spec = json.loads(json.dumps(dict(self.spec, system_units=[], effects=[])))
+        record = {key: spec[key] for key in
+                  ("node", "boot", "uid", "registry", "writers", "system_units", "effects")}
+        record["writers"] = record["writers"][:-1]
+        data = json.dumps(record).encode()
+        spec.update(inventory_path="/absent", inventory_sha256=r.sha(data))
+        with patch.object(r, "protected", return_value=data), patch.object(r, "effects") as observe:
+            with self.assertRaises(ValueError):
+                r.inventory(spec)
+            observe.assert_not_called()
+
     def test_external_effects(self):
         spec = dict(self.spec, system_units=[])
         source = dict(operations=[w["operation"] for w in self.spec["writers"]],
