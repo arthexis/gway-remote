@@ -5,7 +5,6 @@ import fcntl
 import os
 from pathlib import Path
 import shutil
-import tempfile
 import sys
 import time
 import subprocess
@@ -16,7 +15,7 @@ from gway_remote.mcp_source_registry import SourceRegistration
 from tests.core.test_box_capture_scope import identity
 from tests.core.test_box_rehearsal import Rehearsal
 
-PIN = "7581746312ae2870fbd434693147746c87117a39"
+PIN = "ae87e25f0be085fa3c07eb10085699ee555a8930"
 
 
 def main():
@@ -26,7 +25,9 @@ def main():
     try:
         owner.setUp()
         home = owner.case.state.parent
-        registry = Path(tempfile.mkdtemp(prefix="box-root-registry-"))
+        registry = Path(subprocess.check_output(
+            ["/usr/bin/sudo", "-n", "/usr/bin/mktemp", "-d", "/run/box-registry.XXXXXXXX"],
+            text=True).strip())
         source = home / "source"
         tools = home / "tools"
         tools.mkdir(mode=0o700)
@@ -117,6 +118,35 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" -e "agentops_checkout_owner=$(id -
             manifest = registry / "agentops.json"
             active = json.loads(manifest.read_bytes())
             owner.assertEqual(active["revision"], PIN)
+            # Call the unmodified root verifier with real protected paths.
+            # Independently pin the expected indexes from the requested target,
+            # begin identity and current manifest. No synthetic indexes.
+            subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/python3", "-IBS", "-c", """
+import runpy, sys, os, json
+from pathlib import Path
+r = runpy.run_path(sys.argv[1])
+registry = Path(sys.argv[2])
+uid = int(sys.argv[3])
+canon = lambda obj: json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+sha = r["sha"]
+op = sha((registry / ".agentops-publication-returned").read_bytes())
+generation = sha(canon(["agentops-manifest-v1", op]))
+raw = (registry / "agentops.json").read_bytes()
+assert json.loads(raw)["revision"] == sys.argv[4]
+binding = sha(canon(["agentops.json", op, sha(raw), "verified-readback"]))
+pins = dict(generation=generation)
+for kind in ("intent", "settled"):
+    pins[kind] = sha(canon(dict(generation=generation, kind=kind, entries=[[1,"ansible",op,binding]])))
+r["ansible_pair"](registry, uid, pins)
+for invalid in (dict(pins, settled="0"*64), dict(pins, intent="1"*64)):
+    try:
+        r["ansible_pair"](registry, uid, invalid)
+    except ValueError:
+        continue
+    raise AssertionError("unverified publication")
+print("Verified actual privileged publication indexes and refused wrong pins")
+""", str(Path(r.__file__).resolve()), str(registry), str(os.getuid()), PIN], check=True, timeout=10)
+
             owner.case.sources.append(SourceRegistration("agentops", PIN, active["executable"],
                                                        tuple(active["argv"]), "owner", True))
             spec["registry"] = r.digest([asdict(s) for s in sorted(

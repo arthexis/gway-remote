@@ -155,6 +155,40 @@ def appliance_pins(spec):
     return pins
 
 
+def ansible_pair(directory, uid, pins):
+    """Check the actual single-operation root journal, under the publication fence."""
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+    check(set(pins) == {"intent", "settled", "generation"}
+          and all(HEX.fullmatch(pin) for pin in pins.values()))
+    with publication_hold(directory, 0) as verify:
+        raw = protected(directory / "agentops.json", private=False, limit=8192)
+        registration = parse(raw)
+        check(registration["source_id"] == "agentops"
+              and re.fullmatch("[0-9a-f]{40}", registration["revision"]))
+        verify(raw, registration["revision"])
+        header = protected(directory / ".agentops-publication-returned")
+        row = parse(header)
+        check(row["owner"] == uid and row["node"] == os.uname().nodename
+              and row["role"] == "ansible" and row["resource"] == "agentops.json"
+              and re.fullmatch("[0-9a-f-]{36}", row["boot"])
+              and re.fullmatch("[0-9a-f]{64}|absent", row["prior"])
+              and canonical(row) == header)
+        journal = directory / ".agentops-effects"
+        prefix = row["nonce"] + "."
+        check(protected(journal / (prefix + "operation")) == header)
+        operation = sha(header)
+        generation = sha(canonical(["agentops-manifest-v1", operation]))
+        check(generation == pins["generation"])
+        final = sha(canonical(["agentops.json", operation, sha(raw), "verified-readback"]))
+        for kind in ("intent", "settled"):
+            data = protected(journal / (prefix + kind))
+            check(sha(data) == pins[kind] and data == canonical(dict(
+                generation=generation, kind=kind, entries=[[1, "ansible", operation, final]])))
+        verify(raw, registration["revision"])
+
+
 def effects(spec):
     # Existing independent, protected projections. Never create a checkpoint
     # or infer settlement from an empty directory or process list.
@@ -176,7 +210,13 @@ def effects(spec):
             check(coverage <= pins.keys())
             continue
         if source.get("method") == "owner-release-v1":
-            check(set(source) == {"method", "operations", "external"} and len(coverage) == 1
+            keys = {"method", "operations", "external"}
+            if "ansible" in source or ("appliance:agentops" in pins and "publisher:agentops" in coverage):
+                check(coverage == {"publisher:agentops"})
+                check("ansible" in source)
+                ansible_pair(REGISTRY, spec["uid"], source["ansible"])
+                keys.add("ansible")
+            check(set(source) == keys and len(coverage) == 1
                   and coverage <= {"publisher:repo", "publisher:agentops", "publisher:lcd_sound"})
             continue
         if source.get("method") == "held-writer-v1":
@@ -232,6 +272,10 @@ def effects(spec):
                   and bindings[external]["kind"] in ("publish", "mutate")
                   and bindings[external]["identity"] != bindings[op]["identity"])
             roles = set(indexed[external]["roles"])
+            if "ansible" in source:
+                # Only this privileged manifest operation. All unrelated
+                # caller/manager roles still need their independent evidence.
+                roles.add("ansible")
             # A Remote invocation never settles other direct installations.
             check({"direct_install", "ansible", "external_workspace"} <= roles)
             if op == "publisher:lcd_sound":

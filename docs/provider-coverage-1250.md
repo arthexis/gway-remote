@@ -431,3 +431,19 @@ enabled state is settlement. Keep all existing producer and lease checks.
 The quota display refresh already attempts the operator and release locks
 in shared mode. The reconcile tick updates the task ledger, so it still
 requires verified SQLite or owner-contract coverage for the actual file.
+
+### Privileged AgentOps publisher
+
+The root playbook writes a one-transaction generation in .agentops-effects
+under the provider registry. Before mutation it persists the complete
+operation and intent. Only a verified reread can publish the matching
+settled entry. A restored prior manifest has a separate rollback result.
+The agentops owner-release-v1 source with appliance:agentops must supply
+an ansible object with separately reviewed generation, intent and settled
+SHA-256 values. A publication nonce selects exactly one immutable pair.
+The root observer checks these against the actual registry, account, boot
+of publication, pinned nonce, manifest and directory identity under flock.
+The boot of the current rehearsal is checked separately. No matching files
+can be issued for an installation predating the producer. Never backfill.
+The pair covers only the playbook's manifest operation. Preserve the
+independent external inventory for every other direct or delegated writer.
