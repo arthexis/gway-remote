@@ -277,3 +277,32 @@ flocks. Cross-package acceptance still requires both independently authenticated
 packages, the protected manifest, a manager inventory and all other boundaries
 in an isolated Linux environment. No registration, activation or acceptance
 of incomplete effects follows from the join.
+
+### Isolated cross-package validation
+
+The LCD join retains both the native shared reader (which excludes managed
+publication) and a separately pinned, exclusively held manager boundary.
+It accepts only an inactive loaded renderer without a job or PID. A live
+renderer or a missing manager boundary blocks this join. No lock is promoted
+to installer authority. This does not provision a systemd manager fence.
+
+For a disposable Linux **non-root** test, prepare clean reviewed checkouts
+of gway-repo at a6063b1c50f4c5625ded2c9d66f5a7068b5a2345 (same tree as
+#31 fd6b0175ea94515bb8e25bd09956d1b2a6e96a17) and gway-lcd-sound at
+fb838816550cf3c94955f325db8584f2212fab19. Set REPO_SOURCE and LCD_SOURCE
+to those absolute directories. Verify both revisions and clean working
+trees before loading their code. Use a fresh Python 3.12 environment with
+pytest from the reviewed Remote checkout. Run from its root.
+
+```sh
+export LCD_SOURCE
+PYTHONPATH="$PWD:$REPO_SOURCE/src" python3 -B -m pytest -p no:cacheprovider -q tests/support/owner_join_linux.py
+```
+
+This explicit test is separate from ordinary CI and requires no fetch,
+service, credentials or hardware. It imports the native Repo and LCD readers
+and exercises the Remote join with temporary releases, real kernel locks
+and synthetic administrative ownership, gateway policy, cgroups, manager
+boundary and renderer data. This verifies interoperability only. The
+operator must still demonstrate real manager and registry exclusion,
+independent host identity, actual cgroup coverage and durable effects.
