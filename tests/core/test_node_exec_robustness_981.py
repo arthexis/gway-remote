@@ -49,6 +49,44 @@ class NodeExecRobustness981(unittest.TestCase):
         with patch.object(worker, "Jobs", return_value=self.jobs):
             return worker.worker(self.path, key)
 
+    def test_restore_before_effect_loses_duplicate_protection(self):
+        # Negative control for #1262. Never feed a restored queue to a worker
+        # without reconciliation. Only a disposable file is affected here.
+        effect = self.path.parent / "effect"
+        command = "printf x >> " + shlex.quote(str(effect))
+        key = self.submit(command)
+        copy = self.path.parent / "offline.sqlite3"
+        copy.touch(mode=0o600)
+        with self.jobs.connection() as source, sqlite3.connect(copy) as dest:
+            source.backup(dest)
+        self.assertEqual(self.run_worker(key), 0)
+        self.assertEqual(self.jobs.row(key)["status"], "succeeded")
+        self.jobs.submit("gway-001", command, request_id=key, execute=self.launch)
+        self.launch.assert_called_once()
+        self.assertEqual(effect.read_bytes(), b"x")
+        restored = worker.Jobs(copy, max_active=3)
+        self.assertEqual(restored.row(key)["status"], "queued")
+        with patch.object(worker, "Jobs", return_value=restored):
+            self.assertEqual(worker.worker(copy, key), 0)
+        self.assertEqual(effect.read_bytes(), b"xx")
+
+    def test_crash_after_effect_before_outcome_does_not_prove_failure(self):
+        effect = self.path.parent / "receipt"
+        command = "printf x >> " + shlex.quote(str(effect))
+        key = self.submit(command)
+        with patch.object(worker, "_save_outcome", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                self.run_worker(key)
+        self.assertEqual(effect.read_bytes(), b"x")
+        self.assertEqual(self.jobs.row(key)["status"], "running")
+        reopened = worker.Jobs(self.path, max_active=3)
+        inactive = Mock(return_value=types.SimpleNamespace(stdout="inactive"))
+        self.assertEqual(reopened.reconcile(key, execute=inactive), "unknown")
+        reopened.submit("gway-001", command, request_id=key, execute=self.launch)
+        self.launch.assert_called_once()
+        self.assertEqual(self.run_worker(key), 1)
+        self.assertEqual(effect.read_bytes(), b"x")
+
     def age(self, key):
         created = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
         with self.jobs.connection() as db:

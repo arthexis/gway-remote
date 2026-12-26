@@ -150,3 +150,39 @@ observed movement, without promising an atomic cross-service snapshot.
   a privileged executable or trust binding with provider-supplied data would
   change authorization. Prefer independently registered public status tools
   and immutable publication receipts when those interfaces become available.
+
+### Offline recovery boundary for remote-continuation
+
+Box selection at 9943f81 names two historical executor stores
+(`gway-remote-exec-arthe` and `gway-exec`). Neither identifies the active
+account conclusively. They are not a dispatcher and its downstream outbox.
+Keep both, including tombstones. The deployment receipt hashes and registration
+digest in the group profile do not bind every shell effect to an invocation.
+
+Reproduce with `pytest tests/core/test_node_exec_robustness_981.py -k effect`.
+The worker commits queued → running before spawning the shell and records
+the result separately. A backup at queued can predate a successful append.
+Running the restored job appends twice even if every member was captured at
+one instant. The second test interrupts outcome recording. Reopening the
+original ledger and reconciling the lost unit yields unknown and suppresses
+resubmission. Rolling back that ledger loses the protection. A transport ACK,
+a missing receipt and equal round-trip hashes cannot settle this ambiguity.
+
+For an offline archival fallback, use an independently verified stopped source
+with dispatch, timers, executors and publishers inactive and no outstanding
+units. Identify account and release from authoritative installation evidence.
+Preserve both SQLite stores via standalone backups, registration, the complete
+deployment receipt history and release bindings together in one immutable
+archive. Verify integrity and digests against an independently retained
+manifest after extraction into an isolated target with execution disabled.
+Reject incomplete evidence. Keep that target offline. This is not a resumable
+Box capture and cannot satisfy the live restoration gate.
+
+For resumable operations the effect producer must durably bind invocation,
+target and payload to the effect and result in its own transaction, retain
+that evidence beyond the restore horizon and return the same outcome on
+duplicate delivery. Query the surviving authority before any selected retry.
+Keep completed receipts, hold conflicts and unknowns for reconciliation,
+and admit pending work only through that same idempotent operation. Arbitrary
+shell commands lack this contract. An executor-only journal cannot close
+the crash window. Box must verify the provider result before publication.
