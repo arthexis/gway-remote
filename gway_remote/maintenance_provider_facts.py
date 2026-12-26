@@ -7,6 +7,7 @@ writer. Empty subtrees say nothing about detached work or durable effects.
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import os
+import stat
 from pathlib import Path
 import time
 
@@ -25,9 +26,35 @@ class Pin:
     gateway: str | None
     # Relative cgroup names with per-boot (device, inode) from the supervisor.
     subtrees: tuple
+    active_link: tuple | None = None
 
 
-def _registrations(entries):
+def _launcher(entry, pins):
+    pin = pins.get(entry.source_id) if pins else None
+    if pin is None or pin.active_link is None:
+        return _file(entry.executable)
+    # Only measure the approved target through its canonical address. Never
+    # follow a link to choose the file or use this observation for execution.
+    root = Path.home() / ".local/share/gway-agent-ops"
+    link = root / "current"
+    target = root / "releases" / entry.revision
+    require(entry.source_id == "agentops" and root.resolve(strict=True) == root
+            and Path(entry.executable) == link / "bin/agent-mcp", "active-registration")
+    def verify():
+        named = link.lstat()
+        require(stat.S_ISLNK(named.st_mode) and named.st_uid == os.geteuid()
+                and named.st_nlink == 1 and _stamp(named) == pin.active_link
+                and os.readlink(link) == str(target) and target.resolve(strict=True) == target,
+                "active-link")
+        for path in (root, target.parent, target, target / "bin"):
+            broker._trusted(path, directory=True)
+    verify()
+    measured = _file(target / "bin/agent-mcp")
+    verify()
+    return measured
+
+
+def _registrations(entries, pins=None):
     rows = {}
     for entry in entries:
         name = entry.source_id
@@ -37,7 +64,7 @@ def _registrations(entries):
             target = broker._eligible(name, resolve=lambda _: entry.deployment)
             runner = _file(target["runner"])
         rows[name] = broker._declaration_digest({
-            "registration": asdict(entry), "code": _file(entry.executable), "runner": runner,
+            "registration": asdict(entry), "code": _launcher(entry, pins), "runner": runner,
         })
     return rows
 
@@ -63,7 +90,7 @@ def _registry(path, checksum, pins):
     require(policy.resolve(strict=True) == policy and digest(checksum), "provider-policy")
     observed = _publication(policy)
     sources, _ = load_source_policy(path, expected_sha256=checksum)
-    installed = _registrations(discover_installed_providers())
+    installed = _registrations(discover_installed_providers(), pins)
     gateway = _registrations(sources)
     require(installed.keys() | gateway.keys() == pins.keys(), "provider-set")
     for name, pin in pins.items():

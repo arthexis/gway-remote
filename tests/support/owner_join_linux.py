@@ -6,18 +6,19 @@ import importlib.util
 import json
 import os
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from gway_repo import release_guard as guard
+from gway_repo import release_observation as native
+
 from gway_remote import maintenance_lcd as lcd
 from gway_remote import maintenance_provider_facts as facts
 from gway_remote import maintenance_repo as remote
 from gway_remote import mcp_installed_providers as providers
-from gway_repo import release_guard as guard
-from gway_repo import release_observation as native
 
 
 def digest(b):
@@ -345,5 +346,172 @@ def test_three_way_rejects(joint, fault):
         if fault == "staging":
             (t.x.directory / ".stage.abcdefgh").mkdir(mode=0o700)
         with pytest.raises(ValueError):
+            sample()
+    assert entered
+
+
+@contextmanager
+def four(joint):
+    from gway_remote import maintenance_agentops as ops
+
+    spec = importlib.util.spec_from_file_location(
+        "ops_fixture",
+        Path(os.environ["OPS_SOURCE"]).resolve(strict=True) / "tests/test_maintenance_effects.py",
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    x = joint
+    record = mod.fixtures.repair.provider_fields(
+        x.home / ".local/share/gway-agent-ops/current", "a" * 40
+    )
+    manifest = x.registry / "agentops.json"
+    manifest.write_bytes(json.dumps(record).encode())
+    manifest.chmod(0o600)
+    with trio(x) as t:
+        case = mod.fixtures.ReleaseObservationTests()
+        try:
+            # Both upstream fixtures normally create their own private home.
+            # Reuse the already-created bin and unit directories for this test.
+            mkdir = Path.mkdir
+
+            def shared(path, mode=0o777, parents=False, exist_ok=False):
+                return mkdir(
+                    path,
+                    mode,
+                    parents,
+                    exist_ok or path in (x.home / ".local/bin", x.home / ".config/systemd/user"),
+                )
+
+            with (
+                patch.object(
+                    mod.fixtures.tempfile, "TemporaryDirectory", return_value=nullcontext(x.home)
+                ),
+                patch.object(Path, "mkdir", shared),
+            ):
+                case.setUp()
+            mod.prepare(case)
+            assert record == mod.fixtures.repair.provider_fields(
+                case.root / "current", case.revision
+            )
+            folder = x.tree / "ops"
+            folder.mkdir()
+            (folder / "cgroup.events").write_bytes(b"populated 0\nfrozen 0\n")
+            st = folder.stat()
+            original, by_fd = Path.lstat, os.fstat
+            approved = dict(record, run_as="arthe", enabled=True, deployment=None)
+            expected = digest(
+                json.dumps(
+                    {"registration": approved, "code": digest(b"fixture"), "runner": None},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            )
+            stamp = facts._stamp
+            x.outer["pins"]["agentops"] = facts.Pin(
+                expected,
+                None,
+                (("ops", st.st_dev, st.st_ino),),
+                stamp((case.root / "current").lstat()),
+            )
+            pin = ops.AgentPin(
+                case.revision,
+                case.previous,
+                case.options["manifest_sha256"],
+                digest((case.root / mod.fixtures.state.HISTORY).read_bytes()),
+                tuple(mod.fixtures.repair.identity(case.current)),
+                stamp((case.root / ".deploy.lock").stat()),
+                mod.effects.evidence_digest(case.pin),
+                case.pin.slots,
+                frozenset(case.digests),
+            )
+
+            def fake_fd(fd):
+                val = by_fd(fd)
+                return x.Admin(val) if os.path.samestat(val, original(manifest)) else val
+
+            display = dict(
+                pin=t.pin, reader=t.display_reader, repo=dict(x.outer, native=t.repo_reader)
+            )
+            with (
+                patch.object(
+                    Path, "lstat", lambda p: x.Admin(original(p)) if p == manifest else original(p)
+                ),
+                patch.object(os, "fstat", fake_fd),
+                mod.effects.observe(
+                    case.owner,
+                    checkpoint=case.pin,
+                    locks=case.locks,
+                    indexes=case.indexes,
+                    options=case.options,
+                    deadline_ns=x.deadline,
+                ) as native_ops,
+            ):
+                yield SimpleNamespace(**locals())
+        finally:
+            case.doCleanups()
+
+
+def test_four_owners(joint):
+    with (
+        four(joint) as a,
+        a.ops.with_agentops(pin=a.pin, native=a.native_ops, display=a.display) as sample,
+    ):
+        assert sample() == {
+            "registrations": 3,
+            "empty_subtrees": 3,
+            "effects": "unverified",
+            "backup_admitted": False,
+        }
+        with (a.case.root / ".deploy.lock").open("rb") as lock, pytest.raises(BlockingIOError):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with pytest.raises(ValueError):
+        sample()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "lock",
+        "lease",
+        "settlement",
+        "renderer",
+        "systemd",
+        "current",
+        "prune",
+        "cgroup",
+        "manifest",
+    ],
+)
+def test_four_reject(joint, fault):
+    entered = False
+    with (
+        pytest.raises((ValueError, FileNotFoundError)),
+        four(joint) as a,
+        a.ops.with_agentops(pin=a.pin, native=a.native_ops, display=a.display) as sample,
+    ):
+        entered = True
+        if fault == "lock":
+            fcntl.flock(a.case.locks["direct_install"][1], fcntl.LOCK_UN)
+        if fault == "lease":
+            leases = a.case.root / "dispatch/distributed-leases"
+            leases.mkdir(mode=0o700, exist_ok=True)
+            (leases / "unsettled").touch(mode=0o600)
+        if fault == "settlement":
+            a.case.indexes[1].write_bytes(b"{")
+        if fault == "renderer":
+            a.t.case.layout.marker.write_bytes(b"pending")
+        if fault == "systemd":
+            a.case.fields["Job"] = "19"
+        if fault == "current":
+            link = a.case.root / "current"
+            link.unlink()
+            link.symlink_to(a.case.current)
+        if fault == "prune":
+            (a.x.directory / ".stage.abcdefgh").mkdir(mode=0o700)
+        if fault == "cgroup":
+            (a.folder / "cgroup.events").write_bytes(b"populated 1\n")
+        if fault == "manifest":
+            a.manifest.write_bytes(b"{}")
+        with pytest.raises((ValueError, FileNotFoundError)):
             sample()
     assert entered

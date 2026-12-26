@@ -296,7 +296,7 @@ pytest from the reviewed Remote checkout. Run from its root.
 
 ```sh
 export LCD_SOURCE
-PYTHONPATH="$PWD:$REPO_SOURCE/src" python3 -B -m pytest -p no:cacheprovider -q tests/support/owner_join_linux.py
+PYTHONPATH="$PWD:$REPO_SOURCE/src" python3 -B -m pytest -p no:cacheprovider -q tests/support/owner_join_linux.py -k "not four"
 ```
 
 This explicit test is separate from ordinary CI and requires no fetch,
@@ -306,3 +306,36 @@ and synthetic administrative ownership, gateway policy, cgroups, manager
 boundary and renderer data. This verifies interoperability only. The
 operator must still demonstrate real manager and registry exclusion,
 independent host identity, actual cgroup coverage and durable effects.
+
+### Coordinated AgentOps observation
+
+Use an independently verified AgentOps checkout at
+b0e23a17ffa53033dcc3e68268f8ade50926c214 (#258) with the Repo and LCD
+sources listed above. Set OPS_SOURCE and LCD_SOURCE to the absolute reviewed
+checkout paths. This is only an explicit non-root fixture invocation.
+
+```sh
+export OPS_SOURCE LCD_SOURCE
+PYTHONPATH="$PWD:$REPO_SOURCE/src:$OPS_SOURCE" python3 -B -m pytest -p no:cacheprovider -q tests/support/owner_join_linux.py
+```
+
+The joint fixture uses temporary provider roots, independent fixture locks
+and synthetic indexes. It calls AgentOps held_owner_boundary, the #255
+release reader through maintenance_effects.observe, Repo publication and
+LCD observation in the same process. The existing AgentOps release lock
+is borrowed by identity. Remote checks the challenge and time, configured
+capacity, exact checkpoint digest, active and previous release, history,
+publication digest, launcher and eight service/timer transitions. Check the
+configured revision separately from the broker runner revision. The current
+symlink is a measured identity only. It must be explicitly pinned and the
+reader opens the independently named canonical release executable. There
+is no general permission to follow links or execute provider code.
+
+A real owner supervisor must supply approved in-process code, fresh reviewed
+identity pins, per-boot checkpoint and two independently authenticated sources
+for complete intent and final cleanup coverage. Never populate these from a
+provider response. Every direct installer, rollback, publication, manager,
+prune and external workspace path must participate continuously. The
+fixtures simulate these producers, cgroups and systemd. A missing writer
+or unresolved effect still blocks integration. Neither the readers nor the
+fixture are registered in maintenance admission.

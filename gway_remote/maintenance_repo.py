@@ -37,8 +37,9 @@ def _borrow(path, original):
     return binding
 
 
-def _manifest(revision, checksum):
-    path = Path(INSTALL_DIR) / "repo.json"
+def _manifest(revision, checksum, *, source="repo"):
+    require(source in ("repo", "agentops"), "unknown-publication")
+    path = Path(INSTALL_DIR) / (source + ".json")
     before = path.lstat()
     require(path.resolve(strict=True) == path and stat.S_ISREG(before.st_mode)
             and before.st_uid == 0 and not before.st_mode & 0o022
@@ -48,7 +49,7 @@ def _manifest(revision, checksum):
         data = f.read(MAX_MANIFEST_BYTES + 1)
         require(len(data) == before.st_size and hashlib.sha256(data).hexdigest() == checksum
                 and _stamp(os.fstat(f.fileno())) == _stamp(before), "repo-manifest-content")
-    rows = [r for r in discover_installed_providers() if r.source_id == "repo"]
+    rows = [r for r in discover_installed_providers() if r.source_id == source]
     require(len(rows) == 1 and rows[0].enabled is True and rows[0].revision == revision
             and _stamp(path.lstat()) == _stamp(before), "repo-installed-revision")
 
