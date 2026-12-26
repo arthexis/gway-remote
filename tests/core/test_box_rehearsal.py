@@ -199,7 +199,8 @@ class Rehearsal(unittest.TestCase):
         spec = dict(self.spec, system_units=[], writers=[
             dict(operation=op, lock="one", resource="@base", kind="publish", identity=[1, 2]),
             dict(operation="outside", lock="two", resource="@base", kind="mutate", identity=[1, 3])])
-        producer = dict(method="owner-release-v1", operations=[op], external="outside")
+        producer = dict(method="owner-release-v1", operations=[op], external="outside",
+                        sequence=dict(generation="d"*64, events=2, identity=[1, 4], tip="e"*64))
         source = dict(operations=["outside"], generation="a"*64, high_water=1, roles=[
             "direct_install", "ansible", "publication", "activation", "rollback", "build",
             "prune", "quarantine", "manager", "external_workspace"])

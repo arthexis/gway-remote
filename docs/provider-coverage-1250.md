@@ -468,3 +468,32 @@ effective directories before approving these bindings.
 
 These holds exclude concurrent transitions. They cannot certify a completed
 rollback, a remote delivery or completeness of the publisher inventory.
+
+### Local release sequences and independent enrollment
+
+On Repo and AgentOps releases with the sequence writer, the private
+owner-release-v1 mapping requires sequence keys generation, identity
+(device and inode), tip (SHA-256 over exact bytes) and events (even count).
+Both inventory and review must pin the same values. At each held challenge
+the owner recomputes the chain and checks the current lock, resource,
+caller identity, paired boot and intent/return, alongside the native
+release and independent administrator readback. An interrupted writer,
+replayed pin or changed file fails closed.
+
+The first writer starts a fresh local sequence only. It does not authorize
+an enrollment or make findings about earlier operations. Before enrollment
+the independent supervisor must verify current release and rollback
+targets, actual writer exclusion, outstanding manager work and unresolved
+effects for the selected resource under the same locks. No historical
+result is imported or changed. A synchronous return cannot stand in for
+independent effect settlement. Preserve the independent external pins.
+
+The live log is capped at 4 MiB or 8192 events. Rotation requires an
+independently preserved, byte-identical checkpoint at
+/var/lib/gway-box/release-checkpoints/<root-name>/<prefix-sha256> with
+root-owned non-writable ancestors and root:installation-group 0440 file.
+An authorized archive custodian must verify exclusive group membership,
+ownership, full sequence and durable retention before sealing it.
+No checkpoint is created by the writer or by rehearsal. No unpaired log
+is compacted. The successor generation identifies its archived prefix.
+Missing archive authority causes refusal at capacity, never eviction.
