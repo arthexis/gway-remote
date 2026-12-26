@@ -7,14 +7,8 @@ import secrets
 import stat
 import time
 
+from gway_remote.maintenance_odoo import LOCAL as ODOO_LOCAL, NATIVE as ODOO_NATIVE
 from tests.support.provider_coverage import EFFECTS, held_writers, registration_pins
-
-
-ODOO_LOCAL = frozenset({
-    "publish", "ansible", "prune", "gateway", "helper", "cli", "jobs",
-    "units", "receipts", "artifacts", "retry", "remote_effects", "credentials",
-})
-ODOO_NATIVE = frozenset({"database", "filestore", "migration"})
 
 
 @dataclass(frozen=True)

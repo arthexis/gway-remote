@@ -146,3 +146,47 @@ data is outside a helper-only capture and needs its own recovery contract.
 
 No live scope detector, backup permission or historical reconciliation is
 provided. The fixture neither contacts the upstream nor reads credentials.
+
+### Unregistered helper reader
+
+`gway_remote/maintenance_odoo.py` is an offline library with no command,
+service hook, registry entry or admission call. Its configuration reader
+uses installed-provider discovery, the protected gateway policy loader and
+the deployment broker's path checks. It binds the complete registrations
+(including distinct revisions), policy digest and three executable digests.
+It does not execute those files. The independently reviewed service owner
+must first verify the policy path and expected digest. This fingerprint
+cannot identify the active in-memory route by itself.
+
+The supervisor must supply all of the following under a common hold.
+
+* Bind the capture selection and a complete inventory to the active gateway
+  service generation, effective tool routes, node identity, operator account,
+  boot, loaded provider code and upstream identity. Use a separately
+  authenticated non-secret route binding. Never derive it from a configured
+  URL, decrypted credential bundle, process absence or a health response.
+  Reject unknown storage, local storage in helper mode and route fallback
+  without independent coverage. Keep the native path for local storage.
+* Retain each reviewed lock description through release. The helper borrows
+  named descriptors from their existing owners. Bind the complete role to
+  device/inode mapping independently. One deploy lock cannot cover every
+  role. Check direct writers, leases, unit jobs, descendants, retry queues
+  and surviving effects separately. Descriptor snapshots cannot detect a
+  cooperating owner unlocking and relocking between samples.
+* Provide separate, challenge-bound indexes from durable intent records and
+  authenticated final receipts. Each row binds request, attempt, target and
+  payload (one digest), and independently verified settlement evidence.
+  Normalize only after validating the native outcome, no remaining work,
+  complete sequence coverage and crash recovery. An unknown final result
+  must never be converted to a receipt. Omission from both indexes cannot
+  be detected by a join. The independent inventory owner must establish
+  completeness. A changed ledger invalidates the entire hold.
+
+The reader returns only unverified coverage and never admits a backup.
+The existing Odoo observation proposal requires a native database witness
+and owns its deploy descriptor internally. Before integration it needs a
+reviewed helper mode, a borrowed descriptor interface, a production writer
+inventory and authenticated effect readers. Test its native and helper
+paths with private synthetic fixtures, including interruption, missing
+receipts, descriptor substitution and concurrent direct installers. No
+database server or customer connection is required for those contract tests.
