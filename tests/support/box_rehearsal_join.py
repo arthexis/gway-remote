@@ -46,7 +46,7 @@ def main():
                 spec = owner.spec
                 spec.update(node=review["box_id"], selection=manifest["selection"], policy=manifest["policy"])
                 writers = spec["writers"]
-                spec["writers"] = [writers[0], writers[-1]] + [
+                spec["writers"] = [writers[0], *writers[-2:]] + [
                     dict(writers[1], operation="mutate:" + name, resource=name, kind="mutate")
                     for group in plan["groups"].values() for name in group["members"]]
 

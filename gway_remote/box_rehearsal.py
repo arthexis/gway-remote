@@ -95,7 +95,27 @@ def project(box, manifest):
           and review["selection_sha256"] == manifest["selection"]
           and review["policy_sha256"] == manifest["policy"]
           and requirements["backup_admitted"] is False)
+    for source in manifest.get("effects", []):
+        if source.get("method") == "held-writer-v1":
+            bindings = box.selected._review(bundle["inventory"], bundle["dependencies"],
+                                            bundle["selection"], bundle["approval"], review["approval_sha256"])
+            select_writers(source, manifest["writers"], bindings, box.digest)
     return review, requirements
+
+
+def select_writers(source, writers, bindings, seal):
+    rows = {w["operation"]: w for w in writers}
+    for entry in source["entries"]:
+        outcome = entry["outcome"]
+        row = rows[entry["operation"]]
+        check(entry["binding"] == digest(row))
+        if "atomic_file" in outcome:
+            binding = bindings[row["resource"]]
+            path = Path(outcome["atomic_file"])
+            check(path.is_absolute() and ".." not in path.parts and str(path) == outcome["atomic_file"]
+                  and binding["method"] == "stable-tree" and seal(binding) == outcome["binding_sha256"]
+                  and any(item["kind"] == "directory" and Path(item["path"]) in path.parents
+                          for item in binding["selectors"]))
 
 
 def inventory(spec):
@@ -129,6 +149,16 @@ def effects(spec):
         if source.get("method") == "owner-release-v1":
             check(set(source) == {"method", "operations", "external"} and len(coverage) == 1
                   and coverage <= {"publisher:repo", "publisher:agentops", "publisher:lcd_sound"})
+            continue
+        if source.get("method") == "held-writer-v1":
+            check(set(source) == {"method", "operations", "entries"}
+                  and [entry["operation"] for entry in source["entries"]] == source["operations"])
+            for entry in source["entries"]:
+                owner = entry["outcome"].get("publisher")
+                if owner is not None:
+                    check(any(s.get("method") == "owner-release-v1" and s["operations"] == [owner]
+                              for s in spec["effects"]))
+            # Synchronous evidence cannot settle detached workspace or lease effects.
             continue
         check("method" not in source)
         for operation in coverage:
@@ -233,6 +263,7 @@ def exercise(message, jobs, exchange):
     token = secrets.token_hex(16)
 
     from .box_release_proof import observe
+    from .box_writer_runtime import sample
 
     def witness(challenge):
         scope._absent(maintenance.lock.with_name("maintenance.uncertain"))
@@ -240,7 +271,8 @@ def exercise(message, jobs, exchange):
         check(info.st_uid == auth.uid and not info.st_mode & 0o077
               and stat.S_IMODE(maintenance.lock.lstat().st_mode) == 0o600)
         samples = observe(auth, spec.get("native", []))
-        nonce, projection, current, rows = exchange([challenge, samples])
+        live = sample(spec.get("runtime", []), spec["writers"], plan, samples, end)
+        nonce, projection, current, rows = exchange([challenge, samples, live])
         check(current == scope.digest(spec))
         return nonce, projection, observed(rows), ()
 
@@ -248,6 +280,10 @@ def exercise(message, jobs, exchange):
     check(maintenance.lock == Path(pwd.getpwuid(auth.uid).pw_dir) / ".local/state/maintenance.lock"
           and maintenance.kind == "publish" and maintenance.resource == "@base")
     check(time.monotonic_ns() < end)
+    operator = next((w for w in writers if w.operation == "operator-deployment"), None)
+    check(operator is not None and operator.kind == "publish" and operator.resource == "@base"
+          and operator.lock == maintenance.lock.parent / "gway-remote/deploy.lock"
+          and operator.identity != maintenance.identity)
     if not jobs.try_freeze_idle_for_maintenance(token):
         raise RuntimeError("executor unavailable")
     try:
@@ -359,11 +395,14 @@ def _handshake(channel, message, verify, stack):
     challenges = set()
     baseline = None
     for _ in range(3):
-        challenge, samples = receive(channel)
+        challenge, samples, live = receive(channel)
+        expected = [op for source in spec.get("runtime", []) for op in source["operations"]]
+        check(type(live) is dict and len(live) == len(expected) and set(live) == set(expected)
+              and all(HEX.fullmatch(value) for value in live.values()))
         check(type(samples) is dict and set(samples) == set(spec.get("native", [])))
         if baseline is None:
-            baseline = samples
-        check(baseline == samples)
+            baseline = samples, live
+        check(baseline == (samples, live))
         for op, (revision, evidence) in samples.items():
             check(op in {"publisher:repo", "publisher:agentops", "publisher:lcd_sound"} and HEX.fullmatch(evidence))
             app = op.split(":")[1]
@@ -453,6 +492,7 @@ def run(pin, stage):
     check(account.pw_uid == manifest["uid"] != 0)
     spec = {k: manifest[k] for k in ("uid", "node", "boot", "selection", "policy", "registry",
                                      "ledger", "broker", "publication", "writers")}
+    spec["runtime"] = [s for s in manifest["effects"] if s.get("method") == "held-writer-v1"]
     spec["native"] = [source["operations"][0] for source in manifest["effects"]
                       if source.get("method") == "owner-release-v1"]
     stage[0] = "package-or-admin-lock"

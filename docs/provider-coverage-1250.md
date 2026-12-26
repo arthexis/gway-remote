@@ -185,9 +185,9 @@ invoke privileged Ansible or establish live service or external writer coverage.
 
 Review invocation for the root-owned source from this exact commit:
 
-    /usr/bin/python3 -IBS /opt/gway-remote-rehearsal/box_rehearsal.py --review-sha256 <independently-approved-SHA256>
+    /usr/bin/python3 -IBS /opt/gway-mcp/releases/<reviewed-merge>/gway_remote/box_rehearsal.py --review-sha256 <independently-approved-SHA256>
 
-The standalone script is not installed by this PR. The reviewed Remote zipapp
+Verify the standalone script in the official immutable release before use. The reviewed Remote zipapp
 must include the private socket child. It checks a root parent via SO_PEERCRED
 and the existing executor account. Never invoke it as a Remote job. No shell,
 remote tool, timer, new daemon, network, media or erase permission is involved.
@@ -288,3 +288,40 @@ receipt is issued for an unchanged manifest. Do not synthesize evidence
 for older installs. The disposable join substitutes the protected receipt
 and registry identity. Hosted AgentOps CI separately exercises privileged
 publication and rollback in its temporary registry.
+
+### Resource-specific writer sampling
+
+The previous traditional **live-source** trial passed disk verification
+and internal boot ([Box #98](https://github.com/arthexis/gway-box/issues/98)).
+It used a full copy with supplemental SQLite snapshots. Some stores had
+only live file copies. The restored hook lacked its helper and the timer
+had no next event. Retaining the old card offline after rotation describes
+fallback custody. The source was running during capture.
+
+Keep native SQLite (including WAL), stable sets with bounded reconciliation,
+the Git round trip and independent candidate verification. A read or an
+independent native SQLite transaction needs no deployment receipt. A schema
+change, coupled group commit, package replacement or publication can split
+a generation. These need continuous exclusion for that scope. Neither old
+job outcomes nor a successful boot prove the next capture consistent.
+The rehearsal takes the actual operator-deployment lock from
+scripts/operator-deploy-lock.sh in addition to installation, package and
+provider locks. It neither captures data nor changes services.
+
+For a reviewed synchronous writer use one held-writer-v1 source with
+operations and ordered entries. Each entry binds operation and binding
+(the digest of the exact installed writer row), programs (path and sha256
+of each authority-bearing executable or module), unit (null for a direct
+writer, otherwise manager, service name and fragment_sha256), and outcome.
+A single atomic_file must be below the approved stable-tree directory and
+bind its binding_sha256. A publisher outcome names an independently sampled
+owner-release-v1 publication. Actual file bytes and identity, the loaded
+service fragment and live manager state are sampled under the same kernel
+locks on entry, recheck and exit. No historical content pin is used.
+Manager data alone cannot prevent a start. Only enroll a verified entrypoint
+that takes that exact lock before any effect and holds it through return.
+Unknown overrides, processes, cgroups, jobs or changed samples refuse.
+Do not map detached work, multi-file writes, leases or missing settlement
+to a single atomic replacement. The independent external index remains
+required for unresolved external publisher effects. This code does not
+supply missing node inventory or activate backup admission.

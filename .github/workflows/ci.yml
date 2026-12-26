@@ -262,6 +262,42 @@ jobs:
           test "$(git -C csms-contract-fixture rev-parse HEAD)" = 3792887cd3461a1842a5ccf6f2309f77908739e6
           PYTHON="$RUNNER_TEMP/owner-fixture-venv/bin/python"
           sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$PWD:$PWD/owner-contract-fixture:$PWD/csms-contract-fixture/src" "$PYTHON" -B scripts/test-owner-maintenance-boundary.py
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/gway-agent-ops
+          ref: 0f28516e4bfc761c2ac13f5e7d418253905f215c
+          path: rehearsal/gway-agent-ops
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/gway-repo
+          ref: 0db88a409493437944bba26c3f9ac7b999f581ef
+          path: rehearsal/gway-repo
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/gway-lcd-sound
+          ref: bd54d3b79bc678051452fba0eff9045ab0b2317f
+          path: rehearsal/gway-lcd-sound
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: arthexis/gway-box
+          ref: 9943f81c7b3e41a8010dfd311e54b0aef5e0ba05
+          path: rehearsal/gway-box
+          persist-credentials: false
+      - name: Exercise scoped rehearsal and current writers on disposable state
+        run: |
+          test "$(git -C rehearsal/gway-agent-ops rev-parse HEAD)" = 0f28516e4bfc761c2ac13f5e7d418253905f215c
+          test "$(git -C rehearsal/gway-repo rev-parse HEAD)" = 0db88a409493437944bba26c3f9ac7b999f581ef
+          test "$(git -C rehearsal/gway-lcd-sound rev-parse HEAD)" = bd54d3b79bc678051452fba0eff9045ab0b2317f
+          test "$(git -C rehearsal/gway-box rev-parse HEAD)" = 9943f81c7b3e41a8010dfd311e54b0aef5e0ba05
+          PYTHON="$RUNNER_TEMP/owner-fixture-venv/bin/python"
+          roots="$PWD:$PWD/rehearsal/gway-box/tests:$PWD/rehearsal/gway-repo/src:$PWD/rehearsal/gway-agent-ops:$PWD/rehearsal/gway-lcd-sound/scripts"
+          for suite in box_capture_join box_rehearsal_join box_native_writers box_release_join; do
+            sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$roots" "$PYTHON" -B -m "tests.support.$suite"
+          done
+          sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$roots" "$PYTHON" -B -m unittest tests.core.test_box_writer_runtime
 
   ci:
     name: CI

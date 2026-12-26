@@ -36,6 +36,11 @@ class Rehearsal(unittest.TestCase):
         lock.touch(mode=0o600)
         self.spec["writers"].append(dict(operation="installation", resource="@base", kind="publish",
                                          lock=str(lock), identity=fixture.identity(lock)))
+        operator = lock.parent / "gway-remote/deploy.lock"
+        operator.parent.mkdir(mode=0o700)
+        operator.touch(mode=0o600)
+        self.spec["writers"].append(dict(operation="operator-deployment", resource="@base", kind="publish",
+                                         lock=str(operator), identity=fixture.identity(operator)))
         account = patch.object(r.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home)))
         account.start()
         self.addCleanup(account.stop)
@@ -86,6 +91,9 @@ class Rehearsal(unittest.TestCase):
                 self.assertFalse(self.case.jobs.try_freeze_idle_for_maintenance(self.case.token))
                 with self.assertRaises(BlockingIOError):
                     fixture.broker._provider_lock(self.case.state)
+                with open(self.spec["writers"][-1]["lock"], "rb") as deploy:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(deploy, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 observed.append(True)
                 return self.spec["writers"]
 
@@ -128,7 +136,7 @@ class Rehearsal(unittest.TestCase):
         self.free()
 
     def test_maintenance_uncertainty(self):
-        marker = Path(self.spec["writers"][-1]["lock"]).with_name("maintenance.uncertain")
+        marker = Path(self.spec["writers"][-2]["lock"]).with_name("maintenance.uncertain")
         marker.touch()
         with self.assertRaises(ValueError):
             self.pair(lambda: None)
