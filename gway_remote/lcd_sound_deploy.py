@@ -1,4 +1,8 @@
 """Converge LCD/Sound through the provider's pinned Ansible lifecycle."""
+import json
+import re
+import secrets
+from .appliance_publication import append, sync
 import os
 from pathlib import Path
 import runpy
@@ -64,14 +68,28 @@ def _checkout(source, root, sha):
 
 def _renderer(env):
     state = subprocess.check_output(
-        ["systemctl", "--user", "show", "lcd-lockfile.service", "-p", "ActiveState", "-p", "MainPID"],
+        ["systemctl", "--user", "show", "lcd-lockfile.service", "-p", "ActiveState", "-p", "MainPID",
+         "-p", "InvocationID", "-p", "KillMode", "-p", "ControlGroup", "-p", "Job"],
         text=True, env=env, timeout=15)
     fields = dict(line.split("=", 1) for line in state.splitlines() if "=" in line)
-    if fields.get("ActiveState") == "inactive":
+    if fields.get("Job") or fields.get("KillMode") not in ("control-group", "mixed"):
+        raise RuntimeError("LCD renderer transition unverified")
+    if fields.get("ActiveState") == "inactive" and fields.get("MainPID") == "0" and not fields.get("ControlGroup"):
         return None
     if fields.get("ActiveState") != "active" or int(fields["MainPID"]) <= 0:
         raise RuntimeError("LCD renderer is not in a stable state")
-    return int(fields["MainPID"])
+    group = fields["ControlGroup"]
+    pid = int(fields["MainPID"])
+    if (not re.fullmatch("[a-f0-9]{32}", fields["InvocationID"])
+            or not group.startswith("/") or not group.endswith("/lcd-lockfile.service")
+            or ".." in group.split("/")
+            or Path(f"/proc/{pid}/cgroup").read_text().splitlines() != ["0::" + group]):
+        raise RuntimeError("LCD renderer identity unverified")
+    procs = Path("/sys/fs/cgroup" + group)
+    if (any(child.is_dir() for child in procs.iterdir())
+            or (procs / "cgroup.procs").read_text().split() != [str(pid)]):
+        raise RuntimeError("LCD renderer has unverified descendants")
+    return pid, fields["InvocationID"], procs.stat().st_ino
 
 
 def converge(source, sha, env):
@@ -81,9 +99,18 @@ def converge(source, sha, env):
     root = home / ".local/share/gway-lcd-sound"
     owner_lock = runpy.run_path(str(source / "scripts/deployment_lock.py"))["owner_lock"]
     with owner_lock(home):
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if root.resolve(strict=True) != root or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o022:
+            raise RuntimeError("Unsafe LCD deployment root")
         provisioned = _provider(root) is not None
-        target = _checkout(source, root, sha)
+        nonce = secrets.token_hex(16)
+        pending = root / (".renderer-" + nonce + ".pending")
         before = _renderer(env)
+        intent = dict(nonce=nonce, revision=sha, before=before, unit="lcd-lockfile.service",
+                      uid=os.getuid(), node=os.uname().nodename,
+                      boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+        append(pending, json.dumps(intent, sort_keys=True).encode())
+        target = _checkout(source, root, sha)
         changing = (root / "current").resolve() != root / "releases" / sha[:12]
         script = "broker-deploy.sh" if provisioned else "deploy.sh"
         subprocess.run(["/bin/sh", str(target / script)], cwd=target, env=env,
@@ -106,4 +133,10 @@ def converge(source, sha, env):
                 or _provider(root) != ((sha, sha) if provisioned else None)
                 or _renderer(env) != after):
             raise RuntimeError("LCD Sound deployment changed during public sound promotion")
+        if json.loads(pending.read_bytes()) != json.loads(json.dumps(intent)):
+            raise RuntimeError("LCD deployment intent changed")
+        append(pending.with_suffix(".settled"), json.dumps(dict(operation=nonce, after=after,
+                                                    sha256=checksum, revision=sha), sort_keys=True).encode())
+        pending.rename(pending.with_suffix(".intent"))
+        sync(root)
         print(f"Public sound player: sha256={checksum} release={sha}")

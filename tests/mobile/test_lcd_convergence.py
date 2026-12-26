@@ -123,9 +123,10 @@ class LcdConvergenceTests(unittest.TestCase):
 
     def test_renderer_requires_a_stable_active_process_or_inactive_unit(self):
         with patch.object(subprocess, "check_output", side_effect=[
-                "MainPID=7\nActiveState=active\n", "ActiveState=inactive\nMainPID=0\n",
+                "MainPID=7\nActiveState=active\n", "ActiveState=inactive\nMainPID=0\nKillMode=control-group\n",
                 "ActiveState=failed\nMainPID=0\n", "ActiveState=active\nMainPID=0\n"]):
-            self.assertEqual(lcd._renderer(self.env), 7)
+            with self.assertRaises(RuntimeError):
+                lcd._renderer(self.env)
             self.assertIsNone(lcd._renderer(self.env))
             for _ in range(2):
                 with self.assertRaises(RuntimeError):

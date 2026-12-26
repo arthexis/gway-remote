@@ -15,7 +15,7 @@ from gway_remote.mcp_source_registry import SourceRegistration
 from tests.core.test_box_capture_scope import identity
 from tests.core.test_box_rehearsal import Rehearsal
 
-PIN = "ae87e25f0be085fa3c07eb10085699ee555a8930"
+PIN = "1605c8cb65c48154256149cf18d773c989c7e38a"
 
 
 def main():
