@@ -113,12 +113,17 @@ def inventory(spec):
 def effects(spec):
     # Existing independent, protected projections. Never create a checkpoint
     # or infer settlement from an empty directory or process list.
-    writers = {row["operation"] for row in spec["writers"]}
-    check(writers and len(writers) == len(spec["writers"]))
+    # The executor separately runs scope._plan before freeze and under
+    # reservation. It rejects every omitted lock except reviewed reads and
+    # independent native SQLite DML. Neither needs a settlement checkpoint.
+    check(len({row["operation"] for row in spec["writers"]}) == len(spec["writers"]))
+    writers = {row["operation"] for row in spec["writers"] if row["lock"] is not None}
+    check(writers)
     seen = set()
     for source in spec["effects"]:
         coverage = set(source["operations"])
-        check(coverage and not seen.intersection(coverage))
+        check(coverage and len(coverage) == len(source["operations"])
+              and not seen.intersection(coverage))
         seen.update(coverage)
         check(type(source["high_water"]) is int and 0 <= source["high_water"] <= 65536
               and HEX.fullmatch(source["generation"]))
@@ -133,12 +138,14 @@ def effects(spec):
             data = protected(path)
             check(sha(data) == source[kind]["sha256"])
             index = parse(data)
+            check(json.dumps(index, sort_keys=True, separators=(",", ":")).encode() == data)
             entries = index["entries"]
             check(set(index) == {"generation", "kind", "entries"}
                   and index["generation"] == source["generation"] and index["kind"] == kind
                   and type(entries) is list and len(entries) == source["high_water"])
             ids = set()
             for seq, row in enumerate(entries, 1):
+                check(type(row) is list and len(row) == 4)
                 number, role, operation, receipt = row
                 check(type(number) is int and number == seq and role in source["roles"]
                       and HEX.fullmatch(operation) and HEX.fullmatch(receipt) and operation not in ids)
@@ -339,6 +346,7 @@ def run(pin, stage):
     end = min(end, manifest["deadline_ns"])
     check(sha(protected(Path(__file__), private=False)) == manifest["supervisor"])
     check(sha(protected(REMOTE, private=False, limit=64 * LIMIT)) == manifest["remote"])
+
     def runtime():
         files = manifest["runtime"]
         check(len(files) == 34 and "scripts/recovery-installed.py" in files
@@ -378,6 +386,7 @@ def run(pin, stage):
         with parent, child:
             parent.settimeout(24)
             check(time.monotonic_ns() < end)
+            check(sha(protected(REMOTE, private=False, limit=64 * LIMIT)) == manifest["remote"])
             proc = subprocess.Popen(
                 ["/usr/bin/python3", "-IBS", str(REMOTE), "box-rehearsal-owner"],
                 stdin=child, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

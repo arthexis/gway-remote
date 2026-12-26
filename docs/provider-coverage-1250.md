@@ -214,7 +214,7 @@ Only existing independently verified inputs are permitted:
   review. Read it again under exclusion at each challenge. Only include
   incompatible system units whose transitions are fenced. Require inactive,
   loaded, no queued job or control group. This is not a user-manager probe.
-* effects partitions all operations exactly once into independent checkpoints
+* effects partitions only incompatible operations exactly once into checkpoints
   with operations, roles, generation (SHA-256), high_water, intent and
   settled. Each index pin has path and sha256. Use the protected canonical
   projections described in AgentOps #258, including durable starts, manager

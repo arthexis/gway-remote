@@ -160,17 +160,19 @@ class Rehearsal(unittest.TestCase):
 
     def test_external_effects(self):
         spec = dict(self.spec, system_units=[])
-        source = dict(operations=[w["operation"] for w in self.spec["writers"]],
+        source = dict(operations=[w["operation"] for w in self.spec["writers"] if w["lock"]],
                       generation="a"*64, roles=["publication"], high_water=1)
         spec["effects"] = [source]
         for kind in ("intent", "settled"):
             data = json.dumps(dict(generation=source["generation"], kind=kind,
-                                   entries=[[1, "publication", "b"*64, "c"*64]])).encode()
+                                   entries=[[1, "publication", "b"*64, "c"*64]]),
+                              sort_keys=True, separators=(",", ":")).encode()
             path = self.case.state / kind
             path.write_bytes(data)
             source[kind] = dict(path=str(path), sha256=r.sha(data))
         with patch.object(r, "protected", side_effect=lambda path: path.read_bytes()):
             r.effects(spec)
+            self.assertEqual(len(source["operations"]), len(spec["writers"]) - 2)
             with patch.dict(source, high_water=2), self.assertRaises(ValueError):
                 r.effects(spec)
             with patch.dict(source, operations=source["operations"][:-1]), self.assertRaises(ValueError):
