@@ -279,6 +279,25 @@ class ScopedQuotaTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ledger.resolve(NODES[0],{**self.probe,"issue_identity":IDENT})
 
+    def test_clean_start_and_cut_preserve_only_account_authority(self):
+        fresh=self.path.with_name("fresh.db")
+        with patch.object(c,"DATABASE",fresh), patch.object(c,"load_config",return_value={
+                "epoch":EPOCH,"members":NODES}), patch("sys.argv",["coordination","--initialize"]):
+            self.assertEqual(c.main(),0)
+            with self.assertRaises(FileExistsError):
+                c.main()
+        ledger=c.Ledger(fresh,epoch=EPOCH,members=NODES,external_enabled=True,quota_enabled=True)
+        ledger.resolve(NODES[0],{**intent(),"kind":"external_repository"})
+        ledger.resolve(NODES[1],self.probe)
+        self.assertEqual(ledger.counts(),{"reserved":1})
+        class Empty:
+            def invoke(self,p):
+                return {"node":p["node"],"request_id":p["request_id"],
+                        "result":{"node":p["node"],"epoch":EPOCH,"intents":[]}}
+        c.tick(ledger,Empty())
+        self.assertEqual(ledger.counts(),{})
+        self.assertEqual(ledger.resolve(NODES[0],{**self.probe,"identity":"4"*64})["state"],"busy")
+
     def test_withdrawal_before_read_handles_lost_grant(self):
         scoped={**self.probe,"issue_identity":IDENT}
         self.ledger.resolve(NODES[0],scoped)

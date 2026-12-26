@@ -1,3 +1,19 @@
+# Production cutover
+
+Stop old dispatch producers and park issued checkouts before switching the
+pair offline. Do not mix versions. AgentOps installation drops pending work
+and local mailbox rows. Production Watchtower starts without a history seed,
+clears old issue and external-writer grants under validated membership and
+never renews them. A downgraded binary cannot reconstruct discarded work.
+Only the isolated synthetic canary uses issue-grant exchanges.
+
+The authenticated relay still checks node, epoch and the exact delegated
+quota scope. A pre-read withdrawal closes only its own account-probe token,
+even when the initial response was lost. Running or uncertain account reads
+keep their existing protection. No global lock is acquired for this change.
+
+## Historical dispatch protocol
+
 # Native Watchtower AgentOps coordination (#126)
 
 The protected GitHub ref alternative is abandoned: private branch protection

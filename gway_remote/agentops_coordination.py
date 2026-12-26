@@ -1,8 +1,5 @@
-"""Durable internal AgentOps reservation authority; no MCP/public HTTP surface.
-
-A node identity is derived exclusively from the existing pinned SSH route.
-The database is initialized explicitly after all-node quiescence and a
-reviewed historical seed; normal operations never create/reset it.
+"""Authenticated quota relay. Synthetic dispatch is isolated to the canary.
+Production initializes from validated membership with no dispatch history.
 """
 from __future__ import annotations
 
@@ -23,7 +20,6 @@ MAX_HISTORY = 100000
 QUOTA_BACKOFF = {'eligible': 60, 'denied': 300, 'unknown': 120}
 CONFIG = Path("/etc/gway-mcp/agentops-coordination.json")
 DATABASE = Path("/var/lib/gway-mcp-exec/agentops-coordination.sqlite3")
-SEED = Path("/etc/gway-mcp/agentops-coordination-seed.json")
 CANARY_CONFIG = CONFIG.with_name("agentops-coordination-canary.json")
 CANARY_DATABASE = DATABASE.with_name("agentops-coordination-canary.sqlite3")
 
@@ -334,7 +330,7 @@ def tick(ledger,transport,*,canary=False):
         # All destination installers cut their issue queues. Do not retain
         # orphan grants, seed history or answer delayed issue submissions.
         with ledger.transaction() as db:
-            db.execute("DELETE FROM reservations WHERE kind='issue'")
+            db.execute("DELETE FROM reservations")
     outcomes={}
     for node in ledger.members:
         try:
@@ -401,19 +397,9 @@ def main():
     if args.counts:
         print(json.dumps(ledger.counts(),sort_keys=True))
         return 0
-    if args.initialize and args.canary:
-        ledger.initialize([])
-        print(json.dumps({"initialized":True,"history_count":0,"canary":True}))
-        return 0
     if args.initialize:
-        info=SEED.lstat()
-        require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022
-                and info.st_nlink==1 and info.st_size<=8*1024*1024)
-        seed=json.loads(SEED.read_text())
-        require(type(seed) is dict and set(seed)=={"schema","epoch","members","history"}
-                and seed["schema"]==1 and seed["epoch"]==cfg["epoch"] and seed["members"]==cfg["members"])
-        ledger.initialize(seed["history"])
-        print(json.dumps({"initialized":True,"history_count":len(seed["history"])}))
+        ledger.initialize([])
+        print(json.dumps({"initialized":True,"history_count":0,"canary":args.canary}))
         return 0
     from .watchtower_exec_service import load_service
     service=load_service()
