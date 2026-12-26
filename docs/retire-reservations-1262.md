@@ -1,6 +1,40 @@
 # Remote reservation retirement (#1262)
 
-## Deployment blocker
+## Architecture and acceptance for #1262
+
+Remote transports authorized operations and reports the observed result.
+It does not decide application consistency, inspect private provider models,
+grant ownership or serialize unrelated publications. Each application owns
+its receipts, publication, rollback, recovery and resource transactions.
+A shared lock, reservation, lease or equivalent global approval is obsolete.
+Keep authentication, authorization, capacity limits, resource identity,
+consistent capture, service recovery and media integrity checks.
+
+* A provider schema change behind the same interface needs no Remote change.
+  Transport success alone cannot certify capture. Poll by the returned
+  identity. If correlation is lost, report unknown without resubmitting.
+* Cut over dispatch on install, upgrade and requested same-SHA reinstall.
+  Discard pending requests and dispatch history. Rollback must not resurrect
+  them. A deliberate authorized resend after the cut is new. Test immediate
+  dispatch without tombstones, independent inventory or manual reconciliation.
+* Exercise independent publications concurrently and interrupt publication
+  and rollback. Check native receipts and keep unrelated resources available.
+  Exercise manual and scheduled backup, reject incomplete or changing evidence,
+  and verify restoration and destination checks. An unsupported provider is a
+  rollout blocker, never permission to certify an inconsistent backup.
+
+These criteria supersede contrary legacy descriptions. They specify the
+target architecture, not an assertion of rollout readiness.
+
+### Appliance publication
+
+AgentOps and LCD publish their own native release evidence. Remote records
+each invocation and its return separately per component. A missing return
+is uncertain. Drain older publishers before switching readers and writers
+together. Legacy aggregate receipts cannot represent concurrent publications.
+The shared backend and system workflows below remain migration work.
+
+## Historical deployment blocker for Box 9943f81
 
 Do not activate this revision with Box 9943f81. Its installed manual and scheduled
 dispatchers both enter recovery-coordinator.py through recovery-installed.py.
@@ -208,8 +242,7 @@ release, installation health or authority to roll back.
 
 ### Clean AgentOps dispatch cut
 
-Box 192ebc984a74e0d40bad035e83d1e37549f1f706 invokes AgentOps
-79046060cbc8067143227317ccf7263b3d2e93a8 on an empty, private offline
+Box #145 invokes AgentOps #266 on an empty, private offline
 dispatch destination. Use initialize for a clean cut. Omit the old queue,
 delayed deliveries, scheduled requests and per-request history. Do not
 import an inventory. AgentOps records only the cutoff and accepts a new
