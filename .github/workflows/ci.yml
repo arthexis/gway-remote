@@ -298,6 +298,13 @@ jobs:
             sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$roots" "$PYTHON" -B -m "tests.support.$suite"
           done
           sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PYTHONPATH=$roots" "$PYTHON" -B -m unittest tests.core.test_box_writer_runtime
+      - name: Verify the actual appliance installer and privileged return offline
+        run: |
+          PY="$RUNNER_TEMP/owner-fixture-venv"
+          wheels="$RUNNER_TEMP/appliance-wheels"
+          "$PY/bin/python" -m pip install 'ansible-core==2.16.*'
+          "$PY/bin/python" -m pip download --only-binary=:all: -d "$wheels" 'setuptools>=70' wheel packaging
+          sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PATH=$PY/bin:$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1 "PIP_FIND_LINKS=$wheels" "$PY/bin/python" -B -m tests.support.box_appliance_join
 
   ci:
     name: CI

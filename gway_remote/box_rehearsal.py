@@ -130,6 +130,31 @@ def inventory(spec):
     return row["writers"]
 
 
+def appliance_pins(spec):
+    # Root inventory pins exact invoker evidence separately from its owner.
+    # It can never speak for an independent workspace, manager or lease.
+    rows = {w["operation"]: w for w in spec["writers"]}
+    pins = {}
+    for source in spec["effects"]:
+        if source.get("method") != "appliance-publication-v1":
+            continue
+        check(set(source) == {"method", "operations", "receipt_sha256"}
+              and len(source["operations"]) == 1 and HEX.fullmatch(source["receipt_sha256"]))
+        op, = source["operations"]
+        check(op in ("appliance:agentops", "appliance:lcd_sound") and op not in pins)
+        app = op.split(":")[1]
+        owner = "publisher:" + app
+        check(any(s.get("method") == "owner-release-v1" and s["operations"] == [owner]
+                  for s in spec["effects"]))
+        caller = rows[op]
+        deploy = rows["operator-deployment"]
+        check(caller["kind"] == "publish" and caller["resource"] == "@base"
+              and caller["lock"] == deploy["lock"] and caller["identity"] == deploy["identity"]
+              and caller["identity"] != rows[owner]["identity"])
+        pins[op] = source["receipt_sha256"]
+    return pins
+
+
 def effects(spec):
     # Existing independent, protected projections. Never create a checkpoint
     # or infer settlement from an empty directory or process list.
@@ -141,11 +166,15 @@ def effects(spec):
     check(writers)
     seen = set()
     indexed = {}
+    pins = appliance_pins(spec)
     for source in spec["effects"]:
         coverage = set(source["operations"])
         check(coverage and len(coverage) == len(source["operations"])
               and not seen.intersection(coverage))
         seen.update(coverage)
+        if source.get("method") == "appliance-publication-v1":
+            check(coverage <= pins.keys())
+            continue
         if source.get("method") == "owner-release-v1":
             check(set(source) == {"method", "operations", "external"} and len(coverage) == 1
                   and coverage <= {"publisher:repo", "publisher:agentops", "publisher:lcd_sound"})
@@ -203,7 +232,10 @@ def effects(spec):
                   and bindings[external]["kind"] in ("publish", "mutate")
                   and bindings[external]["identity"] != bindings[op]["identity"])
             roles = set(indexed[external]["roles"])
-            check({"ansible", "direct_install", "external_workspace"} <= roles)
+            check({"ansible", "external_workspace"} <= roles)
+            # Only the Remote direct invocation can be split out of this
+            # index. All detached writers still require their own settlement.
+            check("direct_install" in roles or "appliance:" + op.split(":")[1] in pins)
             if op == "publisher:lcd_sound":
                 check({"renderer", "activation", "rollback", "prune", "manager"} <= roles)
             if op == "publisher:agentops":
@@ -271,6 +303,9 @@ def held_observation(message, jobs, exchange, *, operator_fd=None):
 
     from .box_release_proof import observe
     from .box_writer_runtime import sample
+    from . import appliance_publication
+    pins = spec.get("appliance", {})
+    apps = [op.split(":")[1] for op in pins]
 
     def witness(challenge):
         scope._absent(maintenance.lock.with_name("maintenance.uncertain"))
@@ -279,6 +314,10 @@ def held_observation(message, jobs, exchange, *, operator_fd=None):
               and stat.S_IMODE(maintenance.lock.lstat().st_mode) == 0o600)
         samples = observe(auth, spec.get("native", []))
         live = sample(spec.get("runtime", []), spec["writers"], plan, samples, end)
+        for app, receipt in appliance(samples).items():
+            op = "appliance:" + app
+            check(op not in live and scope.digest(receipt) == pins[op])
+            live[op] = pins[op]
         nonce, projection, current, rows = exchange([challenge, samples, live])
         check(current == scope.digest(spec))
         return nonce, projection, observed(rows), ()
@@ -295,9 +334,12 @@ def held_observation(message, jobs, exchange, *, operator_fd=None):
         raise RuntimeError("executor unavailable")
     try:
         signal.setitimer(signal.ITIMER_REAL, max(0.001, (end-time.monotonic_ns())/1e9))
-        with scope.reserve(auth, review, plan, jobs=jobs, token=token, witness=witness,
-                           operator_fd=operator_fd) as guard:
-            yield guard
+        with ExitStack() as stack:
+            appliance = appliance_publication.observe(maintenance.lock.parent.parent.parent,
+                                                       apps, spec.get("native", []), stack)
+            with scope.reserve(auth, review, plan, jobs=jobs, token=token, witness=witness,
+                               operator_fd=operator_fd) as guard:
+                yield guard
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         scope._named(jobs.path, auth.ledger_id)
@@ -410,6 +452,8 @@ def _handshake(channel, message, verify, stack):
         check(len(challenges) < 4096 and time.monotonic_ns() < end)
         challenge, samples, live = response
         expected = [op for source in spec.get("runtime", []) for op in source["operations"]]
+        expected.extend(spec.get("appliance", {}))
+        check(all(live[op] == pin for op, pin in spec.get("appliance", {}).items()))
         check(type(live) is dict and len(live) == len(expected) and set(live) == set(expected)
               and all(HEX.fullmatch(value) for value in live.values()))
         check(type(samples) is dict and set(samples) == set(spec.get("native", [])))
@@ -504,6 +548,7 @@ def run(pin, stage):
     check(account.pw_uid == manifest["uid"] != 0)
     spec = {k: manifest[k] for k in ("uid", "node", "boot", "selection", "policy", "registry",
                                      "ledger", "broker", "publication", "writers")}
+    spec["appliance"] = appliance_pins(manifest)
     spec["runtime"] = [s for s in manifest["effects"] if s.get("method") == "held-writer-v1"]
     spec["native"] = [source["operations"][0] for source in manifest["effects"]
                       if source.get("method") == "owner-release-v1"]

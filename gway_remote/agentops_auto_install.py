@@ -18,7 +18,7 @@ def execute(client, sha, *, directory=DEFAULT_DIR):
     name = "gway-agent-ops"
     require_local_deployment(name)
     directory = Path(directory)
-    with appliance_lock(directory / "appliance.lock"):
+    with appliance_lock(directory / "appliance.lock") as handle:
         if attempted_shas(directory).get(name) == sha:
             return {"decision": "idle", "reason": "SHA already attempted"}
         admission = check(client, expected_sha=sha)
@@ -35,7 +35,7 @@ def execute(client, sha, *, directory=DEFAULT_DIR):
             if deploy_agent_ops(revision, before_install=fence, verify_live=True) != revision:
                 raise RuntimeError("AgentOps MCP active revision not verified")
 
-        return {**_run_locked_attempt(name, sha, install_and_verify, directory),
+        return {**_run_locked_attempt(name, sha, install_and_verify, directory, handle),
                 "ci_run_id": admission["ci_run_id"]}
 
 

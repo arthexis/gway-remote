@@ -1,0 +1,132 @@
+"""Hosted CI only. Actual Remote installer, pinned owner release and Ansible."""
+from dataclasses import asdict
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import subprocess
+from unittest.mock import patch
+
+from gway_remote import __main__ as cli, best_effort as batch, box_rehearsal as r
+from gway_remote.mcp_source_registry import SourceRegistration
+from tests.core.test_box_capture_scope import identity
+from tests.core.test_box_rehearsal import Rehearsal
+
+PIN = "0f28516e4bfc761c2ac13f5e7d418253905f215c"
+
+
+def main():
+    if os.geteuid() == 0 or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise RuntimeError("disposable Actions runner required")
+    owner = Rehearsal("test_success")
+    try:
+        owner.setUp()
+        home = owner.case.state.parent
+        registry = Path(tempfile.mkdtemp(prefix="box-root-registry-"))
+        source = home / "source"
+        tools = home / "tools"
+        tools.mkdir(mode=0o700)
+        directory = home / ".local/state/gway-remote"
+        agent = home / ".local/share/gway-agent-ops"
+        upstream = Path("rehearsal/gway-agent-ops").resolve()
+        subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(upstream), str(source)], check=True)
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
+
+        owner.assertEqual(git("rev-parse", "HEAD"), PIN)
+        git("switch", "-qc", "offline-publisher")
+        # Same approved bytes at a second local identity to exercise previous.
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--allow-empty", "-qm", "Local prior release")
+        prior = git("rev-parse", "HEAD")
+        ansible = shutil.which("ansible-playbook")
+        owner.assertTrue(ansible and Path(ansible).is_absolute())
+        # Same redirection as the pinned project tests/ci_release_wrapper.py.
+        adapter = tools / "sudo"
+        adapter.write_text("""#!/bin/sh
+set -eu
+test "$1" = -n
+test "$2" = ansible-playbook
+shift 2
+exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" -e "agentops_checkout_owner=$(id -un)" -e "agentops_owner_home=$HOME" -e "agentops_manifest_dir=$FIXTURE_REGISTRY" -e "agentops_test_inject_verify_failure=$FIXTURE_FAULT"
+""")
+        adapter.chmod(0o700)
+        env = dict(HOME=str(home), PATH=str(tools) + ":" + os.environ["PATH"],
+                   FIXTURE_REGISTRY=str(registry), FIXTURE_ANSIBLE=ansible,
+                   FIXTURE_FAULT="false", GWAY_REMOTE_SOUND_DISABLE="1",
+                   PYTHONDONTWRITEBYTECODE="1", GIT_CONFIG_COUNT="1",
+                   GIT_CONFIG_KEY_0="url." + str(source) + ".insteadOf",
+                   GIT_CONFIG_VALUE_0="https://github.com/arthexis/gway-agent-ops.git")
+        def install(revision):
+            with batch.appliance_lock(directory / "appliance.lock") as handle:
+                batch._run_locked_attempt("gway-agent-ops", revision, cli.deploy_agent_ops, directory, handle)
+
+        with patch.dict(os.environ, env):
+            try:
+                install(prior)
+                install(PIN)
+            except Exception:
+                print(batch.read_log(directory, name="gway-agent-ops", lines=20), flush=True)
+                raise
+            marker = directory / ".publication-returned-gway-agent-ops"
+            row = json.loads(marker.read_bytes())
+            attempt = json.loads((directory / "attempts.json").read_bytes())["gway-agent-ops"]
+            owner.assertEqual(row["revision"], PIN)
+            owner.assertEqual(attempt["status"], "installed")
+            caller = "appliance:agentops"
+            publisher = "publisher:agentops"
+            pin = r.digest([row, attempt])
+            spec = owner.spec
+            lock = agent / ".deploy.lock"
+            spec["writers"].extend([dict(spec["writers"][-1], operation=caller),
+                dict(operation=publisher, resource="@base", kind="publish",
+                     lock=str(lock), identity=identity(lock))])
+            declared = [dict(method="owner-release-v1", operations=[publisher], external="workspace"),
+                        dict(method="appliance-publication-v1", operations=[caller], receipt_sha256=pin)]
+            spec["appliance"] = r.appliance_pins(dict(spec, effects=declared))
+            with owner.assertRaises(ValueError):
+                r.effects(dict(spec, effects=declared, system_units=[]))
+            spec["native"] = [publisher]
+            manifest = registry / "agentops.json"
+            active = json.loads(manifest.read_bytes())
+            owner.assertEqual(active["revision"], PIN)
+            owner.case.sources.append(SourceRegistration("agentops", PIN, active["executable"],
+                                                       tuple(active["argv"]), "owner", True))
+            spec["registry"] = r.digest([asdict(s) for s in sorted(
+                owner.case.sources, key=lambda item: item.source_id)])
+
+            def read(path, **options):
+                owner.assertIn(path, (manifest, registry / ".agentops-publication-returned"))
+                owner.assertEqual(path.lstat().st_uid, 0)
+                owner.assertEqual(path.resolve(strict=True), path)
+                return subprocess.check_output(["/usr/bin/sudo", "-n", "/usr/bin/cat", str(path)])
+
+            def verify():
+                with owner.assertRaises(RuntimeError), batch.appliance_lock(directory / "appliance.lock"):
+                    owner.fail("publication not excluded")
+                return spec["writers"]
+
+            # Substitute only the registry location and access to the root file.
+            with patch.object(r, "REGISTRY", registry), patch.object(r, "protected", side_effect=read):
+                owner.pair(verify, 20)
+                owner.free()
+                # Real rollback after a forced Ansible read-back failure.
+                os.environ["FIXTURE_FAULT"] = "true"
+                with owner.assertRaises(subprocess.CalledProcessError):
+                    install(prior)
+                owner.assertEqual(json.loads(manifest.read_bytes())["revision"], PIN)
+                owner.assertEqual(json.loads(marker.read_bytes()), row)
+                owner.assertEqual(len(list(directory.glob(".publication-pending-gway-agent-ops-*"))), 1)
+                with owner.assertRaises(ValueError):
+                    owner.pair(verify, 20)
+                owner.free()
+        print("Remote installer, AgentOps activation, privileged return, contention and rollback passed")
+    finally:
+        owner.doCleanups()
+
+
+if __name__ == "__main__":
+    main()
+
