@@ -52,7 +52,34 @@ def exercise(mode):
         with (root / "transaction").open("w") as holder:
             fcntl.flock(holder, fcntl.LOCK_EX)
             fd = holder.fileno()
-            if mode == "control":
+            if mode == "kill-both":
+                # Kill the supervisor pair as one group after the detached
+                # descendant has escaped their session and closed the fd.
+                launcher = """
+import os, runpy, subprocess, sys
+from pathlib import Path
+script, folder, number = sys.argv[1:4]
+fd = int(number)
+try:
+    runpy.run_path(script)["publish"](
+        [sys.executable, "-c", "import os,sys; from pathlib import Path; "
+         "Path(sys.argv[1]).write_text(str(os.getpid())); os.execv(sys.executable,sys.argv[2:])",
+         str(Path(folder) / 'parent'), sys.executable, "-IB", script, number, "15", *sys.argv[4:]],
+        fd, start_new_session=True)
+except subprocess.CalledProcessError:
+    sys.exit(125)
+"""
+                with subprocess.Popen([sys.executable, "-IB", "-c", launcher, str(SUPERVISOR),
+                                       folder, str(fd), *playbook], pass_fds=(fd,)) as publisher:
+                    holder.close()
+                    for _ in range(200):
+                        if (root / "ready").exists():
+                            break
+                        time.sleep(0.05)
+                    assert (root / "ready").exists()
+                    os.killpg(int((root / "parent").read_text()), signal.SIGKILL)
+                    assert publisher.wait(timeout=15) == 125
+            elif mode == "control":
                 try:
                     subprocess.run(playbook, pass_fds=(fd,), timeout=5, check=True)
                 except subprocess.TimeoutExpired:
@@ -221,8 +248,67 @@ assert supervise(["/missing-ansible-fixture"], 0, 1, os.getpid()) == 124
     subprocess.run([sys.executable, "-IB", "-c", code, str(SUPERVISOR)], check=True)
 
 
+def local_overrides():
+    import runpy
+    import uuid
+    policy = SUPERVISOR.with_name("verify-mcp-writer.py")
+    verify = runpy.run_path(str(policy))["verify"]
+    unit = "gway-ci-writer-" + uuid.uuid4().hex + ".service"
+    base = Path("/run/systemd/system") / unit
+    drop = Path(str(base) + ".d") / "90-fixture.conf"
+
+    def sudo(*args, data=None):
+        subprocess.run(["sudo", "-n", *args], input=data, text=True, check=True,
+                       stdout=subprocess.DEVNULL, timeout=15)
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        script = root / "policy.py"
+        state = root / "state"
+        state.mkdir()
+        script.write_text(policy.read_text().split('if __name__ == "__main__":')[0] +
+                          f"verify({unit!r}, 'root', {{{str(state)!r}}}, {str(script)!r})")
+        content = f"""[Service]
+Type=oneshot
+User=root
+ProtectSystem=strict
+NoNewPrivileges=true
+CapabilityBoundingSet=~CAP_SYS_ADMIN
+ReadWritePaths={state}
+ExecStartPre=/usr/bin/python3 -IB {script}
+ExecStart=/usr/bin/touch {state}/started
+"""
+        try:
+            sudo("tee", str(base), data=content)
+            sudo("mkdir", str(drop.parent))
+            for change in ("Environment=FIXTURE=1", "ProtectSystem=false",
+                           f"ReadWritePaths={root}", "ExecStartPre="):
+                sudo("tee", str(drop), data="[Service]\\n" + change + "\\n")
+                sudo("systemctl", "daemon-reload")
+                try:
+                    verify(unit, "root", {str(state)}, str(script))
+                    admitted = True
+                except SystemExit:
+                    admitted = False
+                assert admitted == change.startswith("Environment="), change
+                if admitted:
+                    sudo("systemctl", "start", unit)
+                    assert (state / "started").exists()
+                    (state / "started").unlink()
+                elif change != "ExecStartPre=":
+                    result = subprocess.run(["sudo", "-n", "systemctl", "start", unit], timeout=15)
+                    assert result.returncode and not (state / "started").exists()
+                print("local-override", change.split("=")[0], "admitted", admitted, flush=True)
+        finally:
+            subprocess.run(["sudo", "-n", "systemctl", "reset-failed", unit], check=False)
+            sudo("rm", "-f", str(drop), str(base))
+            sudo("rmdir", str(drop.parent))
+            sudo("systemctl", "daemon-reload")
+
+
+local_overrides()
 lost_before_launch()
 independent_services()
 elevated_helper()
-for case in ("control", "timeout", "cancel", "kill-supervisor", "kill-parent"):
+for case in ("control", "timeout", "cancel", "kill-supervisor", "kill-parent", "kill-both"):
     exercise(case)

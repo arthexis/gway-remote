@@ -43,6 +43,15 @@
     mode: '0755'
   when: not mcp_monitor_libexec.stat.exists
 
+- name: Install effective MCP writer policy before any service reload
+  become: true
+  ansible.builtin.copy:
+    src: "{{ mcp_source }}/scripts/verify-mcp-writer.py"
+    dest: /usr/local/libexec/gway-mcp-writer-policy
+    owner: root
+    group: root
+    mode: '0644'
+
 - name: Install independent MCP monitoring script
   become: true
   ansible.builtin.copy:
@@ -70,6 +79,11 @@
   ansible.builtin.systemd:
     daemon_reload: true
   when: mcp_monitor_units.changed
+
+- name: Verify merged monitor policy before enabling its timer
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -IB, /usr/local/libexec/gway-mcp-writer-policy, health-monitor]
+  changed_when: false
 
 - name: Enable the independent MCP monitor timer
   become: true

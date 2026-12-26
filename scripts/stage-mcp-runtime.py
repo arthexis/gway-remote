@@ -741,10 +741,13 @@ def supervised_deploy(source, revision, lock_path, owner_uid):
             subprocess.run(["/usr/bin/python3", "-IB", str(checkout / "scripts/backend_publication.py"),
                             "watchtower", revision], cwd=checkout, check=True)
             supervisor_phase("ansible")
-            subprocess.run(["/usr/bin/python3", "-IB", str(checkout / "scripts/ansible_transaction.py"),
+            import runpy
+            helper = checkout / "scripts/ansible_transaction.py"
+            publish = runpy.run_path(str(helper))["publish"]
+            publish(["/usr/bin/python3", "-IB", str(helper),
                             str(deploy_fd), "0", "ansible-playbook", str(checkout / "ansible/playbooks/watchtower-mcp.yml"),
                             "-i", "localhost,", "-c", "local", "-e", "mcp_supervised=true"],
-                           cwd=checkout, check=True, pass_fds=(deploy_fd,))
+                    deploy_fd, cwd=checkout)
             supervisor_phase("cleanup")
         supervisor_phase("postcheck")
         if os.path.lexists(journal):

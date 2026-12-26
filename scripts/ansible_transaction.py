@@ -43,6 +43,18 @@ def drain():
     return orphaned
 
 
+def publish(command, fd, **options):
+    """The existing one-shot publisher is the final adoption boundary."""
+    os.fstat(fd)
+    adopt_orphans()
+    try:
+        subprocess.run(command, pass_fds=(fd,), check=True, **options)
+    finally:
+        unfinished = drain()
+    if unfinished:
+        raise RuntimeError("Ansible left processes outside its supervisors")
+
+
 def supervise(argv, fd, timeout, parent):
     adopt_orphans()
     cancelled = False

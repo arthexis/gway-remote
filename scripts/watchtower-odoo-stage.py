@@ -108,11 +108,14 @@ def stage_watchtower(revision, files):
         reader_fd = reader_transaction()
         original = socket_active()
         # The timeout belongs to the descriptor holder, not its SSH caller.
-        subprocess.run(["/usr/bin/python3", "-IB", "-c", SUPERVISOR, str(reader_fd), "100",
+        # Load the same pinned helper in this SSH publisher, without its CLI.
+        helper = {"__name__": "odoo_publisher"}
+        exec(SUPERVISOR, helper)
+        helper["publish"](["/usr/bin/python3", "-IB", "-c", SUPERVISOR, str(reader_fd), "100",
                 "ansible-playbook", "-i", "localhost,", "-c", "local",
                 str(source / "ansible/watchtower-read.yml"), "-e", "odoo_target=watchtower",
                 "-e", "odoo_reviewed_transfer=true", "-e", "odoo_revision=" + revision],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, pass_fds=(reader_fd,))
+                reader_fd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if socket_active() != original:
             raise RuntimeError("stage unexpectedly changed active service")
         print("watchtower_odoo_staged=" + revision, flush=True)

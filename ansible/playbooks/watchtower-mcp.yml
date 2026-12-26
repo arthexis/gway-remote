@@ -90,6 +90,11 @@
               become: true
           # Bridge activation is opt-in; no hostname string is used for selection.
 
+        - name: Reject unsafe local unit overrides before either service restarts
+          ansible.builtin.command:
+            argv: [/usr/bin/python3, -IB, /usr/local/libexec/gway-mcp-writer-policy, gateway, link]
+          changed_when: false
+
         - name: Restart the dedicated MCP gateway for new protocol code
           become: true
           ansible.builtin.systemd:

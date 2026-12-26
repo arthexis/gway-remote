@@ -5,6 +5,7 @@ After=network.target
 [Service]
 Type=oneshot
 User=root
+ExecStartPre=/usr/bin/python3 -IB /usr/local/libexec/gway-mcp-writer-policy health-monitor
 ExecStart=/usr/local/libexec/gway-mcp-health-monitor
 NoNewPrivileges=true
 PrivateTmp=true
