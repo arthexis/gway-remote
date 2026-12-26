@@ -10,6 +10,38 @@ import time
 from tests.support.provider_coverage import EFFECTS, held_writers, registration_pins
 
 
+ODOO_LOCAL = frozenset({
+    "publish", "ansible", "prune", "gateway", "helper", "cli", "jobs",
+    "units", "receipts", "artifacts", "retry", "remote_effects", "credentials",
+})
+ODOO_NATIVE = frozenset({"database", "filestore", "migration"})
+
+
+@dataclass(frozen=True)
+class OdooScope:
+    """Synthetic reviewed inventory, independently sampled under exclusion."""
+    selection: str
+    route: str
+    deployment: str
+    complete: bool
+    remote_upstream: bool
+    local_database: bool
+    local_filestore: bool
+
+    def required(self):
+        require(all(type(pin) is str and pin.strip()
+                    for pin in (self.selection, self.route, self.deployment))
+                and self.complete is True
+                and type(self.remote_upstream) is bool
+                and type(self.local_database) is bool
+                and type(self.local_filestore) is bool, "unknown Odoo scope")
+        if self.local_database or self.local_filestore:
+            require(self.local_database and self.local_filestore, "split Odoo storage")
+            return ODOO_LOCAL | ODOO_NATIVE
+        require(self.remote_upstream, "unknown Odoo upstream")
+        return ODOO_LOCAL
+
+
 @dataclass(frozen=True)
 class Owner:
     registration: str
@@ -18,6 +50,7 @@ class Owner:
     # Each native context owns its locks once, even for many writers.
     locks: tuple  # (path, reviewed stat, READ or WRITE)
     generation: str
+    odoo_scope: OdooScope | None = None
 
 
 OUTSTANDING = EFFECTS | {"process", "unit_job", "populated_cgroup", "namespace_writer"}
@@ -114,7 +147,16 @@ def integrated(state, jobs, token, registry, reviewed, contexts, *, discover, bo
                     owner = reviewed[name]
                     challenge = secrets.token_hex(32)
                     row = reader(challenge)
-                    require(type(row) is dict and row.keys() == FIELDS
+                    fields = FIELDS
+                    if name == "odoo":
+                        expected_scope = owner.odoo_scope
+                        actual = row.get("scope") if type(row) is dict else None
+                        require(type(expected_scope) is OdooScope and type(actual) is OdooScope
+                                and actual.required() == expected_scope.required()
+                                and actual == expected_scope
+                                and actual.required() <= owner.writers, "Odoo scope changed")
+                        fields = FIELDS | {"scope"}
+                    require(type(row) is dict and row.keys() == fields
                             and row["owner"] == name and row["registration"] == owner.registration
                             and type(row["uid"]) is int and row["uid"] == owner.uid
                             and row["boot"] == epoch and row["generation"] == owner.generation

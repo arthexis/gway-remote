@@ -20,7 +20,7 @@ deployment paths or installation credentials are required for the tests.
 | --- | --- | --- |
 | AgentOps | release_state.locked, release activation and reconciliation, separate held_owner_boundary for dispatch and background writers | Bind release, pruning and build locks to an unchanged release generation. Observe build pending state, activation and rollback journals and unit transitions without invoking recovery. Preserve dispatch, background and lease proofs independently. |
 | LCD/Sound | deployment_lock.open_lock(create=False), enclosing lock check, release_activation.verify_installation, activation journal and renderer restart marker | Under continuous exclusion verify the active generation, both pending markers, renderer service and pruning or direct installer coverage. A verification command alone cannot retain the lock. |
-| Odoo | Installer holds deploy.lock and checks the installed revision | Attest database migration and rollback completion, service transitions, direct Ansible writers and a native database consistency boundary under the owner lock. |
+| Odoo | Installer holds deploy.lock and checks the installed revision | Bind helper deployment, gateway routing, local writers and outstanding effects. Apply native consistency requirements to reviewed local storage as described below. |
 | Repository provider | Broker runs an immutable build that stages and renames its release. The shell exit trap is best effort. | Provide a common existing lock for staging, publication, pruning and direct writers, plus a read-only inventory of interrupted builds and outstanding publication. No such complete interface was found in the declared runner. |
 | Aeon Score | Upgrade takes admission and render locks and checks render job records | Hold both existing locks without creating them. Verify queue, renderer units, descendants and outstanding upgrades. Include this writer even without prior broker receipts. |
 
@@ -118,3 +118,31 @@ a complete dependency order, independent discovery of writers and proof of
 state continuity through capture and release. No inventory of synthetic
 writers, caller-supplied boot string or absence of activity proves those
 properties. Unknown historical outcomes stay unknown.
+
+## Odoo helper and storage boundaries
+
+The disposable integration model requires a separate reviewed Odoo scope and
+a fresh matching observation at every sample. Production needs authenticated
+bindings for the capture selection, gateway registration and effective route,
+installed executable, declared runner and rollback generation. Different
+revisions must each be verified in their own role. A changed binding requires
+a new review. The fixture strings stand for those bindings only.
+
+A remote upstream with independently established absence of local database
+and filestore needs the local helper boundary. Fence publication, prune,
+direct Ansible and CLI writers, gateway and helper requests, units, jobs,
+credentials, artifacts, receipts and retries. Reconcile in-flight and uncertain
+upstream effects that can still affect the captured state. An idle deploy
+lock alone cannot establish any of this. Preserve all additional reviewed
+writers. An unresolved operation blocks the sample.
+
+Local storage requires the same protections plus a held native database
+snapshot paired with its filestore generation and migration settlement.
+Split, incomplete or unknown storage fails closed. A missing process,
+unreachable endpoint or absent default directory cannot prove scope.
+Inventory alternate storage, containers, mounts and delegated writers
+under continuous exclusion before using a real adapter. Remote application
+data is outside a helper-only capture and needs its own recovery contract.
+
+No live scope detector, backup permission or historical reconciliation is
+provided. The fixture neither contacts the upstream nor reads credentials.

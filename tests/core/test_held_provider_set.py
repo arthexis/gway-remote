@@ -12,7 +12,9 @@ from unittest.mock import patch
 
 from gway_remote import mcp_deployment_broker as broker
 from gway_remote.mcp_source_registry import SourceRegistration
-from tests.support.held_provider_set import OUTSTANDING, Owner, integrated, registration_pins
+from tests.support.held_provider_set import (
+    ODOO_LOCAL, ODOO_NATIVE, OUTSTANDING, OdooScope, Owner, integrated, registration_pins,
+)
 
 
 class HeldSetTests(unittest.TestCase):
@@ -33,7 +35,7 @@ class HeldSetTests(unittest.TestCase):
             "lcd_sound": ("activate", "renderer", "installer", "prune"),
             "agentops": ("dispatch", "background", "leases", "release"),
             "aeon_score": ("queue", "render", "upgrade"),
-            "odoo": ("publish", "database", "filestore", "ansible"),
+            "odoo": ODOO_LOCAL,
         }
         self.sources = [SourceRegistration(n, "a"*40, "/"+n, ("/"+n,), "owner", True)
                         for n in writers]
@@ -48,6 +50,9 @@ class HeldSetTests(unittest.TestCase):
             self.plan[name] = Owner(self.pins[name], os.geteuid(), frozenset(roles), locks, "gen1")
             self.contexts[name] = lambda n=name: self.context(n)
             self.effects[name] = {w: dict.fromkeys(OUTSTANDING, False) for w in roles}
+
+        self.observed = OdooScope("selection", "route", "runner", True, True, False, False)
+        self.plan["odoo"] = replace(self.plan["odoo"], odoo_scope=replace(self.observed))
 
     def lock(self, name):
         path = self.root / name
@@ -72,8 +77,11 @@ class HeldSetTests(unittest.TestCase):
             self.order.append("-"+name)
 
     def read(self, name, challenge):
-        return dict(owner=name, challenge=challenge, registration=self.pins[name],
+        row = dict(owner=name, challenge=challenge, registration=self.pins[name],
                     uid=os.geteuid(), boot=self.boot, generation="gen1", writers=self.effects[name])
+        if name == "odoo":
+            row["scope"] = self.observed
+        return row
 
     def scope(self):
         return integrated(self.state, self.jobs, self.token, self.registry, self.plan, self.contexts,
@@ -119,7 +127,51 @@ class HeldSetTests(unittest.TestCase):
             with self.subTest(field=field), patch.dict(row, {field: None}), self.assertRaises(ValueError), self.scope():
                 self.fail()
         with self.assertRaises(ValueError), self.scope():
-            self.effects["odoo"]["database"]["inconsistent_source"] = True
+            self.effects["odoo"]["receipts"]["inconsistent_source"] = True
+
+    def test_helper_requires_every_local_writer_and_settled_remote_effects(self):
+        owner = self.plan["odoo"]
+        for role in ODOO_LOCAL:
+            with self.subTest(role=role):
+                with self.assertRaises(ValueError), self.scope():
+                    self.effects["odoo"][role]["pending_work"] = None
+                self.effects["odoo"][role]["pending_work"] = False
+                # Even matching reader and plan omissions are insufficient.
+                self.plan["odoo"] = replace(owner, writers=owner.writers - {role})
+                with patch.dict(self.effects["odoo"]):
+                    del self.effects["odoo"][role]
+                    with self.assertRaises(ValueError), self.scope():
+                        self.fail()
+                self.plan["odoo"] = owner
+
+    def test_helper_blocks_missing_or_changed_inventory_during_hold(self):
+        initial = self.observed
+        for change in ({"complete": False}, {"local_database": 0}, {"remote_upstream": None},
+                       {"remote_upstream": False}, {"local_database": True}, {"local_filestore": True},
+                       {"local_database": True, "local_filestore": True},
+                       {"route": "other"}, {"deployment": "other"}, {"selection": "other"}):
+            with self.subTest(change=change), self.assertRaises(ValueError), self.scope():
+                self.observed = replace(initial, **change)
+            self.observed = initial
+        with self.assertRaises(ValueError), self.scope():
+            self.observed = None
+
+    def test_native_storage_still_requires_both_boundaries_and_migrations(self):
+        self.observed = replace(self.observed, local_database=True, local_filestore=True,
+                                remote_upstream=False)
+        owner = replace(self.plan["odoo"], odoo_scope=replace(self.observed))
+        self.plan["odoo"] = owner
+        with self.assertRaises(ValueError), self.scope():
+            self.fail()
+        self.plan["odoo"] = replace(owner, writers=owner.writers | ODOO_NATIVE)
+        for role in ODOO_NATIVE:
+            self.effects["odoo"][role] = dict.fromkeys(OUTSTANDING, False)
+        with self.scope() as sample:
+            self.assertFalse(sample()["backup_admitted"])
+        for role in ODOO_NATIVE:
+            with self.subTest(role=role), self.assertRaises(ValueError), self.scope():
+                self.effects["odoo"][role]["inconsistent_source"] = True
+            self.effects["odoo"][role]["inconsistent_source"] = False
 
     def test_registry_and_coverage_must_be_exact(self):
         with self.assertRaises(ValueError), self.scope():
