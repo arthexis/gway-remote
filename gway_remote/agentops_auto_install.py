@@ -6,7 +6,7 @@ MCP verification and recovery under its existing activation lock.
 from pathlib import Path
 
 from .agentops_auto_admission import REPOSITORY, _sha, check
-from .attempts import DEFAULT_DIR, attempted_shas
+from .attempts import DEFAULT_DIR, read_attempts
 from .best_effort import _run_locked_attempt, appliance_lock
 from .deployment_policy import require_local_deployment
 from .github_state import main_head
@@ -18,14 +18,15 @@ def execute(client, sha, *, directory=DEFAULT_DIR):
     name = "gway-agent-ops"
     require_local_deployment(name)
     directory = Path(directory)
-    if attempted_shas(directory).get(name) == sha:
+    prior = read_attempts(directory).get(name)
+    if prior and prior["sha"] == sha:
         return {"decision": "idle", "reason": "SHA already attempted"}
     admission = check(client, expected_sha=sha)
     if admission["status"] != "ready":
         return {"decision": "blocked", **admission}
     with appliance_lock(directory / "appliance.lock") as handle:
-        if attempted_shas(directory).get(name) == sha:
-            return {"decision": "idle", "reason": "SHA already attempted"}
+        if read_attempts(directory).get(name) != prior:
+            return {"decision": "idle", "reason": "attempt changed during preflight"}
 
         def install_and_verify(revision):
             from .__main__ import deploy_agent_ops

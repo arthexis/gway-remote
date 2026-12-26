@@ -49,6 +49,19 @@ class TestAgentOpsAutoInstall(TestCase):
                 client.get.assert_not_called()
                 self.launch.assert_not_called()
 
+    def test_newer_install_during_ci_retains_its_receipt(self):
+        def check(*args, **kwargs):
+            with appliance_lock(self.directory / "appliance.lock"):
+                mark("gway-agent-ops", NEW, "installed", self.directory)
+            return {"status": "ready", "ci_run_id": 7}
+
+        with patch.object(auto, "check", side_effect=check):
+            result = auto.execute(Mock(), SHA, directory=self.directory)
+        self.assertEqual(result["decision"], "idle")
+        self.assertEqual(read_attempts(self.directory)["gway-agent-ops"]["sha"], NEW)
+        self.assertEqual(auto.execute(Mock(), NEW, directory=self.directory)["decision"], "idle")
+        self.launch.assert_not_called()
+
     def test_blocked_ci_and_concurrent_install_never_reserve_attempt(self):
         result = auto.execute(github([workflow(conclusion="failure")]), SHA,
                               directory=self.directory)
