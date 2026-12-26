@@ -105,3 +105,64 @@ with (root / "lock").open() as f:
             self.owner.pair(self.verify)
         self.owner.free()
 
+
+    def pin_drop_ins(self):
+        folder = self.writer.parent / "publish.service.d"
+        folder.mkdir(mode=0o700)
+        paths = [folder / f"{n}-limits.conf" for n in (10, 20, 30)]
+        for path in paths:
+            path.write_text("[Service]\nTimeoutStopSec=5\n")
+        self.props["DropInPaths"] = " ".join(map(str, paths))
+        self.entry["unit"]["drop_in_paths"] = list(map(str, paths))
+        self.entry["programs"].extend(dict(path=str(p), sha256=r.sha(p.read_bytes())) for p in paths)
+        return paths
+
+    def test_reviewed_order_and_legacy(self):
+        paths = self.pin_drop_ins()
+        self.owner.pair(self.verify)
+        self.owner.free()
+        reported = self.props["DropInPaths"]
+        pins = self.entry["unit"].pop("drop_in_paths")
+        with self.assertRaises(ValueError):
+            self.owner.pair(self.verify)
+        self.owner.free()
+        self.entry["unit"]["drop_in_paths"] = pins
+        for value in ("", " ".join(map(str, reversed(paths))), reported + " /extra.conf"):
+            self.props["DropInPaths"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.owner.pair(self.verify)
+            self.owner.free()
+        for bad in (pins[:2] + pins[:1], pins[:2] + ["/unreviewed.conf"], None):
+            self.entry["unit"]["drop_in_paths"] = bad
+            with self.assertRaises(ValueError):
+                runtime.layout(self.source, self.owner.spec["writers"])
+
+    def test_drop_in_drift_under_exclusion(self):
+        path = self.pin_drop_ins()[1]
+        data = path.read_bytes()
+
+        def replace():
+            new = path.with_suffix(".new")
+            new.write_bytes(data)
+            new.replace(path)
+            return self.owner.spec["writers"]
+
+        with self.assertRaises(ValueError):
+            self.owner.pair(replace)
+        self.owner.free()
+        path.write_bytes(data + b"# changed")
+        with self.assertRaises(ValueError):
+            self.owner.pair(self.verify)
+        self.owner.free()
+        path.write_bytes(data)
+        path.chmod(0o666)
+        with self.assertRaises(ValueError):
+            self.owner.pair(self.verify)
+        self.owner.free()
+        other = path.with_suffix(".other")
+        path.rename(other)
+        other.chmod(0o600)
+        path.symlink_to(other)
+        with self.assertRaises(ValueError):
+            self.owner.pair(self.verify)
+        self.owner.free()

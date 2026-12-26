@@ -87,11 +87,16 @@ def main():
         target = src / {"direct_install": "deploy.sh", "ansible": "ansible/provider.yml",
                         "external_workspace": "src/gway_repo/release_guard.py"}[name]
         manager = None
+        programs = [dict(path=str(target), sha256=r.sha(target.read_bytes()))]
         if name == "external_workspace":
             fragment = home / ".config/systemd/user" / unit
             manager = dict(name=unit, manager="user", fragment_sha256=r.sha(fragment.read_bytes()))
+            files = sorted(fragment.with_name(unit + ".d").glob("*.conf"))
+            assert len(files) == 3
+            manager["drop_in_paths"] = list(map(str, files))
+            programs.extend(dict(path=str(p), sha256=r.sha(p.read_bytes())) for p in files)
         entries.append(dict(operation=name, binding=r.digest(row), unit=manager, outcome=dict(publisher=op),
-                            programs=[dict(path=str(target), sha256=r.sha(target.read_bytes()))]))
+                            programs=programs))
     effects = [dict(method="owner-release-v1", operations=[op], external=roles[0], sequence=sequence),
                dict(method="held-writer-v1", operations=roles, entries=entries)]
     executable = root / "releases" / revision / "bin/gway-repo-mcp"
@@ -172,6 +177,10 @@ if __name__ == "__main__":
         path = home / ".config/systemd/user" / unit
         with path.open("x") as f:
             f.write("[Service]\nExecStart=/usr/bin/sleep 120\nKillMode=control-group\n")
+        directory = path.with_name(unit + ".d")
+        directory.mkdir(mode=0o700)
+        for number in (10, 20, 30):
+            (directory / f"{number}-limits.conf").write_text(f"[Service]\nTimeoutStopSec={number}\n")
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
         subprocess.run(["systemctl", "--user", "show", "--all", "--property=Id,LoadState,"
                         "ActiveState,SubState,Job,MainPID,ControlPID,ControlGroup,NeedDaemonReload,"
