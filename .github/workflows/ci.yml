@@ -265,7 +265,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/gway-agent-ops
-          ref: ae87e25f0be085fa3c07eb10085699ee555a8930
+          ref: 1605c8cb65c48154256149cf18d773c989c7e38a
           path: rehearsal/gway-agent-ops
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -288,7 +288,7 @@ jobs:
           persist-credentials: false
       - name: Exercise scoped rehearsal and current writers on disposable state
         run: |
-          test "$(git -C rehearsal/gway-agent-ops rev-parse HEAD)" = ae87e25f0be085fa3c07eb10085699ee555a8930
+          test "$(git -C rehearsal/gway-agent-ops rev-parse HEAD)" = 1605c8cb65c48154256149cf18d773c989c7e38a
           test "$(git -C rehearsal/gway-repo rev-parse HEAD)" = 0db88a409493437944bba26c3f9ac7b999f581ef
           test "$(git -C rehearsal/gway-lcd-sound rev-parse HEAD)" = bd54d3b79bc678051452fba0eff9045ab0b2317f
           test "$(git -C rehearsal/gway-box rev-parse HEAD)" = 9943f81c7b3e41a8010dfd311e54b0aef5e0ba05
@@ -305,6 +305,15 @@ jobs:
           "$PY/bin/python" -m pip install 'ansible-core==2.16.*'
           "$PY/bin/python" -m pip download --only-binary=:all: -d "$wheels" 'setuptools>=70' wheel packaging
           sudo -n unshare --net -- runuser -u "$(id -un)" -- env "PATH=$PY/bin:$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1 "PIP_FIND_LINKS=$wheels" "$PY/bin/python" -B -m tests.support.box_appliance_join
+
+      - name: Check real transient worker and renderer lifetimes on disposable runner
+        run: |
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          PY="$RUNNER_TEMP/owner-fixture-venv/bin/python"
+          "$PY" -m pip install ./rehearsal/gway-agent-ops
+          "$PY" -I rehearsal/gway-agent-ops/tests/ci_unit_effect.py
+          "$PY" -B -m tests.support.box_renderer_join
 
   ci:
     name: CI

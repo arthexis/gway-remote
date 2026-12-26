@@ -155,6 +155,19 @@ def _absent(path):
     raise ValueError("publication-pending")
 
 
+def _pending_units(path, uid, prefix=""):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    require(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == uid and not info.st_mode & 0o022, "manager-identity")
+    with os.scandir(path) as entries:
+        for entry in entries:
+            if entry.name.startswith(prefix):
+                require(not entry.name.endswith(".pending"), "manager-effect-pending")
+
+
 def _native_pending(auth, home):
     if home is None:
         return
@@ -168,6 +181,7 @@ def _native_pending(auth, home):
         gate = root / "requests/submission.lock"
         require(any(w.lock == gate and w.resource == "@base" and w.kind == "mutate"
                     for w in auth.writers), "workspace-gate-unbound")
+        _pending_units(gate.parent / "unit-effects", auth.uid)
         for path in (root, gate.parent, root / "workspace-writers",
                      root / "repository-leases", root / "distributed-leases", root / "reservation-adapter"):
             try:
@@ -189,6 +203,7 @@ def _native_pending(auth, home):
             require(root.resolve(strict=True) == root and root.is_dir()
                     and root.stat().st_uid == auth.uid and not root.stat().st_mode & 0o022,
                     "lcd-publication-root")
+            _pending_units(root, auth.uid, ".renderer-")
             for name in ("activation.pending.json", "renderer-restart.pending", "prune.pending.json"):
                 _absent(root / name)
         elif writer.operation == "publisher:agentops":
