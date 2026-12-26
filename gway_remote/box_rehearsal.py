@@ -120,11 +120,19 @@ def effects(spec):
     writers = {row["operation"] for row in spec["writers"] if row["lock"] is not None}
     check(writers)
     seen = set()
+    indexed = {}
     for source in spec["effects"]:
         coverage = set(source["operations"])
         check(coverage and len(coverage) == len(source["operations"])
               and not seen.intersection(coverage))
         seen.update(coverage)
+        if source.get("method") == "owner-release-v1":
+            check(set(source) == {"method", "operations", "external"} and len(coverage) == 1
+                  and coverage <= {"publisher:repo", "publisher:agentops", "publisher:lcd_sound"})
+            continue
+        check("method" not in source)
+        for operation in coverage:
+            indexed[operation] = source
         check(type(source["high_water"]) is int and 0 <= source["high_water"] <= 65536
               and HEX.fullmatch(source["generation"]))
         check(source["roles"] and type(source["roles"]) is list
@@ -153,6 +161,24 @@ def effects(spec):
             indexes.append(entries)
         check(indexes[0] == indexes[1])
     check(seen == writers)
+    for source in spec["effects"]:
+        if source.get("method") == "owner-release-v1":
+            op, = source["operations"]
+            # A synchronous publisher cannot vouch for queued, detached or
+            # privileged direct work. Keep an independently fenced source.
+            external = source["external"]
+            check(external in indexed and external != op)
+            bindings = {row["operation"]: row for row in spec["writers"]}
+            check(bindings[external]["resource"] == "@base"
+                  and bindings[external]["kind"] in ("publish", "mutate")
+                  and bindings[external]["identity"] != bindings[op]["identity"])
+            roles = set(indexed[external]["roles"])
+            check({"ansible", "direct_install", "external_workspace"} <= roles)
+            if op == "publisher:lcd_sound":
+                check({"renderer", "activation", "rollback", "prune", "manager"} <= roles)
+            if op == "publisher:agentops":
+                check({"manager", "quarantine", "rollback", "activation",
+                       "publication", "build", "prune"} <= roles)
     check(type(spec["system_units"]) is list and len(spec["system_units"]) <= 128)
     for unit in spec["system_units"]:
         check(re.fullmatch(r"[a-zA-Z0-9_.@-]+\.(service|timer|scope)", unit) and unit[0] != "-")
@@ -161,7 +187,7 @@ def effects(spec):
              "--all", "--", unit], env={"LC_ALL": "C"}, timeout=2, check=True,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         check(unique([line.split("=", 1) for line in result.stdout.decode().splitlines()]) ==
-              {"LoadState": "loaded", "ActiveState": "inactive", "Job": "", "ControlGroup": ""})
+              {"LoadState": "loaded", "ActiveState": "inactive", "Job": "0", "ControlGroup": ""})
 
 
 def send(channel, value):
@@ -206,12 +232,15 @@ def exercise(message, jobs, exchange):
     scope._named(broker.STATE_DIR / broker.LOCK_NAME, auth.publication_id)
     token = secrets.token_hex(16)
 
+    from .box_release_proof import observe
+
     def witness(challenge):
         scope._absent(maintenance.lock.with_name("maintenance.uncertain"))
         info = maintenance.lock.parent.lstat()
         check(info.st_uid == auth.uid and not info.st_mode & 0o077
               and stat.S_IMODE(maintenance.lock.lstat().st_mode) == 0o600)
-        nonce, projection, current, rows = exchange(challenge)
+        samples = observe(auth, spec.get("native", []))
+        nonce, projection, current, rows = exchange([challenge, samples])
         check(current == scope.digest(spec))
         return nonce, projection, observed(rows), ()
 
@@ -286,8 +315,20 @@ def supervise(channel, message, verify):
     spec, _, plan, end = message
     send(channel, message)
     challenges = set()
+    baseline = None
     for _ in range(3):
-        challenge = receive(channel)
+        challenge, samples = receive(channel)
+        check(type(samples) is dict and set(samples) == set(spec.get("native", [])))
+        if baseline is None:
+            baseline = samples
+        check(baseline == samples)
+        for op, (revision, evidence) in samples.items():
+            check(op in {"publisher:repo", "publisher:agentops", "publisher:lcd_sound"} and HEX.fullmatch(evidence))
+            app = op.split(":")[1]
+            raw = protected(Path("/etc/gway-mcp-providers") / (app + ".json"), private=False, limit=8192)
+            registration = parse(raw)
+            check(registration["source_id"] == app and registration["revision"] == revision
+                  and re.fullmatch("[0-9a-f]{40}", revision))
         check(HEX.fullmatch(challenge) and challenge not in challenges)
         challenges.add(challenge)
         observed = verify()
@@ -366,6 +407,8 @@ def run(pin, stage):
     check(account.pw_uid == manifest["uid"] != 0)
     spec = {k: manifest[k] for k in ("uid", "node", "boot", "selection", "policy", "registry",
                                      "ledger", "broker", "publication", "writers")}
+    spec["native"] = [source["operations"][0] for source in manifest["effects"]
+                      if source.get("method") == "owner-release-v1"]
     stage[0] = "package-or-admin-lock"
     with packages.hold_debian_packages() as held, admin_hold(manifest["admin"]) as admin:
         def verify():
@@ -416,4 +459,3 @@ if __name__ == "__main__":
     except (Exception, KeyboardInterrupt):
         print(json.dumps(dict(rehearsal="unverified", stage=stage[0], backup_admitted=False)))
         sys.exit(1)
-

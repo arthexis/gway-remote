@@ -159,6 +159,9 @@ def _native_pending(auth, home):
                 _absent(root / name)
         elif writer.operation == "publisher:agentops":
             root = writer.lock.parent
+            for index, item in enumerate(root.iterdir()):
+                require(index < 4096 and not item.name.startswith(".release-effect-pending-"),
+                        "publication-pending")
             releases = root / "releases"
             require(releases.resolve(strict=True) == releases and releases.is_dir()
                     and releases.stat().st_uid == auth.uid and not releases.stat().st_mode & 0o022,

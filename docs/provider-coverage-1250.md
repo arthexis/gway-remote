@@ -238,3 +238,40 @@ real package POSIX locks on four temporary files, the Box schema-3 review,
 Jobs freeze and release over a socket pair and a changed policy under hold.
 It substitutes the machine identity, component files, registry and independent
 inventory. It makes no statement about the installed node.
+
+### Synchronous release evidence under the same hold
+
+`owner-release-v1` covers one existing publisher operation. The owner emits
+its current registered revision and a digest of the live release state in
+each private challenge. Root reads the protected manifest separately.
+All three samples must agree within this rehearsal. No content comparison
+is carried across backup attempts. No owner checkout or payload is run.
+
+* Repo uses #32's durable writer intent, rejects staging or omitted release
+  executables and binds the registered revision to the installed release.
+* LCD/Sound uses the shared observer lock and its existing publication digest
+  over the actual MCP tree. Activation, restart and prune markers veto the
+  observation independently. Renderer and local installation transitions
+  remain external to this MCP-only proof.
+* AgentOps requires arthexis/gway-agent-ops#260. A mutation records a unique
+  pending intent under the real writer lock. Only that writer can move its
+  own intent to the last-return slot. The observer rechecks the named lock,
+  rollback and current links, verified identities, release build evidence
+  and the operation's postcondition. No return slot can clear a different
+  failed attempt. Older installations without evidence stay unverified.
+
+An effects entry of this type has exactly method, operations (one of
+publisher:agentops, publisher:repo or publisher:lcd_sound) and external.
+External identifies a different incompatible @base operation on a distinct
+held lock with independently protected intent and settlement evidence.
+Include direct_install, ansible and external_workspace roles, plus the
+AgentOps roles from #258 or renderer, manager, prune, rollback and activation
+for LCD. This does not enroll external writers, establish manager coverage
+or resolve an unknown. Do not invent an empty index or a substitute lock.
+
+Run `python3 -B -m tests.support.box_release_join` with absolute Repo src,
+LCD scripts and AgentOps #260 package roots on PYTHONPATH. Temporary owner
+state, a simulated registry and a private socket exercise the actual prune
+writer, Repo stage, LCD content digest and the consumer. A child exits at
+the runtime audit event for a prune removal. Rehearsal must reject the
+preserved pending evidence after restart and release only its own freeze.

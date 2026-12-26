@@ -158,6 +158,32 @@ class Rehearsal(unittest.TestCase):
                 r.inventory(spec)
             observe.assert_not_called()
 
+    def test_no_borrowed_external_evidence(self):
+        op = "publisher:agentops"
+        spec = dict(self.spec, system_units=[], writers=[
+            dict(operation=op, lock="one", resource="@base", kind="publish", identity=[1, 2]),
+            dict(operation="outside", lock="two", resource="@base", kind="mutate", identity=[1, 3])])
+        producer = dict(method="owner-release-v1", operations=[op], external="outside")
+        source = dict(operations=["outside"], generation="a"*64, high_water=1, roles=[
+            "direct_install", "ansible", "publication", "activation", "rollback", "build",
+            "prune", "quarantine", "manager", "external_workspace"])
+        data = {}
+        for kind in ("intent", "settled"):
+            path = self.case.state / kind
+            data[path] = json.dumps(dict(generation=source["generation"], kind=kind,
+                entries=[[1, "publication", "b"*64, "c"*64]]),
+                sort_keys=True, separators=(",", ":")).encode()
+            source[kind] = dict(path=str(path), sha256=r.sha(data[path]))
+        spec["effects"] = [producer, source]
+        with patch.object(r, "protected", side_effect=data.__getitem__):
+            r.effects(spec)
+            with patch.dict(producer, external=op), self.assertRaises(ValueError):
+                r.effects(spec)
+            with patch.dict(spec["writers"][1], identity=[1, 2]), self.assertRaises(ValueError):
+                r.effects(spec)
+            with patch.dict(source, roles=["publication"]), self.assertRaises(ValueError):
+                r.effects(spec)
+
     def test_external_effects(self):
         spec = dict(self.spec, system_units=[])
         source = dict(operations=[w["operation"] for w in self.spec["writers"] if w["lock"]],
@@ -172,6 +198,14 @@ class Rehearsal(unittest.TestCase):
             source[kind] = dict(path=str(path), sha256=r.sha(data))
         with patch.object(r, "protected", side_effect=lambda path: path.read_bytes()):
             r.effects(spec)
+            with patch.dict(spec, system_units=["fixture.service"]), patch.object(r.subprocess, "run") as run:
+                response = b"LoadState=loaded\nActiveState=inactive\nJob=0\nControlGroup=\n"
+                run.return_value.stdout = response
+                r.effects(spec)
+                for job in (b"13", b"", b"unknown"):
+                    run.return_value.stdout = response.replace(b"Job=0", b"Job=" + job)
+                    with self.assertRaises(ValueError):
+                        r.effects(spec)
             self.assertEqual(len(source["operations"]), len(spec["writers"]) - 2)
             with patch.dict(source, high_water=2), self.assertRaises(ValueError):
                 r.effects(spec)
@@ -180,4 +214,3 @@ class Rehearsal(unittest.TestCase):
             (self.case.state / "settled").write_bytes(b"{}")
             with self.assertRaises(ValueError):
                 r.effects(spec)
-
