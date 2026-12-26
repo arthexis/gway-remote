@@ -259,3 +259,21 @@ bytes. Metadata is a reason to reject detected churn, never proof of continuous
 exclusion. Treat unsupported hierarchy, namespace or registry layouts as
 unverified. The kernel subtree check requires a single unshadowed cgroup v2
 mount and an independently reviewed host identity.
+
+### Repository publication join
+
+A single trusted owner process must authenticate the loaded Repo observer
+(arthexis/gway-repo#31) and expected launchers before entering its context.
+While retaining the native inventory lock, enter `maintenance_repo.with_repo`
+in the reviewed order with the other held bindings. Supply the native reader
+directly, never a serialized result. Remote verifies the same kernel descriptor
+by device and inode, rejects duplicate descriptors and independently checks
+the published manifest and installed revision around each fresh challenge.
+It does not acquire or release the Repo lock. Abort on any exit failure from
+either context, including the native observer after the joint reader exits.
+
+The tests exercise the join protocol with a fake native callback and real
+flocks. Cross-package acceptance still requires both independently authenticated
+packages, the protected manifest, a manager inventory and all other boundaries
+in an isolated Linux environment. No registration, activation or acceptance
+of incomplete effects follows from the join.

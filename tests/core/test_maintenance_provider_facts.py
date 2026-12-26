@@ -140,3 +140,59 @@ class ProviderFactsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "provider-publication-race"):
                 with self.observe():
                     self.fail()
+
+    def repo_scope(self, change=lambda row: None):
+        from gway_remote import maintenance_repo as repo
+
+        path, fd, info = self.held["repo"]
+        lock = self.root / ".local/share/gway-repo/.deploy.lock"
+        lock.parent.mkdir(parents=True)
+        path.rename(lock)
+        pin = lock.stat()
+        self.held["repo"] = lock, fd, pin
+        outer = {k: v for k, v in self.held.items() if k != "repo"}
+        home = patch.object(Path, "home", return_value=self.root)
+        home.start()
+        self.addCleanup(home.stop)
+        manifest = patch.object(repo, "_manifest", return_value=None)
+        manifest.start()
+        self.addCleanup(manifest.stop)
+
+        def native(challenge):
+            row = dict(challenge=challenge, observed_ns=time.monotonic_ns(),
+                       revision="b"*40, manifest_sha256="d"*64,
+                       lock=(info.st_dev, info.st_ino), launchers=2,
+                       external_effects="unverified", backup_admitted=False)
+            change(row)
+            return row
+
+        return repo.with_repo(native=native, revision="b"*40, manifest_sha256="d"*64,
+                              launchers=2, lock_stat=pin, held=outer, pins=self.pins,
+                              host=self.host, policy_path=str(self.policy),
+                              policy_sha256="c"*64, deadline_ns=time.monotonic_ns()+5_000_000_000)
+
+    def test_join_uses_existing_repo_descriptor_and_leaves_it_held(self):
+        with self.repo_scope() as sample:
+            self.assertFalse(sample()["backup_admitted"])
+        with self.assertRaises(ValueError):
+            sample()
+        with self.held["repo"][0].open("rb") as contender, self.assertRaises(BlockingIOError):
+            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_join_rejects_replay(self):
+        with self.assertRaisesRegex(ValueError, "repo-observation"):
+            with self.repo_scope(lambda row: row.update(challenge="stale")):
+                self.fail()
+
+    def test_join_rejects_second_descriptor(self):
+        scope = self.repo_scope()
+        with self.held["repo"][0].open("rb"), self.assertRaisesRegex(ValueError, "ambiguous"):
+            with scope:
+                self.fail()
+
+    def test_join_rechecks_scope_after_native_read(self):
+        def activate(row):
+            (self.root / "repo/cgroup.events").write_bytes(b"populated 1\n")
+        with self.assertRaisesRegex(ValueError, "populated"):
+            with self.repo_scope(activate):
+                self.fail()
