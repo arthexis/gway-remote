@@ -96,5 +96,5 @@ sys.stdin.readline()
                 with patch.object(sys, "argv", ["-", *phase]), self.assertRaises(BlockingIOError):
                     ns["main"]()
         stage = (SCRIPTS / "watchtower-odoo-stage.py").read_text()
-        self.assertLess(stage.index("reader_fd = reader_transaction()"), stage.index('execute("ansible-playbook"'))
+        self.assertLess(stage.index("reader_fd = reader_transaction()"), stage.index('SUPERVISOR, str(reader_fd), "100"'))
         self.assertIn("pass_fds=(reader_fd,)", stage)

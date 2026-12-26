@@ -146,6 +146,7 @@ if mode == "recover":
     (root / "recovered").touch()
 PY
 stager="$PWD/scripts/stage-mcp-runtime.py"
+python3 -IB scripts/test-ansible-descendants.py
 # Run the real checkout and local Ansible handoff with a synthetic repository.
 # Any attempt to run a mutable checkout or the newer revision fails.
 source_root="$root/repo"
@@ -153,6 +154,7 @@ git init -q "$source_root"
 mkdir -p "$source_root/ansible/playbooks" "$source_root/scripts" \
     "$source_root/gway_remote" "$source_root/deploy/mcp-bearer"
 cp "$stager" "$source_root/scripts/stage-mcp-runtime.py"
+cp "$PWD/scripts/ansible_transaction.py" "$source_root/scripts/"
 # Exercise the same ancestry check against this isolated target's pointer.
 sed "s|/opt/gway-mcp/current|$root/active-backend|g" "$PWD/scripts/backend_publication.py" > "$source_root/scripts/backend_publication.py"
 cp "$PWD/gway_remote/release_artifacts.py" "$source_root/gway_remote/"

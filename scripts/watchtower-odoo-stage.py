@@ -27,9 +27,9 @@ SSH = ("ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
 MAX_FILE = 192 * 1024
 
 
-def execute(*argv, payload=None, timeout=20, pass_fds=()):
+def execute(*argv, payload=None, timeout=20):
     return subprocess.run(argv, input=payload, capture_output=True, check=True,
-                          timeout=timeout, pass_fds=pass_fds).stdout
+                          timeout=timeout).stdout
 
 
 def github(path):
@@ -107,9 +107,12 @@ def stage_watchtower(revision, files):
             return state.returncode == 0
         reader_fd = reader_transaction()
         original = socket_active()
-        execute("ansible-playbook", "-i", "localhost,", "-c", "local",
+        # The timeout belongs to the descriptor holder, not its SSH caller.
+        subprocess.run(["/usr/bin/python3", "-IB", "-c", SUPERVISOR, str(reader_fd), "100",
+                "ansible-playbook", "-i", "localhost,", "-c", "local",
                 str(source / "ansible/watchtower-read.yml"), "-e", "odoo_target=watchtower",
-                "-e", "odoo_reviewed_transfer=true", "-e", "odoo_revision=" + revision, timeout=100, pass_fds=(reader_fd,))
+                "-e", "odoo_reviewed_transfer=true", "-e", "odoo_revision=" + revision],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, pass_fds=(reader_fd,))
         if socket_active() != original:
             raise RuntimeError("stage unexpectedly changed active service")
         print("watchtower_odoo_staged=" + revision, flush=True)
@@ -132,7 +135,8 @@ def main():
     # Never forward the GitHub credential, Odoo records, or any runtime secret.
     source = Path(__file__)
     guard = source.with_name("odoo_reader_transaction.py").read_text()
-    code = ("FILES = " + repr(files) + "\n" + guard + "\n" + source.read_text()).encode()
+    supervisor = source.with_name("ansible_transaction.py").read_text()
+    code = ("SUPERVISOR = " + repr(supervisor) + "\nFILES = " + repr(files) + "\n" + guard + "\n" + source.read_text()).encode()
     data = execute(*SSH, "/usr/bin/python3 -I - watchtower " + revision, payload=code, timeout=120)
     receipt = "watchtower_odoo_staged=" + revision
     if data.decode().splitlines().count(receipt) != 1:

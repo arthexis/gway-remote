@@ -13,6 +13,14 @@ only the destination reader directory transaction. No Actions queue
 orders either application. Worker changes use the node's
 local Remote transaction.
 
+Odoo staging and the supervised Watchtower MCP playbook retain the existing
+transaction descriptor in a dedicated Linux child subreaper. On timeout or
+cancellation it stops the playbook group and reaps detached descendants.
+If a privileged task cannot be signalled, release waits for exit. A timeout
+does not certify rollback. Independent systemd jobs are outside the process
+tree and require their own service checks. The hosted Linux fixture runs a
+real local playbook and compares a late write before and after supervision.
+
 The system-health task has a separate group. Appliance Report uses
 no deployment queue. Each invocation writes its own private directory,
 omits live installer output and skips shared cache publication. A report is
