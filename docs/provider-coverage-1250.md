@@ -325,3 +325,37 @@ Do not map detached work, multi-file writes, leases or missing settlement
 to a single atomic replacement. The independent external index remains
 required for unresolved external publisher effects. This code does not
 supply missing node inventory or activate backup admission.
+
+### Explicit queued generation revocation (local operator only)
+
+    gway-remote broker-generation preview REQUEST_ID
+    gway-remote broker-generation revoke REQUEST_ID --confirm-sha256 APPROVAL
+
+Scope is one exact typed broker request. Preview binds the SHA-256 of
+the complete original queued claim, node, boot, broker directory, operator
+UID, revision and action. This is a per-claim generation, never a cutoff
+by time or boot. The confirmation only revokes permission to start that
+claim. Use outside a Remote job, under separately approved operator control.
+No batch or force option. Do not issue a revocation on a deployment with
+unreviewed launch paths or workers that can act without re-reading the
+accepted claim under its original request lock.
+
+Revocation holds the worker transition fence, operator, provider and exact
+request flocks, plus the existing executor ledger admission transaction.
+A worker that already claimed wins. An unclaimed delayed worker must read
+the permanent uncertain claim after taking the request lock, including
+the older per-request worker path. The claim and byte-exact original
+commit together via fsynced atomic replacement. The private audit is
+omitted from the updated status protocol. An interrupted call is
+unconfirmed until preview. Never replay the old request or restore a
+pre-revocation state directory over a live installation.
+
+The recorded result stays unknown. No terminal, cleanup or settlement
+attestation is issued. Existing terminal records are outside this
+operation. The existing maintenance check must still refuse the uncertain
+receipt. This operation is independent of resource observation. A revoked
+claim is never a resource witness. The disposable join runs both Box modes
+under the scoped locks, checks WAL recovery and verifies historical refusal
+before and after. Runtime use still requires the actual covered writers
+and independent settlement evidence. This PR does not switch the installed
+backup gate.

@@ -7,13 +7,17 @@ from unittest.mock import patch
 
 def main():
     from test_live_capture import LiveCapture
-    from tests.core.test_box_capture_scope import CaptureTests, scope, broker
+    from tests.core.test_box_capture_scope import scope, broker
+    from tests.core.test_broker_generation import Generation
     for mode in ("manual", "scheduled"):
         case = LiveCapture("test_" + mode)
-        owner = CaptureTests("test_both_modes")
+        generation = Generation("test_restart_and_capture_independence")
         try:
             case.setUp()
-            owner.setUp()
+            generation.setUp()
+            owner = generation.case
+            generation.verify_retired()
+            preserved = generation.path.read_bytes()
             original = case.prepare
 
             def prepare(mode):
@@ -39,9 +43,14 @@ def main():
             case.prepare, case.boundary, case.blocked = prepare, boundary, blocked
             with patch.object(scope.os, "uname", return_value=SimpleNamespace(nodename="gway-001")):
                 case.success(mode)
-            print(mode, "fixture candidate verified")
+            case.assertEqual(generation.path.read_bytes(), preserved)
+            with case.assertRaises(PermissionError):
+                broker.worker("demo", generation.rid, **generation.opts)
+            case.assertFalse(broker.maintenance_broker_idle(owner.token, jobs=owner.jobs,
+                                                           state_dir=owner.state))
+            print(mode, "fixture candidate verified with revoked claim and unchanged historical refusal")
         finally:
-            owner.doCleanups()
+            generation.doCleanups()
             case.doCleanups()
 
 

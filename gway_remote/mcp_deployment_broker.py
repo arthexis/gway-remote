@@ -455,6 +455,12 @@ def request_status(application, request_id, *, state_dir=STATE_DIR,
             or result.get("state") not in
             {"accepted", "running", "succeeded", "failed", "uncertain"}):
         raise PermissionError("deployment request binding mismatch")
+    if "revocation" in result:
+        # Never return the embedded private audit over the node protocol.
+        if result["state"] != "uncertain":
+            raise PermissionError("invalid revoked deployment claim")
+        return {key: result[key] for key in ("request_id", "application", "revision",
+                "declaration_sha256", "state", "mutated", "recorded_state", "started_at")}
     pending = _read_pending(state_dir)
     if pending and pending["request_id"] == request_id and result["state"] == "running":
         return {**result, "cleanup_pending": True,

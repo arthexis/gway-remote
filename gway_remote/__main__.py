@@ -324,6 +324,9 @@ def deploy_lcd_sound(sha: str) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["broker-generation"]:
+        from .broker_generation import main as generation_main
+        raise SystemExit(generation_main(sys.argv[2:]))
     if sys.argv[1:] == ["box-rehearsal-owner"]:
         from .box_rehearsal import owner
         raise SystemExit(owner())
