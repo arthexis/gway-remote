@@ -1,6 +1,7 @@
 """Disposable descriptors and source registrations. No service or upstream."""
 from dataclasses import replace
 import fcntl
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -84,6 +85,20 @@ class HelperTests(unittest.TestCase):
             path = self.locks["publish"][0]
             path.unlink()
             path.touch(mode=0o600)
+
+    def test_reader_does_not_invalidate_itself_by_access_time(self):
+        path = self.root / "script"
+        path.write_bytes(b"sample")
+        path.chmod(0o700)
+        os.utime(path, (1, 2))
+        self.assertEqual(m._file(path), m._file(path))
+
+    def test_declared_writer_cannot_borrow_an_unrelated_lock(self):
+        wrong = dict(self.locks, cli=self.locks["jobs"])
+        with self.assertRaises(ValueError), self.scope(locks=wrong):
+            self.fail()
+        with self.assertRaises(ValueError), self.scope(locks={}):
+            self.fail()
 
     def test_distinct_installed_gateway_and_deployment_pins(self):
         for name in ("gateway", "installed", "runner"):

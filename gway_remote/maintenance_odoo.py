@@ -40,16 +40,21 @@ def _one(entries):
     return matches[0]
 
 
+def _stamp(info):
+    # Reading an executable can advance atime, even on a relatime mount.
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_uid,
+            info.st_gid, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def _file(name):
     path = broker._trusted(name, executable=True)
     before = path.lstat()
     require(before.st_nlink == 1 and before.st_size <= 8 * 1024 * 1024, "odoo-file")
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        require(os.path.samestat(before, os.fstat(stream.fileno())), "odoo-replaced")
+        require(_stamp(before) == _stamp(os.fstat(stream.fileno())), "odoo-replaced")
         data = stream.read(before.st_size + 1)
         after = os.fstat(stream.fileno())
-        require(len(data) == before.st_size and before == after == path.lstat()
-                and before.st_ctime_ns == after.st_ctime_ns, "odoo-file-changed")
+        require(len(data) == before.st_size and _stamp(before) == _stamp(after) == _stamp(path.lstat()), "odoo-file-changed")
     return hashlib.sha256(data).hexdigest()
 
 
@@ -101,7 +106,7 @@ def _lock(path, fd, original):
     require(path.is_absolute() and path.resolve(strict=True) == path
             and stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
             and info.st_nlink == 1 and not info.st_mode & 0o077
-            and path.lstat() == original == info and info.st_ctime_ns == original.st_ctime_ns,
+            and _stamp(path.lstat()) == _stamp(original) == _stamp(info),
             "odoo-lock-changed")
     for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
         parts = line.split()
@@ -143,6 +148,7 @@ def observe_helper(pin, *, locks, configured, inventory, effects, receipts, dead
         and all(type(w) is str and w.strip() for w in pin.writers), "odoo-plan")
     require(type(deadline_ns) is int and 0 < deadline_ns - time.monotonic_ns() <= 30_000_000_000,
             "odoo-deadline")
+    require(type(locks) is dict, "odoo-lock-map")
     held = dict(locks)
     require(held.keys() == pin.writers, "odoo-writers")
     pid = os.getpid()
