@@ -1,4 +1,5 @@
 """Validate systemd's merged unit policy before service code can run."""
+from pathlib import Path
 import subprocess
 import sys
 
@@ -10,25 +11,35 @@ WRITERS = {
 CHECK = "/usr/local/libexec/gway-mcp-writer-policy"
 
 
-def verify(unit, user, writable, check):
-    keys = ("LoadState", "NeedDaemonReload", "User", "NoNewPrivileges", "ProtectSystem",
+def verify(unit, user, writable, check, *, restore=False):
+    keys = ("LoadState", "FragmentPath", "AmbientCapabilities", "User", "NoNewPrivileges", "ProtectSystem",
             "ReadWritePaths", "BindPaths", "ExecStartPre", "CapabilityBoundingSet",
             "StateDirectory", "LogsDirectory", "CacheDirectory", "ConfigurationDirectory")
     output = subprocess.check_output(
         ["/usr/bin/systemctl", "show", "--all", "--property=" + ",".join(keys), unit],
         text=True, timeout=8)
     props = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    # Query the effective loaded policy. A timestamp flag alone cannot
+    # certify permissions or tell whether a drop-in changed the write set.
+    legacy = False
+    if restore:
+        original = Path("/etc/systemd/system") / unit
+        if props.get("FragmentPath") != str(original):
+            raise SystemExit("Unexpected restored MCP fragment")
+        legacy = CHECK not in original.read_text()
     if (not set(keys) <= props.keys() or props["LoadState"] != "loaded"
-            or props["NeedDaemonReload"] != "no" or props["User"] != user
+            or props["User"] != user
             or props["ProtectSystem"] != "strict" or props["NoNewPrivileges"] != "yes"
             or set(props["ReadWritePaths"].split()) != writable
-            or "cap_sys_admin" in props["CapabilityBoundingSet"].lower().split()
-            or check not in props["ExecStartPre"]
+            or props["AmbientCapabilities"]
+            or (not legacy and "cap_sys_admin" in props["CapabilityBoundingSet"].lower().split())
+            or (bool(props["ExecStartPre"]) if legacy else check not in props["ExecStartPre"])
             or any(props[key] for key in ("BindPaths", "StateDirectory", "LogsDirectory",
                                            "CacheDirectory", "ConfigurationDirectory"))):
         raise SystemExit("Unsafe effective MCP publication policy for " + unit)
 
 
 if __name__ == "__main__":
-    for role in sys.argv[1:]:
-        verify("gway-mcp-" + role + ".service", *WRITERS[role], CHECK + " " + role)
+    restoring = sys.argv[1:2] == ["--restore"]
+    for role in sys.argv[2 if restoring else 1:]:
+        verify("gway-mcp-" + role + ".service", *WRITERS[role], CHECK + " " + role, restore=restoring)

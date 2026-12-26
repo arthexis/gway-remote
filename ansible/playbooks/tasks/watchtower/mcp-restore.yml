@@ -56,6 +56,11 @@
     - not (mcp_rollback_pointer.skipped | default(false))
   ignore_errors: true
 
+- name: Refuse unsafe restored units before either rollback restart
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -IB, /usr/local/libexec/gway-mcp-writer-policy, --restore, gateway, link]
+  changed_when: false
+
 - name: Restart previous private gateway after release rollback
   become: true
   ansible.builtin.systemd:

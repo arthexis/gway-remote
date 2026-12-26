@@ -292,7 +292,7 @@ ExecStart=/usr/bin/touch {state}/started
                     admitted = False
                 if admitted != change.startswith("Environment="):
                     subprocess.run(["systemctl", "show", "--all",
-                                    "--property=LoadState,NeedDaemonReload,User,NoNewPrivileges,ProtectSystem,ReadWritePaths,BindPaths,ExecStartPre,CapabilityBoundingSet,StateDirectory,LogsDirectory,CacheDirectory,ConfigurationDirectory",
+                                    "--property=LoadState,FragmentPath,AmbientCapabilities,User,NoNewPrivileges,ProtectSystem,ReadWritePaths,BindPaths,ExecStartPre,CapabilityBoundingSet,StateDirectory,LogsDirectory,CacheDirectory,ConfigurationDirectory",
                                     unit], check=True)
                 assert admitted == change.startswith("Environment="), change
                 if admitted:

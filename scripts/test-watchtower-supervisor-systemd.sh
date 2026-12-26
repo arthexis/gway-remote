@@ -93,6 +93,9 @@ def health():
 
 
 def systemctl(argv, **options):
+    if argv[0] == "/usr/bin/python3":
+        assert argv[2:] == ["/usr/local/libexec/gway-mcp-writer-policy", "--restore", "gateway", "link"]
+        return
     assert argv[0] == "/usr/bin/systemctl" and argv[1] in ("daemon-reload", "restart")
     assert stage.current_revision(prefix) == previous
     if argv[1] == "restart":
@@ -123,7 +126,8 @@ with stage.existing_deployment_lock(root / "deploy.lock", os.geteuid()):
                 directory = ".runtime-preparation-receipts" if record["phase"] == "prepared" else ".runtime-transition-receipts"
                 assert (prefix / directory / (hashlib.sha256(raw).hexdigest() + ".json")).read_bytes() == raw
             else:
-                assert calls.call_count == 3
+                assert calls.call_count == 4
+                assert calls.call_args_list[1].args[0][3] == "--restore"
                 receipt.assert_called_once_with(record["token"], "rollback_healthy")
             assert not journal.exists()
             assert not stage.reconcile_watchtower(prefix, units)

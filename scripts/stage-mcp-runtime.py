@@ -692,6 +692,8 @@ def reconcile_watchtower(prefix, unit_root):
         transition_locked(prefix, "rollback", revision, token, unit_root=unit_root)
         try:
             subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=15)
+            subprocess.run(["/usr/bin/python3", "-IB", "/usr/local/libexec/gway-mcp-writer-policy",
+                            "--restore", "gateway", "link"], check=True, timeout=20)
             for name in UNIT_MODULES:
                 subprocess.run(["/usr/bin/systemctl", "restart", name], check=True, timeout=25)
             transition_locked(prefix, "finish", revision, token, verified=True, unit_root=unit_root)

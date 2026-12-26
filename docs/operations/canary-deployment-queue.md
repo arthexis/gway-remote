@@ -18,13 +18,18 @@ transaction descriptor in a dedicated Linux child subreaper. On timeout or
 cancellation it stops the playbook group and reaps detached descendants.
 If a privileged task cannot be signalled, release waits for exit. A timeout
 does not certify rollback. A second subreaper holds the same descriptor if the supervisor dies.
-Loss of either process cancels the attempt. Killing both simultaneously
-cannot provide that guarantee. The Watchtower systemd unit also stops
+Loss of either process cancels the attempt. The existing publisher also adopts
+descendants and waits for them before releasing its descriptor if both
+supervisors die. This requires the publisher to survive that double loss. The Watchtower systemd unit also stops
 its control group. Odoo staging reloads unit definitions without starting
 a service. Watchtower gateway, OAuth and monitor processes outlive the
 playbook. Their strict filesystem protection confines persistent writes
-to their own state, outside release and unit paths. New independent
-writers must protect their own resources. No process-tree cleanup can
+to their own state, outside release and unit paths. The installed policy checks systemd's merged write paths before
+activation and rollback. Services check their effective policy at startup.
+Restoration accepts a previous fragment without the startup check only
+after validating its effective sandbox. A privileged administrator who
+removes or replaces the enforcement itself is outside this guarantee.
+New independent writers must protect their own resources. No process-tree cleanup can
 control arbitrary external jobs. The hosted Linux fixture runs a
 real local playbook and compares a late write before and after supervision.
 
