@@ -1,8 +1,4 @@
-"""Local rehearsal only. Root owns package/admin locks, executor owns Jobs.
-
-The only root entry is direct isolated execution of this reviewed file.
-No capture, device, activation, dispatch installation or recovery authority.
-"""
+"""Disposable compatibility inputs only. No executable supervisor or owner CLI."""
 import fcntl
 import hashlib
 import importlib.util
@@ -523,7 +519,7 @@ def exercise(message, jobs, exchange):
 def held_observation(message, jobs, exchange, *, operator_fd=None):
     """Continuous owner checks. No persisted or transferable admission token."""
     from . import box_capture_scope as scope
-    from . import mcp_deployment_broker as broker
+    from gway_remote import mcp_deployment_broker as broker
     spec, review, plan, end = message
     check(time.monotonic_ns() < end <= time.monotonic_ns() + 25_000_000_000)
     check(spec["uid"] == os.geteuid() and spec["node"] == review["box_id"]
@@ -548,7 +544,7 @@ def held_observation(message, jobs, exchange, *, operator_fd=None):
 
     from .box_release_proof import observe, sequence
     from .box_writer_runtime import sample
-    from . import appliance_publication
+    from gway_remote import appliance_publication
     pins = spec.get("appliance", {})
     apps = [op.split(":")[1] for op in pins]
 
@@ -598,7 +594,7 @@ def held_observation(message, jobs, exchange, *, operator_fd=None):
 
 
 def existing_jobs(identity, *args, **kwargs):
-    from .node_exec_worker import Jobs
+    from .worker import Jobs
 
     class ExistingJobs(Jobs):
         @contextmanager
@@ -620,27 +616,6 @@ def existing_jobs(identity, *args, **kwargs):
                 db.close()
 
     return ExistingJobs(*args, **kwargs)
-
-
-def owner():
-    from .node_exec_identity import require_account
-    with socket.socket(fileno=0) as sock, sock.makefile("rwb") as channel:
-        pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        check(uid == 0 and pid == os.getppid() and os.geteuid() != 0)
-        message = receive(channel)
-        require_account(message[1]["selected_user"])
-        signal.signal(signal.SIGALRM, deadline)
-
-        def exchange(challenge):
-            send(channel, challenge)
-            return receive(channel)
-
-        # A supervisor interrupt closes the socket. Complete owned cleanup
-        # before honoring group termination. SIGKILL remains indeterminate.
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
-        exercise(message, existing_jobs(tuple(message[0]["ledger"])), exchange)
-        send(channel, "released")
-    return 0
 
 
 def digest(value):
@@ -829,110 +804,3 @@ def local_publications(bindings, account):
         verify()
         yield verify
         verify()
-
-
-def run(pin, stage, *, initializing=False):
-    check(os.getresuid() == (0, 0, 0) and sys.flags.isolated and sys.dont_write_bytecode
-          and HEX.fullmatch(pin))
-    # Refuse imports via the caller's environment or writable module paths.
-    check(sys.flags.no_site)
-    start = time.monotonic_ns()
-    end = start + 24_000_000_000
-    signal.signal(signal.SIGALRM, deadline)
-    signal.setitimer(signal.ITIMER_REAL, 29)
-    stage[0] = "review"
-    directory = ROOT.lstat()
-    check(directory.st_uid == 0 and stat.S_ISDIR(directory.st_mode)
-          and stat.S_IMODE(directory.st_mode) == 0o700)
-    path = ROOT / "review.json"
-    raw = protected(path)
-    check(sha(raw) == pin)
-    manifest = parse(raw)
-    check(("initial" in manifest) == initializing)
-    check(time.monotonic_ns() <= manifest["deadline_ns"] <= start + 300_000_000_000)
-    end = min(end, manifest["deadline_ns"])
-    check(sha(protected(Path(__file__), private=False)) == manifest["supervisor"])
-    check(sha(protected(REMOTE, private=False, limit=64 * LIMIT)) == manifest["remote"])
-
-    def runtime():
-        files = manifest["runtime"]
-        check(len(files) == 34 and "scripts/recovery-installed.py" in files
-              and "scripts/recovery-system-admission.py" in files)
-        for relative, expected in files.items():
-            check(re.fullmatch(r"scripts/[a-z0-9-]+\.py|docs/recovery/policy-v1\.schema\.json", relative)
-                  and sha(protected(BOX.parent / relative, private=False)) == expected)
-        check(sha(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()) == manifest["runtime_sha256"])
-
-    stage[0] = "runtime"
-    runtime()
-    box = load_box("recovery-installed")
-    packages = load_box("recovery-system-admission")
-    stage[0] = "projection"
-    review, plan = project(box, manifest)
-    account = pwd.getpwnam(review["selected_user"])
-    check(account.pw_uid == manifest["uid"] != 0)
-    spec = {k: manifest[k] for k in ("uid", "node", "boot", "selection", "policy", "registry",
-                                     "ledger", "broker", "publication", "writers")}
-    spec["appliance"] = appliance_pins(manifest)
-    spec["runtime"] = [s for s in manifest["effects"] if s.get("method") == "held-writer-v1"]
-    spec["native"] = [source["operations"][0] for source in manifest["effects"]
-                      if source.get("method") == "owner-release-v1"]
-    spec["sequences"] = {s["operations"][0]: s["sequence"] for s in manifest["effects"]
-                         if s.get("method") == "owner-release-v1" and "sequence" in s}
-    stage[0] = "package-or-admin-lock"
-    with (packages.hold_debian_packages() as held, admin_hold(manifest["admin"]) as admin,
-          local_publications(manifest["local_publications"], account) as local):
-        def verify():
-            stage[0] = "continuity"
-            held.recheck()
-            admin()
-            check(protected(path) == raw and project(box, manifest) == (review, plan)
-                  and time.monotonic_ns() < manifest["deadline_ns"])
-            stage[0] = "writer-inventory-or-effects"
-            local()
-            rows = inventory(manifest, initializing=initializing)
-            local()
-            admin()
-            held.recheck()
-            stage[0] = "owner-or-release"
-            return rows
-
-        verify()
-        parent, child = socket.socketpair()
-        with parent, child:
-            parent.settimeout(24)
-            check(time.monotonic_ns() < end)
-            check(sha(protected(REMOTE, private=False, limit=64 * LIMIT)) == manifest["remote"])
-            proc = subprocess.Popen(
-                ["/usr/bin/python3", "-IBS", str(REMOTE), "box-rehearsal-owner"],
-                stdin=child, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                user=account.pw_uid, group=account.pw_gid, extra_groups=[], umask=0o077,
-                cwd="/", env={"HOME": account.pw_dir, "PATH": "/usr/bin:/bin", "LC_ALL": "C"})
-            child.close()
-            try:
-                with parent.makefile("rwb") as channel:
-                    issuer = InitialCheckpoint(proc, manifest, pin) if initializing else None
-                    supervise(channel, [spec, review, plan, end], verify, issuer=issuer)
-                check(proc.wait(timeout=2) == 0)
-            finally:
-                parent.close()
-                # Disconnect triggers owner finally. Never kill a thaw in progress.
-                if proc.poll() is None:
-                    proc.wait(timeout=max(.01, 28 - (time.monotonic_ns()-start)/1e9))
-    stage[0] = "runtime-recheck"
-    runtime()
-    check(time.monotonic_ns() < end)
-    if initializing:
-        print(json.dumps(dict(initial_checkpoint=issuer.seal(), released=True, backup_admitted=False)))
-    else:
-        print('{"rehearsal":"released","backup_admitted":false}')
-
-
-if __name__ == "__main__":
-    stage = ["arguments"]
-    try:
-        check(len(sys.argv) == 3 and sys.argv[1] in ("--review-sha256", "--initialize-sha256"))
-        run(sys.argv[2], stage, initializing=sys.argv[1] == "--initialize-sha256")
-    except (Exception, KeyboardInterrupt):
-        print(json.dumps(dict(rehearsal="unverified", stage=stage[0], backup_admitted=False)))
-        sys.exit(1)

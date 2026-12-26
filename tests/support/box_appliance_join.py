@@ -10,7 +10,8 @@ import time
 import subprocess
 from unittest.mock import patch
 
-from gway_remote import __main__ as cli, best_effort as batch, box_rehearsal as r
+from gway_remote import __main__ as cli, best_effort as batch
+from tests.support.legacy_box import box_rehearsal as r
 from gway_remote.mcp_source_registry import SourceRegistration
 from tests.core.test_box_capture_scope import identity
 from tests.core.test_box_rehearsal import Rehearsal
@@ -237,4 +238,3 @@ while not (root / "release").exists():
 
 if __name__ == "__main__":
     main()
-

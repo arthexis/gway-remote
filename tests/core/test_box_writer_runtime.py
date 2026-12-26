@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from gway_remote import box_rehearsal as r, box_writer_runtime as runtime
+from tests.support.legacy_box import box_rehearsal as r, box_writer_runtime as runtime
 from tests.core import test_box_rehearsal as fixtures
 
 

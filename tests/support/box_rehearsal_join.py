@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from gway_remote import box_rehearsal as r
+from tests.support.legacy_box import box_rehearsal as r
 from tests.core.test_box_rehearsal import Rehearsal
 
 
@@ -70,4 +70,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
