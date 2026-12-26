@@ -283,8 +283,10 @@ ExecStart=/usr/bin/touch {state}/started
             sudo("mkdir", str(drop.parent))
             for change in ("Environment=FIXTURE=1", "ProtectSystem=false",
                            f"ReadWritePaths={root}", "ExecStartPre="):
-                sudo("tee", str(drop), data="[Service]\\n" + change + "\\n")
+                sudo("tee", str(drop), data="[Service]\n" + change + "\n")
                 sudo("systemctl", "daemon-reload")
+                applied = subprocess.check_output(["systemctl", "show", "--property=DropInPaths", "--value", unit], text=True)
+                assert str(drop) in applied.split(), applied
                 try:
                     verify(unit, "root", {str(state)}, str(script))
                     admitted = True
@@ -304,11 +306,11 @@ ExecStart=/usr/bin/touch {state}/started
                     assert result.returncode and not (state / "started").exists()
                 print("local-override", change.split("=")[0], "admitted", admitted, flush=True)
             # A restored pre-upgrade unit has no pre-start command at all.
-            sudo("tee", str(base), data=content.replace(f"ExecStartPre=/usr/bin/python3 -IB {script}\\n", ""))
-            sudo("tee", str(drop), data="[Service]\\nEnvironment=FIXTURE=1\\n")
+            sudo("tee", str(base), data=content.replace(f"ExecStartPre=/usr/bin/python3 -IB {script}\n", ""))
+            sudo("tee", str(drop), data="[Service]\nEnvironment=FIXTURE=1\n")
             sudo("systemctl", "daemon-reload")
             verify(unit, "root", {str(state)}, str(script), restore=base.parent)
-            sudo("tee", str(drop), data=f"[Service]\\nReadWritePaths={root}\\n")
+            sudo("tee", str(drop), data=f"[Service]\nReadWritePaths={root}\n")
             sudo("systemctl", "daemon-reload")
             try:
                 verify(unit, "root", {str(state)}, str(script), restore=base.parent)
