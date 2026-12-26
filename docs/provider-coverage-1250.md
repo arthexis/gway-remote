@@ -407,10 +407,12 @@ workspace-writers intents and lease directories under that gate. The
 pinned CI installation exercises agent workspace-run before, during and
 after exclusion, deploy.sh, ansible/publish-mcp.yml, and failed readback.
 
-This covers synchronous returns only. In particular workspace_access.run
-passes the repository descriptor to the immediate command. A subprocess
-can outlive that command without inheriting this descriptor. Neither
-retirement of its workspace record nor an empty current lock set proves
-that such a descendant settled. Keep the independent external checkpoint
-mandatory and reject zero high-water indexes. Unrestricted command trees
-need supervisor-owned lifetime evidence before enrollment.
+The pinned AgentOps workspace-run uses a private Linux subreaper. The
+writer intent remains until the foreground process and adopted descendants
+finish, including separate sessions without the original descriptor.
+Unconfirmed cancellation, timeout or supervision failure retains the
+intent. The offline join invokes the installed CLI and checks denial
+during a detached write, followed by successful rehearsal after return.
+This covers command descendants only. Jobs handed to another manager or
+writers outside workspace-run still require their independent settlement
+source. Never synthesize an empty index or infer coverage from inactivity.

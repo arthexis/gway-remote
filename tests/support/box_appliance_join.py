@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import sys
+import time
 import subprocess
 from unittest.mock import patch
 
@@ -13,7 +15,7 @@ from gway_remote.mcp_source_registry import SourceRegistration
 from tests.core.test_box_capture_scope import identity
 from tests.core.test_box_rehearsal import Rehearsal
 
-PIN = "0f28516e4bfc761c2ac13f5e7d418253905f215c"
+PIN = "7581746312ae2870fbd434693147746c87117a39"
 
 
 def main():
@@ -120,6 +122,38 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" -e "agentops_checkout_owner=$(id -
 
             # Substitute only the registry location and access to the root file.
             with patch.object(r, "REGISTRY", registry), patch.object(r, "protected", side_effect=read):
+                # Real installed CLI. A new-session writer without the lock FD
+                # must still exclude capture after the foreground command exits.
+                descendant = """
+import pathlib, time
+root = pathlib.Path.home()
+(root / "ready").touch()
+limit = time.monotonic() + 4
+while not (root / "release").exists():
+    if time.monotonic() > limit:
+        raise SystemExit(9)
+    time.sleep(.01)
+(root / "finished").touch()
+"""
+                launch = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
+                          "sys.argv[1]], start_new_session=True, close_fds=True)")
+                command = workspace[:-1] + [sys.executable, "-c", launch, descendant]
+                with subprocess.Popen(command) as writer:
+                    try:
+                        limit = time.monotonic() + 5
+                        while not (home / "ready").exists():
+                            owner.assertLess(time.monotonic(), limit)
+                            time.sleep(.01)
+                        time.sleep(.15)
+                        owner.assertIsNone(writer.poll())
+                        with owner.assertRaisesRegex(ValueError, "workspace-effect-pending"):
+                            owner.pair(verify, 20)
+                        owner.free()
+                    finally:
+                        (home / "release").touch()
+                    owner.assertEqual(writer.wait(timeout=6), 0)
+                owner.assertTrue((home / "finished").exists())
+                print("Installed workspace-run blocked capture through detached descendant write")
                 owner.pair(verify, 20)
                 owner.free()
                 subprocess.run(workspace, check=True, timeout=10)

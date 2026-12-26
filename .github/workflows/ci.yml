@@ -265,7 +265,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: arthexis/gway-agent-ops
-          ref: 0f28516e4bfc761c2ac13f5e7d418253905f215c
+          ref: 7581746312ae2870fbd434693147746c87117a39
           path: rehearsal/gway-agent-ops
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -288,7 +288,7 @@ jobs:
           persist-credentials: false
       - name: Exercise scoped rehearsal and current writers on disposable state
         run: |
-          test "$(git -C rehearsal/gway-agent-ops rev-parse HEAD)" = 0f28516e4bfc761c2ac13f5e7d418253905f215c
+          test "$(git -C rehearsal/gway-agent-ops rev-parse HEAD)" = 7581746312ae2870fbd434693147746c87117a39
           test "$(git -C rehearsal/gway-repo rev-parse HEAD)" = 0db88a409493437944bba26c3f9ac7b999f581ef
           test "$(git -C rehearsal/gway-lcd-sound rev-parse HEAD)" = bd54d3b79bc678051452fba0eff9045ab0b2317f
           test "$(git -C rehearsal/gway-box rev-parse HEAD)" = 9943f81c7b3e41a8010dfd311e54b0aef5e0ba05
