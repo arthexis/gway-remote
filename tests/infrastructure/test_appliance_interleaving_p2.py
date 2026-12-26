@@ -9,7 +9,7 @@ import re
 import tempfile
 import unittest
 
-from gway_remote.best_effort import appliance_lock
+from gway_remote.best_effort import component_publication
 
 ROOT = Path(__file__).resolve().parents[2]
 APPLIANCE = ROOT / ".github/workflows/appliance-deploy.yml"
@@ -71,19 +71,13 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertEqual(len(set(schedules)), 6)
         self.assertEqual(sum(overlaps(s) for s in schedules), 4)
 
-    def test_shared_group_excludes_backend_appliance_overlap(self):
-        appliance_group = group(APPLIANCE)
-        backend_group = group(BACKEND)
-        self.assertEqual(appliance_group, "gway-001-deployment")
-        self.assertEqual(backend_group, "gway-001-deployment")
-        self.assertEqual(appliance_group, backend_group)
-        schedules = tuple(ordered_interleavings())
-        potential = [s for s in schedules
-                     if overlaps(s) and allowed_schedule(
-                         s, group_a=backend_group, group_b=appliance_group,
-                         lock_a=None, lock_b="appliance.lock")]
-        self.assertEqual(potential, [])
-        # This is a permissive resource model, not an observation of runners.
+    def test_independent_publication_groups(self):
+        text = APPLIANCE.read_text()
+        self.assertNotIn("\nconcurrency:", text)
+        groups = re.findall(r"(?m)^      group: (appliance-[a-z0-9-]+)$", text)
+        self.assertEqual(len(groups), 8)
+        self.assertEqual(len(set(groups)), 8)
+        self.assertNotIn(group(BACKEND), groups)
 
     def test_report_can_overlap_a_publication(self):
         report = REPORT.read_text()
@@ -92,18 +86,13 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertIn("report-bundle", report)
         self.assertNotIn("deploy-batch", report)
 
-    def test_two_appliance_installers_share_flock(self):
-        self.assertIn("with appliance_lock(", BEST_EFFORT.read_text())
+    def test_only_same_component_contends(self):
         with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "appliance.lock"
-            with appliance_lock(path):
-                with self.assertRaises(RuntimeError):
-                    with appliance_lock(path):
-                        pass
-        self.assertFalse(any(
-            overlaps(s) and allowed_schedule(s, lock_a="appliance.lock",
-                                             lock_b="appliance.lock")
-            for s in ordered_interleavings()))
+            with component_publication(d, "ocpp-csms"):
+                with component_publication(d, "ocpp-reports"):
+                    with self.assertRaises(RuntimeError), component_publication(d, "ocpp-csms"):
+                        self.fail("same component published twice")
+            self.assertFalse((Path(d) / "appliance.lock").exists())
 
     def test_backend_install_does_not_take_appliance_flock(self):
         text = BACKEND_DEPLOY.read_text(encoding="utf-8")
@@ -114,7 +103,7 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertIn('ansible-playbook "$ROOT/ansible/playbook.yml"', shell)
         self.assertNotIn("appliance_lock(", text)
         self.assertNotIn("appliance_lock(", shell)
-        self.assertNotIn("appliance.lock", workflow)
+        self.assertNotIn("attempt-ocpp-csms.lock", workflow)
         # The same deploy/prune lock now covers the complete managed
         # backend transaction, but is still not the appliance lock.
         helper = (ROOT / "scripts/operator-deploy-lock.sh").read_text()
@@ -124,7 +113,7 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertIn('operator_deploy_lock_acquire inherited', shell)
         self.assertIn('flock -n 9', helper)
         self.assertLess(workflow.index('operator_deploy_lock_acquire'), workflow.index('deploy(token=local_api_token()'))
-        self.assertNotIn("appliance.lock", helper)
+        self.assertNotIn("attempt-ocpp-csms.lock", helper)
 
     def test_watchtower_autodeploy_lock_is_separate_from_appliance(self):
         text = WATCHTOWER_SH.read_text(encoding="utf-8")
@@ -138,12 +127,7 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertIn("needs: admission", backend)
         self.assertIn("scripts/deploy-backend-pair.py", backend)
         self.assertIn("needs.admission.outputs.deploy == 'true'", backend)
-        self.assertEqual(group(BACKEND), group(APPLIANCE))
-        self.assertFalse(any(
-            overlaps(s) and allowed_schedule(
-                s, group_a=group(BACKEND), group_b=group(APPLIANCE),
-                lock_a="watchtower/deploy.lock", lock_b="appliance.lock")
-            for s in ordered_interleavings()))
+        self.assertNotIn(group(BACKEND), APPLIANCE.read_text())
 
     def test_watch_apply_checks_appliance_only_not_backend(self):
         watcher = WATCH.read_text(encoding="utf-8")
@@ -153,15 +137,12 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertIn("if not _busy():", watcher)
         self.assertIn("_reserve_dispatch(", watcher)
         self.assertIn("dispatch(dispatched)", watcher)
-        # The shared Actions queue handles backend contention after dispatch.
 
-    def test_manual_batch_and_backend_use_same_operator_lock(self):
-        self.assertIn("with transaction(),", BEST_EFFORT.read_text())
-        admission = (ROOT / "gway_remote/canary_deploy.py").read_text()
-        self.assertIn(".local/state/gway-remote/deploy.lock", admission)
-        self.assertFalse(any(
-            overlaps(s) and allowed_schedule(s, lock_a="deploy.lock", lock_b="deploy.lock")
-            for s in ordered_interleavings()))
+    def test_component_publication_preserves_canary_checks(self):
+        text = BEST_EFFORT.read_text()
+        self.assertNotIn("with transaction()", text)
+        self.assertLess(text.index("fcntl.flock("), text.index("publication_checks()"))
+        self.assertLess(text.index("publication_checks()"), text.index("yield handle"))
 
     def test_no_live_exclusivity_or_new_permission_claim(self):
         backend = BACKEND.read_text()
@@ -169,7 +150,7 @@ class InterleavingContractP2Tests(unittest.TestCase):
         self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", backend)
         self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", appliance)
         self.assertEqual(group(BACKEND), "gway-001-deployment")
-        self.assertEqual(group(APPLIANCE), "gway-001-deployment")
+        self.assertNotIn("gway-001-deployment", appliance)
         # Sharing a label doesn't tell us the physical runner count. A P3/P4
         # admission change needs a separate runtime evidence gate.
 

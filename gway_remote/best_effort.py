@@ -1,6 +1,7 @@
 """Plan without exclusivity and serialize only publication transactions."""
 from contextlib import contextmanager
 import fcntl
+import os
 from pathlib import Path
 
 from .canary_deploy import health as canary_health
@@ -8,13 +9,12 @@ from .deployment_progress import batch_progress, failure, stamp
 from .deployment_sound import DeploymentSound, installation_finished
 from .attempt_policy import plan
 from .appliance_publication import begin as begin_publication
-from .attempts import DEFAULT_DIR, read_attempts, mark
+from .attempts import DEFAULT_DIR, read_attempt, read_attempts, mark
 from .github_state import collect, main_head, ci_for_head
 from .installer_output import capture_installation
 from .logs import log_filename, read_log, sanitize
 from .reconcile import TARGETS
 
-LOCK_PATH = DEFAULT_DIR / "appliance.lock"
 INSTALLERS = {
     "ocpp-csms": "deploy_csms",
     "ocpp-reports": "deploy_reports",
@@ -28,29 +28,36 @@ INSTALLERS = {
 
 
 @contextmanager
-def appliance_lock(path=LOCK_PATH):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    from .canary_deploy import transaction
-    with transaction(), path.open("a+") as handle:
+def component_publication(directory, name):
+    """Serialize writes only to this component's invocation and output files."""
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+        raise RuntimeError("installer descriptor capture requires a dedicated process")
+    from .canary_deploy import _validate, publication_checks
+    from .attempts import receipt_path
+    path = receipt_path(directory, name).with_suffix(".lock")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "r+b") as handle:
+        _validate(path, fd)
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError("appliance deployment already active") from exc
-        try:
-            yield handle
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            raise RuntimeError("component deployment already active") from exc
+        _validate(path, fd)
+        publication_checks()
+        yield handle
+        _validate(path, fd)
 
 
 def _check_publication(directory, name, sha, prior):
-    current = read_attempts(directory).get(name)
+    current = read_attempt(directory, name)
     if current != prior and not (current and current["sha"].lower() == sha.lower()
                                  and current.get("status") == "installed"):
         raise RuntimeError("component publication changed during preflight")
 
 
-def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, bypass_quiet=False, retry_failed=False, verify=None, deploy_all=False, target=None):
+def execute(client, now, installers, directory=DEFAULT_DIR, *, bypass_quiet=False, retry_failed=False, verify=None, deploy_all=False, target=None):
     """Call only under a trusted runner. Installer errors are recorded and isolated.
 
     Re-check all main heads before each component. A changing head aborts the
@@ -63,7 +70,6 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
     from .deployment_policy import require_local_deployment
     approved = set(require_local_deployment(target))
     directory = Path(directory)
-    publication = lock_path or directory / "appliance.lock"
     if deploy_all:
         # Explicit --all bypasses the quiet period, never main-branch CI.
         snapshot = tuple((name, repo, main_head(client, repo)) for name, repo in TARGETS
@@ -73,7 +79,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
             started = stamp()
             invoked = False
             try:
-                prior = read_attempts(directory).get(name)
+                prior = read_attempt(directory, name)
                 ci = ci_for_head(client, repo, sha)
                 if ci != "success":
                     results.append({"name": name, "sha": sha, "status": "blocked",
@@ -85,7 +91,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                                     "progress": batch_progress(name, sha, started, "blocked", reason="revision_mismatch"),
                                     "reason": "main SHA changed during deployment"})
                     continue
-                with appliance_lock(publication) as handle:
+                with component_publication(directory, name) as handle:
                     _check_publication(directory, name, sha, prior)
                     canary_health()
                     filename = log_filename(name, sha)
@@ -152,9 +158,9 @@ def execute(client, now, installers, directory=DEFAULT_DIR, lock_path=None, *, b
                for state in snapshot):
             return {"decision": "stale", "reason": "main revision changed",
                     "results": results}
-        with appliance_lock(publication) as handle:
+        with component_publication(directory, name) as handle:
             # Another publisher may have completed during discovery or CI.
-            if read_attempts(directory).get(name) != prior.get(name):
+            if read_attempt(directory, name) != prior.get(name):
                 return {"decision": "stale", "reason": "attempt changed", "results": results}
             canary_health()
             filename = log_filename(name, sha)
@@ -193,7 +199,7 @@ def manual_execute(client, name, sha, installer, directory=DEFAULT_DIR):
     from .deployment_policy import require_local_deployment
     require_local_deployment(name)
     directory = Path(directory)
-    prior = read_attempts(directory).get(name)
+    prior = read_attempt(directory, name)
     repo = dict(TARGETS)[name]
     if main_head(client, repo).lower() != sha.lower():
         raise ValueError("manual SHA must match current main head")
@@ -201,13 +207,13 @@ def manual_execute(client, name, sha, installer, directory=DEFAULT_DIR):
         raise ValueError("manual SHA requires successful main CI")
     if main_head(client, repo).lower() != sha.lower():
         raise ValueError("manual SHA changed during CI check")
-    with appliance_lock(directory / "appliance.lock") as handle:
+    with component_publication(directory, name) as handle:
         _check_publication(directory, name, sha, prior)
         return _run_locked_attempt(name, sha, installer, directory, handle)
 
 
 def _run_locked_attempt(name, sha, installer, directory, handle=None):
-    """Persist one exact installation attempt under the existing appliance lock."""
+    """Persist one exact installation attempt under its component transaction."""
     canary_health()
     filename = log_filename(name, sha)
     mark(name, sha, "started", directory, log=filename)

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from gway_remote import agentops_auto_install as auto
 from gway_remote.attempts import mark, read_attempts
-from gway_remote.best_effort import appliance_lock
+from gway_remote.best_effort import component_publication
 from tests.deployment.test_agentops_auto_admission_903 import SHA, NEW, github, workflow
 
 
@@ -24,7 +24,7 @@ class TestAgentOpsAutoInstall(TestCase):
         self.assertTrue(verify_live)
         self.assertEqual(read_attempts(self.directory)["gway-agent-ops"]["status"], "started")
         with self.assertRaisesRegex(RuntimeError, "already active"):
-            with appliance_lock(self.directory / "appliance.lock"):
+            with component_publication(self.directory, "gway-agent-ops"):
                 pass
         before_install()
         return sha
@@ -51,7 +51,7 @@ class TestAgentOpsAutoInstall(TestCase):
 
     def test_newer_install_during_ci_retains_its_receipt(self):
         def check(*args, **kwargs):
-            with appliance_lock(self.directory / "appliance.lock"):
+            with component_publication(self.directory, "gway-agent-ops"):
                 mark("gway-agent-ops", NEW, "installed", self.directory)
             return {"status": "ready", "ci_run_id": 7}
 
@@ -67,7 +67,7 @@ class TestAgentOpsAutoInstall(TestCase):
                               directory=self.directory)
         assert result["decision"] == "blocked"
         assert read_attempts(self.directory) == {}
-        with appliance_lock(self.directory / "appliance.lock"):
+        with component_publication(self.directory, "gway-agent-ops"):
             with self.assertRaisesRegex(RuntimeError, "already active"):
                 auto.execute(github([workflow()]), SHA, directory=self.directory)
         self.launch.assert_not_called()

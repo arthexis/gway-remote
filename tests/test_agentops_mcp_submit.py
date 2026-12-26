@@ -45,12 +45,12 @@ class AgentSubmitMcpTests(unittest.TestCase):
     def test_resubmission_forwards_fresh_provider_result_during_publication(self):
         import tempfile
         from pathlib import Path
-        from gway_remote.best_effort import appliance_lock
+        from gway_remote.best_effort import component_publication
         results = [{"state": "discarded"}, {"state": "awaiting_dispatch", "at": "provider-time"}]
         with tempfile.TemporaryDirectory() as directory, patch(
                 "gway_remote.best_effort.DEFAULT_DIR", Path(directory)), patch.object(
                 mcp_agent, "call_source_tool", side_effect=results) as call:
-            with appliance_lock(Path(directory) / "appliance.lock"):
+            with component_publication(Path(directory), "gway-agent-ops"):
                 for expected in results:
                     self.assertEqual(mcp_agent.call_tool("agentops__submit", dict(ARGS),
                                                          authorized_scope="execute"), expected)

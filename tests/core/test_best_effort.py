@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from gway_remote.attempts import read_attempts
-from gway_remote.best_effort import appliance_lock, execute, manual_execute
+from gway_remote.best_effort import component_publication, execute, manual_execute
 from gway_remote.reconcile import TARGETS
 
 NOW = datetime(2026, 10, 9, 20, tzinfo=timezone.utc)
@@ -98,8 +98,8 @@ class BestEffortTests(unittest.TestCase):
         execute(self.client, NOW, self.installers(), self.path)
         self.assertNotIn("ocpp-csms", self.calls)
 
-    def test_shared_lock_blocks_concurrent_batch(self):
-        with appliance_lock(self.path / "appliance.lock"):
+    def test_component_transaction_blocks_concurrent_batch(self):
+        with component_publication(self.path, "ocpp-csms"):
             with self.assertRaisesRegex(RuntimeError, "already active"):
                 execute(self.client, NOW, self.installers(), self.path)
 
@@ -116,7 +116,7 @@ class BestEffortTests(unittest.TestCase):
 
     def test_explicit_ci_without_exclusive_publication(self):
         def check(*args):
-            with appliance_lock(self.path / "appliance.lock"):
+            with component_publication(self.path, "ocpp-csms"):
                 return "success"
         with patch("gway_remote.github_state.ci_for_head", side_effect=check):
             name = "ocpp-csms"
@@ -128,7 +128,7 @@ class BestEffortTests(unittest.TestCase):
 
         def raced(client, attempts):
             snapshot = collect(client, attempts)
-            with appliance_lock(self.path / "appliance.lock"):
+            with component_publication(self.path, "ocpp-csms"):
                 mark(snapshot[0].name, SHA, "installed", self.path)
             return snapshot
 
@@ -142,7 +142,7 @@ class BestEffortTests(unittest.TestCase):
         name = "ocpp-csms"
 
         def publish(*args):
-            with appliance_lock(self.path / "appliance.lock"):
+            with component_publication(self.path, "ocpp-csms"):
                 mark(name, "b" * 40, "installed", self.path)
             return "success"
 
@@ -157,8 +157,8 @@ class BestEffortTests(unittest.TestCase):
             manual_execute(self.client, "ocpp-csms", "b" * 40, self.installers()["ocpp-csms"], self.path)
         self.assertEqual(self.calls, [])
 
-    def test_manual_deploy_respects_shared_lock(self):
-        with appliance_lock(self.path / "appliance.lock"):
+    def test_manual_deploy_respects_component_transaction(self):
+        with component_publication(self.path, "ocpp-csms"):
             with self.assertRaisesRegex(RuntimeError, "already active"):
                 manual_execute(self.client, "ocpp-csms", SHA, self.installers()["ocpp-csms"], self.path)
 
@@ -169,6 +169,69 @@ class BestEffortTests(unittest.TestCase):
         execute(self.client, NOW, self.installers(), self.path)
         self.assertEqual(self.calls[-1], "ocpp-csms")
         self.assertEqual(len(self.calls), len(TARGETS) + 1)
+
+
+class ComponentPublicationTests(unittest.TestCase):
+    def test_independent_receipts_and_interrupted_component(self):
+        import json
+        from contextlib import ExitStack
+        from gway_remote.appliance_publication import begin, observe
+        from gway_remote.attempts import mark
+        from gway_remote.logs import log_filename
+        agent, lcd = "gway-agent-ops", "gway-lcd-sound"
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home) / ".local/state/gway-remote"
+            root.mkdir(parents=True)
+            legacy = root / "attempts.json"
+            legacy.write_text(json.dumps({agent: {"sha": "b"*40, "status": "installed"}}))
+            original = legacy.read_bytes()
+            with component_publication(root, agent) as first:
+                mark(agent, SHA, "started", root, log=log_filename(agent, SHA))
+                begin(root, agent, SHA, first)  # interruption before owner return
+                with component_publication(root, lcd) as other:
+                    log = log_filename(lcd, SHA)
+                    mark(lcd, SHA, "started", root, log=log)
+                    returned = begin(root, lcd, SHA, other)
+                    mark(lcd, SHA, "installed", root, log=log)
+                    returned()
+            self.assertEqual(legacy.read_bytes(), original)
+            self.assertEqual(read_attempts(root)[agent]["status"], "started")
+            self.assertEqual(read_attempts(root)[lcd]["status"], "installed")
+            with ExitStack() as stack:
+                native = {"publisher:lcd_sound": (SHA,)}
+                sample = observe(Path(home), ["lcd_sound"], native, stack)
+                self.assertEqual(sample(native)["lcd_sound"][1]["log"], log)
+                with component_publication(root, agent):
+                    self.assertEqual(sample(native)["lcd_sound"][1]["log"], log)
+                with self.assertRaises(RuntimeError), component_publication(root, lcd):
+                    self.fail("concurrent write to observed receipt")
+            with ExitStack() as stack:
+                native = {"publisher:agentops": (SHA,)}
+                with self.assertRaises(ValueError):
+                    observe(Path(home), ["agentops"], native, stack)(native)
+            self.assertFalse((root / "appliance.lock").exists())
+
+    def test_independent_processes_publish_without_overwriting_each_other(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            code = """
+from pathlib import Path
+import sys
+from gway_remote.best_effort import component_publication
+from gway_remote.attempts import mark
+root=Path(sys.argv[1])
+with component_publication(root, 'ocpp-reports'):
+    mark('ocpp-reports', 'b'*40, 'installed', root)
+"""
+            with component_publication(root, "ocpp-csms"):
+                from gway_remote.attempts import mark
+                mark("ocpp-csms", SHA, "started", root)
+                subprocess.run([sys.executable, "-B", "-c", code, home], check=True, timeout=10)
+                mark("ocpp-csms", SHA, "installed", root)
+            self.assertEqual({k: r["sha"] for k, r in read_attempts(root).items()},
+                             {"ocpp-csms": SHA, "ocpp-reports": "b"*40})
 
 
 if __name__ == "__main__":

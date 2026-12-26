@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class QueueTests(unittest.TestCase):
     def test_mutating_workflows(self):
-        for name in ("deploy-backend", "appliance-deploy", "remote", "gway-box-timer-deploy",
+        for name in ("deploy-backend", "remote", "gway-box-timer-deploy",
                      "agentops-status-https-cutover", "aeon-score-deploy", "webos-tv-deploy",
                      "ocpp-simulator-deploy"):
             with self.subTest(name=name):

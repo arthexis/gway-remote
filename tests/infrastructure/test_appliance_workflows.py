@@ -72,7 +72,7 @@ class ApplianceWorkflowTests(unittest.TestCase):
         self.assertIn('mktemp -d "$RUNNER_TEMP/', report)
         self.assertIn('path: ${{ steps.export.outputs.directory }}/', report)
         self.assertIn("github.actor == 'arthexis'", report)
-        self.assertIn("group: gway-001-deployment", deploy)
+        self.assertNotIn("group: gway-001-deployment", deploy)
 
 
 if __name__ == "__main__":

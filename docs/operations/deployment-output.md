@@ -2,7 +2,7 @@
 
 | Producer | Consumer and persistence decision |
 | --- | --- |
-| best_effort.execute (including explicit --all), manual_execute and locked installer verification | attempts.json is fsynced before invoking the installer. The exact log ID, component and full SHA identify the attempt. Scheduled scans never replay a started attempt. A new explicit installation can request the same approved SHA. The terminal mark records the outcome and sanitized failure reason. |
+| best_effort.execute (including explicit --all), manual_execute and locked installer verification | `attempt-<component>.json` is fsynced before invoking the installer. The exact log ID, component and full SHA identify the attempt. Scheduled scans never replay a started attempt. A new explicit installation can request the same approved SHA. The terminal mark records the outcome and sanitized failure reason. |
 | installer_output | A pipe drains inherited stdout and stderr into a 64 KiB tail. Ordinary success needs no output file. A complete line beginning with fatal:, error: or Traceback ( triggers one early checkpoint, even if the installer recovers. A raised exception or catchable interruption saves the final tail if changed. |
 | logs, diagnostics and mobile_deploy_follow | CLI lists receipt IDs and retained artifacts. A component lookup uses the exact current receipt, falling back to receipt text when output is absent. Mobile exposes only allowlisted milestones from the exact 8 KiB suffix. Legacy private files remain readable. |
 | report_bundle, appliance-report and appliance-deploy | On-demand sanitized export keeps the original artifact basename under logs/. A success without output reports none in summary.md and still carries status and SHA in summary.json. Actions appends the summary, uploads the report for 14 days and deploy_failure_issues reads the exported file when present. |
@@ -14,12 +14,27 @@
 ## Explicit installation and concurrency
 
 GitHub discovery and CI checks run outside the publication transaction.
-Each component publishes its own attempt under the existing journal and
-canary protections. An automatic scan abandons stale work if another
+Remote records transport attempts independently in atomic component files.
+A read-only legacy attempts.json supplies entries until their first new attempt.
+Each app remains responsible for activation and rollback. Remote can attest
+only its invocation and verified return. The component transaction covers the
+log, intent and returned evidence. Run installers in separate processes because
+descriptor capture redirects process output. Revision and health checks remain
+mandatory. An automatic scan abandons stale work if another
 invocation changed its receipt while it was checking CI. Only a fresh
 operator request may deliberately reinstall the same approved revision.
 AgentOps discards pending work at each installation cut, including a
 same-revision reinstall. Release rollback does not restore that work.
+
+## Version transition
+
+Drain every old publisher before enabling the new workflow. Mixed generations
+can overwrite a release without seeing each other's attempts. A previous
+global receipt is not proof under the component protocol. A fresh verified
+return is required for observation. Do not retry an ambiguous publication
+automatically. A rollback needs an offline transition of the complete publisher
+and receipt reader set. A legacy reader cannot see new attempts. No existing
+journal is rewritten during migration.
 
 ## Recovery and limits
 

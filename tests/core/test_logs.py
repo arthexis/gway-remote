@@ -53,7 +53,7 @@ class LogTests(unittest.TestCase):
         (self.root / "logs").mkdir()
         (self.root / "logs" / filename).write_text("incomplete output")
         mark(name, "b"*40, "started", self.root, log=filename)
-        prior = (self.root / "attempts.json").read_bytes()
+        prior = (self.root / "attempt-ocpp-csms.json").read_bytes()
         output = self.root / "during"
 
         def sample(directory, **options):
@@ -67,7 +67,7 @@ class LogTests(unittest.TestCase):
              patch("builtins.print"):
             cli.main()
         observe.assert_called_once()
-        self.assertEqual((self.root / "attempts.json").read_bytes(), prior)
+        self.assertEqual((self.root / "attempt-ocpp-csms.json").read_bytes(), prior)
         self.assertFalse(list((output / "logs").iterdir()))
         for path in ("diagnostics.json", "summary.json", "status.json"):
             record = json.loads((output / path).read_text())
