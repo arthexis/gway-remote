@@ -14,7 +14,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: gway-001-deployment
+  group: remote-backend-pair
   cancel-in-progress: false
   queue: max
 
@@ -148,6 +148,10 @@ jobs:
           fi
 
   deploy-watchtower-parallel:
+    concurrency:
+      group: watchtower-gateway-service
+      cancel-in-progress: false
+      queue: max
     needs: [admission, plan]
     if: github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true' && needs.plan.outputs.parallel == 'true'
     runs-on: [self-hosted, Linux, watchtower]
@@ -185,6 +189,10 @@ jobs:
           PUSH_BEFORE: "" # no automatic push predecessor in a manual deployment
 
   deploy-watchtower-sequential:
+    concurrency:
+      group: watchtower-gateway-service
+      cancel-in-progress: false
+      queue: max
     needs: [admission, plan, deploy-local]
     if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.outputs.watchtower_deploy == 'true' && needs.plan.result == 'success' && needs.plan.outputs.parallel == 'false' && needs.deploy-local.result == 'success'
     runs-on: [self-hosted, Linux, watchtower]

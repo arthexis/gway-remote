@@ -30,7 +30,7 @@ class QueueTests(unittest.TestCase):
             (scripts / "operator-deploy-lock.sh").write_text(
                 "operator_deploy_lock_acquire() { echo writer; }\n")
             for phase in raw.split("options: [", 1)[1].split("]", 1)[0].split(", "):
-                read = phase.startswith(("verify-", "preflight-", "inspect-")) and phase != "verify-enable"
+                read = phase == "trace-task-status" or phase.startswith(("verify-", "preflight-", "inspect-")) and phase != "verify-enable"
                 actual = subprocess.check_output(
                     ["bash", "-eu", "-c", 'case "$PHASE" in' + textwrap.dedent(snippet)],
                     cwd=tmp, env={**os.environ, "PHASE": phase}, text=True)
@@ -43,10 +43,32 @@ class QueueTests(unittest.TestCase):
                 policy = raw.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
                 self.assertIn("  queue: max", policy)
                 self.assertIn("  cancel-in-progress: false", policy)
-                self.assertIn("gway-001-deployment", policy)
+                self.assertIn("remote-backend-pair" if name == "deploy-backend" else "watchtower-gateway-service", policy)
                 if name not in ("remote", "appliance-deploy", "deploy-backend"):
                     self.assertLess(raw.index("operator_deploy_lock_acquire"),
                                     raw.index("gway_remote/canary_deploy.py"))
+
+    def test_gateway_publication_scopes(self):
+        workflows = {p.stem: p.read_text() for p in (ROOT / ".github/workflows").glob("*.yml")}
+        def participants(group):
+            return {name for name, raw in workflows.items() if group in raw}
+
+        self.assertFalse(participants("gway-001-deployment"))
+        self.assertEqual(participants("watchtower-odoo-reader"),
+                         {"watchtower-odoo-stage", "watchtower-odoo-local-optin"})
+        service = "watchtower-gateway-service"
+        self.assertEqual(participants(service), {
+            "deploy-backend", "watchtower-odoo-local-optin",
+            "watchtower-routing-window", "agentops-status-https-cutover"})
+        backend = workflows["deploy-backend"]
+        self.assertEqual(backend.count(service), 2)
+        for mode in ("parallel", "sequential"):
+            self.assertIn(f"  deploy-watchtower-{mode}:\n    concurrency:\n      group: {service}\n"
+                          "      cancel-in-progress: false\n      queue: max", backend)
+        https = workflows["agentops-status-https-cutover"]
+        self.assertIn("""contains(fromJSON('["verify-enable","start-worker","stop-worker","restart-v2","restart-v3"]'), inputs.phase) && format('worker-{0}', github.run_id)""", https)
+        self.assertIn("inputs.phase == 'trace-task-status'", https)
+        self.assertIn("format('profile-{0}', github.run_id)", workflows["satellite-runtime-profile"])
 
     def test_independent_application_publications(self):
         for name in ("aeon-score-deploy", "webos-tv-deploy", "ocpp-simulator-deploy",

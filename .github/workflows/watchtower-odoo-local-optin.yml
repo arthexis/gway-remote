@@ -16,6 +16,11 @@ on:
 run-name: Watchtower Odoo read · ${{ inputs.phase }} · ${{ inputs.request_id }}
 permissions:
   contents: read
+concurrency:
+  group: ${{ startsWith(inputs.phase, 'verify') && format('observation-{0}', github.run_id) || 'watchtower-odoo-reader' }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   verify:
     if: >-
@@ -45,7 +50,7 @@ jobs:
       github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main' &&
       contains(fromJSON('["prepare","reconcile","upgrade","upgrade-vehicles","upgrade-quotes","upgrade-blog","upgrade-preview"]'), inputs.phase)
     concurrency:
-      group: gway-001-deployment
+      group: ${{ inputs.phase == 'reconcile' && 'watchtower-gateway-service' || format('reader-{0}', github.run_id) }}
       queue: max
       cancel-in-progress: false
     runs-on: [self-hosted, Linux, ARM64, gway-001]

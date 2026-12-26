@@ -149,7 +149,7 @@ class InterleavingContractP2Tests(unittest.TestCase):
         appliance = APPLIANCE.read_text()
         self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", backend)
         self.assertIn("runs-on: [self-hosted, Linux, ARM64, gway-001]", appliance)
-        self.assertEqual(group(BACKEND), "gway-001-deployment")
+        self.assertEqual(group(BACKEND), "remote-backend-pair")
         self.assertNotIn("gway-001-deployment", appliance)
         # Sharing a label doesn't tell us the physical runner count. A P3/P4
         # admission change needs a separate runtime evidence gate.

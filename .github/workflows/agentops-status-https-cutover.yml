@@ -17,7 +17,7 @@ permissions:
   contents: read
   pull-requests: read
 concurrency:
-  group: ${{ (startsWith(inputs.phase, 'preflight-') || startsWith(inputs.phase, 'inspect-') || (startsWith(inputs.phase, 'verify-') && inputs.phase != 'verify-enable')) && format('observation-{0}', github.run_id) || 'gway-001-deployment' }}
+  group: ${{ (inputs.phase == 'trace-task-status' || startsWith(inputs.phase, 'preflight-') || startsWith(inputs.phase, 'inspect-') || (startsWith(inputs.phase, 'verify-') && inputs.phase != 'verify-enable')) && format('observation-{0}', github.run_id) || contains(fromJSON('["verify-enable","start-worker","stop-worker","restart-v2","restart-v3"]'), inputs.phase) && format('worker-{0}', github.run_id) || 'watchtower-gateway-service' }}
   cancel-in-progress: false
   queue: max
 jobs:
@@ -40,7 +40,7 @@ jobs:
           # verify-enable actually enables the worker. Keep it with writers.
           case "$PHASE" in
             verify-enable) publish=yes ;;
-            preflight-*|inspect-*|verify-*) publish=no ;;
+            trace-task-status|preflight-*|inspect-*|verify-*) publish=no ;;
             *) publish=yes ;;
           esac
           if [ "$publish" = yes ]; then

@@ -1,15 +1,22 @@
 # Deployment admission on gway-001
 
-Backend deployment workflows use the repository concurrency group
-`gway-001-deployment` with maximum queuing and no cancellation of an active
-run. The system-health task has a separate group. Appliance Report uses
+Only paired backend releases use `remote-backend-pair` to keep baseline,
+publication and verification ordered. Both Watchtower publish jobs also
+use `watchtower-gateway-service` during the service transition. Routing
+experiments, HTTPS gateway changes and Odoo reconcile share that service
+scope. Worker-only writes use the local Remote transaction. Odoo stage and
+reader changes use `watchtower-odoo-reader`. Only reconcile needs both.
+These scopes queue writers without cancelling active work. A concurrent
+restart can invalidate an observation. Repeat the read to obtain evidence.
+
+The system-health task has a separate group. Appliance Report uses
 no deployment queue. Each invocation writes its own private directory,
 omits live installer output and skips shared cache publication. A report is
 a set of observations. It cannot authorize a deployment or certify a backup.
 
 The satellite receiver plan and passive Watchtower journal report use the
 unique workflow run ID. They neither wait for nor delay deployment jobs.
-Receiver changes, gateway changes and active routing trials still serialize.
+Receiver writes queue by target. Gateway profile writes use the policy file transaction.
 A plan cannot certify that a later installation is safe. Apply repeats the
 revision and resource checks.
 
