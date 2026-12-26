@@ -48,6 +48,9 @@ class PublicationTests(unittest.TestCase):
         local = (SCRIPTS / "deploy-backend-local.sh").read_text()
         self.assertLess(local.index("operator_deploy_lock_acquire"), local.index("backend_publication.py"))
         self.assertLess(local.index("backend_publication.py"), local.index("deploy(token="))
+        outer = (SCRIPTS / "watchtower-auto-deploy.sh").read_text()
+        self.assertLess(outer.index("operator_deploy_lock_acquire"), outer.index("backend_publication.py"))
+        self.assertLess(outer.index("backend_publication.py"), outer.index("watchtower_mcp_transaction "))
         supervisor = (SCRIPTS / "stage-mcp-runtime.py").read_text().split("def supervised_deploy(")[1]
         self.assertLess(supervisor.index("with existing_deployment_lock"), supervisor.index("backend_publication.py"))
         self.assertLess(supervisor.index("backend_publication.py"), supervisor.index('"ansible-playbook"'))
