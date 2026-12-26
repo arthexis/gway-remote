@@ -10,7 +10,8 @@ import time
 import subprocess
 from unittest.mock import patch
 
-from gway_remote import __main__ as cli, best_effort as batch, box_rehearsal as r
+from gway_remote import __main__ as cli, best_effort as batch
+from tests.support.legacy_box import box_rehearsal as r
 from gway_remote.mcp_source_registry import SourceRegistration
 from tests.core.test_box_capture_scope import identity
 from tests.core.test_box_rehearsal import Rehearsal
@@ -64,7 +65,7 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" -e "agentops_checkout_owner=$(id -
                    GIT_CONFIG_KEY_0="url." + str(source) + ".insteadOf",
                    GIT_CONFIG_VALUE_0="https://github.com/arthexis/gway-agent-ops.git")
         def install(revision):
-            with batch.appliance_lock(directory / "appliance.lock") as handle:
+            with batch.component_publication(directory, "gway-agent-ops") as handle:
                 batch._run_locked_attempt("gway-agent-ops", revision, cli.deploy_agent_ops, directory, handle)
 
         with patch.dict(os.environ, env):
@@ -76,10 +77,10 @@ exec /usr/bin/sudo -n "$FIXTURE_ANSIBLE" "$@" -e "agentops_checkout_owner=$(id -
                 raise
             marker = directory / ".publication-returned-gway-agent-ops"
             row = json.loads(marker.read_bytes())
-            attempt = json.loads((directory / "attempts.json").read_bytes())["gway-agent-ops"]
+            attempt = json.loads((directory / "attempt-gway-agent-ops.json").read_bytes())["gway-agent-ops"]
             owner.assertEqual(row["revision"], PIN)
             owner.assertEqual(attempt["status"], "installed")
-            journal = directory / ".publication-effects"
+            journal = directory / ".publication-effects-gway-agent-ops"
             prefix = row["nonce"] + "."
             owner.assertEqual((journal / (prefix + "operation")).read_bytes(), marker.read_bytes())
             for kind in ("intent", "settled"):
@@ -173,7 +174,7 @@ print("Verified actual privileged publication indexes and refused wrong pins")
                 return subprocess.check_output(["/usr/bin/sudo", "-n", "/usr/bin/cat", str(path)])
 
             def verify():
-                with owner.assertRaises(RuntimeError), batch.appliance_lock(directory / "appliance.lock"):
+                with owner.assertRaises(RuntimeError), batch.component_publication(directory, "gway-agent-ops"):
                     owner.fail("publication not excluded")
                 attempt = subprocess.run(workspace, timeout=5, capture_output=True)
                 owner.assertEqual(attempt.returncode, 1)
@@ -237,4 +238,3 @@ while not (root / "release").exists():
 
 if __name__ == "__main__":
     main()
-

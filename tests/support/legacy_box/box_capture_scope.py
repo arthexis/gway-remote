@@ -16,9 +16,9 @@ import secrets
 import stat
 import time
 
-from . import mcp_deployment_broker as broker
-from .mcp_deployment_resolver import deployment_catalog
-from .mcp_installed_providers import discover_installed_providers
+from gway_remote import mcp_deployment_broker as broker
+from gway_remote.mcp_deployment_resolver import deployment_catalog
+from gway_remote.mcp_installed_providers import discover_installed_providers
 
 
 @dataclass(frozen=True)

@@ -105,10 +105,17 @@ def stage_watchtower(revision, files):
             if state.returncode not in (0, 3, 4):
                 raise RuntimeError("unverified socket state")
             return state.returncode == 0
+        reader_fd = reader_transaction()
         original = socket_active()
-        execute("ansible-playbook", "-i", "localhost,", "-c", "local",
+        # The timeout belongs to the descriptor holder, not its SSH caller.
+        # Load the same pinned helper in this SSH publisher, without its CLI.
+        helper = {"__name__": "odoo_publisher"}
+        exec(SUPERVISOR, helper)
+        helper["publish"](["/usr/bin/python3", "-IB", "-c", SUPERVISOR, str(reader_fd), "100",
+                "ansible-playbook", "-i", "localhost,", "-c", "local",
                 str(source / "ansible/watchtower-read.yml"), "-e", "odoo_target=watchtower",
-                "-e", "odoo_reviewed_transfer=true", "-e", "odoo_revision=" + revision, timeout=100)
+                "-e", "odoo_reviewed_transfer=true", "-e", "odoo_revision=" + revision],
+                reader_fd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if socket_active() != original:
             raise RuntimeError("stage unexpectedly changed active service")
         print("watchtower_odoo_staged=" + revision, flush=True)
@@ -129,7 +136,10 @@ def main():
     files = read_pinned_files(revision)
     # Only verified code bytes cross the established, pinned operator channel.
     # Never forward the GitHub credential, Odoo records, or any runtime secret.
-    code = ("FILES = " + repr(files) + "\n" + Path(__file__).read_text()).encode()
+    source = Path(__file__)
+    guard = source.with_name("odoo_reader_transaction.py").read_text()
+    supervisor = source.with_name("ansible_transaction.py").read_text()
+    code = ("SUPERVISOR = " + repr(supervisor) + "\nFILES = " + repr(files) + "\n" + guard + "\n" + source.read_text()).encode()
     data = execute(*SSH, "/usr/bin/python3 -I - watchtower " + revision, payload=code, timeout=120)
     receipt = "watchtower_odoo_staged=" + revision
     if data.decode().splitlines().count(receipt) != 1:

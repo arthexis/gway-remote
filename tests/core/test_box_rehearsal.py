@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from gway_remote import box_rehearsal as r
+from tests.support.legacy_box import box_rehearsal as r
 from tests.core import test_box_capture_scope as fixture
 
 

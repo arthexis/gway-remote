@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from gway_remote import box_rehearsal as r
+from tests.support.legacy_box import box_rehearsal as r
 
 unit = "box-initial-ci.service"
 op = "publisher:repo"
@@ -33,7 +33,7 @@ def refuse(fn):
 def owner():
     sys.path.insert(0, str(src / "src"))
     from gway_repo import release_guard
-    from gway_remote import box_release_proof, box_writer_runtime
+    from tests.support.legacy_box import box_release_proof, box_writer_runtime
 
     spec = json.loads(input())
     root = Path.home() / ".local/share/gway-repo"

@@ -71,6 +71,11 @@
     daemon_reload: true
   when: mcp_monitor_units.changed
 
+- name: Verify merged monitor policy before enabling its timer
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -IB, /usr/local/libexec/gway-mcp-writer-policy, health-monitor]
+  changed_when: false
+
 - name: Enable the independent MCP monitor timer
   become: true
   ansible.builtin.systemd:

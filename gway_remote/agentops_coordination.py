@@ -1,8 +1,5 @@
-"""Durable internal AgentOps reservation authority; no MCP/public HTTP surface.
-
-A node identity is derived exclusively from the existing pinned SSH route.
-The database is initialized explicitly after all-node quiescence and a
-reviewed historical seed; normal operations never create/reset it.
+"""Authenticated receipt transport. Synthetic dispatch is isolated to the canary.
+Production initializes from validated membership with no dispatch history.
 """
 from __future__ import annotations
 
@@ -11,39 +8,22 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import sqlite3
 import stat
 import subprocess
-import time
 
-from .node_exec_internal_wire import COORDINATION_OPS as OPS
+from .agentops_wire import HEX, TOKEN, NODE, OPS, batch, entry, matches, require
 
-HEX = re.compile(r"[a-f0-9]{64}\Z")
-TOKEN = re.compile(r"[a-f0-9]{32}\Z")
-NODE = re.compile(r"gway-[0-9]{3}\Z")
 MAX_HISTORY = 100000
-MAX_BATCH = 32
-QUOTA_BACKOFF = {'eligible': 60, 'denied': 300, 'unknown': 120}
 CONFIG = Path("/etc/gway-mcp/agentops-coordination.json")
 DATABASE = Path("/var/lib/gway-mcp-exec/agentops-coordination.sqlite3")
-SEED = Path("/etc/gway-mcp/agentops-coordination-seed.json")
 CANARY_CONFIG = CONFIG.with_name("agentops-coordination-canary.json")
 CANARY_DATABASE = DATABASE.with_name("agentops-coordination-canary.sqlite3")
 
 
-def require(ok):
-    if not ok:
-        raise ValueError("agentops_coordination_unavailable")
-
-
 def now():
     return datetime.now(timezone.utc).isoformat()
-
-
-def matches(pattern, value):
-    return type(value) is str and pattern.fullmatch(value) is not None
 
 
 def membership(epoch, members):
@@ -52,67 +32,14 @@ def membership(epoch, members):
             and all(matches(NODE, node) for node in members))
 
 
-def entry(row, *, decision=False):
-    keys = {"repo","identity","token","state"}
-    if type(row) is dict and row.get("kind") == "quota_probe":
-        terminal = row.get("state") == ("released" if decision else "terminal")
-        require(set(row) == keys | {"kind"} | ({"outcome"} if terminal else set())
-                and matches(HEX,row["repo"]) and matches(HEX,row["identity"])
-                and matches(TOKEN,row["token"])
-                and row["state"] in (("reserved","busy","replayed","released") if decision else ("pending","terminal"))
-                and (not terminal or row["outcome"] in QUOTA_BACKOFF))
-        return row
-    require(type(row) is dict and (set(row) == keys or
-            (set(row) == keys | {"kind"} and row["kind"] == "external_repository")
-            or (set(row) == keys | {"issue_key"} and matches(HEX,row["issue_key"])))
-            and matches(HEX,row["repo"]) and matches(HEX,row["identity"])
-            and matches(TOKEN,row["token"])
-            and row["state"] in (("reserved","busy","replayed","released") if decision
-                                 else ("pending","terminal")))
-    return row
-
-
-def batch(rows, *, decision=False):
-    require(type(rows) is list and len(rows) <= MAX_BATCH)
-    for row in rows:
-        entry(row, decision=decision)
-    require(len({r["identity"] for r in rows}) == len(rows))
-    return rows
-
-
-class QuotaScopeDenied(ValueError):
-    """No new grant; a stale request must not block other valid decisions."""
-
-
-def validate_quota_scopes(scopes, members):
-    require(type(scopes) is list and len(scopes) <= 16)
-    seen = set()
-    issues = set()
-    for scope in scopes:
-        require(type(scope) is dict and set(scope) == {
-            "node", "issue_identity", "account_partition", "probe_identity", "expires_at"})
-        require(scope["node"] == "gway-001" and scope["node"] in members and all(matches(HEX, scope[k]) for k in
-                ("issue_identity", "account_partition", "probe_identity")))
-        require(scope["issue_identity"] != scope["probe_identity"]
-                and scope["probe_identity"] not in seen
-                and scope["issue_identity"] not in issues
-                and type(scope["expires_at"]) is str)
-        stamp = datetime.fromisoformat(scope["expires_at"].replace("Z", "+00:00"))
-        require(stamp.tzinfo is not None and stamp.utcoffset().total_seconds() == 0)
-        seen.add(scope["probe_identity"])
-        issues.add(scope["issue_identity"])
-    return scopes
-
-
 class Ledger:
-    def __init__(self, path, *, epoch, members, external_enabled=False, quota_enabled=False, quota_scopes=None):
+    def __init__(self, path, *, epoch, members, external_enabled=False, dispatch_retired=False):
         membership(epoch,members)
         self.path = Path(path)
         self.epoch = epoch
         self.members = sorted(members)
+        self.dispatch_retired = dispatch_retired is True
         self.external_enabled = external_enabled is True
-        self.quota_enabled = quota_enabled is True
-        self.quota_scopes = validate_quota_scopes(quota_scopes if quota_scopes is not None else [], members)
 
     def _check(self, *, exists=True):
         info = self.path.parent.lstat()
@@ -162,9 +89,9 @@ class Ledger:
                 db.execute("ALTER TABLE reservations ADD COLUMN kind TEXT NOT NULL DEFAULT 'issue' CHECK(kind IN ('issue','external_repository'))")
             if "issue_key" not in columns:
                 db.execute("ALTER TABLE reservations ADD COLUMN issue_key TEXT")
-            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS active_issue_key
-                       ON reservations(repo,issue_key)
-                       WHERE state='reserved' AND issue_key IS NOT NULL""")
+            # Legacy issue labels are correlation data only. The exact
+            # invocation identity and external writer checks remain intact.
+            db.execute("DROP INDEX IF EXISTS active_issue_key")
             db.execute("""CREATE TABLE IF NOT EXISTS quota_probes (
                 identity TEXT PRIMARY KEY, account TEXT NOT NULL, node TEXT NOT NULL,
                 token TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('reserved','released')),
@@ -180,6 +107,13 @@ class Ledger:
         finally:
             db.close()
 
+    def _quota_busy(self, db):
+        # Only an isolated legacy transition can own these records. Production
+        # does not interpret, release or reissue AgentOps account effects.
+        if self.dispatch_retired:
+            return False
+        return db.execute("SELECT 1 FROM quota_probes WHERE state='reserved' LIMIT 1").fetchone() is not None
+
     def _inspect_gate(self, operation, token):
         """Observe one committed snapshot, including a freshly seeded ledger."""
         self._check()
@@ -192,11 +126,11 @@ class Ledger:
             tables = dict(db.execute("SELECT lower(name), type FROM sqlite_master "
                                      "WHERE type IN ('table','view')"))
             require(tables.get("reservations") == "table")
-            busy = db.execute("SELECT 1 FROM reservations WHERE state='reserved' LIMIT 1").fetchone()
+            busy = not self.dispatch_retired and db.execute(
+                "SELECT 1 FROM reservations WHERE state='reserved' LIMIT 1").fetchone()
             if "quota_probes" in tables:
                 require(tables["quota_probes"] == "table")
-                quota = db.execute("SELECT 1 FROM quota_probes WHERE state='reserved' LIMIT 1").fetchone()
-                busy = busy or quota
+                busy = self._quota_busy(db) or busy
             gate = "coordination_transition_gate"
             frozen = False
             triggers = dict(db.execute("SELECT lower(name), lower(tbl_name) FROM sqlite_master "
@@ -227,17 +161,19 @@ class Ledger:
                            "BEGIN SELECT RAISE(ABORT,'coordination admission closed'); END")
             owner=db.execute("SELECT token FROM coordination_transition_gate").fetchone()
             require(owner is None or owner["token"]==token)
-            active=sum(db.execute("SELECT count(*) FROM "+table+" WHERE state='reserved'").fetchone()[0]
-                       for table in ("reservations","quota_probes"))
+            active = self._quota_busy(db)
+            if not self.dispatch_retired:
+                active = active or bool(db.execute(
+                    "SELECT 1 FROM reservations WHERE state='reserved' LIMIT 1").fetchone())
             if operation=="freeze":
-                require(active==0)
+                require(not active)
                 db.execute("INSERT OR IGNORE INTO coordination_transition_gate VALUES (1,?)",(token,))
                 return {"frozen":True,"ready":True}
             if operation=="thaw":
                 if owner is not None:
-                    require(active==0)
+                    require(not active)
                     db.execute("DELETE FROM coordination_transition_gate WHERE token=?",(token,))
-                return {"frozen":False,"ready":active==0}
+                return {"frozen":False,"ready":not active}
             raise ValueError("invalid coordination transition operation")
 
     def resolve(self,node,row):
@@ -246,8 +182,8 @@ class Ledger:
         repo,identity,token = row["repo"],row["identity"],row["token"]
         kind = row.get("kind", "issue")
         issue_key = row.get("issue_key")
-        if kind == "quota_probe":
-            return self.resolve_quota(node,row)
+        require(kind != "quota_probe")
+        require(not self.dispatch_retired or row["state"] == "terminal")
         with self.transaction() as db:
             # Migrate legacy ledgers in the same validated transaction. The
             # identity primary key and exact owner/token remain authoritative.
@@ -269,10 +205,8 @@ class Ledger:
                 require(db.execute("SELECT 1 FROM quota_probes WHERE identity=?", (identity,)).fetchone() is None)
                 conflicting = db.execute(
                     """SELECT 1 FROM reservations WHERE repo=? AND state='reserved'
-                       AND (?='external_repository' OR kind='external_repository'
-                            OR issue_key=? OR (issue_key IS NULL AND ? IS NOT NULL)
-                            OR (issue_key IS NOT NULL AND ? IS NULL)) LIMIT 1""",
-                    (repo,kind,issue_key,issue_key,issue_key)).fetchone()
+                       AND (?='external_repository' OR kind='external_repository') LIMIT 1""",
+                    (repo,kind)).fetchone()
                 if conflicting:
                     state="busy"
                 else:
@@ -281,55 +215,6 @@ class Ledger:
                        (identity,repo,node,token,state,created_at,released_at,kind,issue_key)
                        VALUES (?,?,?,?,'reserved',?,NULL,?,?)""",
                        (identity,repo,node,token,now(),kind,issue_key))
-                    state="reserved"
-        return {**row,"state":state}
-
-    def resolve_quota(self,node,row):
-        """Separate account authority; never release an issue/repository claim."""
-        require(node in self.members and row.get("kind")=="quota_probe")
-        entry(row)
-        account,ident,token=row["repo"],row["identity"],row["token"]
-        with self.transaction() as db:
-            old=db.execute("SELECT * FROM quota_probes WHERE identity=?",(ident,)).fetchone()
-            same=bool(old and (old["account"],old["node"],old["token"])==(account,node,token))
-            if row["state"]=="terminal":
-                require(same)
-                outcome=row["outcome"]
-                if old["state"]=="released":
-                    require(old["outcome"]==outcome)
-                else:
-                    stamp=time.time()
-                    db.execute("UPDATE quota_probes SET state='released',outcome=?,released_at=? WHERE identity=?",
-                               (outcome,stamp,ident))
-                    db.execute("""INSERT INTO quota_cooldowns(account,not_before) VALUES (?,?)
-                        ON CONFLICT(account) DO UPDATE SET not_before=MAX(not_before,excluded.not_before)""",
-                        (account,stamp+QUOTA_BACKOFF[outcome]))
-                state="released"
-            elif old:
-                state="reserved" if same and old["state"]=="reserved" else "replayed"
-            else:
-                if not self.quota_enabled:
-                    allowed = False
-                    for scope in self.quota_scopes:
-                        if (scope["node"], scope["account_partition"], scope["probe_identity"]) != (node, account, ident):
-                            continue
-                        if datetime.now(timezone.utc) >= datetime.fromisoformat(scope["expires_at"].replace("Z", "+00:00")):
-                            continue
-                        claim = db.execute("SELECT node,state,kind FROM reservations WHERE identity=?",
-                                           (scope["issue_identity"],)).fetchone()
-                        if claim and (claim["node"], claim["state"], claim["kind"]) == (node, "reserved", "issue"):
-                            allowed = True
-                    if not allowed:
-                        raise QuotaScopeDenied("quota_scope_not_authorized")
-                require(db.execute("SELECT 1 FROM reservations WHERE identity=?",(ident,)).fetchone() is None)
-                cooldown=db.execute("SELECT not_before FROM quota_cooldowns WHERE account=?",(account,)).fetchone()
-                if ((cooldown and time.time()<cooldown[0]) or
-                        db.execute("SELECT 1 FROM quota_probes WHERE account=? AND state='reserved'",(account,)).fetchone()):
-                    state="busy"
-                else:
-                    require(db.execute("SELECT count(*) FROM quota_probes").fetchone()[0]<MAX_HISTORY)
-                    db.execute("INSERT INTO quota_probes VALUES (?,?,?,?,'reserved',NULL,NULL)",
-                               (ident,account,node,token))
                     state="reserved"
         return {**row,"state":state}
 
@@ -352,75 +237,50 @@ def exchange(transport,node,epoch,operation,decisions=None):
     if operation=="agentops_coordination_snapshot":
         require(set(data)=={"epoch","node","intents"})
         return batch(data["intents"])
+    if decisions == []:
+        require(set(data) in ({"epoch","node","applied"},{"epoch","node","applied","dispatch_cut"})
+                and type(data["applied"]) is int and data["applied"]==0)
+        return data.get("dispatch_cut") is True
     require(set(data)=={"epoch","node","applied"} and data["applied"]==len(decisions))
     return data["applied"]
 
 
-def tick(ledger,transport):
-    """One bounded internal poll; no retries of worker launches, no public RPC.
-    A committed grant survives an uncertain response. Re-reading the identical
-    pending intent returns exactly that grant; terminal proof is idempotent.
-    """
+def tick(ledger,transport,*,canary=False):
+    """Only settle pre-cut writers. Quota decisions belong to the provider."""
+    if not canary:
+        # Never infer a remote cut from silence or an empty snapshot.
+        # Only destinations with old evidence need the extra exchange.
+        with ledger.transaction() as db:
+            db.execute("DELETE FROM reservations WHERE state='historical'")
+            remaining={r[0] for r in db.execute("SELECT DISTINCT node FROM reservations")}
     outcomes={}
     for node in ledger.members:
+        if not canary and node not in remaining:
+            outcomes[node]={"state":"ok","intents":0}
+            continue
         try:
             rows=exchange(transport,node,ledger.epoch,"agentops_coordination_snapshot")
             results=[]
-            denied=0
+            unsupported=0
             for row in rows:
-                try:
-                    results.append(ledger.resolve(node,row))
-                except QuotaScopeDenied:
-                    # Preserve the pending intent; do not fabricate a grant.
-                    denied+=1
+                # An older writer can still acknowledge parking with its
+                # original token. Never issue or replay a dispatch grant.
+                if row.get("kind")=="quota_probe" or (not canary and row["state"]!="terminal"):
+                    unsupported+=1
+                    continue
+                results.append(ledger.resolve(node,row))
             if results:
                 exchange(transport,node,ledger.epoch,"agentops_coordination_apply",results)
-            outcomes[node]={"state":"unavailable" if denied else "ok","intents":len(rows)}
-            if denied:
-                outcomes[node]["quota_denied"]=denied
+            if not canary and node in remaining and exchange(
+                    transport,node,ledger.epoch,"agentops_coordination_apply",[]):
+                with ledger.transaction() as db:
+                    db.execute("DELETE FROM reservations WHERE node=?",(node,))
+            outcomes[node]={"state":"unavailable" if unsupported else "ok","intents":len(rows)}
+            if unsupported:
+                outcomes[node]["unsupported"]=unsupported
         except (OSError,ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError):
             outcomes[node]={"state":"unavailable"}
     return outcomes
-
-
-def node_exchange(host,req,*,registrations=None,runner=subprocess.run):
-    """Only called from the fixed trusted SSH receiver, never public federation."""
-    require(matches(NODE,host) and req.get("node")==host and matches(TOKEN,req.get("epoch")))
-    op=req.get("operation")
-    require(op in OPS and set(req)==OPS[op])
-    if op=="agentops_coordination_apply":
-        batch(req["decisions"],decision=True)
-    from .mcp_installed_providers import discover_installed_providers
-    from .mcp_node_providers import _registration
-    reg=_registration(discover_installed_providers() if registrations is None else registrations,"agentops")
-    base=Path.home()/".local/share/gway-agent-ops"
-    # Accept the managed current entrypoint only when it resolves to the
-    # exact revision declared in the trusted provider manifest. Launch the
-    # immutable sibling, never the moving alias.
-    require(type(reg.revision) is str and re.fullmatch(r"[0-9a-f]{40}",reg.revision) is not None)
-    expected=base/"releases"/reg.revision/"bin"/"agent-mcp"
-    registered=Path(reg.executable)
-    require(registered in (expected,base/"current/bin/agent-mcp"))
-    require(expected.resolve(strict=True)==expected and registered.resolve(strict=True)==expected)
-    require(expected.is_file() and not expected.is_symlink() and os.access(expected,os.X_OK))
-    exe=expected.with_name("agent")
-    require(exe.is_file() and not exe.is_symlink() and os.access(exe,os.X_OK))
-    if op in ("agentops_receipt_query","agentops_receipt_apply"):
-        from .agentops_producer_receipts import validate_wire
-        validate_wire(req)
-        data={k:v for k,v in req.items() if k not in ("node","request_id","operation")}
-        data["operation"]="receipt-query" if op.endswith("query") else "receipt-apply"
-    else:
-        data={"operation":"snapshot" if op.endswith("snapshot") else "apply","epoch":req["epoch"]}
-        if op.endswith("apply"):
-            data["decisions"]=req["decisions"]
-    result=runner([str(exe),"coordination-exchange"],input=json.dumps(data),
-                  text=True,capture_output=True,check=False,timeout=8,cwd="/",
-                  env={"HOME":str(Path.home()),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"})
-    require(result.returncode==0 and len(result.stdout)<=32768)
-    result=json.loads(result.stdout)
-    require(type(result) is dict and result.get("epoch")==req["epoch"] and result.get("node")==host)
-    return result
 
 
 def load_config(path=CONFIG):
@@ -438,7 +298,9 @@ def load_config(path=CONFIG):
             and type(data.get("external_repository_leases", False)) is bool
             and type(data.get("quota_probe_coordination", False)) is bool)
     membership(data["epoch"],data["members"])
-    validate_quota_scopes(data.get("quota_probe_scopes", []), data["members"])
+    # Accept retired configuration keys on upgrade, never consult them.
+    data.pop("quota_probe_scopes",None)
+    data.pop("quota_probe_coordination",None)
     return data
 
 
@@ -452,32 +314,19 @@ def main():
     parser.add_argument("--canary",action="store_true")
     args=parser.parse_args()
     cfg=load_config(CANARY_CONFIG if args.canary else CONFIG)
-    require(not args.canary or not cfg.get("quota_probe_scopes"))
     ledger=Ledger(CANARY_DATABASE if args.canary else DATABASE,
-                  epoch=cfg["epoch"],members=cfg["members"],
-                  external_enabled=cfg.get("external_repository_leases", False),
-                  quota_enabled=cfg.get("quota_probe_coordination", False),
-                  quota_scopes=cfg.get("quota_probe_scopes", []))
+                  epoch=cfg["epoch"],members=cfg["members"],dispatch_retired=not args.canary,
+                  external_enabled=args.canary and cfg.get("external_repository_leases",False))
     if args.counts:
         print(json.dumps(ledger.counts(),sort_keys=True))
         return 0
-    if args.initialize and args.canary:
-        ledger.initialize([])
-        print(json.dumps({"initialized":True,"history_count":0,"canary":True}))
-        return 0
     if args.initialize:
-        info=SEED.lstat()
-        require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022
-                and info.st_nlink==1 and info.st_size<=8*1024*1024)
-        seed=json.loads(SEED.read_text())
-        require(type(seed) is dict and set(seed)=={"schema","epoch","members","history"}
-                and seed["schema"]==1 and seed["epoch"]==cfg["epoch"] and seed["members"]==cfg["members"])
-        ledger.initialize(seed["history"])
-        print(json.dumps({"initialized":True,"history_count":len(seed["history"])}))
+        ledger.initialize([])
+        print(json.dumps({"initialized":True,"history_count":0,"canary":args.canary}))
         return 0
     from .watchtower_exec_service import load_service
     service=load_service()
-    result=tick(ledger,service.relay.transport)
+    result=tick(ledger,service.relay.transport,canary=args.canary)
     if not args.canary:
         from .agentops_producer_receipts import poll_configured
         receipts=poll_configured(service,ledger.epoch,ledger.members)

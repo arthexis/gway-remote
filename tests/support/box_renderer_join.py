@@ -6,7 +6,8 @@ import shutil
 import subprocess
 import tempfile
 
-from gway_remote import box_capture_scope as scope, lcd_sound_deploy as lcd
+from gway_remote import lcd_sound_deploy as lcd
+from tests.support.legacy_box import box_capture_scope as scope
 
 
 def run(*args):

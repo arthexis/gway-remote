@@ -1,3 +1,6 @@
+import json
+import sys
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,6 +45,70 @@ class LogTests(unittest.TestCase):
         self.assertNotIn("supersecret", exported)
         self.assertNotIn("private", (output / "status.json").read_text())
         self.assertIn("[REDACTED]", exported)
+
+    def test_report_cli_during_installation(self):
+        from gway_remote import __main__ as cli, report_bundle, status
+        name = "ocpp-csms"
+        filename = log_filename(name, "b"*40)
+        (self.root / "logs").mkdir()
+        (self.root / "logs" / filename).write_text("incomplete output")
+        mark(name, "b"*40, "started", self.root, log=filename)
+        prior = (self.root / "attempt-ocpp-csms.json").read_bytes()
+        output = self.root / "during"
+
+        def sample(directory, **options):
+            self.assertTrue(options["for_report"])
+            return status.status(self.root, probe=lambda _: None, **options)
+
+        with patch.object(sys, "argv", ["gway_remote", "report-bundle", "--output", str(output)]), \
+             patch.object(report_bundle, "status", side_effect=sample) as observe, \
+             patch("gway_remote.diagnostics._systemd", return_value={}), \
+             patch("gway_remote.diagnostics.read_log", side_effect=AssertionError("unbound log read")), \
+             patch("builtins.print"):
+            cli.main()
+        observe.assert_called_once()
+        self.assertEqual((self.root / "attempt-ocpp-csms.json").read_bytes(), prior)
+        self.assertFalse(list((output / "logs").iterdir()))
+        for path in ("diagnostics.json", "summary.json", "status.json"):
+            record = json.loads((output / path).read_text())
+            item = next(row for row in record["components"] if row["name"] == name)
+            self.assertEqual(item["installation"], "unknown")
+            self.assertIsNone(item["log"])
+            if path == "diagnostics.json":
+                self.assertEqual(item["diagnosis"], "unknown")
+                self.assertEqual(item["recent_installer_log"], "")
+
+    def test_report_drops_health_when_the_release_moves(self):
+        name = "ocpp-csms"
+        revision = "a"*40
+
+        def probe(target):
+            nonlocal revision
+            if target == name:
+                revision = "b"*40
+            return True
+
+        output = self.root / "race"
+        with patch("gway_remote.status.installed_revision",
+                   side_effect=lambda target: revision if target == name else None), \
+             patch("gway_remote.diagnostics._systemd", return_value={}):
+            bundle(output, self.root, probe=probe)
+        rows = json.loads((output / "status.json").read_text())["components"]
+        item = next(row for row in rows if row["name"] == name)
+        self.assertEqual(item["health"], "unknown")
+        self.assertIsNone(item["installed_sha"])
+        self.assertIsNone(item["deployment_evidence"]["activated_revision"])
+
+    def test_report_rejects_log_from_another_attempt(self):
+        filename = log_filename("ocpp-csms", "a"*40)
+        (self.root / "logs").mkdir()
+        (self.root / "logs" / filename).write_text("different attempt")
+        mark("ocpp-csms", "b"*40, "failed", self.root, log=filename)
+        output = self.root / "race"
+        with patch("gway_remote.diagnostics._systemd", return_value={}):
+            bundle(output, self.root, probe=lambda _: None)
+        self.assertFalse(list((output / "logs").iterdir()))
+        self.assertNotIn("different attempt", (output / "diagnostics.json").read_text())
 
     def test_invalid_component(self):
         with self.assertRaises(ValueError):

@@ -160,4 +160,3 @@ def sample(sources, writers, plan, native, deadline):
             unit = manager(entry["unit"], deadline) if entry["unit"] is not None else None
             result[operation] = digest([row, programs, state, unit])
     return result
-

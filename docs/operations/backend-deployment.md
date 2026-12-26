@@ -23,10 +23,12 @@ runner remains the sole ordinary installer transport; independent read-only
 SSH verification remains unchanged. Historical push-based receipts and the
 previous compatibility planner remain inspectable, not new deploy triggers.
 
-The workflow-level concurrency group and existing operator/backup maintenance
-lock serialize installation. Even an explicit request defers when the
-maintenance boundary is held, and the verified installers retain rollback,
-local health and exact-revision gates. No new credentials or sudo rules.
+Both targets own their installation and rollback. Inside the local
+transaction each accepts the same SHA or a descendant of its active
+revision. The controller also checks the previous publication receipt.
+Watchtower checks after the supervisor takes over. Missing ancestry or
+a divergent release fails closed. Recovery of an interrupted transaction
+remains local. A failed joint check does not undo a newer deployment.
 
 All operator paths validate the same effective-account deployment lock and
 revalidate the original inode after supervisor handoff. Both the operator
@@ -50,8 +52,7 @@ markers are diagnostic, not a successful deployment receipt.
 ## Deployment authority and retries
 
 GitHub Actions is the exclusive ordinary production deployment authority. Launch
-the existing workflow manually as shown above. The concurrency group serializes explicit releases;
-existing installer locks and recovery journals remain authoritative. The hosted admission binds the exact reviewed SHA to the workflow attempt;
+the existing workflow manually as shown above. Independent requests can overlap. Existing installer locks and recovery journals remain authoritative. The hosted admission binds the exact reviewed SHA to the workflow attempt;
 local installers and recovery checks retain their existing authorization,
 locking and health gates. The Watchtower installer copies the admitted, clean runner checkout locally
 into its disposable transaction tree, instead of cloning the current main tip.

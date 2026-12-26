@@ -234,7 +234,7 @@ jobs:
           done
 
   owner-maintenance-boundary:
-    name: Exact owner maintenance boundary / disposable offline fixture
+    name: Legacy client compatibility and native publication / offline fixture
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -252,6 +252,7 @@ jobs:
           ref: 3792887cd3461a1842a5ccf6f2309f77908739e6
           path: csms-contract-fixture
           persist-credentials: false
+      - run: python3 -m unittest tests.core.test_broker_generation tests.core.test_reservation_retirement
       - name: Acquire CSMS fixture dependencies before network isolation
         run: |
           python3 -m venv "$RUNNER_TEMP/owner-fixture-venv"

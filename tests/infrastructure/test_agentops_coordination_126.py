@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock, patch
 
-from gway_remote import agentops_coordination as c
+from gway_remote import agentops_coordination as c, agentops_wire as wire
 from gway_remote.node_exec_protocol import serve_one
 
 EPOCH="a"*32
@@ -54,10 +54,14 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(self.ledger.resolve(NODES[0],intent(HIST))["state"],"replayed")
         self.assertEqual(self.ledger.counts(),{"historical":1,"released":1,"reserved":1})
 
-    def test_issue_scope_admits_two_issues_but_one_owner_per_issue(self):
+    def test_same_issue_concurrent_invocations_keep_distinct_receipts(self):
         first = {**intent("1"*64, "1"*32), "issue_key": "a"*64}
         duplicate = {**intent("2"*64, "2"*32), "issue_key": "a"*64}
         other = {**intent("3"*64, "3"*32), "issue_key": "b"*64}
+        with sqlite3.connect(self.path) as db:
+            if "issue_key" not in {row[1] for row in db.execute("PRAGMA table_info(reservations)")}:
+                db.execute("ALTER TABLE reservations ADD COLUMN issue_key TEXT")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS active_issue_key ON reservations(repo,issue_key) WHERE state='reserved' AND issue_key IS NOT NULL")
         gate = Barrier(2)
         def attempt(pair):
             node, row = pair
@@ -65,27 +69,27 @@ class CoordinationTests(unittest.TestCase):
             return self.ledger.resolve(node, row)
         with ThreadPoolExecutor(max_workers=2) as pool:
             admitted = list(pool.map(attempt, zip(NODES, [first, duplicate])))
-        self.assertEqual(sorted(row["state"] for row in admitted), ["busy", "reserved"])
+        self.assertEqual(sorted(row["state"] for row in admitted), ["reserved", "reserved"])
         winner = next(i for i, row in enumerate(admitted) if row["state"] == "reserved")
         self.assertEqual(self.ledger.resolve(NODES[1-winner], other)["state"], "reserved")
         rival = [first, duplicate][1-winner]
         # Terminal evidence for the other issue cannot release the winning claim.
         self.assertEqual(self.ledger.resolve(NODES[1-winner], {**other, "state": "terminal"})["state"], "released")
-        self.assertEqual(self.ledger.resolve(NODES[1-winner], rival)["state"], "busy")
+        self.assertEqual(self.ledger.resolve(NODES[1-winner], rival)["state"], "reserved")
         claim = {**admitted[winner], "state": "terminal"}
         with self.assertRaises(ValueError):
             self.ledger.resolve(NODES[winner], {**claim, "issue_key": "b"*64})
         self.assertEqual(self.ledger.resolve(NODES[winner], claim)["state"], "released")
         self.assertEqual(self.ledger.resolve(NODES[1-winner], rival)["state"], "reserved")
 
-    def test_legacy_and_repo_wide_claims_do_not_cross_issue_cutover(self):
+    def test_legacy_metadata_does_not_exclude_issues_but_external_writers_still_conflict(self):
         legacy = intent("1"*64, "1"*32)
         scoped = {**intent("2"*64, "2"*32), "issue_key": "a"*64}
         self.assertEqual(self.ledger.resolve(NODES[0], legacy)["state"], "reserved")
-        self.assertEqual(self.ledger.resolve(NODES[1], scoped)["state"], "busy")
+        self.assertEqual(self.ledger.resolve(NODES[1], scoped)["state"], "reserved")
         self.assertEqual(self.ledger.resolve(NODES[0], {**legacy, "state": "terminal"})["state"], "released")
         self.assertEqual(self.ledger.resolve(NODES[1], scoped)["state"], "reserved")
-        self.assertEqual(self.ledger.resolve(NODES[0], intent("3"*64, "3"*32))["state"], "busy")
+        self.assertEqual(self.ledger.resolve(NODES[0], intent("3"*64, "3"*32))["state"], "reserved")
         external = {**intent("4"*64, "4"*32), "kind": "external_repository"}
         enabled = c.Ledger(self.path, epoch=EPOCH, members=NODES, external_enabled=True)
         self.assertEqual(enabled.resolve(NODES[0], external)["state"], "busy")
@@ -125,10 +129,10 @@ class CoordinationTests(unittest.TestCase):
                     data={"node":node,"epoch":EPOCH,"applied":len(p["decisions"])}
                 return {"node":node,"request_id":p["request_id"],"result":data}
         wire=Wire()
-        self.assertEqual(c.tick(self.ledger,wire)[NODES[0]]["state"],"unavailable")
+        self.assertEqual(c.tick(self.ledger,wire,canary=True)[NODES[0]]["state"],"unavailable")
         self.assertEqual(self.ledger.counts()["reserved"],1)
         wire.fail=False
-        self.assertEqual(c.tick(self.ledger,wire)[NODES[0]]["state"],"ok")
+        self.assertEqual(c.tick(self.ledger,wire,canary=True)[NODES[0]]["state"],"ok")
         self.assertEqual(self.ledger.counts()["reserved"],1)
 
     def test_node_exchange_managed_current_requires_exact_registered_revision(self):
@@ -152,25 +156,25 @@ class CoordinationTests(unittest.TestCase):
         runner=Mock(return_value=SimpleNamespace(returncode=0,stdout=json.dumps(reply)))
         reg=SimpleNamespace(revision=revision,executable=str(current/"bin/agent-mcp"))
         with patch.object(c.Path,"home",return_value=home), patch("gway_remote.mcp_node_providers._registration",return_value=reg):
-            self.assertEqual(c.node_exchange(NODES[0],req,registrations=[],runner=runner),reply)
+            self.assertEqual(wire.node_exchange(NODES[0],req,registrations=[],runner=runner),reply)
             self.assertEqual(runner.call_args.args[0],[str(old/"agent"),"coordination-exchange"])
             reg.executable=str(old/"agent-mcp")
-            self.assertEqual(c.node_exchange(NODES[0],req,registrations=[],runner=runner),reply)
+            self.assertEqual(wire.node_exchange(NODES[0],req,registrations=[],runner=runner),reply)
             reg.executable=str(current/"bin/agent-mcp")
             current.unlink()
             current.symlink_to(new.parent,target_is_directory=True)
             runner.reset_mock()
             with self.assertRaises(ValueError):
-                c.node_exchange(NODES[0],req,registrations=[],runner=runner)
+                wire.node_exchange(NODES[0],req,registrations=[],runner=runner)
             reg.executable=str(new/"agent-mcp")
             with self.assertRaises(ValueError):
-                c.node_exchange(NODES[0],req,registrations=[],runner=runner)
+                wire.node_exchange(NODES[0],req,registrations=[],runner=runner)
             runner.assert_not_called()
 
     def test_node_verb_not_public_and_requires_relay(self):
         req={"operation":"agentops_coordination_snapshot","node":NODES[0],
              "request_id":"e"*32,"epoch":EPOCH}
-        with patch("gway_remote.node_exec_protocol.require_account"), patch("gway_remote.agentops_coordination.node_exchange",return_value={"ok":True}) as call:
+        with patch("gway_remote.node_exec_protocol.require_account"), patch("gway_remote.agentops_wire.node_exchange",return_value={"ok":True}) as call:
             with self.assertRaises(PermissionError):
                 serve_one(json.dumps(req).encode(),hostname=NODES[0],trusted_relay=False)
             call.assert_not_called()
@@ -178,6 +182,11 @@ class CoordinationTests(unittest.TestCase):
             call.assert_called_once_with(NODES[0],req)
             with self.assertRaises(ValueError):
                 serve_one(json.dumps({**req,"command":"anything"}).encode(),hostname=NODES[0],trusted_relay=True)
+
+    def test_quota_wire_matches_supported_outcomes(self):
+        self.assertEqual(wire.QUOTA_OUTCOMES, {"eligible","denied","unknown"})
+        with self.assertRaises(ValueError):
+            wire.entry({**intent(),"kind":"quota_probe","state":"terminal","outcome":"invalid"})
 
     def test_wire_correlation_and_bound_input(self):
         transport=Mock()
@@ -236,45 +245,43 @@ class ExternalClaims(unittest.TestCase):
         self.assertEqual(disabled.resolve(NODES[0],{**external,"state":"terminal"})["state"],"released")
 
 
-class ScopedQuotaTests(unittest.TestCase):
+class IndependentDestinationTests(unittest.TestCase):
     def setUp(self):
-        from datetime import datetime, timedelta, timezone
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path=Path(tmp.name)/"state.sqlite3"
-        self.scope={"node":NODES[0],"issue_identity":IDENT,"account_partition":"7"*64,
-                    "probe_identity":"8"*64,
-                    "expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()}
-        self.ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_scopes=[self.scope])
+        self.ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES)
         self.ledger.initialize([])
         self.probe={**intent("8"*64,token="9"*32,repo="7"*64),"kind":"quota_probe"}
 
-    def test_exact_issue_claim_and_single_probe(self):
-        with self.assertRaises(ValueError):
-            self.ledger.resolve(NODES[0],self.probe)
-        claim=self.ledger.resolve(NODES[0],intent())
-        for node,row in [(NODES[1],self.probe),(NODES[0],{**self.probe,"repo":"6"*64}),
-                         (NODES[0],{**self.probe,"identity":"5"*64})]:
-            with self.assertRaises(ValueError):
-                self.ledger.resolve(node,row)
-        self.assertEqual(self.ledger.resolve(NODES[0],self.probe)["state"],"reserved")
-        # Existing global authority is unchanged; same account still exclusive.
-        broad=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True)
-        self.assertEqual(broad.resolve(NODES[1],{**self.probe,"identity":"5"*64})["state"],"busy")
-        revoked=c.Ledger(self.path,epoch=EPOCH,members=NODES)
-        self.assertEqual(revoked.resolve(NODES[0],{**self.probe,"state":"terminal","outcome":"eligible"})["state"],"released")
-        self.assertEqual(self.ledger.resolve(NODES[0],self.probe)["state"],"replayed")
-        self.assertEqual(self.ledger.resolve(NODES[0],{**claim,"state":"pending"})["state"],"reserved")
+    def seed_old_account(self,ledger):
+        with ledger.transaction() as db:
+            db.execute("INSERT INTO quota_probes VALUES (?,?,?,?,'reserved',NULL,NULL)",
+                       (self.probe["identity"],self.probe["repo"],NODES[1],self.probe["token"]))
 
-    def test_expired_or_released_issue_denied(self):
-        claim=self.ledger.resolve(NODES[0],intent())
-        expired=c.Ledger(self.path,epoch=EPOCH,members=NODES,
-                         quota_scopes=[{**self.scope,"expires_at":"2000-01-01T00:00:00Z"}])
-        with self.assertRaises(ValueError):
-            expired.resolve(NODES[0],self.probe)
-        self.ledger.resolve(NODES[0],{**claim,"state":"terminal"})
-        with self.assertRaises(ValueError):
-            self.ledger.resolve(NODES[0],self.probe)
+    def test_clean_start_and_cut_preserve_only_account_authority(self):
+        fresh=self.path.with_name("fresh.db")
+        with patch.object(c,"DATABASE",fresh), patch.object(c,"load_config",return_value={
+                "epoch":EPOCH,"members":NODES}), patch("sys.argv",["coordination","--initialize"]):
+            self.assertEqual(c.main(),0)
+            with self.assertRaises(FileExistsError):
+                c.main()
+        ledger=c.Ledger(fresh,epoch=EPOCH,members=NODES,external_enabled=True)
+        ledger.resolve(NODES[0],{**intent(),"kind":"external_repository"})
+        self.seed_old_account(ledger)
+        self.assertEqual(ledger.counts(),{"reserved":1})
+        class Empty:
+            def invoke(self,p):
+                data={"node":p["node"],"epoch":EPOCH}
+                if p["operation"].endswith("snapshot"):
+                    data["intents"]=[]
+                else:
+                    data.update(applied=0,dispatch_cut=True)
+                return {"node":p["node"],"request_id":p["request_id"],"result":data}
+        c.tick(ledger,Empty())
+        self.assertEqual(ledger.counts(),{})
+        with ledger.transaction() as db:
+            self.assertEqual(db.execute("SELECT state FROM quota_probes").fetchone()[0],"reserved")
 
     def test_denied_pending_does_not_block_independent_ack(self):
         self.ledger.resolve(NODES[0],intent())
@@ -291,12 +298,71 @@ class ScopedQuotaTests(unittest.TestCase):
                     data={"node":node,"epoch":EPOCH,"applied":len(p["decisions"])}
                 return {"node":node,"request_id":p["request_id"],"result":data}
         result=c.tick(self.ledger,Wire())
-        self.assertEqual(result[NODES[0]]["quota_denied"],1)
-        self.assertEqual(applied,[{**other,"state":"reserved"}])
-        self.assertEqual(self.ledger.counts()["reserved"],2)
+        self.assertEqual(result[NODES[0]]["unsupported"],2)
+        self.assertEqual(applied,[])
+        self.assertEqual(self.ledger.counts(),{"reserved":1})
 
-    def test_scope_rejects_other_node_and_duplicate_issue(self):
-        for scopes in ([{**self.scope,"node":NODES[1]}],
-                       [self.scope,{**self.scope,"probe_identity":"5"*64}]):
-            with self.assertRaises(ValueError):
-                c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_scopes=scopes)
+    def test_independent_cut_orders_and_lost_reply(self):
+        old=c.Ledger(self.path,epoch=EPOCH,members=NODES,external_enabled=True)
+        writer={**intent(),"kind":"external_repository"}
+        old.resolve(NODES[0],writer)
+        old.resolve(NODES[1],intent("f"*64,repo="1"*64))
+        current=c.Ledger(self.path,epoch=EPOCH,members=NODES,dispatch_retired=True)
+        # Gateway transitions preserve account effects without waiting on a destination.
+        token="a"*32
+        self.assertTrue(current.transition_gate("owner",token)["ready"])
+        current.transition_gate("freeze",token)
+        current.transition_gate("thaw",token)
+        self.seed_old_account(current)
+        self.assertTrue(current.transition_gate("owner",token)["ready"])
+        with self.assertRaises(ValueError):
+            current.resolve(NODES[0],writer)
+
+        class Mixed:
+            confirmed={NODES[1]}
+            pending=[{**writer,"state":"terminal"}]
+            lost=False
+            def invoke(self,p):
+                node=p["node"]
+                data={"node":node,"epoch":EPOCH}
+                if p["operation"].endswith("snapshot"):
+                    data["intents"]=self.pending if node==NODES[0] else []
+                elif p["decisions"]:
+                    self.receipt=p["decisions"]
+                    self.pending=[]
+                    data["applied"]=len(p["decisions"])
+                else:
+                    data["applied"]=0
+                    if node in self.confirmed:
+                        if self.lost:
+                            raise OSError("lost cut reply")
+                        data["dispatch_cut"]=True
+                return {"node":node,"request_id":p["request_id"],"result":data}
+        wire=Mixed()
+        c.tick(current,wire)
+        self.assertEqual(wire.receipt,[{**writer,"state":"released"}])
+        self.assertEqual(current.counts(),{"released":1})
+        wire.confirmed.add(NODES[0])
+        wire.lost=True
+        self.assertEqual(c.tick(current,wire)[NODES[0]]["state"],"unavailable")
+        self.assertEqual(current.counts(),{"released":1})
+        wire.lost=False
+        c.tick(current,wire)
+        self.assertEqual(current.counts(),{})
+        self.assertTrue(current.transition_gate("owner",token)["ready"])
+
+    def test_gateway_replacement_carries_legacy_evidence_without_granting(self):
+        current=c.Ledger(self.path,epoch=EPOCH,members=NODES,dispatch_retired=True)
+        self.seed_old_account(current)
+        token="d"*32
+        for action in ("freeze","status","thaw"):
+            self.assertTrue(current.transition_gate(action,token)["ready"])
+        with current.transaction() as db:
+            self.assertEqual(db.execute("SELECT state FROM quota_probes").fetchone()[0],"reserved")
+            db.execute("UPDATE quota_probes SET token='broken'")
+        self.assertTrue(current.transition_gate("owner",token)["ready"])
+        current.transition_gate("freeze",token)
+        current.transition_gate("thaw",token)
+        with current.transaction() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,token FROM quota_probes").fetchone()),
+                             ("reserved","broken"))

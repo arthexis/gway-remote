@@ -1,8 +1,7 @@
 """Read-only, exact-revision admission for the AgentOps 001 deployment.
 
 No checkout, installer, receipt mutation or node operation lives here.
-The caller must hold the existing appliance lock and use the admitted SHA
-with the canonical installer. A receipt is not permission to deploy later.
+Run discovery before publication. Recheck the attempt and revision at launch. A receipt is not permission to deploy later.
 """
 from __future__ import annotations
 

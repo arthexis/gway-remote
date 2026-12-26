@@ -94,8 +94,7 @@ class ApplianceGeneratorP2Tests(unittest.TestCase):
             old = skeleton.read_text()
             for before, after in (
                 ("  issues: write\n", "  issues: write\n  actions: write\n"),
-                ("  group: gway-001-deployment\n", "  group: elsewhere\n"),
-                ("  cancel-in-progress: false\n", "  cancel-in-progress: true\n"),
+                ("$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT", "shared"),
                 ("retention-days: 14", "retention-days: 30"),
                 ("gway-001-deploy-report-", "unreviewed-public-report-"),
             ):
@@ -120,6 +119,7 @@ class ApplianceGeneratorP2Tests(unittest.TestCase):
         self.assertNotIn("  ocpp_simulator:\n", text)
         for name in EXPECTED:
             self.assertEqual(text.count("deploy-batch --all --target " + name), 1)
+            self.assertEqual(text.count("group: appliance-" + name + "\n      cancel-in-progress: false\n      queue: max"), 1)
 
     def test_dag_guard_and_stage_only_are_preserved(self):
         text = render_workflow()
@@ -145,7 +145,7 @@ class ApplianceGeneratorP2Tests(unittest.TestCase):
     def test_runner_secret_permissions_report_and_retention(self):
         text = render_workflow()
         self.assertIn("permissions:\n  contents: read\n  issues: write\n", text)
-        self.assertIn("concurrency:\n  group: gway-001-deployment\n  cancel-in-progress: false\n", text)
+        self.assertNotIn("gway-001-deployment", text)
         self.assertIn("if os.environ['REQUEST_ACTOR'] != 'arthexis':", text)
         self.assertIn("if node != 'gway-001':", text)
         self.assertIn("require_local_deployment(", text)

@@ -631,7 +631,7 @@ class SSHTransport:
         self._run = run
 
     def invoke(self, payload, *, deadline=None):
-        from .agentops_coordination import OPS as COORDINATION_OPS
+        from .node_exec_internal_wire import COORDINATION_OPS
         if type(payload) is not dict or payload.get("operation") not in {"power_summary","periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
             raise ValueError("invalid node operation")
         fields = {"power_summary":{"operation","node","request_id"},
@@ -707,23 +707,10 @@ class SSHTransport:
         timeout = PROFILE_RPC_SECONDS if payload["operation"] in (
             "runtime_profiles", "submit_profile", "result_profile", "cancel_profile") else 15
         if payload["operation"] in ("provider_read", "provider_call"):
-            from .mcp_provider_deadlines import ssh_read_deadline
-
-            policy = ssh_read_deadline(payload.get("provider"), payload.get("tool"))
-            if policy is not None:
-                timeout = policy.ssh_seconds
+            from .mcp_provider_deadlines import ssh_timeout
+            timeout = ssh_timeout(payload["operation"], payload.get("provider"), payload.get("tool"))
         if payload['operation'] == 'observer_provision_install':
             timeout = 70
-        # The node's 30s PDF stdio budget includes initialization; allow
-        # additional declaration discovery and SSH transport margin.
-        if (payload["operation"] in ("provider_call", "provider_read")
-                and payload.get("provider") == "odoo"
-                and payload.get("tool") == "quotation_pdf"):
-            timeout = 45
-        if (payload["operation"] == "provider_call" and payload.get("provider") == "android"
-                and payload.get("tool") == "scenario_run"):
-            from .android_execution_contract import SSH_SECONDS
-            timeout = SSH_SECONDS
         from .mcp_provider_delivery import (
             MAX_REPLY_BYTES, NodeReplyTooLarge, ProviderSSHExit, gateway_receipt,
             reply_limit, reply_state, reviewed_operation, ssh_hint,

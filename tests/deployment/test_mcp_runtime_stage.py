@@ -74,7 +74,12 @@ class MCPRuntimeStageTests(unittest.TestCase):
                     patch.object(STAGE, "recovery_receipt", calls.receipt):
                 self.assertTrue(STAGE.reconcile_watchtower(self.prefix, self.root))
             self.assertEqual([c[0] for c in calls.mock_calls],
-                             ["transition_locked", "run", "run", "run", "transition_locked", "receipt"])
+                             ["transition_locked", "run", "run", "run", "run", "transition_locked", "receipt"])
+            commands = [call.args[0] for call in calls.run.call_args_list]
+            self.assertEqual(commands[0][1], "daemon-reload")
+            self.assertEqual(commands[1][2:], ["/usr/local/libexec/gway-mcp-writer-policy",
+                                              "--restore", "gateway", "link"])
+            self.assertEqual([cmd[1] for cmd in commands[2:]], ["restart", "restart"])
             self.assertEqual(calls.transition_locked.call_args_list[0].args[:4],
                              (self.prefix, "rollback", previous, record["token"]))
             self.assertEqual(calls.transition_locked.call_args_list[1].args[:4],

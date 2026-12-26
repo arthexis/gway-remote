@@ -1,3 +1,23 @@
+# Production cutover
+
+Upgrade destinations and Watchtower in either order. Each destination
+cuts its own pending requests during installation. Active checkout writes
+remain protected locally. Watchtower never grants old dispatch requests.
+It may acknowledge a terminal release only with the original token.
+
+For a node with old records, an empty decision batch on the pinned route
+asks whether the local cut completed. Only explicit confirmation from that
+node and epoch removes its rows. Silence, an empty snapshot and a lost
+reply never count. No new dispatch depends on cleanup. Retired rows do
+not block gateway updates. AgentOps owns quota policy, observation, pacing and resume
+evidence. Remote never requests, authorizes or settles a quota probe.
+Legacy account records remain inert during replacement. Retired quota
+settings grant no authority. Only AgentOps needs updating for local reads.
+A destination with an old binary still requiring grants must upgrade its
+own reader. No corresponding Watchtower upgrade is required.
+
+## Historical dispatch protocol
+
 # Native Watchtower AgentOps coordination (#126)
 
 The protected GitHub ref alternative is abandoned: private branch protection
@@ -141,15 +161,22 @@ and explicit root delegation. Limit four watches per tick.
 
 With the general quota gate still false, the root-managed Watchtower
 coordination configuration may contain `quota_probe_scopes` (at most 16).
+Only a pending probe on the pinned node channel may carry issue_identity.
+AgentOps checks its local acceptance, watch, producer receipt, account and
+live policy before attesting that identity and again before the read.
+The relay compares the identity against the exact unexpired configured
+scope. A missing identity requires the original live authorization described above. A scoped probe remains scoped
+even if general probing is enabled. Drain outstanding account effects
+before changing versions. A missing or outdated peer fails closed.
+
 Each entry pins `node`, `issue_identity`, `account_partition`,
 `probe_identity` (existing wire hashes), and UTC `expires_at`.
 The current ledger epoch is implicit in its validated configuration.
-Only a new probe matching all three wire identities and an existing
-reserved ordinary issue claim on that node can be granted before expiry.
+Only a new probe matching all three wire identities on the pinned node can be granted before expiry.
 The existing account exclusivity, cooldown, token, replay and release
 checks remain authoritative. Expiry/revocation never releases or replays
 an existing grant; exact terminal settlement remains possible.
-No new wire fields, transport verbs, public routes or general pickup.
+No new transport verbs, public routes or general pickup.
 Provisioning requires separately approved matching node and Watchtower
 configuration; do not activate this in the existing mailbox-only canary.
 

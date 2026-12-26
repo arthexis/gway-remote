@@ -1,4 +1,4 @@
-"""Reviewed deadlines and telemetry for selected public reads over pinned SSH."""
+"""Reviewed transport budgets. Provider arguments never select or enlarge limits."""
 
 from dataclasses import dataclass
 
@@ -28,3 +28,35 @@ def ssh_read_deadline(provider, tool):
     if type(provider) is str and type(tool) is str:
         return _SSH_READ_DEADLINES.get((provider, tool))
     return None
+
+# Exceptions are scoped to the public tool identity. None means the ordinary
+# transport limit. Keep exceptional budgets out of discovery and authorization.
+_STDIO_SECONDS = {
+    ("odoo", "customer_vehicle_batch_apply"): 25,
+    ("odoo", "crm_opportunity_create"): 28,
+    ("odoo", "crm_opportunity_update"): 28,
+    ("odoo", "crm_opportunity_stage_move"): 28,
+    ("odoo", "quotation_pdf"): 30,
+    ("android", "release_status"): 18,
+}
+
+
+def stdio_timeout(provider, tool, scope, ssh_deadline):
+    if (provider, tool) == ("android", "scenario_run"):
+        from .android_execution_contract import STDIO_SECONDS
+        return STDIO_SECONDS
+    if ssh_deadline is not None:
+        return ssh_deadline.stdio_seconds
+    if (provider, tool, scope) == ("repo", "context", "read"):
+        return 18
+    return _STDIO_SECONDS.get((provider, tool))
+
+
+def ssh_timeout(operation, provider, tool):
+    if operation == "provider_call" and (provider, tool) == ("android", "scenario_run"):
+        from .android_execution_contract import SSH_SECONDS
+        return SSH_SECONDS
+    if (provider, tool) == ("odoo", "quotation_pdf"):
+        return 45
+    policy = ssh_read_deadline(provider, tool)
+    return policy.ssh_seconds if policy else 15

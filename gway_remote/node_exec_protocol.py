@@ -201,7 +201,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     if op in COORDINATION_OPS:
         if trusted_relay is not True:
             raise PermissionError("coordination_requires_trusted_relay")
-        from .agentops_coordination import node_exchange
+        from .agentops_wire import node_exchange
         return {"node":host,"request_id":rid,"result":node_exchange(host,req)}
     if op in OWNER_OPS:
         if trusted_relay is not True:

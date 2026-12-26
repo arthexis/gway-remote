@@ -4,8 +4,10 @@ After=network-online.target
 [Service]
 Type=simple
 User=gway-mcp-auth
+CapabilityBoundingSet=
 Group=gway-mcp-read
 EnvironmentFile=/etc/gway-mcp-gateway/link.env
+ExecStartPre=/usr/bin/python3 -IB /usr/local/libexec/gway-mcp-writer-policy link
 ExecStart=/usr/bin/python3 -I /opt/gway-mcp/current/run.py mcp_link_http --database /var/lib/gway-mcp-auth/credentials.sqlite3 --port 19012
 Restart=on-failure
 RestartSec=5

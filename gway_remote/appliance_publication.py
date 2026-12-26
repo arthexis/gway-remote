@@ -62,11 +62,11 @@ def begin(directory, name, revision, handle):
     """Before invoking the owner. An exception cannot settle this intent."""
     if name not in COMPONENTS.values():
         return lambda: None
-    from .attempts import read_attempts
-    lock = directory / "appliance.lock"
+    from .attempts import read_attempt, receipt_path
+    lock = receipt_path(directory, name).with_suffix(".lock")
     owner = identity(lock, handle, "WRITE")
     nonce = secrets.token_hex(16)
-    started = read_attempts(directory)[name]
+    started = read_attempt(directory, name)
     require(started["status"] == "started" and started["sha"] == revision.lower())
     data = dict(schema=2, uid=os.geteuid(), node=os.uname().nodename,
                 boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(), component=name, revision=revision.lower(), nonce=nonce,
@@ -82,7 +82,7 @@ def begin(directory, name, revision, handle):
     sync(directory)
 
     from .box_release_proof import directory as fingerprint, file
-    journal = directory / ".publication-effects"
+    journal = directory / (".publication-effects-" + name)
     journal.mkdir(mode=0o700, exist_ok=True)
     sync(directory)
     fingerprint(journal)
@@ -94,7 +94,7 @@ def begin(directory, name, revision, handle):
         # Only this invocation can publish its return. Other unresolved
         # generations remain visible even after a subsequent success.
         require(identity(lock, handle, "WRITE") == owner)
-        result = read_attempts(directory)[name]
+        result = read_attempt(directory, name)
         require(result["status"] == "installed" and result["sha"] == revision.lower()
                 and result["log"] == started["log"])
         require(os.path.samestat(original, path.lstat()) and path.lstat().st_nlink == 1
@@ -112,7 +112,8 @@ def inspect(directory, app, revision, stream):
     """A synchronous return is checked against current independent release evidence."""
     from .box_release_proof import file, names
     name = COMPONENTS[app]
-    key = identity(directory / "appliance.lock", stream, "READ")
+    from .attempts import receipt_path
+    key = identity(receipt_path(directory, name).with_suffix(".lock"), stream, "READ")
     require(not any(p.startswith(".publication-pending-" + name + "-") for p in names(directory)))
     data = file(directory / (".publication-returned-" + name))
     row = json.loads(data)
@@ -122,12 +123,12 @@ def inspect(directory, app, revision, stream):
             and re.fullmatch(r"[a-f0-9-]{36}", row["boot"])
             and row["schema"] == 2 and row["component"] == name and row["lock"] == key
             and re.fullmatch("[0-9a-f]{32}", row["nonce"]) and row["revision"] == revision)
-    journal = directory / ".publication-effects"
+    journal = directory / (".publication-effects-" + name)
     prefix = row["nonce"] + "."
     require(file(journal / (prefix + "operation")) == data)
     for kind in ("intent", "settled"):
         require(file(journal / (prefix + kind)) == index(data, kind))
-    attempt = json.loads(file(directory / "attempts.json"))[name]
+    attempt = json.loads(file(receipt_path(directory, name)))[name]
     require(attempt["status"] == "installed" and attempt["sha"] == revision
             and attempt["log"] == row["log"] and "error" not in attempt)
     return row, attempt
@@ -138,18 +139,20 @@ def observe(home, apps, native, stack):
     if not apps:
         return lambda _: {}
     directory = home / ".local/state/gway-remote"
-    lock = directory / "appliance.lock"
-    fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    stream = stack.enter_context(os.fdopen(fd, "rb"))
-    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    first = identity(lock, stream, "READ")
+    from .attempts import receipt_path
     require(len(set(apps)) == len(apps) and set(apps) <= COMPONENTS.keys()
             and all("publisher:" + app in native for app in apps))
+    streams = {}
+    for app in sorted(apps):
+        lock = receipt_path(directory, COMPONENTS[app]).with_suffix(".lock")
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        stream = stack.enter_context(os.fdopen(fd, "rb"))
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        identity(lock, stream, "READ")
+        streams[app] = stream
 
     def sample(releases):
-        require(identity(lock, stream, "READ") == first)
-        return {app: inspect(directory, app, releases["publisher:" + app][0], stream)
+        return {app: inspect(directory, app, releases["publisher:" + app][0], streams[app])
                 for app in apps}
 
     return sample
-

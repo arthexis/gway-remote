@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (github.event.action == 'system-health' || github.event_name == 'workflow_dispatch') && 'remote-system-health' || 'gway-001-deployment' }}
+  group: ${{ (github.event.action == 'system-health' || github.event_name == 'workflow_dispatch') && 'remote-system-health' || (github.event.action == 'lcd-sound-deploy' && 'appliance-gway-lcd-sound' || 'appliance-ocpp-csms') }}
   cancel-in-progress: false
   queue: max
 

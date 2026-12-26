@@ -8,7 +8,7 @@ watchtower_mcp_transaction() {
   operator=$(id -un)
   # The installed root helpers and playbooks must come from the pinned tree.
   git -C "$1" diff --quiet "$2" -- scripts/stage-mcp-runtime.py \
-    scripts/mcp-deployment-receipt.py ansible/playbooks/watchtower-mcp-supervisor.yml \
+    scripts/verify-mcp-writer.py scripts/mcp-deployment-receipt.py ansible/playbooks/watchtower-mcp-supervisor.yml \
     deploy/mcp-bearer/gway-mcp-boot-reconciliation.service deploy.sh scripts/watchtower-mcp-transaction.sh scripts/operator-deploy-lock.sh || exit 3
   if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
      [ -L /opt/gway-mcp/.runtime-transition.json ]; then

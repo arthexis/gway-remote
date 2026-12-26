@@ -90,7 +90,10 @@ fingerprint. No Bastian activation/health inference (stage is not active).
   `appliance_watch --apply` busy check and its limitations. **All tests use
   isolated files/mocks; no real runner, host, GitHub dispatch or install.**
 
-## Known concurrency gap — requires separate operational evidence
+## Historical concurrency model at P2
+
+The following groups describe the prior implementation. For the current
+deployment queue and independent report see [deployment admission](operations/canary-deployment-queue.md).
 
 - `appliance-deploy.yml` and `appliance-report.yml` use the Actions
   concurrency group `gway-001-appliance`.
