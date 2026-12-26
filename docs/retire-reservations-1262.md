@@ -279,3 +279,9 @@ Older readers cannot see the new per-application pending receipts.
 LCD and CSMS workflow calls use their existing appliance queues. Receiver
 installation runs per satellite. Gateway mutation continues to serialize
 with other writers of its service configuration.
+
+The AgentOps HTTPS cutover runs inspections, preflight and read-only
+verification outside gateway publication. Each still checks the approved
+runner, revision, health and phase evidence. The verify-enable step changes
+worker activation and therefore remains a writer. A read during a change
+can fail and must never trigger a retry of the mutation.

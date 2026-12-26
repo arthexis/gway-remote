@@ -15,6 +15,27 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class QueueTests(unittest.TestCase):
+    def test_https_reads_do_not_wait_for_publication(self):
+        import textwrap
+        raw = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
+        group = raw.split("concurrency:\n  group: ", 1)[1].splitlines()[0]
+        self.assertIn("inputs.phase != 'verify-enable'", group)
+        for prefix in ("verify-", "preflight-", "inspect-"):
+            self.assertIn(f"startsWith(inputs.phase, '{prefix}')", group)
+        snippet = raw.split('          case "$PHASE" in', 1)[1].split(
+            "          python3 -IB gway_remote/canary_deploy.py", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp) / "scripts"
+            scripts.mkdir()
+            (scripts / "operator-deploy-lock.sh").write_text(
+                "operator_deploy_lock_acquire() { echo writer; }\n")
+            for phase in raw.split("options: [", 1)[1].split("]", 1)[0].split(", "):
+                read = phase.startswith(("verify-", "preflight-", "inspect-")) and phase != "verify-enable"
+                actual = subprocess.check_output(
+                    ["bash", "-eu", "-c", 'case "$PHASE" in' + textwrap.dedent(snippet)],
+                    cwd=tmp, env={**os.environ, "PHASE": phase}, text=True)
+                self.assertEqual(actual.strip(), "" if read else "writer", phase)
+
     def test_mutating_workflows(self):
         for name in ("deploy-backend", "agentops-status-https-cutover"):
             with self.subTest(name=name):
