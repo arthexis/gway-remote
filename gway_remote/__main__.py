@@ -324,6 +324,9 @@ def deploy_lcd_sound(sha: str) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["broker-history"]:
+        from .broker_history import main as history_main
+        raise SystemExit(history_main(sys.argv[2:]))
     if sys.argv[1:2] == ["agentops-status-channel"]:
         from .agentops_status_channel import worker_main
         raise SystemExit(worker_main(sys.argv[2:]))
