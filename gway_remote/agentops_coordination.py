@@ -303,9 +303,20 @@ class Ledger:
                             continue
                         if datetime.now(timezone.utc) >= datetime.fromisoformat(scope["expires_at"].replace("Z", "+00:00")):
                             continue
-                        # The authenticated destination attests its accepted invocation.
-                        if row.get("issue_identity") == scope["issue_identity"]:
-                            allowed = True
+                        if "issue_identity" in row:
+                            # An explicit mismatch is never eligible for fallback.
+                            allowed = row["issue_identity"] == scope["issue_identity"]
+                        else:
+                            # An older destination cannot attest local acceptance.
+                            # Only its already-authorized, still-live invocation
+                            # can support this exact one-shot probe. No grants
+                            # are created, refreshed or issued by this lookup.
+                            allowed = db.execute(
+                                """SELECT 1 FROM reservations
+                                   WHERE identity=? AND node=? AND kind='issue'
+                                   AND state='reserved'""",
+                                (scope["issue_identity"],node)).fetchone() is not None
+                        break
                     if not allowed:
                         raise QuotaScopeDenied("quota_scope_not_authorized")
                 require(db.execute("SELECT 1 FROM reservations WHERE identity=?",(ident,)).fetchone() is None)

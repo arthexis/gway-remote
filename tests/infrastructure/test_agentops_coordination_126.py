@@ -256,6 +256,35 @@ class ScopedQuotaTests(unittest.TestCase):
         self.ledger.initialize([])
         self.probe={**intent("8"*64,token="9"*32,repo="7"*64),"kind":"quota_probe"}
 
+    def test_older_destination_requires_live_exact_authorization(self):
+        current=c.Ledger(self.path,epoch=EPOCH,members=NODES,dispatch_retired=True,
+                         quota_scopes=[self.scope])
+        with self.assertRaises(c.QuotaScopeDenied):
+            current.resolve(NODES[0],self.probe)
+        original=self.ledger.resolve(NODES[0],intent())
+        with current.transaction() as db:
+            before=tuple(db.execute("SELECT * FROM reservations").fetchone())
+        for node,probe in [(NODES[1],self.probe),
+                           (NODES[0],{**self.probe,"issue_identity":"5"*64}),
+                           (NODES[0],{**self.probe,"repo":"4"*64}),
+                           (NODES[0],{**self.probe,"identity":"3"*64})]:
+            with self.assertRaises(c.QuotaScopeDenied):
+                current.resolve(node,probe)
+        self.assertEqual(current.resolve(NODES[0],self.probe)["state"],"reserved")
+        with current.transaction() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM reservations")],[before])
+        current.resolve(NODES[0],{**original,"state":"terminal"})
+        current.resolve(NODES[0],{**self.probe,"state":"terminal","outcome":"unknown"})
+        self.assertEqual(current.resolve(NODES[0],self.probe)["state"],"replayed")
+
+    def test_older_destination_cannot_use_released_or_foreign_evidence(self):
+        original=self.ledger.resolve(NODES[1],intent())
+        for phase in ("foreign","released"):
+            if phase=="released":
+                self.ledger.resolve(NODES[1],{**original,"state":"terminal"})
+            with self.assertRaises(c.QuotaScopeDenied):
+                self.ledger.resolve(NODES[0],self.probe)
+
     def test_exact_destination_acceptance_and_single_probe(self):
         scoped={**self.probe,"issue_identity":IDENT}
         for node,row in [(NODES[0],self.probe),(NODES[1],scoped),

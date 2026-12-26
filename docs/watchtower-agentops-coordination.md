@@ -17,7 +17,11 @@ can settle a pending withdrawal using the original token. It cannot initiate
 a second read on that account during the transition.
 
 Old binaries requiring central grants cannot start new coordinated work
-until locally upgraded. Scoped quota probes need both wire implementations.
+until locally upgraded. An older destination may finish an already
+authorized scoped probe. Its pinned node, live issue identity, account,
+probe and expiry must match the existing delegation. This lookup cannot
+create or extend dispatch authority. A supplied but mismatched identity
+always fails. An older relay cannot validate a new local-only acceptance.
 An unsupported message fails closed. Never infer permission from a timeout.
 Only the isolated synthetic canary uses issue-grant exchanges.
 
@@ -175,7 +179,7 @@ Only a pending probe on the pinned node channel may carry issue_identity.
 AgentOps checks its local acceptance, watch, producer receipt, account and
 live policy before attesting that identity and again before the read.
 The relay compares the identity against the exact unexpired configured
-scope. An old issue grant is never evidence. A scoped probe remains scoped
+scope. A missing identity requires the original live authorization described above. A scoped probe remains scoped
 even if general probing is enabled. Drain outstanding account effects
 before changing versions. A missing or outdated peer fails closed.
 
