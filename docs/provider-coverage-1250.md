@@ -59,3 +59,62 @@ Offline regression command
 
 A passing run establishes the fixture contract only. Keep the existing broker
 refusal in place until the real owner proofs are implemented and reviewed.
+
+## Composition checkpoint after #1251
+
+Only the tests under tests/support and tests/core implement this model.
+There is no runtime registration, change to maintenance_broker_idle, cleanup,
+permission or proposed deployment. A successful synthetic series leaves
+all historical decisions unchanged. In particular, the regression with
+27 terminal records lacking cleanup and one accepted record still refuses
+admission and checks every original byte.
+
+The fixture in tests/support/held_provider_set.py requires the existing
+executor gate, takes the broker transition exclusion and a **synthetic**
+registry publication lock, then enters native contexts in sorted owner order.
+Each provider takes its own locks once in its own dependency order. The
+review plan binds owner, registration, generation, each device/inode and
+lock mode, independently of the list of writers returned by the reader.
+The model checks Linux whole-file locks held by the fixture process. Missing,
+duplicate or extra registrations and writers fail. Every effect needs an
+explicit observation for each writer. A replay, deadline, lost gate, changed
+boot or caught failure poisons the series. Exit checks run before reverse
+unwind. No sample is reusable or authorizes any action.
+
+Run the hermetic suite with
+
+    python3 -m pytest tests/core/test_held_provider_set.py tests/core/test_broker_transition_fence.py
+
+For an additional offline check, use an isolated non-root account with three
+independently reviewed, pristine public source checkouts. Run from Remote
+with absolute checkout paths in the order shown. This imports test code and
+provider modules, so never use untrusted paths or an appliance.
+
+    python3 -B -m tests.support.provider_checkout_smoke REPO LCD_SOUND AGENTOPS
+
+The script verifies exact commits and cleanliness before imports. It uses
+Repo #30 inventory, LCD/Sound #153 observation_lock and AgentOps #255's
+disposable owner boundary plus the existing release lock. It checks real
+kernel contention in temporary directories and requires rejection of the
+partial interface. It does not exercise a real manager or release, run
+installation, query databases or fetch code. Normal CI needs no other
+checkout. Only the synthetic five-owner test supplies complete-shaped rows.
+
+### Remaining evidence before a production design review
+
+| Scope | Independent proof still required |
+| --- | --- |
+| Remote | Authenticate the whole registry and capture selection, including undeclared and external writers. Control publication, already running legacy workers, queued tasks and namespaces continuously. Authenticate boot, process start and generation, actual code and account, lease expiry and delegated lock ownership. |
+| Repo | Verify operator and privileged Ansible callers use the supervisor. Bind active manifest, rollback, interrupted staging, external prune, workspace writers and surviving children. |
+| LCD/Sound | Verify service protocol on supported managers, transitions and descendants, direct and privileged publishers, restart obligations, runtime writers and leases. A shared observation lock must never grant nested writer authority. |
+| AgentOps | Retain independent dispatch, background and lease proof. Bind native release and unit observations, complete payload, build, prune, publication and durable activation/rollback settlement after crashes. |
+| Aeon Score | Authenticate full release and rollback, banks, job ownership, uploads, receipts, upgrades, orphan units, cgroups and detached renderers under admission then render exclusion. |
+| Odoo | Fence direct Ansible, privileged CLI publication, jobs and service transitions. Prove durable migration/rollback and native database and filestore consistency together where in scope. |
+
+Kernel lock snapshots cannot detect every unlock/relock between samples.
+The reviewed provider must retain the original descriptors without gaps.
+A production verifier also needs a trusted outer timeout for stuck readers,
+a complete dependency order, independent discovery of writers and proof of
+state continuity through capture and release. No inventory of synthetic
+writers, caller-supplied boot string or absence of activity proves those
+properties. Unknown historical outcomes stay unknown.
