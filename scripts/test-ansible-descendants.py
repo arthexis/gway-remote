@@ -65,7 +65,7 @@ try:
         [sys.executable, "-c", "import os,sys; from pathlib import Path; "
          "Path(sys.argv[1]).write_text(str(os.getpid())); os.execv(sys.executable,sys.argv[2:])",
          str(Path(folder) / 'parent'), sys.executable, "-IB", script, number, "15", *sys.argv[4:]],
-        fd, start_new_session=True)
+        fd)
 except subprocess.CalledProcessError:
     sys.exit(125)
 """
@@ -290,6 +290,10 @@ ExecStart=/usr/bin/touch {state}/started
                     admitted = True
                 except SystemExit:
                     admitted = False
+                if admitted != change.startswith("Environment="):
+                    subprocess.run(["systemctl", "show", "--all",
+                                    "--property=LoadState,NeedDaemonReload,User,NoNewPrivileges,ProtectSystem,ReadWritePaths,BindPaths,ExecStartPre,CapabilityBoundingSet,StateDirectory,LogsDirectory,CacheDirectory,ConfigurationDirectory",
+                                    unit], check=True)
                 assert admitted == change.startswith("Environment="), change
                 if admitted:
                     sudo("systemctl", "start", unit)

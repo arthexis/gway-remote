@@ -48,7 +48,7 @@ def publish(command, fd, **options):
     os.fstat(fd)
     adopt_orphans()
     try:
-        subprocess.run(command, pass_fds=(fd,), check=True, **options)
+        subprocess.run(command, pass_fds=(fd,), check=True, start_new_session=True, **options)
     finally:
         unfinished = drain()
     if unfinished:
