@@ -68,7 +68,12 @@ class QueueTests(unittest.TestCase):
         self.assertIn("inputs.phase == 'node-apply' && format('receiver-{0}', inputs.node)", satellite)
         self.assertIn("inputs.phase == 'node-plan' && format('observation-{0}', github.run_id)", satellite)
         routing = (ROOT / ".github/workflows/watchtower-routing-window.yml").read_text()
-        self.assertIn("inputs.operation == 'status_concurrency' && format('observation-{0}', github.run_id)", routing)
+        group = routing.split("concurrency:\n  group: ", 1)[1].splitlines()[0]
+        for operation in ("status_concurrency","ssh_compare","https_compare","outbound_https_canary"):
+            self.assertIn(f"inputs.operation == '{operation}'", group)
+        for operation in ("routing_window","ssh_reuse_trial","ssh_warm_status_trial","ssh_warm_navigation_trial"):
+            self.assertNotIn(operation, group)
+        self.assertIn("format('observation-{0}', github.run_id)", group)
 
     def test_admission_under_lock_after_wait(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(gate, "local", return_value=True), \

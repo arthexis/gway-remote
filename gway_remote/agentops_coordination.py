@@ -264,16 +264,15 @@ class Ledger:
             elif old:
                 state="reserved" if same and old["state"]=="reserved" else "replayed"
             else:
-                if not self.quota_enabled:
+                if not self.quota_enabled or "issue_identity" in row:
                     allowed = False
                     for scope in self.quota_scopes:
                         if (scope["node"], scope["account_partition"], scope["probe_identity"]) != (node, account, ident):
                             continue
                         if datetime.now(timezone.utc) >= datetime.fromisoformat(scope["expires_at"].replace("Z", "+00:00")):
                             continue
-                        claim = db.execute("SELECT node,state,kind FROM reservations WHERE identity=?",
-                                           (scope["issue_identity"],)).fetchone()
-                        if claim and (claim["node"], claim["state"], claim["kind"]) == (node, "reserved", "issue"):
+                        # The authenticated destination attests its accepted invocation.
+                        if row.get("issue_identity") == scope["issue_identity"]:
                             allowed = True
                     if not allowed:
                         raise QuotaScopeDenied("quota_scope_not_authorized")
@@ -287,6 +286,7 @@ class Ledger:
                     db.execute("INSERT INTO quota_probes VALUES (?,?,?,?,'reserved',NULL,NULL)",
                                (ident,account,node,token))
                     state="reserved"
+        row = {k:v for k,v in row.items() if k != "issue_identity"}
         return {**row,"state":state}
 
     def counts(self):

@@ -256,32 +256,28 @@ class ScopedQuotaTests(unittest.TestCase):
         self.ledger.initialize([])
         self.probe={**intent("8"*64,token="9"*32,repo="7"*64),"kind":"quota_probe"}
 
-    def test_exact_issue_claim_and_single_probe(self):
-        with self.assertRaises(ValueError):
-            self.ledger.resolve(NODES[0],self.probe)
-        claim=self.ledger.resolve(NODES[0],intent())
-        for node,row in [(NODES[1],self.probe),(NODES[0],{**self.probe,"repo":"6"*64}),
-                         (NODES[0],{**self.probe,"identity":"5"*64})]:
+    def test_exact_destination_acceptance_and_single_probe(self):
+        scoped={**self.probe,"issue_identity":IDENT}
+        for node,row in [(NODES[0],self.probe),(NODES[1],scoped),
+                         (NODES[0],{**scoped,"repo":"6"*64}),
+                         (NODES[0],{**scoped,"issue_identity":"6"*64}),
+                         (NODES[0],{**scoped,"identity":"5"*64})]:
             with self.assertRaises(ValueError):
                 self.ledger.resolve(node,row)
-        self.assertEqual(self.ledger.resolve(NODES[0],self.probe)["state"],"reserved")
+        self.assertEqual(self.ledger.resolve(NODES[0],scoped),{**self.probe,"state":"reserved"})
+        self.assertEqual(self.ledger.counts()["reserved"],0)
         # Existing global authority is unchanged; same account still exclusive.
         broad=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_enabled=True)
         self.assertEqual(broad.resolve(NODES[1],{**self.probe,"identity":"5"*64})["state"],"busy")
         revoked=c.Ledger(self.path,epoch=EPOCH,members=NODES)
         self.assertEqual(revoked.resolve(NODES[0],{**self.probe,"state":"terminal","outcome":"eligible"})["state"],"released")
         self.assertEqual(self.ledger.resolve(NODES[0],self.probe)["state"],"replayed")
-        self.assertEqual(self.ledger.resolve(NODES[0],{**claim,"state":"pending"})["state"],"reserved")
 
-    def test_expired_or_released_issue_denied(self):
-        claim=self.ledger.resolve(NODES[0],intent())
-        expired=c.Ledger(self.path,epoch=EPOCH,members=NODES,
-                         quota_scopes=[{**self.scope,"expires_at":"2000-01-01T00:00:00Z"}])
-        with self.assertRaises(ValueError):
-            expired.resolve(NODES[0],self.probe)
-        self.ledger.resolve(NODES[0],{**claim,"state":"terminal"})
-        with self.assertRaises(ValueError):
-            self.ledger.resolve(NODES[0],self.probe)
+    def test_expired_or_revoked_scope_denied(self):
+        for scopes in ([],[{**self.scope,"expires_at":"2000-01-01T00:00:00Z"}]):
+            ledger=c.Ledger(self.path,epoch=EPOCH,members=NODES,quota_scopes=scopes)
+            with self.assertRaises(ValueError):
+                ledger.resolve(NODES[0],{**self.probe,"issue_identity":IDENT})
 
     def test_denied_pending_does_not_block_independent_ack(self):
         self.ledger.resolve(NODES[0],intent())
