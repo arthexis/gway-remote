@@ -18,12 +18,14 @@ def execute(client, sha, *, directory=DEFAULT_DIR):
     name = "gway-agent-ops"
     require_local_deployment(name)
     directory = Path(directory)
+    if attempted_shas(directory).get(name) == sha:
+        return {"decision": "idle", "reason": "SHA already attempted"}
+    admission = check(client, expected_sha=sha)
+    if admission["status"] != "ready":
+        return {"decision": "blocked", **admission}
     with appliance_lock(directory / "appliance.lock") as handle:
         if attempted_shas(directory).get(name) == sha:
             return {"decision": "idle", "reason": "SHA already attempted"}
-        admission = check(client, expected_sha=sha)
-        if admission["status"] != "ready":
-            return {"decision": "blocked", **admission}
 
         def install_and_verify(revision):
             from .__main__ import deploy_agent_ops

@@ -2,7 +2,7 @@
 
 | Producer | Consumer and persistence decision |
 | --- | --- |
-| best_effort.execute (including explicit --all), manual_execute and locked installer verification | attempts.json is fsynced before invoking the installer. The exact log ID, component and full SHA identify the attempt. A started record remains one-shot after interruption. The terminal mark records the outcome and sanitized failure reason. |
+| best_effort.execute (including explicit --all), manual_execute and locked installer verification | attempts.json is fsynced before invoking the installer. The exact log ID, component and full SHA identify the attempt. Scheduled scans never replay a started attempt. A new explicit installation can request the same approved SHA. The terminal mark records the outcome and sanitized failure reason. |
 | installer_output | A pipe drains inherited stdout and stderr into a 64 KiB tail. Ordinary success needs no output file. A complete line beginning with fatal:, error: or Traceback ( triggers one early checkpoint, even if the installer recovers. A raised exception or catchable interruption saves the final tail if changed. |
 | logs, diagnostics and mobile_deploy_follow | CLI lists receipt IDs and retained artifacts. A component lookup uses the exact current receipt, falling back to receipt text when output is absent. Mobile exposes only allowlisted milestones from the exact 8 KiB suffix. Legacy private files remain readable. |
 | report_bundle, appliance-report and appliance-deploy | On-demand sanitized export keeps the original artifact basename under logs/. A success without output reports none in summary.md and still carries status and SHA in summary.json. Actions appends the summary, uploads the report for 14 days and deploy_failure_issues reads the exported file when present. |
@@ -10,6 +10,16 @@
 | mcp_deployment_broker and manual_deploy_async | Running, uncertain, cleanup and terminal records plus request ledgers support polling, deduplication and recovery. Broker subprocess descriptors use DEVNULL. Keep authoritative state. |
 | systemd services, gateway and node_exec_protocol providers | Service streams inherit journal routing. Gateway rejection diagnostics and provider relay categories use stderr or syslog. No extra Python file handler needed. External nginx access logs and runner _diag are separate policies. |
 | github_health_watch and github_health_publish | Survey history, alert transitions and freshness snapshot are consumed by the dashboard. Change-sensitive persistence is separate in #1228. |
+
+## Explicit installation and concurrency
+
+GitHub discovery and CI checks run outside the publication transaction.
+Each component publishes its own attempt under the existing journal and
+canary protections. An automatic scan abandons stale work if another
+invocation changed its receipt while it was checking CI. Only a fresh
+operator request may deliberately reinstall the same approved revision.
+AgentOps discards pending work at each installation cut, including a
+same-revision reinstall. Release rollback does not restore that work.
 
 ## Recovery and limits
 

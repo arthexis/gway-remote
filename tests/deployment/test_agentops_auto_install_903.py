@@ -56,7 +56,7 @@ class TestAgentOpsAutoInstall(TestCase):
         assert read_attempts(self.directory) == {}
         with appliance_lock(self.directory / "appliance.lock"):
             with self.assertRaisesRegex(RuntimeError, "already active"):
-                auto.execute(Mock(), SHA, directory=self.directory)
+                auto.execute(github([workflow()]), SHA, directory=self.directory)
         self.launch.assert_not_called()
 
 

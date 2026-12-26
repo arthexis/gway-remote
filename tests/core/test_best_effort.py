@@ -103,14 +103,54 @@ class BestEffortTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "already active"):
                 execute(self.client, NOW, self.installers(), self.path)
 
-    def test_manual_deploy_marks_queue_and_does_not_repeat(self):
+    def test_manual_reinstall_does_not_trigger_automatic_repeat(self):
         name = "ocpp-csms"
         result = manual_execute(self.client, name, SHA, self.installers()[name], self.path)
         self.assertEqual(result["status"], "installed")
         self.assertEqual(read_attempts(self.path)[name]["status"], "installed")
-        self.assertEqual(manual_execute(self.client, name, SHA, self.installers()[name], self.path)["decision"], "idle")
+        first = read_attempts(self.path)[name]["log"]
+        self.assertEqual(manual_execute(self.client, name, SHA, self.installers()[name], self.path)["decision"], "completed")
+        self.assertNotEqual(first, read_attempts(self.path)[name]["log"])
         execute(self.client, NOW, self.installers(), self.path)
-        self.assertEqual(self.calls.count(name), 1)
+        self.assertEqual(self.calls.count(name), 2)
+
+    def test_explicit_ci_without_exclusive_publication(self):
+        def check(*args):
+            with appliance_lock(self.path / "appliance.lock"):
+                return "success"
+        with patch("gway_remote.github_state.ci_for_head", side_effect=check):
+            name = "ocpp-csms"
+            manual_execute(self.client, name, SHA, self.installers()[name], self.path)
+
+    def test_concurrent_publication_during_planning_invalidates_auto_attempt(self):
+        from gway_remote.github_state import collect
+        from gway_remote.attempts import mark
+
+        def raced(client, attempts):
+            snapshot = collect(client, attempts)
+            with appliance_lock(self.path / "appliance.lock"):
+                mark(snapshot[0].name, SHA, "installed", self.path)
+            return snapshot
+
+        with patch("gway_remote.best_effort.collect", side_effect=raced):
+            result = execute(self.client, NOW, self.installers(), self.path)
+        self.assertEqual(result["decision"], "stale")
+        self.assertEqual(self.calls, [])
+
+    def test_newer_publication_during_manual_check_cannot_be_overwritten(self):
+        from gway_remote.attempts import mark
+        name = "ocpp-csms"
+
+        def publish(*args):
+            with appliance_lock(self.path / "appliance.lock"):
+                mark(name, "b" * 40, "installed", self.path)
+            return "success"
+
+        with patch("gway_remote.github_state.ci_for_head", side_effect=publish):
+            with self.assertRaisesRegex(RuntimeError, "publication changed"):
+                manual_execute(self.client, name, SHA, self.installers()[name], self.path)
+        self.assertFalse(self.calls)
+        self.assertEqual(read_attempts(self.path)[name]["sha"], "b" * 40)
 
     def test_manual_deploy_rejects_non_main_sha(self):
         with self.assertRaisesRegex(ValueError, "current main"):
