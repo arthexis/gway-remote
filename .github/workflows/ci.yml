@@ -315,6 +315,7 @@ jobs:
           "$PY" -m pip install ./rehearsal/gway-agent-ops
           "$PY" -I rehearsal/gway-agent-ops/tests/ci_unit_effect.py
           "$PY" -B -m tests.support.box_renderer_join
+          "$PY" -B -m tests.support.box_initial_join
 
   ci:
     name: CI

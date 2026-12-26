@@ -118,18 +118,191 @@ def select_writers(source, writers, bindings, seal):
                           for item in binding["selectors"]))
 
 
-def inventory(spec):
+def enroll(spec):
+    """Review a closed set of synchronous invokers. Never convert a pending index."""
+    approval = spec["initial"]
+    check(set(approval) == {"contract", "bindings", "selection", "policy", "registry", "expires"}
+          and approval["contract"] == "held-current-v1"
+          and all(approval[key] == spec[key] for key in ("policy", "selection", "registry"))
+          and approval["expires"] == spec["deadline_ns"])
+    bindings = approval["bindings"]
+    native = {s["operations"][0]: s for s in spec["effects"] if s.get("method") == "owner-release-v1"}
+    check(native and set(bindings) == set(native))
+    held = {e["operation"]: e for s in spec["effects"] if s.get("method") == "held-writer-v1"
+            for e in s["entries"]}
+    rows = {row["operation"]: row for row in spec["writers"]}
+    pins = appliance_pins(spec)
+    assigned = set()
+    fingerprints = set()
+    for publisher, source in native.items():
+        if publisher in ("publisher:agentops", "publisher:lcd_sound"):
+            check("appliance:" + publisher.split(":")[1] in pins)
+        roles = {"direct_install", "external_workspace", "ansible"}
+        if publisher == "publisher:agentops":
+            check("ansible" in source)
+            roles.remove("ansible")
+            roles.update(("manager", "quarantine", "rollback", "activation", "publication", "build", "prune"))
+        elif publisher == "publisher:lcd_sound":
+            roles.update(("renderer", "manager", "activation", "rollback", "prune"))
+        by_role = bindings[publisher]
+        check(set(by_role) == roles)
+        for role, operations in by_role.items():
+            check(type(operations) is list and 0 < len(operations) <= 128)
+            for operation in operations:
+                entry = held[operation]
+                check(operation not in assigned and entry["outcome"] == {"publisher": publisher})
+                # Do not lend a writer to a different role. A manager must
+                # have a reviewed service, not just an executable.
+                check(role not in ("manager", "renderer") or entry["unit"] is not None)
+                row = rows[operation]
+                check(row["resource"] == "@base" and row["kind"] in ("publish", "mutate")
+                      and row["identity"] != rows[publisher]["identity"]
+                      and entry["binding"] == digest(row))
+                key = digest([publisher, row["identity"], entry["programs"], entry["unit"]])
+                check(key not in fingerprints)
+                fingerprints.add(key)
+                assigned.add(operation)
+        check(source["external"] in by_role["external_workspace"])
+    check(assigned == {op for op, entry in held.items() if "publisher" in entry["outcome"]})
+    return assigned
+
+
+def kernel_locks(pid, spec):
+    """Check the actual still-unreaped child, independently of its socket replies."""
+    status = Path(f"/proc/{pid}/status").read_text().splitlines()
+    uid, = [row for row in status if row.startswith("Uid:")]
+    check(uid.split()[1:] == [str(spec["uid"])] * 4)
+    check(os.stat(f"/proc/{pid}/ns/mnt").st_ino == os.stat("/proc/self/ns/mnt").st_ino)
+    expected = {}
+    for row in spec["writers"]:
+        if row["lock"] is None:
+            check(row["kind"] in ("read", "sqlite-dml"))
+            continue
+        dev, ino = row["identity"]
+        mode = "READ" if row["operation"] == "publisher:lcd_sound" else "WRITE"
+        key = f"{os.major(dev):02x}:{os.minor(dev):02x}:{ino}"
+        check(expected.setdefault(key, mode) == mode)
+    check(expected)
+    seen = {}
+    with open("/proc/locks", encoding="ascii") as locks:
+        for i, line in enumerate(locks):
+            check(i < 65536)
+            fields = line.split()
+            if len(fields) == 8 and fields[1:3] == ["FLOCK", "ADVISORY"] and fields[4] == str(pid):
+                if fields[5] in expected:
+                    check(fields[6:] == ["0", "EOF"] and fields[5] not in seen)
+                    seen[fields[5]] = fields[3]
+    check(seen == expected)
+    return digest(seen)
+
+
+def current_managers(m):
+    """Independent fixed manager query. No environment from the invoking account."""
+    uid = m["uid"]
+    account = pwd.getpwuid(uid)
+    check(uid > 0)
+    runtime = "/run/user/" + str(uid)
+
+    def query(user, *args):
+        cmd = ["/usr/bin/systemctl", "--no-pager", "--no-legend", "--plain"]
+        env = {"LC_ALL": "C", "SYSTEMD_COLORS": "0"}
+        options = {}
+        if user:
+            cmd.append("--user")
+            env.update(XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS="unix:path=" + runtime + "/bus")
+            options.update(user=uid, group=account.pw_gid, extra_groups=[])
+        result = subprocess.run(cmd + list(args), env=env, check=True, timeout=2,
+                                stdin=subprocess.DEVNULL, capture_output=True, **options)
+        check(not result.stderr and len(result.stdout) <= LIMIT)
+        return result.stdout.decode().splitlines()
+
+    result = {}
+    names = set()
+    for src in m["effects"]:
+        if src.get("method") != "held-writer-v1":
+            continue
+        for entry in src["entries"]:
+            unit = entry["unit"]
+            if unit is None:
+                continue
+            name = unit["name"]
+            check(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@-]*\.service", name)
+                  and unit["manager"] in ("system", "user"))
+            user = unit["manager"] == "user"
+            names.add((user, name))
+            lines = query(user, "show", "--all", "--property=Id,ActiveState,SubState,LoadState,"
+                          "MainPID,ControlPID,ControlGroup,Job,StateChangeTimestampMonotonic", "--", name)
+            state = unique([line.split("=", 1) for line in lines])
+            timestamp = state.pop("StateChangeTimestampMonotonic")
+            check(timestamp.isdecimal() and state == dict(Id=name, ActiveState="inactive", SubState="dead",
+                  LoadState="loaded", MainPID="0", ControlPID="0", ControlGroup="", Job="0"))
+            result[entry["operation"]] = [name, timestamp]
+    managed = "publisher:agentops" in m["initial"]["bindings"]
+    transient = re.compile(r"gway-(agent|background)-[0-9a-f]{32}\.service")
+    for user in {item[0] for item in names} | ({True} if managed else set()):
+        for line in query(user, "list-jobs", "--full"):
+            parts = line.split()
+            check(len(parts) >= 4 and parts[0].isdecimal() and (user, parts[1]) not in names
+                  and not (managed and user and transient.fullmatch(parts[1])))
+    if managed:
+        for line in query(True, "list-units", "--full", "--all", "gway-agent-*.service",
+                          "gway-background-*.service"):
+            parts = line.split()
+            check(len(parts) >= 4 and not transient.fullmatch(parts[0]))
+    return result
+
+
+class InitialCheckpoint:
+    """One root process and one owner session. No durable consent or history changes."""
+
+    def __init__(self, proc, manifest, pin):
+        check(os.getresuid() == (0, 0, 0) and proc.pid > 1 and HEX.fullmatch(pin))
+        self.proc = proc
+        self.manifest = manifest
+        self.pin = pin
+        self.session = secrets.token_hex(32)
+        self.observation = None
+        self.challenges = set()
+        self.closed = False
+
+    def sample(self, challenge, samples, live, registrations):
+        m = self.manifest
+        check(not self.closed and self.proc.poll() is None and challenge not in self.challenges
+              and m["boot"] == boot() and m["node"] == os.uname().nodename.split(".")[0]
+              and time.monotonic_ns() < m["deadline_ns"])
+        covered = enroll(m)
+        check(covered <= live.keys() and set(registrations) == set(samples) == set(m["initial"]["bindings"]))
+        locks = kernel_locks(self.proc.pid, m)
+        managers = current_managers(m)
+        check(self.proc.poll() is None and locks == kernel_locks(self.proc.pid, m))
+        facts = digest([self.session, self.pin, m["inventory_sha256"], m["boot"], m["node"],
+                        m["selection"], m["policy"], m["registry"], m["effects"], locks,
+                        registrations, samples, live, managers])
+        check(self.observation is None or self.observation == facts)
+        self.observation = facts
+        self.challenges.add(challenge)
+
+    def seal(self):
+        check(not self.closed and len(self.challenges) >= 3 and self.observation is not None
+              and self.proc.poll() == 0 and time.monotonic_ns() < self.manifest["deadline_ns"])
+        self.closed = True
+        return digest(["initial-held-v1", self.observation, sorted(self.challenges)])
+
+
+def inventory(spec, *, initializing=False):
     # An independent installation inventory, distinct from Box's approved
     # projection. Re-read inside every challenge under the administration lock.
     raw = protected(Path(spec["inventory_path"]))
     check(sha(raw) == spec["inventory_sha256"])
     row = parse(raw)
     keys = {"node", "boot", "uid", "registry", "writers", "system_units", "effects"}
+    if initializing:
+        keys.add("initial")
     if "local_publications" in spec:
         keys.add("local_publications")
     check(set(row) == keys
           and all(digest(value) == digest(spec[key]) for key, value in row.items()))
-    effects(row)
+    effects(row, initial=enroll(spec) if initializing else None)
     return row["writers"]
 
 
@@ -192,7 +365,7 @@ def ansible_pair(directory, uid, pins):
         verify(raw, registration["revision"])
 
 
-def effects(spec):
+def effects(spec, *, initial=None):
     # Existing independent, protected projections. Never create a checkpoint
     # or infer settlement from an empty directory or process list.
     # The executor separately runs scope._plan before freeze and under
@@ -278,6 +451,11 @@ def effects(spec):
             # A synchronous publisher cannot vouch for queued, detached or
             # privileged direct work. Keep an independently fenced source.
             external = source["external"]
+            if initial is not None:
+                # This is the initialization-only observation, never an
+                # authority accepted by the capture or normal rehearsal path.
+                check(external in initial and external != op and external not in indexed)
+                continue
             check(external in indexed and external != op)
             bindings = {row["operation"]: row for row in spec["writers"]}
             check(bindings[external]["resource"] == "@base"
@@ -492,12 +670,12 @@ def publication_hold(directory, uid):
 REGISTRY = Path("/etc/gway-mcp-providers")
 
 
-def supervise(channel, message, verify):
+def supervise(channel, message, verify, *, issuer=None):
     with ExitStack() as stack:
-        _handshake(channel, message, verify, stack)
+        _handshake(channel, message, verify, stack, issuer)
 
 
-def _handshake(channel, message, verify, stack):
+def _handshake(channel, message, verify, stack, issuer=None):
     publication = None
     spec, _, plan, end = message
     send(channel, message)
@@ -519,6 +697,7 @@ def _handshake(channel, message, verify, stack):
         if baseline is None:
             baseline = samples, live
         check(baseline == (samples, live))
+        registrations = {}
         for op, (revision, evidence) in samples.items():
             check(op in {"publisher:repo", "publisher:agentops", "publisher:lcd_sound"} and HEX.fullmatch(evidence))
             app = op.split(":")[1]
@@ -527,12 +706,15 @@ def _handshake(channel, message, verify, stack):
             raw = protected(REGISTRY / (app + ".json"), private=False, limit=8192)
             if app == "agentops":
                 publication(raw, revision)
+            registrations[op] = sha(raw)
             registration = parse(raw)
             check(registration["source_id"] == app and registration["revision"] == revision
                   and re.fullmatch("[0-9a-f]{40}", revision))
         check(HEX.fullmatch(challenge) and challenge not in challenges)
         challenges.add(challenge)
         observed = verify()
+        if issuer is not None:
+            issuer.sample(challenge, samples, live, registrations)
         check(time.monotonic_ns() < end)
         send(channel, [challenge, digest(plan), digest(spec), observed])
     check(time.monotonic_ns() < end)
@@ -636,7 +818,7 @@ def local_publications(bindings, account):
         verify()
 
 
-def run(pin, stage):
+def run(pin, stage, *, initializing=False):
     check(os.getresuid() == (0, 0, 0) and sys.flags.isolated and sys.dont_write_bytecode
           and HEX.fullmatch(pin))
     # Refuse imports via the caller's environment or writable module paths.
@@ -653,6 +835,7 @@ def run(pin, stage):
     raw = protected(path)
     check(sha(raw) == pin)
     manifest = parse(raw)
+    check(("initial" in manifest) == initializing)
     check(time.monotonic_ns() <= manifest["deadline_ns"] <= start + 300_000_000_000)
     end = min(end, manifest["deadline_ns"])
     check(sha(protected(Path(__file__), private=False)) == manifest["supervisor"])
@@ -694,7 +877,7 @@ def run(pin, stage):
                   and time.monotonic_ns() < manifest["deadline_ns"])
             stage[0] = "writer-inventory-or-effects"
             local()
-            rows = inventory(manifest)
+            rows = inventory(manifest, initializing=initializing)
             local()
             admin()
             held.recheck()
@@ -715,7 +898,8 @@ def run(pin, stage):
             child.close()
             try:
                 with parent.makefile("rwb") as channel:
-                    supervise(channel, [spec, review, plan, end], verify)
+                    issuer = InitialCheckpoint(proc, manifest, pin) if initializing else None
+                    supervise(channel, [spec, review, plan, end], verify, issuer=issuer)
                 check(proc.wait(timeout=2) == 0)
             finally:
                 parent.close()
@@ -725,14 +909,17 @@ def run(pin, stage):
     stage[0] = "runtime-recheck"
     runtime()
     check(time.monotonic_ns() < end)
-    print('{"rehearsal":"released","backup_admitted":false}')
+    if initializing:
+        print(json.dumps(dict(initial_checkpoint=issuer.seal(), released=True, backup_admitted=False)))
+    else:
+        print('{"rehearsal":"released","backup_admitted":false}')
 
 
 if __name__ == "__main__":
     stage = ["arguments"]
     try:
-        check(len(sys.argv) == 3 and sys.argv[1] == "--review-sha256")
-        run(sys.argv[2], stage)
+        check(len(sys.argv) == 3 and sys.argv[1] in ("--review-sha256", "--initialize-sha256"))
+        run(sys.argv[2], stage, initializing=sys.argv[1] == "--initialize-sha256")
     except (Exception, KeyboardInterrupt):
         print(json.dumps(dict(rehearsal="unverified", stage=stage[0], backup_admitted=False)))
         sys.exit(1)
