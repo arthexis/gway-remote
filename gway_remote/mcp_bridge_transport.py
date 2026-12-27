@@ -45,6 +45,7 @@ class BridgeReadUnavailable(PermissionError):
 
 
 MAX_WIRE = 16384
+MAX_UPLOAD_WIRE = 57344
 MAX_REPLY = 16384
 
 
@@ -76,7 +77,7 @@ class AuthenticatedBridge:
         self.lock = threading.Lock()
 
     def process(self, raw, *, now=None):
-        if not isinstance(raw, bytes) or len(raw) > MAX_WIRE:
+        if not isinstance(raw, bytes) or len(raw) > MAX_UPLOAD_WIRE:
             raise InvalidBridgeRequest("invalid wire size")
         try:
             request = json.loads(raw)
@@ -85,6 +86,8 @@ class AuthenticatedBridge:
         if type(request) is not dict or set(request) != ({"envelope", "signature", "session_id"} if self.sessions is not None else {"envelope", "signature"}):
             raise InvalidBridgeRequest("invalid signed request")
         envelope, signature = request["envelope"], request["signature"]
+        if len(raw) > MAX_WIRE and (type(envelope) is not dict or envelope.get("operation") != "file.upload"):
+            raise InvalidBridgeRequest("invalid wire size")
         if type(signature) is not str or len(signature) != 64:
             raise InvalidBridgeRequest("invalid signature")
         signed = {"envelope": envelope, "session_id": request["session_id"]} if self.sessions is not None else envelope
@@ -116,8 +119,8 @@ class AuthenticatedBridge:
 
 class _Handler(socketserver.StreamRequestHandler):
     def handle(self):
-        raw = self.rfile.readline(MAX_WIRE + 2)
-        if not raw.endswith(b"\n") or len(raw) > MAX_WIRE + 1:
+        raw = self.rfile.readline(MAX_UPLOAD_WIRE + 2)
+        if not raw.endswith(b"\n") or len(raw) > MAX_UPLOAD_WIRE + 1:
             return
         request_signature = None
         try:
@@ -256,7 +259,7 @@ def call_unix(path, key, envelope, *, timeout=5, session_id=None, require_signed
     else:
         signed = {"envelope": envelope, "session_id": session_id}
         payload = canonical({**signed, "signature": sign(key, signed)})
-    if len(payload) > MAX_WIRE:
+    if len(payload) > (MAX_UPLOAD_WIRE if envelope.get("operation") == "file.upload" else MAX_WIRE):
         raise ValueError("request too large")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(budget())

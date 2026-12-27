@@ -8,13 +8,14 @@ from .artifact_mcp import ARTIFACT_NAMES, ARTIFACT_TOOLS, INTERNAL_SOURCE
 from .mcp_node_inspect import MAX_NODES, SECTIONS
 from .mcp_tool_scope import required_scope
 from .node_metadata_mcp import METADATA_TOOL
+from .node_file_upload import TOOL as UPLOAD_TOOL
 
 ALLOWED_TOOLS = frozenset({"mcp_source_status",
-    "node_list", "node_capabilities", "node_file_download", "node_exec_preview",
+    "node_list", "node_capabilities", "node_file_download", "node_file_upload", "node_exec_preview",
     "node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status",
     "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
 
-EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
+EXEC_TOOL_NAMES = frozenset({"node_file_upload", "node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
 
 
 EXEC_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:execute"]}]}
@@ -22,6 +23,7 @@ READ_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:read"]}
 
 
 EXEC_TOOLS = (
+    {**UPLOAD_TOOL, "_meta": EXEC_SECURITY},
     {"name": "node_inspect", "_meta": EXEC_SECURITY,
      "description": "Run bounded diagnostics on up to three eligible nodes. Select sections or omit for all. Pending requests can be read with node_result.",
      "inputSchema": {"type": "object", "properties": {

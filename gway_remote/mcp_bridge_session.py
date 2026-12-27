@@ -72,6 +72,11 @@ class SessionBridgeDispatch:
             receipt = self.execution._owned(principal, args["request_id"])
             if receipt["node"] != audience:
                 raise PermissionError("receipt audience mismatch")
+        if operation == "file.upload":
+            if scope != "gway:execute" or self.execution is None:
+                raise PermissionError("upload denied")
+            from .node_file_upload import forward
+            return forward(self.execution, principal, audience, args)
         if operation == "file.read":
             if (scope != "gway:read" or self.execution is None
                     or set(args) != {"node", "filename", "offset"}):
