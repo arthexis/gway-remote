@@ -6,6 +6,7 @@ class GatewayDispatchTests(unittest.TestCase):
     def test_operation_catalog(self):
         self.assertEqual(OPERATIONS, {
             "node_list": ("inventory.list", "gway:read"),
+            "node_file_upload": ("file.upload", "gway:execute"),
             "node_file_download": ("file.read", "gway:read"),
             "workspace_inspect": ("workspace.inspect", "gway:read"),
             "node_capabilities": ("inventory.capabilities", "gway:read"),
