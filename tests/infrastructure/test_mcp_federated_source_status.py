@@ -36,7 +36,7 @@ class FederatedSourceStatusTests(unittest.TestCase):
 
     def test_empty_federation_is_not_legacy_registry(self):
         self.assertEqual(federated_source_status(FakeFederation({})),
-                         {"sources": [], "registered_count": 0,
+                         {"sources": [], "registered_count": 0, "legacy_alias_count": 0,
                           "discovery": "node_federation"})
 
 

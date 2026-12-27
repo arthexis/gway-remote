@@ -77,6 +77,7 @@ def _provider_environment(registration):
             repos = policy.read_text(encoding="utf-8").strip()
             if not repos or any(not re.fullmatch(
                     r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", item.strip())
+                    or any(part in (".", "..") for part in item.strip().split("/"))
                     for item in repos.split(",")):
                 raise SourceProtocolError("invalid_provider_policy")
             env["GWAY_AGENT_ALLOWED_REPOS"] = repos

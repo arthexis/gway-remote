@@ -24,6 +24,7 @@ class FederationIntegrationTests(unittest.TestCase):
             source_id="odoo", revision="a" * 40, executable="/opt/odoo/bin/mcp",
             argv=("/opt/odoo/bin/mcp",), run_as="odoomcp", enabled=True)
         mcp_agent.configure_sources((registration,), {"odoo": (TOOL,)})
+        self.enterContext(patch.object(mcp_agent, "list_source_tools", return_value=[TOOL]))
         self.assertIn("odoo__ping", [t["name"] for t in mcp_agent.list_tools()])
         with patch.object(mcp_agent, "call_source_tool", return_value={"content": []}) as call:
             self.assertEqual(mcp_agent.call_tool("odoo__ping", {}), {"content": []})
@@ -35,7 +36,12 @@ class FederationIntegrationTests(unittest.TestCase):
         import json
         payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                               "params": {"name": "odoo__ping", "arguments": {}}}).encode()
-        self.assertFalse(inspect_rpc(payload))
+        # RPC syntax acceptance cannot grant a route or permission.
+        self.assertTrue(inspect_rpc(payload))
+        with patch.object(mcp_agent, "call_source_tool") as invoke:
+            with self.assertRaisesRegex(ValueError, "mcp_tool_not_allowed"):
+                mcp_agent.call_tool("odoo__ping", {})
+            invoke.assert_not_called()
         self.assertTrue(inspect_rpc(payload, {"odoo__ping": {**TOOL, "name": "odoo__ping"}}))
 
 
