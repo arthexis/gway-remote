@@ -24,7 +24,18 @@ def normalize_application(application):
     return canonical
 
 
-def deployment_catalog(*, discover=discover_installed_providers):
+def deployment_sources():
+    from .quality_deploy import quality_sources
+    pins = {item.source_id: item for item in quality_sources()}
+    for provider in discover_installed_providers():
+        pin = pins.pop(provider.source_id, None)
+        if pin is not None and (not provider.enabled or provider.deployment is not None):
+            raise PermissionError("deployment_declaration_invalid")
+        yield pin or provider
+    yield from pins.values()
+
+
+def deployment_catalog(*, discover=deployment_sources):
     """Return bounded, path-free declaration information from installed providers.
 
     A declaration is not proof that its runner is currently executable or that
@@ -62,7 +73,7 @@ def deployment_catalog(*, discover=discover_installed_providers):
     return result
 
 
-def resolve_deployment(application, *, discover=discover_installed_providers):
+def resolve_deployment(application, *, discover=deployment_sources):
     from .node_exec_contract import RELAY_ONLY_NODE
     if socket.gethostname() == RELAY_ONLY_NODE:
         from .abb_deployment_policy import resolve
