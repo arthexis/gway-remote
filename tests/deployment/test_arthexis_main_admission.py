@@ -48,6 +48,16 @@ class ArthexisMainAdmissionTests(unittest.TestCase):
 
     def test_workflow_is_main_only_and_has_no_pr_runner(self):
         workflow = (ROOT / ".github/workflows/arthexis-abb-auto.yml").read_text()
+        import yaml
+        spec = yaml.load(workflow, Loader=yaml.BaseLoader)
+        self.assertEqual(set(spec["on"]), {"workflow_dispatch"})
+        self.assertEqual(spec["permissions"], {"contents": "read", "actions": "read"})
+        self.assertEqual(set(spec["jobs"]), {"admission", "deploy"})
+        gate = ("github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' "
+                "&& github.event_name == 'workflow_dispatch' && github.actor == 'arthexis'")
+        self.assertEqual(spec["jobs"]["admission"]["if"], gate)
+        self.assertEqual(spec["jobs"]["deploy"]["if"], gate +
+                         " && needs.admission.result == 'success' && needs.admission.outputs.revision != ''")
         self.assertNotIn("pull_request", workflow)
         self.assertIn("runs-on: ubuntu-latest", workflow)
         self.assertIn("runs-on: [self-hosted, Linux, X64, ocpp-abb-1]", workflow)
