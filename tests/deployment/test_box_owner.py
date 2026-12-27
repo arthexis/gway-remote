@@ -210,3 +210,36 @@ class ReceiverInstallTests(TestCase):
             self.assertIn(part, play)
         for part in ("sudo", "shell", "systemctl", "/dev/", "grant", "start-once", "/etc/"):
             self.assertNotIn(part, play)
+
+    def test_local_play(self):
+        import shutil
+        import subprocess
+        if not shutil.which("ansible-playbook"):
+            self.skipTest("run in Ansible Core CI")
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            play = root / "install.yml"
+            source = (ROOT / "scripts/install-box-receiver.yml").read_text()
+            self.assertEqual(source.count("/opt/gway-box-owner"), 3)
+            play.write_text(source.replace("/opt/gway-box-owner", str(root / "receiver"))
+                            .replace("        owner: root\n        group: root\n", ""))
+            files = load("deploy-gway-box-timer.py").RECEIVER_FILES
+            for name in files:
+                shutil.copyfile(ROOT / "scripts" / name, root / name)
+
+            def run(revision):
+                args = dict(box_timer_install=True, box_profile_tools=True,
+                            box_receiver_revision=revision)
+                return subprocess.run(["ansible-playbook", "-i", "localhost,", str(play),
+                                       "--extra-vars", json.dumps(args)], cwd=root,
+                                      stdout=subprocess.PIPE, text=True, timeout=90)
+            self.assertNotEqual(run("../bad").returncode, 0)
+            self.assertFalse((root / "receiver").exists())
+            for revision in ("a"*40, "a"*40, "b"*40):
+                result = run(revision)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                dest = root / "receiver" / revision
+                self.assertEqual(set(p.name for p in dest.iterdir()), set(files))
+                for name in files:
+                    self.assertEqual((dest / name).read_bytes(), (root / name).read_bytes())
+                    self.assertEqual((dest / name).stat().st_mode & 0o777, 0o644)

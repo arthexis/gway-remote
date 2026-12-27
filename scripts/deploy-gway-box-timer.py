@@ -259,13 +259,14 @@ def receiver_plan(node, release, revision, source, *, root=Path("/opt"), uid=0, 
     return dest, expected
 
 
-def reviewed_receiver(revision, number, remote):
+def reviewed_receiver(revision, number, remote, bundle):
     source = Path(__file__).resolve().parent
     dest, expected = receiver_plan(socket.gethostname(), (revision, number), remote, source)
     if os.environ.get("GITHUB_TRIGGERING_ACTOR") != "arthexis":
         raise PermissionError("owner trigger required")
     # Compare every additional input to the exact public main tree, including
     # the installer itself. No workflow input can choose a play or path.
+    bundle.mkdir(mode=0o700)
     tree = api(f"repos/arthexis/gway-remote/contents/scripts?ref={remote}")
     reviewed = {row["name"]: row["sha"] for row in tree if row["type"] == "file"}
     for name in (*RECEIVER_FILES, RECEIVER_PLAY):
@@ -273,7 +274,9 @@ def reviewed_receiver(revision, number, remote):
         data = (source / name).read_bytes()
         if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != reviewed[name]:
             raise ValueError("receiver source drift")
-    return source / RECEIVER_PLAY, dest, expected
+        # Keep Ansible plugin lookup away from the runner checkout.
+        (bundle / name).write_bytes(data)
+    return bundle / RECEIVER_PLAY, dest, expected
 
 
 def install(revision, number):
@@ -314,7 +317,7 @@ def install(revision, number):
             if verify_release(revision, number) != evidence:
                 raise ValueError("release evidence changed before installation")
             remote = os.environ["GITHUB_SHA"]
-            play, dest, expected = reviewed_receiver(revision, number, remote)
+            play, dest, expected = reviewed_receiver(revision, number, remote, Path(temp) / 'receiver')
             phases["final_admission_seconds"] = round(time.monotonic() - phase, 3)
             # Existing installation owner uses existing Ansible escalation only;
             # never grant sudo, run an arbitrary command, install a policy or arm
