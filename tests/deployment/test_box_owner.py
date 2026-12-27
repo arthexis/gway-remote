@@ -1,0 +1,164 @@
+"""No live service, policy, privilege, GitHub connection or device access."""
+from contextlib import redirect_stdout
+import importlib.util
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location("fixture", ROOT / "scripts" / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+owner = load("box-owner.py")
+
+
+class OwnerTests(TestCase):
+    def test_hosted_approval_only(self):
+        workflow = (ROOT / owner.WORKFLOW).read_text()
+        self.assertEqual(workflow.count("runs-on:"), 1)
+        for required in ("runs-on: ubuntu-latest", "workflow_dispatch:", owner.BOX,
+                         "github.triggering_actor == 'arthexis'", "github.actor == 'arthexis'",
+                         "github.ref == 'refs/heads/main'", "contents: read", "--verify-only"):
+            self.assertIn(required, workflow)
+        for forbidden in ("self-hosted", "secrets.", "--install", "sudo", "systemctl", "id-token"):
+            self.assertNotIn(forbidden, workflow)
+        self.assertEqual(set(owner.BLOBS), set(load("deploy-gway-box-timer.py").FILES))
+        self.assertEqual(len(owner.BLOBS), 37)
+        self.assertNotIn(b"[Install]", owner.UNIT_BYTES)
+        self.assertIn(b"Restart=no", owner.UNIT_BYTES)
+        self.assertIn(b"recovery-installed.py --owner-once", owner.UNIT_BYTES)
+
+    def test_run_identity_expiration_and_no_rerun(self):
+        revision = "b" * 40
+        run = dict(repository=dict(full_name=owner.REMOTE), head_repository=dict(full_name=owner.REMOTE),
+                   id=42, event="workflow_dispatch", actor=dict(login="arthexis"),
+                   triggering_actor=dict(login="arthexis"), run_attempt=1,
+                   path=owner.WORKFLOW, head_sha=revision, head_branch="main",
+                   status="completed", conclusion="success", created_at="1970-01-01T00:01:40Z",
+                   display_title="Box 001 provision-unit")
+        job = dict(name="approve", status="completed", conclusion="success", head_sha=revision)
+        def check(now=105):
+            read = Mock(side_effect=[dict(commit=dict(sha=revision)), run, dict(total_count=1, jobs=[job])])
+            return owner.approval(read, "42", revision, now)
+        self.assertEqual(check(), "provision-unit")
+        run["display_title"] = "Box 001 start-once"
+        self.assertEqual(check(), "start-once")
+        for diff in (dict(actor=dict(login="other")), dict(triggering_actor=dict(login="other")),
+                     dict(id=41), dict(head_branch="fork"), dict(run_attempt=2), dict(path="other"),
+                     dict(display_title="Box 004 start-once"), dict(event="push"),
+                     dict(head_sha="a"*40), dict(conclusion="cancelled")):
+            with patch.dict(run, diff), self.assertRaises((ValueError, KeyError)):
+                check()
+        for when in (10, 1001):
+            with self.assertRaises(ValueError):
+                check(when)
+        with patch.dict(job, conclusion="skipped"), self.assertRaises(ValueError):
+            check()
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.root = root
+        for name, value in dict(STATE=root, AUTHORITY=root/"grant", DEST=root/"unit").items():
+            obj = patch.object(owner, name, value)
+            obj.start()
+            self.addCleanup(obj.stop)
+        trust = patch.object(owner, "protected")
+        trust.start()
+        self.addCleanup(trust.stop)
+
+    def test_provision_is_inactive_and_refuses_overwrite(self):
+        with patch.object(owner, "unit_state", return_value="inactive"), \
+                patch.object(owner, "ctl", return_value=Mock(stdout="not-found")) as ctl:
+            self.assertEqual(owner.provision(), "unit-inactive")
+            self.assertEqual(owner.DEST.read_bytes(), owner.UNIT_BYTES)
+            self.assertEqual([c.args[0] for c in ctl.call_args_list], ["show", "daemon-reload"])
+            self.assertFalse(owner.AUTHORITY.exists())
+            with self.assertRaises(ValueError):
+                owner.provision()
+
+    def test_dropin_denied(self):
+        owner.DEST.write_bytes(owner.UNIT_BYTES)
+        state = ("LoadState=loaded\nFragmentPath=" + str(owner.DEST) +
+                 "\nDropInPaths=/other\nUnitFileState=static\nJob=0\nNeedDaemonReload=no\nActiveState=inactive")
+        with patch.object(owner, "ctl", return_value=Mock(stdout=state)), self.assertRaises(ValueError):
+            owner.unit_state()
+
+    def box(self):
+        box = Mock(AUTHORIZATION=owner.AUTHORITY, PILOT_STATE=self.root/"native", PILOT="test")
+        box.selected.supervisor.canonical_json.side_effect = lambda v: json.dumps(v).encode()
+        box._read.side_effect = lambda path, **kw: path.read_bytes()
+        box._parse.side_effect = json.loads
+        return box
+
+    def test_receipt_bound_and_no_replay(self):
+        box = self.box()
+        def execute(*args, **kwargs):
+            self.assertEqual(args, ("start", owner.UNIT))
+            self.assertEqual(owner.AUTHORITY.stat().st_mode & 0o777, 0o600)
+            self.assertTrue((self.root/"owner-001-start.json").is_file())
+            box.PILOT_STATE.mkdir()
+            for name in ("consumed", "terminal"):
+                (box.PILOT_STATE/(name+".json")).write_text(json.dumps(dict(
+                    operation="test", request_id="a"*32, status="pending-boot", restore_verified=False)))
+            return Mock(returncode=0)
+        with patch.object(owner, "unit_state", return_value="inactive"), \
+                patch.object(owner, "private_review", return_value={"fixture": True}), \
+                patch.object(owner, "ctl", side_effect=execute) as ctl:
+            self.assertEqual(owner.start(box, "42"), "copy-complete-pending-boot")
+            self.assertFalse(owner.AUTHORITY.exists())
+            with self.assertRaises(ValueError):
+                owner.start(box, "42")
+            ctl.assert_called_once()
+
+    def test_uncertain_launch_never_retried_or_overwritten(self):
+        box = self.box()
+        with patch.object(owner, "unit_state", return_value="inactive"), \
+                patch.object(owner, "private_review", return_value={"fixture": True}), \
+                patch.object(owner, "ctl", side_effect=OSError) as ctl:
+            with self.assertRaises(OSError):
+                owner.start(box, "42")
+            self.assertTrue(owner.AUTHORITY.exists())
+            with self.assertRaises(ValueError):
+                owner.start(box, "42")
+            ctl.assert_called_once()
+
+    def test_no_private_error_output(self):
+        out = io.StringIO()
+        with redirect_stdout(out), patch.object(owner, "accept", side_effect=ValueError("private")):
+            self.assertEqual(owner.main(["42"]), 1)
+        self.assertEqual(out.getvalue().strip(), "owner-operation-not-confirmed")
+
+    def test_private_decision_and_grant_are_bound_to_one_run(self):
+        box = self.box()
+        review = dict(run_id="42", scope="001-full-system-complete-kindle-archive-only",
+                      dispatch_sha256="d"*64, selection_sha256="c"*64,
+                      erase_enrollment_sha256="a"*64, valid_until=2000)
+        box._read.side_effect = lambda *args, **kwargs: json.dumps(review).encode()
+        template = dict(review=dict(estimated_seconds=60, enrollment_sha256="a"*64), enrollment={})
+        box._installed_inputs.return_value = (dict(schema_version=3, template=template), b"{}", b"")
+        import contextlib
+        box._node_scope.return_value = contextlib.nullcontext()
+        box.selected.schedule.window.return_value = [Mock()]
+        grant = owner.private_review(box, "42", 1000)
+        self.assertEqual(grant["modes"], ["manual"])
+        self.assertEqual(grant["single_use"], box.PILOT)
+        self.assertEqual(grant["valid_from"], 1000)
+        box._pilot_selection.assert_called_once()
+        box._pilot_target.assert_called_once()
+        box._gate.assert_called_once()
+        for diff in (dict(run_id="41"), dict(valid_until=1001), dict(scope="other"),
+                     dict(erase_enrollment_sha256="f"*64)):
+            with patch.dict(review, diff), self.assertRaises(ValueError):
+                owner.private_review(box, "42", 1000)
+        self.assertFalse(owner.AUTHORITY.exists())
