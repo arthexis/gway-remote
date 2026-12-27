@@ -123,10 +123,13 @@ def run(root):
     enroll.add_argument("server_key")
     commands.add_parser("status")
     commands.add_parser("monitor")
+    commands.add_parser("receive")
+    serve = commands.add_parser("serve")
+    serve.add_argument("--execute", action="store_true")
     rpc = commands.add_parser("rpc")
     rpc.add_argument("--execute", action="store_true")
     args = parser.parse_args()
-    if os.name == "nt" and args.command in ("register", "rpc"):
+    if os.name == "nt" and args.command in ("register", "rpc", "serve", "receive"):
         import ctypes
         if ctypes.windll.shell32.IsUserAnAdmin():
             raise PermissionError("non-elevated session required")
@@ -140,12 +143,16 @@ def run(root):
         return dict(platform=sys.platform, device=state.get("device"),
                     registered=state.get("registered", False),
                     tabletop_configured=(root / "tabletop.json").is_file(),
-                    unavailable=["shell", "systemd", "deployment", "remote_execution",
+                    provider_transport="manual_ssh_desktop",
+                    unavailable=["shell", "systemd", "deployment", "file_upload",
                                  "managed_wireguard", "linux_metrics"])
     if state.get("registered") is not True:
         raise PermissionError("not registered")
     if args.command == "monitor":
         return monitor(state["server_public_key"])
+    if args.command in ("serve", "receive"):
+        from .native_receiver import entry
+        return entry(root, state, args)
     raw = sys.stdin.buffer.readline(65537)
     if len(raw) > 65536:
         raise ValueError("oversize request")
@@ -154,7 +161,8 @@ def run(root):
 
 def main():
     try:
-        print(json.dumps(run(Path(sys.argv[0]).resolve().parent), allow_nan=False))
+        result = run(Path(sys.argv[0]).resolve().parent)
+        print(json.dumps(result, allow_nan=False, separators=(",", ":")))
     except KeyboardInterrupt:
         raise SystemExit(130)
     except NodeProviderError as exc:

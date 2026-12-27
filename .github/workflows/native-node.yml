@@ -19,7 +19,8 @@ jobs:
           import shutil
           import runpy
           modules = runpy.run_path("gway_remote/native_package.py")["MODULES"]
-          paths = ["scripts/install_native.py", "tests/test_native_node.py"]
+          paths = ["scripts/install_native.py", "tests/test_native_node.py",
+                   "gway_remote/mcp_federated_catalog.py", "gway_remote/mcp_node_routing.py"]
           paths.extend(f"gway_remote/{name}.py" for name in ["__init__", "native_package", *modules])
           for path in paths:
               target = Path("portable") / path

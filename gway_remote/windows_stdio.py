@@ -42,6 +42,8 @@ class WindowsPipes:
         if (registration.source_id != "tabletop" or registration.run_as != "current_user"
                 or not Path(registration.executable).is_absolute()):
             raise SourceProtocolError("invalid_provider")
+        from .native_receiver import active_request
+        self.cancelled = active_request.get()
         self.deadline = deadline
         self.process = None
         self.job = kernel.CreateJobObjectW(None, None)
@@ -78,6 +80,9 @@ class WindowsPipes:
         # Anonymous pipes cannot be selected. Keep Ctrl+C on the main thread.
         result = queue.Queue()
 
+        if self.cancelled():
+            raise SourceProtocolError("provider_timeout")
+
         def perform():
             try:
                 result.put(operation())
@@ -86,6 +91,8 @@ class WindowsPipes:
 
         threading.Thread(target=perform, daemon=True).start()
         while (remaining := self.deadline - time.monotonic()) > 0:
+            if self.cancelled():
+                raise SourceProtocolError("provider_timeout")
             try:
                 value = result.get(timeout=min(remaining, .1))
             except queue.Empty:

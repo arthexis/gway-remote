@@ -7,7 +7,7 @@ import secrets
 import subprocess
 import time
 
-from .watchtower_exec_transport import pinned_transport
+from .watchtower_exec_transport import WindowsDeliveryUncertain, pinned_transport
 from .mcp_perf_profile import transport as record_transport
 from .mcp_provider_deadlines import ssh_read_deadline
 from .mcp_provider_delivery import ProviderSSHExit
@@ -119,6 +119,11 @@ class ProviderTransport:
             result = response["result"]
             if traced:
                 event("returned", rid, node=node, tool=request["tool"])
+        except WindowsDeliveryUncertain:
+            import json
+            return {"isError": True, "content": [{"type": "text", "text": json.dumps({
+                "error": "outcome_unknown", "request_id": rid, "retryable": False,
+            })}]}
         except PermissionError:
             if traced:
                 event("uncertain", rid, node=node, tool=request["tool"])

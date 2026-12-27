@@ -33,7 +33,8 @@ class CheckedNodeTransport:
                               known_hosts=Path(entry["known_hosts"]),
                               identity_file=Path(entry["identity_file"]),
                               host_key_sha256=entry["host_key_sha256"],
-                              remote_user=entry["remote_user"])
+                              remote_user=entry["remote_user"],
+                              windows_providers=entry.get("windows_providers", False))
             if node.ssh_host_alias != node.node:
                 raise ValueError("invalid node binding")
             return node
@@ -79,7 +80,9 @@ def configured_transports(path=CONFIG):
         raise ValueError("invalid pinned node count")
     transports = {}
     for entry in entries:
-        if type(entry) is not dict or set(entry) != fields:
+        if type(entry) is not dict or not (
+                set(entry) == fields or
+                set(entry) == fields | {"windows_providers"} and entry["windows_providers"] is True):
             raise ValueError("invalid pinned node entry")
         name = entry["node"]
         if type(name) is not str or name in transports:
