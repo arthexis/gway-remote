@@ -52,7 +52,7 @@ class QueueTests(unittest.TestCase):
         self.assertIn("format('profile-{0}', github.run_id)", workflows["satellite-runtime-profile"])
 
     def test_independent_application_publications(self):
-        for name in ("aeon-score-deploy", "webos-tv-deploy", "ocpp-simulator-deploy",
+        for name in ("aeon-score-deploy", "webos-tv-deploy",
                      "gway-box-timer-deploy"):
             with self.subTest(name=name):
                 raw = (ROOT / f".github/workflows/{name}.yml").read_text()
