@@ -189,6 +189,23 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
         self.assertFalse(result.get("isError"), result)
         return json.loads(result["content"][0]["text"])
 
+    def test_upload_signed_large_chunk_and_read_denial(self):
+        from unittest.mock import patch
+        from gway_remote.node_file_upload import CHUNK
+        args = dict(node="gway-002", request_id="d"*32, action="append", destination="staging",
+                    size=CHUNK, sha256="c"*64, offset=0, data="A"*(CHUNK*4//3))
+        expected = {k: v for k, v in args.items() if k not in ("data", "offset")}
+        expected.update(status="partial", offset=CHUNK)
+        with patch("gway_remote.node_file_upload.forward", return_value=expected) as forward:
+            observer = self.registry.issue_observer(lifetime=864000, operator_approved=True)
+            self.assertFalse(self.verifier.verify(observer, required_scope="gway:execute"))
+            status, response = self.call("node_file_upload", args, token=observer)
+            self.assertEqual(status, 200)
+            self.assertTrue(response["result"]["isError"])
+            forward.assert_not_called()
+            self.assertEqual(self.decoded("node_file_upload", args), expected)
+            forward.assert_called_once_with(self.execution, self.owner, "gway-002", args)
+
     def test_002_and_004_work_without_001_or_the_private_backend(self):
         inventory = self.decoded("node_list", {}, token=self.read_token)
         self.assertEqual([n["node"] for n in inventory["nodes"]],
