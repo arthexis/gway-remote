@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from gway_remote.catalog_shadow import load_catalog
 from gway_remote.retention_preview import preview
 
 
@@ -65,10 +66,10 @@ class RetentionPreviewTests(unittest.TestCase):
 
     def test_missing_and_unsupported_roots(self):
         rows = preview(home=self.home)["targets"]
-        self.assertEqual([row["name"] for row in rows],
-                         ["ocpp-csms", "ocpp-reports", "ocpp-simulator",
-                          "gway-lcd-sound", "gway-agent-ops", "gway-ap-kiosk",
-                          "gway-rfid", "gway-bastion"])
+        names = [row["name"] for row in rows]
+        self.assertEqual(names, [target.id for target in load_catalog().targets])
+        self.assertNotIn("ocpp-simulator", names)
+        self.assertIn("aeon-mud", names)
         self.assertEqual(next(r for r in rows if r["name"] == "gway-ap-kiosk")["status"],
                          "unsupported")
 

@@ -24,7 +24,9 @@ class CliLocalA4Tests(unittest.TestCase):
                                       capture_output=True, check=False)
                 self.assertEqual(proc.returncode, expected['code'])
                 self.assertEqual(hashlib.sha256(proc.stdout).hexdigest(), expected['stdout_sha256'])
-                self.assertEqual(hashlib.sha256(proc.stderr).hexdigest(), expected['stderr_sha256'])
+                # Python 3.12 argparse omits quotes around the list of valid choices.
+                key = "stderr_sha256_312" if sys.version_info[:2] == (3, 12) and "stderr_sha256_312" in expected else "stderr_sha256"
+                self.assertEqual(hashlib.sha256(proc.stderr).hexdigest(), expected[key])
 
     def test_unhandled_run_error_type_preserved(self):
         proc = subprocess.run([sys.executable, '-m', 'gway_remote', 'run', 'system-health',

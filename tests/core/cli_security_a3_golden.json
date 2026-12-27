@@ -67,7 +67,8 @@
   "wireguard wrong": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "2148aadde86f84d41e6bf2052890c04e979916b58764bbd29bc928941e2d63ad"
+    "stderr_sha256": "2148aadde86f84d41e6bf2052890c04e979916b58764bbd29bc928941e2d63ad",
+    "stderr_sha256_312": "559d0cd49fd386050144d2aa1264e8700badbf35b6b9906009ea7eaa9ee51429"
   },
   "inspection-host-pin": {
     "code": 2,
@@ -77,7 +78,8 @@
   "watchtower invalid": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "ef9e9bd80ce5315069b5db3af9dfd2a9a91cfb088369176474a1f74607877d03"
+    "stderr_sha256": "ef9e9bd80ce5315069b5db3af9dfd2a9a91cfb088369176474a1f74607877d03",
+    "stderr_sha256_312": "3af6f11b1175218a225707fdd3b5dad8d7f43e4273ec300a92dcff0c1bb83241"
   },
   "register": {
     "code": 2,

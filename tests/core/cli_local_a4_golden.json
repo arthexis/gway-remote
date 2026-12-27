@@ -52,7 +52,8 @@
   "run invalid": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "23cbcf62951c246bb9d133862b665df68103c3bc29c35cd4af8f64dfdef06048"
+    "stderr_sha256": "23cbcf62951c246bb9d133862b665df68103c3bc29c35cd4af8f64dfdef06048",
+    "stderr_sha256_312": "fdbb53b791d5cfb17343955bca7e36abdb5e972487602995c5215b97e6945653"
   },
   "watch --wrong": {
     "code": 2,
@@ -67,7 +68,8 @@
   "watchdog invalid": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "1ee29a2968c343c5ea501216a21f15dbe6e789bfa4ed3136ca0e054195cb0a5f"
+    "stderr_sha256": "1ee29a2968c343c5ea501216a21f15dbe6e789bfa4ed3136ca0e054195cb0a5f",
+    "stderr_sha256_312": "7374e0eb321a60af45153ff3f3a648bdb3bb3618bf095e513e6ebee6b6778ec2"
   },
   "watchdog show --seconds bad": {
     "code": 2,
@@ -87,7 +89,8 @@
   "codex invalid": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "a298f3890f26a316fea30bc974f36f3757279eec2979e33042533e49e9b08a61"
+    "stderr_sha256": "a298f3890f26a316fea30bc974f36f3757279eec2979e33042533e49e9b08a61",
+    "stderr_sha256_312": "2db4d542f6e50c9b98ba9244beccf042c7627e293e8e18b0e46b6a9ce4bf26d3"
   },
   "codex task": {
     "code": 2,
