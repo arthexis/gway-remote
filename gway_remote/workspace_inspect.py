@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -16,6 +15,12 @@ def _unknown(reason: str) -> dict:
     return {"state": "unknown", "reason": reason}
 
 
+def git_environment():
+    return {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0",
+            "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+
+
 def _run_git(root: Path, *args: str) -> dict:
     try:
         result = subprocess.run(
@@ -23,9 +28,7 @@ def _run_git(root: Path, *args: str) -> dict:
              "-c", "core.hooksPath=/dev/null",
              "-c", "core.worktree=" + str(root), *args],
             capture_output=True, text=True, timeout=2, check=False,
-            env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
-                 "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0",
-                 "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
+            env=git_environment(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return {"state": "unknown", "value": None}
@@ -87,6 +90,18 @@ def inspect_workspace(
     deployment = deployment_evidence(repository, deployment_receipt)
     if ci.get("main_sha") and deployment.get("installed_sha"):
         deployment["matches_main"] = ci["main_sha"].lower() == deployment["installed_sha"].lower()
+    return _receipt(repository, node, head, branch, clean, ci, deployment)
+
+
+def unavailable_workspace(repository, node, reason):
+    """Preserve v1 shape when no unique trusted checkout was established."""
+    missing = {"state": "unknown", "reason": reason, "value": None}
+    return _receipt(repository, node, missing, dict(missing), dict(missing),
+                    _unknown("GitHub evidence not supplied"),
+                    deployment_evidence(repository, None))
+
+
+def _receipt(repository, node, head, branch, clean, ci, deployment):
     return {
         "schema": SCHEMA,
         "checked_at": datetime.now(timezone.utc).isoformat(),
