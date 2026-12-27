@@ -2,6 +2,10 @@ name: Reconcile Arthexis main on ABB
 on:
   workflow_dispatch:
     inputs:
+      install_intercaller:
+        description: Install the pinned Intercaller pair only on the approved active Arthexis release
+        type: boolean
+        default: false
       preview_only:
         description: Verify the ABB runner and read the active release without deploying
         required: false
@@ -55,6 +59,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ needs.admission.outputs.revision }}
+          INSTALL_INTERCALLER: ${{ inputs.install_intercaller && '1' || '0' }}
           PREVIEW_ONLY: ${{ inputs.preview_only && '1' || '0' }}
           RETRY_FAILED_REQUEST: ${{ inputs.retry_failed_request || '' }}
           RECONCILE_ACTIVE_PROVIDER: ${{ inputs.reconcile_active_provider && '1' || '0' }}
@@ -79,4 +84,7 @@ jobs:
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == arthexis ]]
             [[ "$RECONCILE_ACTIVE_PROVIDER" == 0 && -z "$RETRY_FAILED_REQUEST" ]]
           fi
-          bash scripts/reconcile-arthexis-main.sh "$GITHUB_SHA" "$TARGET" "$RETRY_FAILED_REQUEST" "$RECONCILE_ACTIVE_PROVIDER" "$PREVIEW_ONLY"
+          if [[ "$INSTALL_INTERCALLER" == 1 ]]; then
+            [[ "$PREVIEW_ONLY" == 0 && "$RECONCILE_ACTIVE_PROVIDER" == 0 && -z "$RETRY_FAILED_REQUEST" ]]
+          fi
+          bash scripts/reconcile-arthexis-main.sh "$GITHUB_SHA" "$TARGET" "$RETRY_FAILED_REQUEST" "$RECONCILE_ACTIVE_PROVIDER" "$PREVIEW_ONLY" "$INSTALL_INTERCALLER"

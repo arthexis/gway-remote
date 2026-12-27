@@ -53,7 +53,7 @@ class ProviderReconcileTests(unittest.TestCase):
     def test_manifest_recovery_owner_only_and_distinct_from_install(self):
         self.assertIn("reconcile_active_provider:", WORKFLOW)
         self.assertIn('[[ -z "$RETRY_FAILED_REQUEST" ]]', WORKFLOW)
-        branch = SCRIPT.split('if [[ "$provider_only" == 1 ]]; then', 1)[1].split(
+        branch = SCRIPT.split('if [[ "$provider_only" == 1 || "$pair" == 1 ]]; then', 1)[1].split(
             'if [[ "$active" ==', 1)[0]
         for required in ('deployments_drained()', 'request_status(', 'flock -n 9',
                          'arthexis-provider-reconcile.yml', 'app_before', 'exit 0'):
