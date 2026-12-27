@@ -136,3 +136,34 @@ the active policy through the owner manager. Do not remove consumption
 or in-flight authority. An accepted operation must reach native safe closure.
 Only fixed status codes leave the receiver. Never interpret a hosted
 approval or an inactive installation as successful backup.
+
+### Interactive first enrollment on 001
+
+After the owner installer has delivered this reviewed release, use its
+full receiver_revision from the verified 37+2 file receipt. On the
+authenticated local root console in a clean environment run this one
+command, substituting that release for REVISION.
+
+    /usr/bin/python3 -IB /opt/gway-box-owner/REVISION/box-owner.py --prepare-local
+
+Review the complete private manual selection and physical enrollment locally.
+Require the original full system and firmware, complete Kindle archive with
+no import, no pending systemd changes and an idle node. The summary exposes
+counts and intended devices only. The receiver checks the fixed resource
+set, exact owner approval and mappings including paired state and devices.
+Only the owner can confirm that no intended files were omitted from the
+original selection. Decline if incomplete or ambiguous.
+
+Type ALTA 001 within 120 seconds to permit read-only device observation and
+local enrollment. Anything else cancels before probing or publication.
+Native checks bind boot/root, excluded unlock disk and exact USB enrollment.
+Namespace custody and final write eligibility remain mandatory at execution.
+No mount, erase, timer, backup start or GitHub order occurs here.
+
+The helper computes the four private pins locally and publishes the candidate
+with exclusive root-only mode 0600. It invokes the same local enrollment
+function as --enroll-local. The recommended pilot window is at most 24 hours
+from confirmation, limited further by operational policy. One use only.
+Repeat with unchanged unused files to verify without extending the window.
+On stale or conflicting files stop for local owner reconciliation. The
+disabled marker still revokes acceptance. Never clear a prior consumption.
