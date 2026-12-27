@@ -3,7 +3,37 @@ on: pull_request
 permissions:
   contents: read
 jobs:
+  sources:
+    # Git for Windows rejects a literal backslash in an unrelated systemd
+    # fixture even during sparse checkout. Stage only portable sources.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Stage the reviewed module list and test entry points
+        shell: python
+        run: |
+          from pathlib import Path
+          import shutil
+          import runpy
+          modules = runpy.run_path("gway_remote/native_package.py")["MODULES"]
+          paths = ["scripts/install_native.py", "tests/test_native_node.py"]
+          paths.extend(f"gway_remote/{name}.py" for name in ["__init__", "native_package", *modules])
+          for path in paths:
+              target = Path("portable") / path
+              target.parent.mkdir(exist_ok=True, parents=True)
+              shutil.copyfile(path, target)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-sources
+          retention-days: 1
+          if-no-files-found: error
+          path: portable/
+
   smoke:
+    needs: sources
     strategy:
       fail-fast: false
       matrix:
@@ -11,15 +41,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        # Linux deployment fixtures contain literal backslashes in filenames.
+      - uses: actions/download-artifact@v4
         with:
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /gway_remote/
-            /scripts/install_native.py
-            /tests/test_native_node.py
+          name: native-sources
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
