@@ -16,11 +16,12 @@ REQUEST = re.compile(r"[0-9a-f]{32}", re.ASCII)
 OPERATIONS = frozenset({
     "health_probe.start", "health_probe.result", "health_probe.diagnostic",
     "inventory.list", "inventory.capabilities", "execution.preview",
-    "file.read", "workspace.inspect",
+    "file.read", "file.upload", "workspace.inspect",
     "execution.start", "execution.result", "execution.cancel",
     "deployment.discovery", "deployment.preview", "deployment.start", "deployment.status",
 })
 EXECUTE_OPERATIONS = frozenset({
+    "file.upload",
     "execution.start", "execution.result", "execution.cancel",
     "deployment.start", "deployment.status",
 })
@@ -73,6 +74,6 @@ def validate_envelope(data, *, audience, now=None):
     args = data["arguments"]
     if type(args) is not dict or len(args) > 16:
         raise InvalidBridgeRequest("invalid arguments")
-    if len(str(args).encode("utf-8")) > 8192:
+    if len(str(args).encode("utf-8")) > (51200 if operation == "file.upload" else 8192):
         raise InvalidBridgeRequest("arguments too large")
     return data
