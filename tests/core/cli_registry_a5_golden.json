@@ -121,7 +121,7 @@
   },
   "watchtower --help": {
     "code": 0,
-    "stdout_sha256": "48d67573505a801fca001fedcc5d83f1c52e16366b98e7e4cfc264f607e2493a",
+    "stdout_sha256": "43b7bc01900397ba4b43fa8a52a0c06d4032f7848ae37cdd3b41a63f1e07ee47",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "codex --help": {
@@ -171,7 +171,7 @@
   },
   "watchtower adopt --help": {
     "code": 0,
-    "stdout_sha256": "48d67573505a801fca001fedcc5d83f1c52e16366b98e7e4cfc264f607e2493a",
+    "stdout_sha256": "43b7bc01900397ba4b43fa8a52a0c06d4032f7848ae37cdd3b41a63f1e07ee47",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "bearer install-observer --help": {
