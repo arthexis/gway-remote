@@ -69,8 +69,9 @@ def register(subparsers, names):
         register_parser.add_argument("--json", action="store_true", help="machine-readable registration metadata")
         register_parser.add_argument("--all", action="store_true", help="include historical bootstrap sessions")
         register_parser.add_argument("--minutes", type=int, default=15)
-        register_parser.add_argument("--profile", choices=("ocpp-satellite", "ocpp-satellite-collector", "remote-only"),
+        register_parser.add_argument("--profile", choices=("ocpp-satellite", "ocpp-satellite-collector", "remote-only", "windows"),
                                      help="full satellite, Collector continuation, or managed remote-only bootstrap")
+        register_parser.add_argument("--windows-public-key", help="approved WireGuard public key for the Windows profile")
         register_parser.add_argument("--collector-config-stdin", action="store_true",
                                      help="import existing authorized forwarder TOML privately from stdin")
         register_parser.add_argument("--replace", action="store_true", help="issue a server-authorized replacement URL")
@@ -163,6 +164,8 @@ def dispatch(args, parser):
         try:
             if os.geteuid() != 0:
                 raise PermissionError("Watchtower registration requires root")
+            if getattr(args, "windows_public_key", None) and args.profile != "windows":
+                parser.error("--windows-public-key requires --profile windows")
             path = args.settings
             if path.is_symlink() or not path.is_file():
                 raise ValueError("Watchtower operator settings missing or unsafe")
@@ -244,6 +247,13 @@ def dispatch(args, parser):
                             ensure_staged_config(ledger, args.target)
                         except CollectorLookupUnavailable:
                             parser.exit(1, "gway-remote: Collector credential lookup unavailable\n")
+                if args.profile == "windows":
+                    from ..native_package import PROFILE
+                    if not sys.stdout.isatty() or not args.windows_public_key:
+                        parser.error("Windows registration requires a private console and --windows-public-key")
+                    print(ledger.register(args.target, minutes=args.minutes, public_url=settings["public_url"],
+                                          profile=PROFILE, windows_public_key=args.windows_public_key)["url"])
+                    return True
                 if args.profile == "ocpp-satellite-collector":
                     url = ledger.register_collector_continuation(
                         args.target, minutes=args.minutes, public_url=settings["public_url"],

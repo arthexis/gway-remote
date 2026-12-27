@@ -8,7 +8,8 @@ from .mcp_source_policy import classify_source_catalog
 from dataclasses import replace
 import time
 import os
-import pwd
+if os.name != "nt":
+    import pwd
 from .mcp_source_stdio import SourceProtocolError, call_source_tool, list_source_tools
 from .mcp_tool_scope import required_scope
 
@@ -32,6 +33,10 @@ def _node_registration(registration):
     The legacy run_as field is retained in the registry wire format for
     compatibility, but it cannot select a different OS identity here.
     """
+    if os.name == "nt":
+        if registration.source_id != "tabletop" or registration.run_as != "current_user":
+            raise NodeProviderError("invalid_provider")
+        return registration
     if os.geteuid() == 0:
         raise NodeProviderError("root_execution_forbidden",
                                 provider=registration.source_id)
