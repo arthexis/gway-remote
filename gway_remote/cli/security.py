@@ -80,7 +80,8 @@ def register(subparsers, names):
         register_parser.add_argument("--settings", type=Path, default=Path("/etc/gway-remote/watchtower.json"))
     if "watchtower" in names:
         watchtower_parser = subparsers.add_parser("watchtower", help="Root-only Watchtower enrollment administration")
-        watchtower_parser.add_argument("action", choices=("serve", "invite", "register", "revoke", "revoke-bootstrap", "bootstrap-status", "status", "snapshot", "recover", "revoke-host", "rotate-host", "adopt", "attest", "relay-public-key"))
+        watchtower_parser.add_argument("action", choices=("resources", "serve", "invite", "register", "revoke", "revoke-bootstrap", "bootstrap-status", "status", "snapshot", "recover", "revoke-host", "rotate-host", "adopt", "attest", "relay-public-key"))
+        watchtower_parser.add_argument("--json", action="store_true", dest="resources_json")
         watchtower_parser.add_argument("node", nargs="?", help="node ID for adopt or attest")
         watchtower_parser.add_argument("--settings", type=Path, default=Path("/etc/gway-remote/watchtower.json"), help="root-owned Watchtower settings for adopt")
         watchtower_parser.add_argument("--ledger", help="root-owned SQLite enrollment ledger")
@@ -351,6 +352,8 @@ def dispatch(args, parser):
             parser.exit(1, "gway-remote: local bearer administration unavailable: " + type(exc).__name__ + "\\n")
         return True
     if args.command == "watchtower":
+        if getattr(args, "resources_json", False) and args.action != "resources":
+            parser.error("--json requires resources")
         from ..watchtower_enrollment import Ledger, Provisioner, SubprocessWireGuard, serve
         from ..wireguard_enrollment_contract import DEVICE
         try:
@@ -365,6 +368,13 @@ def dispatch(args, parser):
                 return True
             if os.geteuid() != 0:
                 parser.exit(1, "gway-remote: Watchtower administration requires root or sudo\n")
+            if args.action == "resources":
+                if args.node is not None:
+                    parser.error("resources accepts no node")
+                from ..watchtower_status import snapshot, display
+                report = snapshot()
+                print(json.dumps(report) if args.resources_json else display(report))
+                return True
             if args.action == "relay-public-key":
                 if not args.node:
                     parser.error("watchtower relay-public-key requires a configured node")
