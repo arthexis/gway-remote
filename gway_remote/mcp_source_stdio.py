@@ -1,7 +1,8 @@
 """Bounded MCP stdio client for registered, pinned providers."""
 import json
 import os
-import pwd
+if os.name != "nt":
+    import pwd
 import re
 import stat
 from pathlib import Path
@@ -143,6 +144,11 @@ class _Session:
             validate_principal(self.principal)
 
     def __enter__(self):
+        if os.name == "nt":
+            from .windows_stdio import WindowsPipes
+            self.windows = WindowsPipes(self.registration, self.deadline)
+            self.process = self.windows.process
+            return self
         # Caller must provision the trusted executable and restricted OS identity.
         # No shell, inherited credentials, network endpoint, or caller-supplied argv.
         if os.geteuid() == 0 or self.registration.run_as != _current_user():
@@ -157,6 +163,9 @@ class _Session:
         return self
 
     def __exit__(self, *_):
+        if os.name == "nt":
+            self.windows.close()
+            return
         if self.process is not None:
             try:
                 os.killpg(self.process.pid, 15)
@@ -182,6 +191,8 @@ class _Session:
         if remaining <= 0:
             raise SourceProtocolError("provider_timeout")
         try:
+            if os.name == "nt":
+                return self.windows.write(encoded)
             self.process.stdin.write(encoded)
             self.process.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
@@ -189,7 +200,8 @@ class _Session:
 
     def receive(self, request_id):
         with selectors.DefaultSelector() as selector:
-            selector.register(self.process.stdout, selectors.EVENT_READ)
+            if os.name != "nt":
+                selector.register(self.process.stdout, selectors.EVENT_READ)
             while True:
                 if b"\n" in self.buffer:
                     line, _, rest = self.buffer.partition(b"\n")
@@ -210,9 +222,12 @@ class _Session:
                 remaining = self.deadline - time.monotonic()
                 if remaining <= 0:
                     raise SourceProtocolError("provider_timeout")
-                if not selector.select(remaining):
+                if os.name == "nt":
+                    chunk = self.windows.read()
+                elif not selector.select(remaining):
                     raise SourceProtocolError("provider_timeout")
-                chunk = os.read(self.process.stdout.fileno(), 8192)
+                else:
+                    chunk = os.read(self.process.stdout.fileno(), 8192)
                 if not chunk:
                     raise SourceProtocolError("provider_unavailable")
                 self.buffer.extend(chunk)
