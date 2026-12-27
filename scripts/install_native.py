@@ -16,7 +16,9 @@ import zipfile
 
 def install(root, data=None):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if root.resolve() != root.absolute():
+    # Windows TEMP commonly has an 8.3 alias in a parent directory.
+    # Normalize parents while rejecting redirection of the private leaf.
+    if root.resolve() != root.parent.resolve() / root.name:
         raise PermissionError("unsafe installation directory")
     if os.name == "nt":
         # Do not interpolate a user-controlled path into PowerShell source.

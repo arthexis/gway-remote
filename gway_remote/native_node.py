@@ -75,6 +75,7 @@ def monitor(server_key):
 
 
 def registrations(root):
+    root = root.resolve()
     policy = root / "tabletop.json"
     if not policy.exists():
         return ()
