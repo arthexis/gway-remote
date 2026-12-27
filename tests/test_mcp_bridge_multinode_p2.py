@@ -197,7 +197,9 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
         expected = {k: v for k, v in args.items() if k not in ("data", "offset")}
         expected.update(status="partial", offset=CHUNK)
         with patch("gway_remote.node_file_upload.forward", return_value=expected) as forward:
-            status, response = self.call("node_file_upload", args, token=self.read_token)
+            observer = self.registry.issue_observer(lifetime=864000, operator_approved=True)
+            self.assertFalse(self.verifier.verify(observer, required_scope="gway:execute"))
+            status, response = self.call("node_file_upload", args, token=observer)
             self.assertEqual(status, 200)
             self.assertTrue(response["result"]["isError"])
             forward.assert_not_called()
