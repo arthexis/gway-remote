@@ -162,3 +162,51 @@ class OwnerTests(TestCase):
             with patch.dict(review, diff), self.assertRaises(ValueError):
                 owner.private_review(box, "42", 1000)
         self.assertFalse(owner.AUTHORITY.exists())
+
+
+class ReceiverInstallTests(TestCase):
+    def test_versioned_reinstall_scope_and_revocation(self):
+        import os
+        import shutil
+        gate = load("deploy-gway-box-timer.py")
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            base = root / "gway-box-owner"
+            release = (owner.BOX, 174)
+            def plan(rev="a"*40, node="gway-001", box=release):
+                return gate.receiver_plan(node, box, rev, ROOT / "scripts",
+                                          root=root, uid=os.getuid(), gid=os.getgid())
+            for args in (dict(node="gway-004"), dict(rev="../bad"), dict(box=(owner.BOX, 173))):
+                with self.assertRaises(PermissionError):
+                    plan(**args)
+            dest, expected = plan()
+            dest.mkdir(parents=True)
+            for name in expected:
+                shutil.copyfile(ROOT / "scripts" / name, dest / name)
+                (dest / name).chmod(0o644)
+            self.assertEqual(plan(), (dest, expected))
+            self.assertNotEqual(plan("b"*40)[0], dest)
+            self.assertEqual(set(expected), {"box-owner.py", "deploy-gway-box-timer.py"})
+            owner.enabled(base)
+            (base / "disabled").touch()
+            for check in (plan, lambda: owner.enabled(base)):
+                with self.assertRaises(PermissionError):
+                    check()
+            (base / "disabled").unlink()
+            target = dest / "box-owner.py"
+            target.write_text("wrong")
+            with self.assertRaises(ValueError):
+                plan()
+            target.unlink()
+            target.symlink_to(ROOT / "scripts" / "box-owner.py")
+            with self.assertRaises(ValueError):
+                plan()
+
+    def test_install_only(self):
+        play = (ROOT / "scripts/install-box-receiver.yml").read_text()
+        self.assertEqual(play.count("ansible.builtin."), 3)
+        for part in ("ansible.builtin.assert:", "ansible.builtin.file:",
+                     "ansible.builtin.copy:", "force: false", "mode: '0644'"):
+            self.assertIn(part, play)
+        for part in ("sudo", "shell", "systemctl", "/dev/", "grant", "start-once", "/etc/"):
+            self.assertNotIn(part, play)
