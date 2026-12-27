@@ -12,7 +12,21 @@ from .wireguard_satellite import DEVICE_RE
 REPOSITORY_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*\Z")
 REVISION_RE = re.compile(r"(?:[0-9a-f]{40}|main)\Z")
 
-# First pilot only. The broker must enforce this independently of node_exec.
+# Node-local broker only. Never route these through the legacy recipe broker.
+QUALITY_APPLICATIONS = {
+    "gway_remote": "arthexis/gway-remote",
+    "ocpp": "arthexis/ocpp-csms",
+    "ocpp_reports": "arthexis/ocpp-reports",
+}
+
+
+def quality_repository(application, node):
+    if node != "gway-004" or application not in QUALITY_APPLICATIONS:
+        raise PermissionError("quality deployment denied")
+    return QUALITY_APPLICATIONS[application]
+
+
+# Legacy pilot only. The broker must enforce this independently of node_exec.
 MANUAL_DEPLOY_TARGETS = {
     "gway-001": frozenset({"arthexis/ocpp-reports"}),
     "ocpp-abb-1": frozenset({"arthexis/ocpp-reports"}),
