@@ -6,6 +6,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class NoSimulatorIntegrationTests(unittest.TestCase):
+    def test_no_dedicated_simulator_deployment(self):
+        self.assertFalse((ROOT / "scripts/auto-deploy-ocpp-simulator.py").exists())
+        for workflow in (ROOT / ".github/workflows").glob("*.y*ml"):
+            with self.subTest(workflow=workflow.name):
+                self.assertNotIn("ocpp-simulator", workflow.name.lower())
+                self.assertNotRegex(workflow.read_text().lower(), r"ocpp[-_]simulator")
+
     def test_no_simulator_execution_module_or_ui(self):
         removed = [
             "gway_remote/simulator_runner.py",
