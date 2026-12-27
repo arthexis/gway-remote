@@ -56,7 +56,7 @@ class AndroidReleaseGateTests(unittest.TestCase):
 
 
     def test_conditional_reports_for_non_android_and_refuses_stale(self):
-        p = {"head": {"sha": SHA}, "base": {"ref": "main"}}
+        p = {"state": "open", "head": {"sha": SHA}, "base": {"ref": "main", "sha": BASE}}
         self.replace(gate, "api", lambda _: p)
         self.replace(gate, "changed", lambda _: {"README.md"})
         statuses = []
@@ -253,3 +253,52 @@ class AndroidReleaseGateTests(unittest.TestCase):
             gate.dispatch("android-canary.yml")
         create.assert_called_once()
         api.assert_not_called()
+
+
+class TrustedCIClassificationTests(unittest.TestCase):
+    def setUp(self):
+        self.pr = {"number": 1278, "state": "open", "head": {"sha": SHA},
+                   "base": {"ref": "main", "sha": BASE}, "changed_files": 1}
+        repo = {"full_name": gate.REPO}
+        self.run = {"id": 1, "repository": repo, "path": ".github/workflows/ci.yml",
+                    "event": "pull_request", "head_sha": SHA, "pull_requests": [self.pr]}
+        self.event = {"action": "requested", "repository": repo, "workflow_run": self.run}
+
+    def test_ci_metadata_classifies_only_current_exact_diff(self):
+        with patch.object(gate, "api", return_value=self.pr), patch.object(gate, "pages") as pages, \
+                patch.object(gate, "status") as status:
+            pages.return_value = [{"filename": "tests/mobile/test_agent_ops_adapter.py"}]
+            gate.classify_ci(self.event, "url")
+            status.assert_called_once_with(SHA, "success", "No Android changes", "url")
+            self.run["pull_requests"] = []
+            pages.side_effect = [[self.pr], [{"filename": "new", "previous_filename": "android/app/x"}]]
+            gate.classify_ci(self.event, "url")
+            self.assertEqual(status.call_args.args[:2], (SHA, "pending"))
+
+    def test_unrelated_ambiguous_and_racing_events_do_not_post(self):
+        with patch.object(gate, "status") as status, patch.object(gate, "api") as api, \
+                patch.object(gate, "changed", return_value={"README.md"}):
+            for change in ({"path": ".github/workflows/other.yml"}, {"event": "workflow_dispatch"},
+                           {"repository": {"full_name": "other/repo"}}, {"head_sha": BASE},
+                           {"pull_requests": [self.pr, self.pr]}):
+                with self.assertRaises(RuntimeError):
+                    gate.classify_ci(dict(self.event, workflow_run=dict(self.run, **change)), "url")
+            api.assert_not_called()
+            for change in ({"state": "closed"}, {"head": {"sha": BASE}},
+                           {"base": {"ref": "main", "sha": SHA}}):
+                api.side_effect = [self.pr, dict(self.pr, **change)]
+                with self.assertRaises(RuntimeError):
+                    gate.classify_ci(self.event, "url")
+            status.assert_not_called()
+
+    def test_classifier_checks_out_default_branch_only(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/android-acceptance.yml").read_text()
+        classifier, manual = workflow.split("\n  accept:\n")
+        for expected in ("workflow_run:", "workflows: [CI]", "types: [requested]",
+                         "ref: ${{ github.sha }}", "persist-credentials: false", "classify-ci",
+                         "github.event.workflow_run.event == 'pull_request'", "statuses: write"):
+            self.assertIn(expected, classifier)
+        for excluded in ("pull_request_target:", "download-artifact", "actions/cache", "contents: write"):
+            self.assertNotIn(excluded, classifier)
+        self.assertIn("github.event_name == 'workflow_dispatch'", manual)
+        self.assertIn("inputs.mode == 'accept'", manual)

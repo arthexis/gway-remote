@@ -1,7 +1,27 @@
 # Android acceptance and publication (#749)
 
-The trusted main workflow Android release acceptance reports the commit status
-Android acceptance on every PR targeting main. Backend-only PRs pass without
+## Remote classification after the repository split
+
+[Run 52098869857](https://github.com/arthexis/gway-remote/actions/runs/52098869857)
+failed before any job because GitHub restricts pull_request_target by default
+in public repositories. Keep that policy. Classify each newly requested PR
+CI run from trusted main with workflow_run. Only the default branch checkout,
+GitHub metadata and current PR file list are used. No PR code, artifacts or
+caches enter this status writer. The Android acceptance status classifies
+the diff independently of the CI result. Required CI still has to pass.
+The split Android repository builds its own candidates. This classifier
+cannot allocate, sign, install, publish or accept one.
+
+Only after this workflow lands can a new PR CI request exercise the hosted
+trigger. A rerun does not emit requested. For an existing PR use the existing
+owner-only classify mode with exact head and current base on main. Check the
+Android acceptance status on the head. Never use accept for this check.
+Reverting the trigger under the same policy restores the startup failure.
+Use manual classification while investigating.
+
+## Historical Remote Android path (#749)
+
+The trusted main workflow reports the commit status Android acceptance. Backend-only PRs pass without
 APK compilation or physical USB use. Android source and the two Android CI
 workflow paths require explicit owner approval, exact head/base, CI, Android
 APK, emulator Compose, both pinned canary APK hashes and a physical receipt.
