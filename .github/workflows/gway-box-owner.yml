@@ -7,7 +7,7 @@ on:
         description: Approve one local owner operation, never execute on the runner
         type: choice
         required: true
-        options: [provision-unit, start-once]
+        options: [provision-unit, start-once, delegated-once]
 permissions:
   contents: read
 jobs:
@@ -16,7 +16,7 @@ jobs:
       github.repository == 'arthexis/gway-remote' &&
       github.actor == 'arthexis' && github.triggering_actor == 'arthexis' &&
       github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
-      (inputs.operation == 'provision-unit' || inputs.operation == 'start-once')
+      (inputs.operation == 'provision-unit' || inputs.operation == 'start-once' || inputs.operation == 'delegated-once')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
