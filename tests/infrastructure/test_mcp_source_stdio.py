@@ -47,20 +47,20 @@ class StdioSourceTests(unittest.TestCase):
         path.write_text(textwrap.dedent(SERVER))
         self.registration = SourceRegistration(
             source_id="synthetic", revision="a" * 40,
-            executable=sys.executable, argv=(sys.executable, str(path)),
+            executable=str(Path(sys.executable).resolve()), argv=(str(Path(sys.executable).resolve()), str(path)),
             run_as=pwd.getpwuid(os.geteuid()).pw_name, enabled=True)
 
     def test_handshake_discovery_and_call(self):
         tools = list_source_tools(self.registration)
         self.assertEqual([t["name"] for t in tools], ["ping"])
-        result = call_source_tool(self.registration, "ping", {}, tools)
+        result = call_source_tool(self.registration, "ping", {}, tools[0])
         self.assertEqual(result["content"][0]["text"], "pong")
 
     def test_denies_unapproved_call(self):
         with self.assertRaises(SourceProtocolError):
             call_source_tool(self.registration, "ping", {}, [])
         with self.assertRaises(SourceProtocolError):
-            call_source_tool(self.registration, "other", {}, list_source_tools(self.registration))
+            call_source_tool(self.registration, "other", {}, list_source_tools(self.registration)[0])
 
     def test_provider_environment_is_bounded(self):
         from gway_remote.mcp_source_stdio import _provider_environment
@@ -76,6 +76,12 @@ class StdioSourceTests(unittest.TestCase):
         agentops = replace(self.registration, source_id="agentops")
         with patch("gway_remote.mcp_source_stdio.Path") as path:
             policy = path.return_value
+            runtime = unittest.mock.Mock()
+            runtime.exists.return_value = runtime.is_symlink.return_value = False
+            path.side_effect = lambda name: {
+                "/etc/gway-mcp-providers/agentops.repositories": policy,
+                "/etc/gway-mcp-providers/agentops.runtime.json": runtime,
+            }[name]
             policy.exists.return_value = True
             policy.is_file.return_value = True
             policy.is_symlink.return_value = False
@@ -86,9 +92,10 @@ class StdioSourceTests(unittest.TestCase):
             env = _provider_environment(agentops)
             self.assertEqual(env["GWAY_AGENT_ALLOWED_REPOS"],
                              "arthexis/gway-agent-ops,arthexis/gway-remote")
-            policy.read_text.return_value = "../bad"
-            with self.assertRaises(SourceProtocolError):
-                _provider_environment(agentops)
+            for invalid in ("../bad", "./bad", "owner/.", "owner/..", "owner/repo,../bad"):
+                policy.read_text.return_value = invalid
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(SourceProtocolError, "invalid_provider_policy"):
+                    _provider_environment(agentops)
             policy.read_text.return_value = "arthexis/gway-agent-ops"
             policy.lstat.return_value.st_mode = 0o100666
             with self.assertRaises(SourceProtocolError):
