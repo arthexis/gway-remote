@@ -41,7 +41,9 @@ class CliSecurityA3Tests(unittest.TestCase):
                 if arguments == "register":
                     self.assertIn(b"the following arguments are required: target", proc.stderr)
                 else:
-                    self.assertEqual(hashlib.sha256(proc.stderr).hexdigest(), expected['stderr_sha256'])
+                    # Python 3.12 argparse omits quotes around the list of valid choices.
+                    key = "stderr_sha256_312" if sys.version_info[:2] == (3, 12) and "stderr_sha256_312" in expected else "stderr_sha256"
+                    self.assertEqual(hashlib.sha256(proc.stderr).hexdigest(), expected[key])
 
     def test_unrelated_command_not_dispatched(self):
         self.assertFalse(dispatch(SimpleNamespace(command='status'), None))

@@ -13,8 +13,10 @@ class OdooDeploymentIsolationTests(unittest.TestCase):
         self.assertNotIn("odoo-gelectriic.yml", role)
         self.assertNotIn("Install Odoo Gelectriic command suite", role)
 
-    def test_independent_odoo_task_file_retained_for_migration(self):
-        self.assertTrue((ROOT / "ansible/roles/gway_remote/tasks/odoo-gelectriic.yml").is_file())
+    def test_retired_odoo_broker_stays_out_of_remote(self):
+        # The standalone migration broker was retired in #424.
+        task = ROOT / "ansible/roles/gway_remote/tasks/odoo-gelectriic.yml"
+        self.assertFalse(task.exists() or task.is_symlink())
 
 
 if __name__ == "__main__":
