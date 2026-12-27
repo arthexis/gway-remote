@@ -1,7 +1,5 @@
 name: Reconcile Arthexis main on ABB
 on:
-  schedule:
-    - cron: '*/5 * * * *'
   workflow_dispatch:
     inputs:
       preview_only:
@@ -27,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   admission:
-    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.actor == 'arthexis')
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -46,7 +44,7 @@ jobs:
           if [ -z "$revision" ]; then echo "Main is awaiting complete passing hosted CI"; fi
   deploy:
     needs: admission
-    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && needs.admission.result == 'success' && needs.admission.outputs.revision != ''
+    if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && needs.admission.outputs.revision != ''
     runs-on: [self-hosted, Linux, X64, ocpp-abb-1]
     timeout-minutes: 40
     steps:

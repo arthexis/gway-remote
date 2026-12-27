@@ -1,11 +1,10 @@
-# Arthexis automatic deployment to ABB
+# Manual Arthexis deployment to ABB
 
-The owner authorizes automatic reconciliation of Arthexis main on
-ocpp-abb-1. Arthexis runs quality, package, compatibility and secret scan
-on GitHub-hosted runners for each main push. GWay's main-only workflow
-runs every five minutes (GitHub scheduling is best effort), or on an
-owner manual dispatch. It admits only the current exact SHA with all
-four successful push workflows. A newer main supersedes an older one;
+Only the owner can start Reconcile Arthexis main on ABB from GitHub Actions
+on the Remote main branch. The historical filename is retained for existing
+dispatch clients. There is no scheduled reconciliation. Merging Arthexis
+runs hosted CI without requesting deployment. A manual dispatch admits
+only the current exact SHA with all four successful push workflows. A newer main supersedes an older one;
 the workflow does not install stale intermediate revisions.
 
 Hosted CI admission stays on GitHub. The deployment lane runs directly
@@ -20,7 +19,7 @@ activation journal and active release before any manual recovery.
 Already-active healthy revisions are no-ops. A successful rollout
 requires exact activation, local health and unchanged OCPP service
 process identities. The canonical activation recipe provides a SQLite
-backup and rollback; a pending activation blocks subsequent automation.
+backup and rollback; a pending activation blocks subsequent deployments.
 No DNS, ingress, runner registration, provider activation or new secrets.
 
 Use an owner-only dispatch with `preview_only=true` and no recovery inputs
@@ -85,7 +84,7 @@ It must be in the deterministic chain for the admitted current Arthexis
 revision, terminal failed with a nonzero exit code and verified cleanup.
 The new ID is derived from the application revision and predecessor; repeated
 dispatches of the same predecessor reconcile the existing child, never
-launch it twice. A subsequent scheduled run observes the latest recorded
+launch it twice. A subsequent manual run observes the latest recorded
 attempt without automatically initiating another. Uncertain or independent
 same-revision receipts require reconciliation instead.
 
