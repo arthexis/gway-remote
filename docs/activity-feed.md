@@ -372,3 +372,25 @@ disabled to verify polling and duplicate suppression. Measure enqueue-to-receipt
 separately from receipt-to-visible. FCM and Android scheduling are best effort.
 Rollback leaves the Feed and existing watch rules in place: disable the relay
 and remove the opt-in registration location and the 001 fast-flush marker.
+
+### Notification-only MCP operator grant (#842)
+
+The gateway verifies execute and resolves the bearer lineage through
+`execution_principal` (stable operator mapping when present, otherwise
+the verified root). A body source, a node identity and a child key ID
+cannot establish that mapping. Public admission flags deliberately omit it.
+Only after trusted console verification of the intended principal and
+its credential sharing boundary, review the following single entry in the
+schema 1 grants map of /etc/gway-remote/activity-feed-sources.json.
+Stop if the principal already has a different grant or the source belongs
+to someone else. Never overwrite or union unrelated policies.
+
+    {"enabled":true,"source":"/intercal","nodes":[null],"repositories":[null],"types":["notification.requested"]}
+
+This example requires the receiver category check in this change.
+Omit node and repository. Use category notification. Feed read visibility
+is unchanged. The grant applies to all credentials resolving to that
+principal, across HTTP and MCP. It does not grant LCD, Sound or new bearer
+scopes. Validate the complete root-owned snapshot before atomic replacement,
+preserve ownership and modes, and revert only this entry to revoke it.
+The receiver reloads grants at publication. Node provisioning is unrelated.
