@@ -52,6 +52,21 @@ class EffectiveCatalogTests(unittest.TestCase):
                                  [t["name"] for t in tools[-len(local)-len(EXEC_TOOLS):-len(EXEC_TOOLS)]], local)
                 self.assertEqual("node_exec" in rows, execution is not None)
 
+    def test_catalog_consumers_use_one_fresh_discovery_each(self):
+        from gway_remote import mcp_gateway_catalog as catalog
+        probe = Mock()
+        probe.discover_catalog.side_effect = self.federation().discover
+        self.assertIs(effective_catalog, catalog.effective_catalog)
+        first, _ = effective_catalog([], federation=probe)
+        probe.discover_catalog.assert_called_once()
+        self.assertIn("odoo__customer_search", [tool["name"] for tool in first])
+        probe.discover_catalog.side_effect = None
+        probe.discover_catalog.return_value = ([], {})
+        second, _ = effective_catalog([], federation=probe)
+        self.assertEqual(probe.discover_catalog.call_count, 2)
+        self.assertNotIn("odoo__customer_search", [tool["name"] for tool in second])
+        probe.discover.assert_not_called()
+
     def test_upstream_shadow_and_duplicate_denied_equally(self):
         for name in ("mcp_catalog_inspect", "workspace_inspect", "node_exec"):
             with self.subTest(name=name), self.assertRaisesRegex(
