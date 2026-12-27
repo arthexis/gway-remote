@@ -1,4 +1,5 @@
-"""Guard the gway-001 isolated MCP auto-deployment wiring."""
+"""Guard the gway-001 isolated MCP deployment wiring."""
+import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -6,10 +7,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_backend_workflow_converges_isolated_mcp():
     workflow = (ROOT / "scripts/deploy-backend-local.sh").read_text()
-    assert workflow.index("Transactional install, restart and authenticated health") < workflow.index(
-        "Converge isolated gway-001 MCP runtime through Ansible")
-    assert "ansible/playbooks/gway001-mcp-runtime.yml" in workflow
-    assert 'mcp_target_sha=${GITHUB_SHA}' in workflow
+    # #1083 moved convergence into the Python process holding the lock.
+    source = workflow.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    statements = ast.parse(source).body
+    expected = ast.parse(
+        'run("ansible-playbook", "ansible/playbooks/gway001-mcp-runtime.yml", '
+        '"-i", "localhost,", "-c", "local", "-e", "mcp_target_sha=" + os.environ["GITHUB_SHA"])'
+    ).body[0]
+    assert ast.dump(statements[-1]) == ast.dump(expected)
+    # The offline wrapper test verifies ordering, failure and lock lifetime.
 
 
 def test_mcp_playbook_is_revision_pinned_and_rolls_back():
