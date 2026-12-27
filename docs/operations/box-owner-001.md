@@ -69,3 +69,70 @@ alone never means that a unit was installed or a backup was made.
   dispatch or clear a claim automatically. Revoke any outstanding approval
   through the owner after reconciliation. Pending boot is not restore
   verification. No unattended boot test or follow-up backup.
+
+## Proposed opt-in delegation for the system owner
+
+Disabled by default. This extension requires separate review and enrollment
+by the authenticated local configuration manager. The normal inactive
+installation delivers the receiver only. Its runner cannot perform either
+local operation. Never install from a mutable runner workspace or provide
+SSH, Python, systemctl or sudo access to a notification sender.
+
+### First installation under local owner control
+
+After the inactive installation, the owner manager verifies the exact new
+Remote main receiver pair, idle state, no unrelated pending systemd changes,
+and the same full private selection and physical enrollment described above.
+The manager privately provisions /etc/gway-box/owner-delegation-candidate.json
+as a single regular root:root 0600 file under a protected directory. The
+manager must independently review each value. Never derive approval from
+an untrusted request or automatically approve the observed selection.
+
+The exact JSON object has these keys and no others.
+
+* node = gway-001, scope = 001-full-system-complete-kindle-archive-only,
+  operation = gway-001-full-kindle-archive-sdb-v1.
+* remote = full reviewed Remote main commit, box = 1d0cfdc5654a4280668300c53dbdc4a66a98b65b.
+* dispatch_sha256, selection_sha256, erase_enrollment_sha256 as above,
+  operational_policy_sha256 for the exact recovery-policy.json bytes.
+  These four lowercase SHA-256 pins stay local.
+* not_before and expires are integer Unix seconds spanning at most 30 days.
+  grant_seconds is an integer from 1 to 86400 covering the entire estimate.
+
+In the authenticated owner's installation phase run the protected receiver
+with the fixed argument `--enroll-local` instead of a run ID. This checks
+the runtime, dispatch and policy, provisions the static unit if absent,
+and exclusively publishes owner-delegation.json beside the candidate.
+Identical reinstallation while unused is a no-op. On partial installation
+inspect the unit and private files before continuing. No approval, grant,
+media write or service start occurs during enrollment. A changed release,
+profile, policy, enrollment or selection needs fresh local review.
+
+### One order, separate from installation
+
+Only after enrollment, the owner dispatches the explicit delegated-once
+choice on the reviewed main. An authenticated local manager can invoke
+the same protected receiver with the fixed argument `--accept-approved`
+on a completion notification. No sender-controlled parameters or credentials
+cross this boundary. This change installs no event handler, listener, timer
+or privilege rule. An owner manager capable of these two operations must be
+registered independently before unattended use. Absent that integration,
+only the authenticated local owner may invoke these fixed operations.
+
+The receiver reads only the latest dispatch for this workflow on main,
+checks original actor, triggering actor, workflow, title, exact commit,
+attempt, successful job and freshness within 15 minutes, after enrollment.
+It never searches older approvals. The selected private policy bounds the
+grant to the earlier of expiry or grant_seconds from admission. Existing
+Box checks still own idle status, profile, source, enrolled card, namespaces,
+holders, capacity, custody and restoration of services. No grant is issued
+for enrollment alone. The existing private claim and consumed/terminal
+receipts remain authoritative. Duplicate delivery cannot launch twice.
+Box #174 supports exactly one pilot, including interrupted attempts. This
+policy cannot reset consumption or authorize a second backup.
+
+Revoke while idle with the protected disabled marker above and withdraw
+the active policy through the owner manager. Do not remove consumption
+or in-flight authority. An accepted operation must reach native safe closure.
+Only fixed status codes leave the receiver. Never interpret a hosted
+approval or an inactive installation as successful backup.

@@ -52,6 +52,11 @@ class OwnerTests(TestCase):
         self.assertEqual(check(), "provision-unit")
         run["display_title"] = "Box 001 start-once"
         self.assertEqual(check(), "start-once")
+        run["display_title"] = "Box 001 delegated-once"
+        self.assertEqual(check(), "delegated-once")
+        with self.assertRaises(ValueError):
+            owner.approval(Mock(side_effect=[dict(commit=dict(sha=revision)), run]),
+                           "42", revision, 105, after=100)
         for diff in (dict(actor=dict(login="other")), dict(triggering_actor=dict(login="other")),
                      dict(id=41), dict(head_branch="fork"), dict(run_attempt=2), dict(path="other"),
                      dict(display_title="Box 004 start-once"), dict(event="push"),
@@ -162,6 +167,77 @@ class OwnerTests(TestCase):
             with patch.dict(review, diff), self.assertRaises(ValueError):
                 owner.private_review(box, "42", 1000)
         self.assertFalse(owner.AUTHORITY.exists())
+
+
+    def test_local_policy_and_exact_one_attempt(self):
+        import contextlib
+        import hashlib
+        import time
+        now = int(time.time())
+        box = self.box()
+        box.PILOT = "gway-001-full-kindle-archive-sdb-v1"
+        revision = "f"*40
+        candidate, active = self.root/"candidate", self.root/"active"
+        policy = dict(node="gway-001", scope=owner.SCOPE, operation=box.PILOT, remote=revision,
+                      box=owner.BOX, not_before=now-10, expires=now+7200, grant_seconds=3600,
+                      dispatch_sha256="d"*64, selection_sha256="c"*64,
+                      erase_enrollment_sha256="a"*64,
+                      operational_policy_sha256=hashlib.sha256(b"{}").hexdigest())
+        template = dict(review=dict(estimated_seconds=60, enrollment_sha256="a"*64), enrollment={})
+        box._installed_inputs.return_value = (dict(schema_version=3, template=template), b"{}", b"")
+        box._node_scope.side_effect = lambda *a: contextlib.nullcontext()
+        box.selected.schedule.window.return_value = [Mock()]
+        gate = Mock()
+        with contextlib.ExitStack() as ctx:
+            for key, value in dict(CANDIDATE=candidate, DELEGATION=active, REVIEW=self.root/"review").items():
+                ctx.enter_context(patch.object(owner, key, value))
+            ctx.enter_context(patch.object(owner, "unit_state", return_value="inactive"))
+            ctx.enter_context(patch.object(owner, "enabled"))
+            provision = ctx.enter_context(patch.object(owner, "provision", side_effect=lambda: owner.DEST.touch()))
+            ctl = ctx.enter_context(patch.object(owner, "ctl", side_effect=OSError))
+            approve = ctx.enter_context(patch.object(owner, "approval", return_value="delegated-once"))
+            for diff in (dict(node="gway-004"), dict(remote="0"*40), dict(expires=now),
+                         dict(grant_seconds=86401), dict(scope="other"), dict(command="unexpected"),
+                         dict(operational_policy_sha256="a"*64), dict(erase_enrollment_sha256="b"*64)):
+                candidate.write_text(json.dumps(dict(policy, **diff)))
+                with self.assertRaises(ValueError):
+                    owner.enroll(box, revision, now)
+            provision.assert_not_called()
+            candidate.write_text(json.dumps(policy))
+            self.assertEqual(owner.enroll(box, revision, now), "delegation-installed-inactive")
+            self.assertEqual(owner.enroll(box, revision, now), "delegation-unchanged")
+            self.assertEqual(active.stat().st_mode & 0o777, 0o600)
+            provision.assert_called_once()
+            ctl.assert_not_called()
+            self.assertFalse(owner.AUTHORITY.exists())
+            approve.return_value = "start-once"
+            with self.assertRaises(ValueError):
+                owner.delegated(box, gate, revision, "42")
+            approve.return_value = "delegated-once"
+            box._pilot_target.side_effect = ValueError
+            with self.assertRaises(ValueError):
+                owner.delegated(box, gate, revision, "42")
+            ctl.assert_not_called()
+            box._pilot_target.side_effect = None
+            with self.assertRaises(OSError):
+                owner.delegated(box, gate, revision, "42")
+            grant = json.loads(owner.AUTHORITY.read_bytes())
+            self.assertEqual(grant["single_use"], box.PILOT)
+            self.assertEqual(grant["modes"], ["manual"])
+            self.assertEqual(grant["valid_until"] - grant["valid_from"], 3600)
+            with self.assertRaises(ValueError):
+                owner.delegated(box, gate, revision, "42")
+            ctl.assert_called_once_with("start", owner.UNIT, wait=True)
+            active.unlink()
+            with self.assertRaises(FileNotFoundError):
+                owner.delegated(box, gate, revision, "43")
+
+    def test_latest_never_searches_for_an_older_order(self):
+        read = Mock(return_value=dict(workflow_runs=[dict(id=42, display_title="Box 001 delegated-once")]))
+        self.assertEqual(owner.latest(read), "42")
+        read.return_value["workflow_runs"].insert(0, dict(id=43, display_title="Box 001 start-once"))
+        with self.assertRaises(ValueError):
+            owner.latest(read)
 
 
 class ReceiverInstallTests(TestCase):

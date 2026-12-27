@@ -94,7 +94,7 @@ def module(path):
     return obj
 
 
-def approval(read, run_id, revision, now):
+def approval(read, run_id, revision, now, *, after=0):
     require(re.fullmatch("[1-9][0-9]{0,18}", run_id))
     base = "repos/" + REMOTE
     require(read(base + "/branches/main")["commit"]["sha"] == revision)
@@ -106,13 +106,14 @@ def approval(read, run_id, revision, now):
             and run["path"] == WORKFLOW and run["run_attempt"] == 1
             and run["status"] == "completed" and run["conclusion"] == "success")
     created = datetime.datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
-    require(created.tzinfo and 0 <= now - created.timestamp() <= 900)
+    require(created.tzinfo and after < created.timestamp() and 0 <= now - created.timestamp() <= 900)
     jobs = read(base + "/actions/runs/" + run_id + "/attempts/1/jobs?per_page=100")
     require(jobs["total_count"] == len(jobs["jobs"]) == 1)
     job = jobs["jobs"][0]
     require(job["name"] == "approve" and job["conclusion"] == "success"
             and job["status"] == "completed" and job["head_sha"] == revision)
     return {"Box 001 provision-unit": "provision-unit",
+            "Box 001 delegated-once": "delegated-once",
             "Box 001 start-once": "start-once"}[run["display_title"]]
 
 
@@ -199,6 +200,10 @@ def provision():
 
 def private_review(box, run_id, now):
     review = box._parse(box._read(REVIEW, uid=0, private=True))
+    return reviewed_grant(box, run_id, now, review)
+
+
+def reviewed_grant(box, run_id, now, review, operational_pin=None):
     require(set(review) == {"run_id", "scope", "dispatch_sha256", "selection_sha256",
                             "erase_enrollment_sha256", "valid_until"}
             and review["scope"] == "001-full-system-complete-kindle-archive-only"
@@ -206,7 +211,8 @@ def private_review(box, run_id, now):
             and now < review["valid_until"] <= now + 86400)
     pin = review["dispatch_sha256"]
     envelope, policy, _ = box._installed_inputs(pin, "manual")
-    require(envelope["schema_version"] == 3)
+    require(envelope["schema_version"] == 3 and (operational_pin is None or
+            hashlib.sha256(policy).hexdigest() == operational_pin))
     template = envelope["template"]
     box._pilot_selection(template, review)
     meta = template["review"]
@@ -230,11 +236,12 @@ def private_review(box, run_id, now):
                 selection_sha256=review["selection_sha256"])
 
 
-def start(box, run_id):
+def start(box, run_id, *, grant=None):
     require(unit_state() == "inactive" and box.AUTHORIZATION == AUTHORITY
             and not os.path.lexists(AUTHORITY) and not os.path.lexists(box.PILOT_STATE))
     box.selected.supervisor.private_directory(STATE)
-    grant = private_review(box, run_id, int(time.time()))
+    if grant is None:
+        grant = private_review(box, run_id, int(time.time()))
     # An interrupted acceptance must never become a second activation.
     publish(STATE / "owner-001-start.json", json.dumps({"run_id": run_id}).encode(), 0o600)
     issued = publish(AUTHORITY, box.selected.supervisor.canonical_json(grant), 0o600)
@@ -264,6 +271,88 @@ def enabled(base):
     raise PermissionError("owner revoked receiver")
 
 
+CANDIDATE = Path("/etc/gway-box/owner-delegation-candidate.json")
+DELEGATION = Path("/etc/gway-box/owner-delegation.json")
+SCOPE = "001-full-system-complete-kindle-archive-only"
+
+
+def delegation(box, path, revision, now):
+    """Only local owner configuration can select or narrow this pilot."""
+    raw = box._read(path, uid=0, private=True)
+    policy = box._parse(raw)
+    pins = {"dispatch_sha256", "selection_sha256", "erase_enrollment_sha256",
+            "operational_policy_sha256"}
+    require(set(policy) == pins | {"scope", "node", "operation", "remote", "box",
+                                  "not_before", "expires", "grant_seconds"}
+            and policy["scope"] == SCOPE and policy["node"] == "gway-001"
+            and policy["operation"] == box.PILOT == "gway-001-full-kindle-archive-sdb-v1"
+            and policy["remote"] == revision and policy["box"] == BOX
+            and all(re.fullmatch("[0-9a-f]{64}", policy[k]) for k in pins)
+            and all(type(policy[k]) is int for k in ("not_before", "expires", "grant_seconds"))
+            and policy["not_before"] <= now < policy["expires"] <= policy["not_before"] + 30*86400
+            and 0 < policy["grant_seconds"] <= 86400)
+    return raw, policy
+
+
+def enroll(box, revision, now):
+    """Authenticated owner configuration phase only. No activation."""
+    raw, policy = delegation(box, CANDIDATE, revision, now)
+    require(not any(os.path.lexists(p) for p in (AUTHORITY, box.PILOT_STATE,
+                STATE / "owner-001-start.json", REVIEW)))
+    if os.path.lexists(DELEGATION):
+        require(delegation(box, DELEGATION, revision, now)[0] == raw
+                and unit_state() == "inactive")
+        return "delegation-unchanged"
+    envelope, operational, _ = box._installed_inputs(policy["dispatch_sha256"], "manual")
+    require(envelope["schema_version"] == 3
+            and hashlib.sha256(operational).hexdigest() == policy["operational_policy_sha256"])
+    template = envelope["template"]
+    box._pilot_selection(template, policy)
+    require(template["review"]["enrollment_sha256"] == policy["erase_enrollment_sha256"]
+            and template["review"]["estimated_seconds"] < min(policy["grant_seconds"],
+                                                              policy["expires"] - now))
+    if not os.path.lexists(DEST):
+        provision()
+    require(unit_state() == "inactive")
+    publish(DELEGATION, raw, 0o600)
+    return "delegation-installed-inactive"
+
+
+def delegated(box, gate, revision, run_id):
+    raw, policy = delegation(box, DELEGATION, revision, int(time.time()))
+    stamp = DELEGATION.lstat()
+    def validate():
+        enabled(Path(__file__).parent.parent)
+        now = int(time.time())
+        require(not os.path.lexists(REVIEW)
+                and delegation(box, DELEGATION, revision, now)[0] == raw
+                and DELEGATION.lstat().st_ctime_ns == stamp.st_ctime_ns
+                and approval(gate.api, run_id, revision, now,
+                             after=max(policy["not_before"], stamp.st_ctime)) == "delegated-once")
+        enabled(Path(__file__).parent.parent)
+        require(delegation(box, DELEGATION, revision, int(time.time()))[0] == raw
+                and DELEGATION.lstat().st_ctime_ns == stamp.st_ctime_ns)
+        return now
+    now = validate()
+    review = {k: policy[k] for k in ("scope", "dispatch_sha256", "selection_sha256",
+                                    "erase_enrollment_sha256")}
+    review.update(run_id=run_id, valid_until=min(policy["expires"], now + policy["grant_seconds"]))
+    grant = reviewed_grant(box, run_id, now, review, policy["operational_policy_sha256"])
+    validate()
+    require(int(time.time()) < grant["valid_until"])
+    return start(box, run_id, grant=grant)
+
+
+def latest(read):
+    # The owner manager may call this fixed local operation on notification.
+    # An ambiguous or newer unrelated dispatch never falls back to an old one.
+    rows = read("repos/" + REMOTE + "/actions/workflows/gway-box-owner.yml/runs"
+                "?event=workflow_dispatch&branch=main&per_page=1")["workflow_runs"]
+    require(len(rows) == 1 and rows[0]["display_title"] == "Box 001 delegated-once"
+            and type(rows[0]["id"]) is int)
+    return str(rows[0]["id"])
+
+
 def accept(run_id):
     require(sys.flags.isolated and sys.dont_write_bytecode and os.getresuid() == (0, 0, 0)
             and socket.gethostname().split(".")[0] == "gway-001")
@@ -274,11 +363,23 @@ def accept(run_id):
             and here == Path("/opt/gway-box-owner") / revision / "box-owner.py")
     enabled(here.parent.parent)
     gate = module(here.with_name("deploy-gway-box-timer.py"))
-    operation = approval(gate.api, run_id, revision, time.time())
+    manager = run_id == "--accept-approved"
+    enrolling = run_id == "--enroll-local"
+    if manager:
+        run_id = latest(gate.api)
+    if enrolling:
+        require(gate.api("repos/" + REMOTE + "/branches/main")["commit"]["sha"] == revision)
+    else:
+        operation = approval(gate.api, run_id, revision, time.time())
+        require(manager == (operation == "delegated-once"))
     gate.verify_release(BOX, 174)
     with stable_runtime():
         enabled(here.parent.parent)
         runtime(gate)
+        if enrolling:
+            return enroll(module(RUNTIME / "scripts/recovery-installed.py"), revision, int(time.time()))
+        if manager:
+            return delegated(module(RUNTIME / "scripts/recovery-installed.py"), gate, revision, run_id)
         require(approval(gate.api, run_id, revision, time.time()) == operation)
         if operation == "provision-unit":
             return provision()
