@@ -11,12 +11,12 @@ from pathlib import Path
 import pwd
 import sys
 
-from gway_remote.mcp_source_policy import load_source_policy
+from gway_remote.mcp_source_policy import classify_source_catalog, load_source_policy
 from gway_remote.mcp_source_stdio import list_source_tools
 
 
 def verify_source(registration, approved_tools):
-    if not registration.enabled or registration.permission != "read":
+    if not registration.enabled:
         raise ValueError("source is not enabled for read-only access")
     if pwd.getpwuid(os.geteuid()).pw_name != registration.run_as or os.geteuid() == 0:
         raise ValueError("run preflight as the approved non-root source identity")
@@ -31,8 +31,14 @@ def verify_source(registration, approved_tools):
             raise ValueError("source path contains a symlink")
     if tuple(registration.argv) != (registration.executable,):
         raise ValueError("pilot requires exact executable-only argv")
+    # This offline pilot requires explicit static approval. A dynamic
+    # registration alone supplies no approved read-only declarations.
+    if not approved_tools or classify_source_catalog(registration, approved_tools)["execute_required"]:
+        raise ValueError("explicit read-only catalog required")
     observed = list_source_tools(registration, timeout=10)
-    if observed != approved_tools:
+    # JSON booleans and integers compare equal in Python. A changed
+    # readOnlyHint must never become a verified read through equality.
+    if observed != approved_tools or classify_source_catalog(registration, observed)["execute_required"]:
         raise ValueError("source tool catalog differs from operator approval")
     return [tool["name"] for tool in observed]
 

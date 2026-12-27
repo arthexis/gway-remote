@@ -1,5 +1,9 @@
+from dataclasses import replace
 import json
 import unittest
+from unittest.mock import patch
+
+from gway_remote.mcp_source_policy import classify_source_catalog, propose_readonly_catalog
 
 from gway_remote.mcp_source_reconcile import build_readonly_source_entry, policy_payload, reconcile_sources, stage_policy
 from gway_remote.mcp_source_registry import SourceRegistration
@@ -8,7 +12,7 @@ from gway_remote.mcp_source_registry import SourceRegistration
 class SourceReconcileTests(unittest.TestCase):
     def setUp(self):
         path = "/opt/odoo-gelectriic/releases/" + "a" * 40 + "/bin/odoo-mcp"
-        self.registration = SourceRegistration("odoo", "a" * 40, path, (path,), "arthe", True, "read")
+        self.registration = SourceRegistration("odoo", "a" * 40, path, (path,), "arthe", enabled=True)
         self.read = {"name": "customer_get", "inputSchema": {"type": "object"},
                      "annotations": {"readOnlyHint": True, "destructiveHint": False}}
         self.write = {"name": "customer_create", "inputSchema": {"type": "object"},
@@ -40,10 +44,8 @@ class SourceReconcileTests(unittest.TestCase):
             build_readonly_source_entry(self.registration, discover=fail)
 
     def test_failed_source_is_isolated(self):
-        other = SourceRegistration("other", "b" * 40,
-            "/opt/other/releases/" + "b" * 40 + "/bin/mcp",
-            ("/opt/other/releases/" + "b" * 40 + "/bin/mcp",),
-            "other", True, "read")
+        path = "/opt/other/releases/" + "b" * 40 + "/bin/mcp"
+        other = SourceRegistration("other", "b" * 40, path, (path,), "other", enabled=True)
 
         def discover(registration):
             if registration.source_id == "other":
@@ -58,24 +60,52 @@ class SourceReconcileTests(unittest.TestCase):
         self.assertEqual(result["sha256"], policy_payload(sources)[1])
 
     def test_disabled_source_not_discovered(self):
-        from dataclasses import replace
         disabled = replace(self.registration, enabled=False)
         result = reconcile_sources([disabled], discover=lambda _: self.fail("unexpected discovery"))
         self.assertEqual([], json.loads(result["policy"])["sources"])
 
     def test_staging_requires_root(self):
-        from unittest.mock import patch
         with patch("gway_remote.mcp_source_reconcile.os.geteuid", return_value=1000):
             with self.assertRaises(PermissionError):
                 stage_policy("/etc/gway-mcp-gateway/sources.json", b"{}", "0" * 64)
 
     def test_staging_rejects_bad_digest_and_path(self):
-        from unittest.mock import patch
         with patch("gway_remote.mcp_source_reconcile.os.geteuid", return_value=0):
             with self.assertRaises(ValueError):
                 stage_policy("/tmp/sources.json", b"{}", "0" * 64)
             with self.assertRaises(ValueError):
                 stage_policy("/etc/gway-mcp-gateway/sources.json", b"{}", "0" * 64)
+
+    def test_all_read_tools_discovered_without_name_allowlist(self):
+        self.assertEqual([self.read], propose_readonly_catalog(
+            self.registration, [self.read, self.write]))
+
+    def test_duplicate_discovered_name_rejected(self):
+        with self.assertRaises(ValueError):
+            propose_readonly_catalog(self.registration, [self.read, self.read])
+
+    def test_malformed_catalog_rejected(self):
+        with self.assertRaises(ValueError):
+            propose_readonly_catalog(self.registration, [{"name": "invalid"}])
+
+    def test_read_only_ceiling_excludes_write(self):
+        self.assertEqual([], propose_readonly_catalog(self.registration, [self.write]))
+
+    def test_unregistered_source_rejected(self):
+        disabled = replace(self.registration, enabled=False)
+        with self.assertRaises(ValueError):
+            propose_readonly_catalog(disabled, [self.read])
+
+    def test_execute_tools_are_discovered_but_not_activated(self):
+        result = classify_source_catalog(self.registration, [self.read, self.write])
+        self.assertEqual(["customer_get"], [t["name"] for t in result["read"]])
+        self.assertEqual(["customer_create"], [t["name"] for t in result["execute_required"]])
+
+    def test_missing_annotation_defaults_to_execute_required(self):
+        unknown = {"name": "unknown", "inputSchema": {"type": "object"}}
+        result = classify_source_catalog(self.registration, [unknown])
+        self.assertEqual([], result["read"])
+        self.assertEqual([unknown], result["execute_required"])
 
 
 if __name__ == "__main__":

@@ -6,13 +6,13 @@ caller-controlled configuration is accepted.
 """
 import hashlib
 import json
-import os
 from pathlib import Path
 
 from .mcp_source_registry import SourceRegistration, compose_source_catalog
 from .mcp_tool_scope import required_scope
 
 MAX_POLICY = 65536
+MAX_SOURCES = 16
 
 
 def load_source_policy(path, *, expected_sha256, builtins=()):
@@ -31,34 +31,44 @@ def load_source_policy(path, *, expected_sha256, builtins=()):
         raw = stream.read(MAX_POLICY + 1)
     if len(raw) > MAX_POLICY or hashlib.sha256(raw).hexdigest() != expected_sha256:
         raise ValueError("source policy digest mismatch")
-    policy = json.loads(raw)
+    return _decode_policy(json.loads(raw))
+
+
+def _registration(data):
+    """Accept the legacy read marker only at the policy file boundary."""
+    fields = {"source_id", "revision", "executable", "argv", "run_as", "enabled"}
+    if type(data) is not dict or set(data) not in (fields, fields | {"permission"}):
+        raise ValueError("invalid registration")
+    if data.get("permission", "read") != "read":
+        raise ValueError("invalid legacy source permission")
+    if type(data["argv"]) is not list:
+        raise ValueError("invalid fixed argv")
+    values = {key: data[key] for key in fields}
+    values["argv"] = tuple(data["argv"])
+    return SourceRegistration(**values)
+
+
+def _decode_policy(policy):
+    """Decode pinned registrations. Callers compose catalogs with their own builtins."""
     if type(policy) is not dict or set(policy) != {"version", "sources"} or policy["version"] not in (1, 2):
         raise ValueError("invalid source policy")
-    if type(policy["sources"]) is not list or len(policy["sources"]) > 16:
+    if type(policy["sources"]) is not list or len(policy["sources"]) > MAX_SOURCES:
         raise ValueError("invalid source registry")
-    registrations, approved = [], {}
+    fields = {"registration", "tools"} if policy["version"] == 1 else {"registration"}
+    registrations, approved = {}, {}
     for item in policy["sources"]:
-        if type(item) is not dict or set(item) != ({"registration", "tools"} if policy["version"] == 1 else {"registration"}):
+        if type(item) is not dict or set(item) != fields:
             raise ValueError("invalid source entry")
-        data = item["registration"]
-        if type(data) is not dict:
-            raise ValueError("invalid registration")
-        fields = {"source_id", "revision", "executable", "argv", "run_as", "enabled"}
-        if set(data) not in (fields, fields | {"permission"}):
-            raise ValueError("invalid registration")
-        if "permission" in data and data["permission"] != "read":
-            raise ValueError("invalid legacy source permission")
-        registration = SourceRegistration(**{**{k: v for k, v in data.items() if k != "permission"},
-                                             "argv": tuple(data["argv"])})
-        if registration.source_id in approved:
+        registration = _registration(item["registration"])
+        key = registration.source_id
+        if key in registrations:
             raise ValueError("duplicate source")
-        registrations.append(registration)
+        registrations[key] = registration
         if registration.enabled:
-            approved[registration.source_id] = item["tools"] if policy["version"] == 1 else []
-        elif policy["version"] == 1 and item["tools"]:
+            approved[key] = item.get("tools", [])
+        elif item.get("tools"):
             raise ValueError("disabled source cannot advertise tools")
-    # Version 2 pins registrations only; an empty catalog is not an approved\n    # static tool list. Validate registrations without composing tool grants.\n    if policy["version"] == 1:\n        compose_source_catalog(builtins, registrations, approved)\n    else:\n        from .mcp_catalog import compose_catalog\n        compose_catalog(builtins)\n        if len({registration.source_id for registration in registrations}) != len(registrations):\n            raise ValueError("duplicate source")
-    return tuple(registrations), approved
+    return tuple(registrations.values()), approved
 
 
 def policy_digest(path):

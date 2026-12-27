@@ -1,5 +1,6 @@
 import unittest
 
+from gway_remote.mcp_source_policy import classify_source_catalog, propose_readonly_catalog
 from gway_remote.mcp_catalog import ToolCatalogError
 from gway_remote.mcp_source_registry import SourceRegistration, compose_source_catalog
 
@@ -42,18 +43,25 @@ class SourceRegistryTests(unittest.TestCase):
                 [source()], {"odoo": [TOOL]})
 
     def test_rejects_permission_and_unpinned_or_unsafe_path(self):
-        for changes in ({"permission": "execute"}, {"revision": "main"},
+        with self.assertRaises(TypeError):
+            source(permission="execute")
+        for changes in ({"revision": "main"},
                         {"executable": "relative/path"}, {"executable": "/opt/../bin"},
                         {"argv": ("bash",)}, {"run_as": "root-user"}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 source(**changes)
 
+    def test_unsafe_annotations_never_grant_read(self):
+        for annotations in ({"readOnlyHint": False},
+                            {"readOnlyHint": True, "destructiveHint": True}, "read"):
+            with self.subTest(annotations=annotations):
+                tool = {**TOOL, "annotations": annotations}
+                self.assertEqual(propose_readonly_catalog(source(), [tool]), [])
+                self.assertEqual(classify_source_catalog(source(), [tool])["execute_required"], [tool])
+
     def test_rejects_unsafe_source_tool(self):
-        for change in ({"annotations": {"readOnlyHint": False}},
-                       {"annotations": {"readOnlyHint": True, "destructiveHint": True}},
-                       {"annotations": "read"},
-                       {"name": "bad name"}, {"inputSchema": {"type": "string"}}):
-            with self.subTest(change=change), self.assertRaises((ToolCatalogError, ValueError)):
+        for change in ({"name": "bad name"}, {"inputSchema": {"type": "string"}}):
+            with self.subTest(change=change), self.assertRaises(ToolCatalogError):
                 compose_source_catalog([], [source()], {"odoo": [{**TOOL, **change}]})
 
 

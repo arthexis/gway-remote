@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from .mcp_source_policy import classify_source_catalog
+from .mcp_source_policy import MAX_POLICY, MAX_SOURCES, classify_source_catalog
 from .mcp_source_registry import SourceRegistration
 from .mcp_source_stdio import list_source_tools
 
@@ -33,7 +33,7 @@ def build_readonly_source_entry(registration, *, discover=list_source_tools):
 
 def policy_payload(entries):
     """Produce canonical identical bytes/digest for independent host staging."""
-    if type(entries) not in (list, tuple) or len(entries) > 16:
+    if type(entries) not in (list, tuple) or len(entries) > MAX_SOURCES:
         raise ValueError("invalid entries")
     ids = [entry["registration"]["source_id"] for entry in entries]
     if len(ids) != len(set(ids)):
@@ -42,7 +42,7 @@ def policy_payload(entries):
         {"version": 1, "sources": sorted(entries, key=lambda e: e["registration"]["source_id"])},
         sort_keys=True, separators=(",", ":"), ensure_ascii=True,
     ).encode("utf-8")
-    if len(payload) > 65536:
+    if len(payload) > MAX_POLICY:
         raise ValueError("policy too large")
     return payload, hashlib.sha256(payload).hexdigest()
 
@@ -54,7 +54,7 @@ def reconcile_sources(registrations, *, discover=list_source_tools):
     The returned payload is only a staging candidate: operator approval,
     digest pinning and gateway activation are separate required steps.
     """
-    if type(registrations) not in (tuple, list) or len(registrations) > 16:
+    if type(registrations) not in (tuple, list) or len(registrations) > MAX_SOURCES:
         raise ValueError("invalid registrations")
     ids = set()
     entries, failures, execution_required = [], {}, {}
@@ -93,7 +93,7 @@ def stage_policy(path, payload, digest):
         raise PermissionError("root required to provision source policy")
     if type(path) is not str or not path.startswith("/etc/gway-mcp-gateway/"):
         raise ValueError("protected policy path required")
-    if type(payload) is not bytes or len(payload) > 65536:
+    if type(payload) is not bytes or len(payload) > MAX_POLICY:
         raise ValueError("invalid policy bytes")
     if type(digest) is not str or hashlib.sha256(payload).hexdigest() != digest:
         raise ValueError("source policy digest mismatch")
