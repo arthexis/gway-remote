@@ -11,6 +11,7 @@ CONTROL_AUDIENCE = "gway-000"  # Reserved control-plane envelope, never a satell
 
 OPERATIONS = {
     "node_list": ("inventory.list", "gway:read"),
+    "node_file_upload": ("file.upload", "gway:execute"),
     "node_file_download": ("file.read", "gway:read"),
     "workspace_inspect": ("workspace.inspect", "gway:read"),
     "node_capabilities": ("inventory.capabilities", "gway:read"),
@@ -61,6 +62,9 @@ def dispatch_node_tool(*, socket_path, key, session_id, audience, principal,
             raise PermissionError("control-plane audience cannot dispatch node operations")
     elif "node" in arguments and arguments["node"] != audience:
         raise PermissionError("cross-node dispatch denied")
+    if name == "node_file_upload":
+        from .node_file_upload import validate
+        validate(arguments)
     if name == "node_file_download":
         if (set(arguments) != {"node", "filename", "offset"}
                 or type(arguments["filename"]) is not str
@@ -85,7 +89,7 @@ def dispatch_node_tool(*, socket_path, key, session_id, audience, principal,
     # can perform a 15s submit, a 10s inline wait and one final 15s read.
     # The envelope TTL is checked at ingress, not extended by this budget.
     # Never retry a start when the response is lost.
-    reply_budget = {"node_exec": 45, "node_result": 20, "node_cancel": 20}
+    reply_budget = {"node_file_upload": 20, "node_exec": 45, "node_result": 20, "node_cancel": 20}
     options = {"timeout": reply_budget[name]} if name in reply_budget else {}
     if name == "node_exec":
         from .node_exec_contract import validate_profile_request, PROFILE_START_BRIDGE_SECONDS
@@ -94,8 +98,8 @@ def dispatch_node_tool(*, socket_path, key, session_id, audience, principal,
         options = {"timeout": PROFILE_START_BRIDGE_SECONDS,
                    "total_timeout": PROFILE_START_BRIDGE_SECONDS}
     result = call_unix(socket_path, key, envelope, session_id=session_id,
-                       **options, require_signed_reply=name in {"node_exec", "node_result", "node_cancel", "workspace_inspect", "node_deploy_preview", "node_deploy_discovery", "node_file_download", "node_deploy", "node_deploy_status"})
-    if name in {"node_exec", "node_deploy", "node_deploy_status"}:
+                       **options, require_signed_reply=name in {"node_file_upload", "node_exec", "node_result", "node_cancel", "workspace_inspect", "node_deploy_preview", "node_deploy_discovery", "node_file_download", "node_deploy", "node_deploy_status"})
+    if name in {"node_file_upload", "node_exec", "node_deploy", "node_deploy_status"}:
         if (type(result) is not dict or
                 result.get("request_id") != arguments["request_id"] or
                 result.get("node") != audience):

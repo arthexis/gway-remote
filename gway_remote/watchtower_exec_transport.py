@@ -632,7 +632,7 @@ class SSHTransport:
 
     def invoke(self, payload, *, deadline=None):
         from .node_exec_internal_wire import COORDINATION_OPS
-        if type(payload) is not dict or payload.get("operation") not in {"power_summary","periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
+        if type(payload) is not dict or payload.get("operation") not in {"power_summary","periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","file_upload","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
             raise ValueError("invalid node operation")
         fields = {"power_summary":{"operation","node","request_id"},
                   "periodic_health_submit":{"operation","node","request_id"},
@@ -660,6 +660,7 @@ class SSHTransport:
                   "provider_select_tool":{"operation","node","request_id","providers","tool"},
                   "provider_call":{"operation","node","request_id","provider","tool","arguments"},
                   "provider_read":{"operation","node","request_id","provider","tool","arguments"},
+                  "file_upload":{"operation","node","request_id","key","upload"},
                   "file_read":{"operation","node","request_id","filename","offset"},
                   "workspace_inspect":{"operation","node","request_id","repository"},
                   "deployment_discovery":{"operation","node","request_id"},
@@ -692,7 +693,7 @@ class SSHTransport:
             from .periodic_health_contract import validate_probe
             validate_probe(self.node.node, payload["request_id"], submit=payload["operation"] == "periodic_health_submit")
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(raw) > (65536 if payload["operation"] in ("provider_call", "provider_read", "provider_owner_read", "provider_owner_execute") else 8192):
+        if len(raw) > (65536 if payload["operation"] in ("file_upload", "provider_call", "provider_read", "provider_owner_read", "provider_owner_execute") else 8192):
             raise ValueError("transport request too large")
         # Forced-command key on node must ignore all SSH_ORIGINAL_COMMAND values.
         argv = ["ssh","-F","/dev/null","-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",

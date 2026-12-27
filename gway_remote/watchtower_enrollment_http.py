@@ -82,6 +82,21 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                         # No replacement transaction is implemented yet: never present a regular
                         # enrollment script as a valid replacement operation.
                         raise EnrollmentRejected("replacement bootstrap not yet supported")
+                    from .native_package import PROFILE, archive_bytes
+                    if session.get("profile") == PROFILE:
+                        import base64
+                        if bootstrap_match.group(2):
+                            raise EnrollmentRejected("invalid Windows artifact")
+                        archive = archive_bytes()
+                        if hashlib.sha256(archive).hexdigest() != session["client_sha256"]:
+                            raise EnrollmentRejected("Windows recipe changed")
+                        key = subprocess.run(
+                            ["wg", "show", "gway", "public-key"], check=True, timeout=5,
+                            capture_output=True, text=True).stdout.strip()
+                        self._send(200, dict(profile=PROFILE, device=session["device"],
+                                             public_key=session["windows_public_key"],
+                                             server_key=key, archive=base64.b64encode(archive).decode("ascii")))
+                        return
                     options = {}
                     if session.get("profile") == REMOTE_ONLY_PROFILE:
                         client = Path(__file__).with_name("wireguard_satellite.py").read_bytes()
