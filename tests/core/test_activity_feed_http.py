@@ -130,6 +130,30 @@ class ActivityFeedHTTPTests(unittest.TestCase):
         return self.request("POST", "/mcp", token=token, value={"jsonrpc": "2.0", "id": 1,
             "method": "tools/call", "params": {"name": name, "arguments": arguments}})
 
+    def test_notification_only_mcp_grant(self):
+        value = dict(event(), source="/intercal", type="notification.requested")
+        value["data"].pop("node")
+        value["data"]["category"] = "notification"
+
+        def publish(payload, token=self.writer):
+            status, reply = self.rpc("feed__publish", {"event": payload}, token)
+            self.assertEqual(status, 200)
+            return json.loads(reply["result"]["content"][0]["text"])
+
+        self.assertEqual(publish(value), {"error": "forbidden"})
+        self.grants[self.key] = dict(enabled=True, source="/intercal", nodes=[None],
+                                     repositories=[None], types=["notification.requested"])
+        self.assertEqual(publish(value, self.other), {"error": "forbidden"})
+        for bad in (dict(value, source="/other"), dict(value, type="deployment.completed"),
+                    *(dict(value, data={**value["data"], **fields}) for fields in
+                      (dict(node="gway-001"), dict(repository="arthexis/demo"), dict(category="fleet")))):
+            self.assertEqual(publish(bad), {"error": "forbidden"})
+        self.assertTrue(publish(value)["inserted"])
+        self.assertFalse(publish(value)["inserted"])
+        self.grants.clear()
+        self.assertEqual(publish(value), {"error": "forbidden"})
+        self.assertEqual(len(self.store.list_recent()["items"]), 1)
+
     def test_feed_mcp_and_json_export(self):
         status, denied = self.rpc("feed__publish", {"event": event()}, self.reader)
         self.assertEqual(status, 200)
