@@ -222,31 +222,11 @@ def issue_links(pr, p):
     return issues
 
 
-def classify_ci(event, url):
-    """Only GitHub event metadata and current API data. Never consume CI artifacts."""
-    run = event["workflow_run"]
-    require(event["action"] == "requested" and event["repository"]["full_name"] == REPO
-            and type(run["id"]) is int and run["id"] > 0, "invalid CI event")
-    verify_run_identity(run, "ci.yml", run["id"], "pull_request")
-    sha = run["head_sha"]
-    # GitHub omits pull_requests for some forks. Resolve exactly one live
-    # main PR, never a branch name, PR-supplied number or uploaded payload.
-    rows = run.get("pull_requests") or pages(f"commits/{sha}/pulls?per_page=100")
-    candidates = [p["number"] for p in rows if p["base"]["ref"] == "main"
-                  and p["head"]["sha"] == sha and p.get("state", "open") == "open"]
-    require(len(candidates) == 1 and type(candidates[0]) is int and candidates[0] > 0,
-            "ambiguous CI pull request")
-    conditional(candidates[0], sha, url)
-
-
 def conditional(pr, sha, url):
     p = api(f"pulls/{pr}")
-    require(p["head"]["sha"] == sha and p["base"]["ref"] == "main" and p["state"] == "open", "obsolete event")
+    require(p["head"]["sha"] == sha and p["base"]["ref"] == "main", "obsolete event")
     paths = changed(pr)
-    latest = api(f"pulls/{pr}")
-    require(latest["head"]["sha"] == sha and latest["state"] == "open"
-            and latest["base"]["ref"] == "main" and latest["base"]["sha"] == p["base"]["sha"],
-            "obsolete classification")
+    require(api(f"pulls/{pr}")["head"]["sha"] == sha, "obsolete classification")
     if android_changed(paths):
         status(sha, "pending", "Optional Android diagnostics not run", url)
     else:
@@ -322,9 +302,9 @@ def accept(pr, sha, base, reset, authorization, merge, minimum, url):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("conditional", "accept", "classify-ci"))
-    parser.add_argument("--pr", type=int)
-    parser.add_argument("--sha")
+    parser.add_argument("mode", choices=("conditional", "accept"))
+    parser.add_argument("--pr", type=int, required=True)
+    parser.add_argument("--sha", required=True)
     parser.add_argument("--base")
     parser.add_argument("--reset", choices=("no", "RESET_CANARY_ONLY"), default="no")
     parser.add_argument("--authorization", type=int)
@@ -332,11 +312,7 @@ if __name__ == "__main__":
     parser.add_argument("--minimum", type=int, default=6)
     parser.add_argument("--url", required=True)
     a = parser.parse_args()
-    if a.mode == "classify-ci":
-        import os
-        classify_ci(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()), a.url)
-        raise SystemExit(0)
-    require(a.pr and 0 < a.pr < 10000000 and SHA.fullmatch(a.sha or ""), "invalid PR or SHA")
+    require(0 < a.pr < 10000000 and SHA.fullmatch(a.sha), "invalid PR or SHA")
     if a.mode == "conditional":
         conditional(a.pr, a.sha, a.url)
     else:

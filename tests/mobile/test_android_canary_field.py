@@ -36,6 +36,62 @@ class ProvenanceTests(unittest.TestCase):
         )
         return d
 
+    def test_android_pair_entrypoints_are_read_only_and_origin_bound(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout
+        from gway_remote import android_canary_provision as provision
+
+        origin = dict(id=1498223820, full_name=field.ANDROID_REPO)
+        pr = dict(number=PR, state="open", head=dict(sha=SHA, repo=origin))
+        owner = dict(login="arthexis")
+        run = dict(id=RUN, path=".github/workflows/android-canary.yml", event="workflow_dispatch",
+                   head_branch="main", status="completed", conclusion="success", run_attempt=1,
+                   repository=origin, head_repository=origin, actor=owner, triggering_actor=owner)
+        row = dict(name=f"android-canary-pr{PR}-{SHA[:12]}", expired=False, workflow_run=dict(id=RUN))
+        listing = dict(total_count=1, artifacts=[row])
+
+        def api(path):
+            self.assertTrue(path.startswith("repos/arthexis/gway-android/"))
+            return listing if "artifacts?" in path else pr if "/pulls/" in path else run
+
+        def pair(tmp):
+            root = self.fixture(tmp)
+            manifest = root / "PROVENANCE.txt"
+            manifest.write_text(manifest.read_text().replace(field.REPO, field.ANDROID_REPO))
+            return root
+
+        def download(args, **kwargs):
+            self.assertEqual(args[args.index("-R") + 1], field.ANDROID_REPO)
+            pair(args[-1])
+
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(field, "gh", side_effect=api),
+              patch.object(field, "command", side_effect=download),
+              patch.object(field, "usb") as usb, patch.object(provision, "run") as enroll):
+            root = pair(tmp)
+            for entry, flags in [
+                (field.main, ["--verify-android-sha", SHA, "--expected-run", str(RUN)]),
+                (provision.main, ["--verify-android-pair", "--sha", SHA, "--run-id", str(RUN),
+                                  "--artifact-dir", tmp]),
+            ]:
+                with patch.object(sys, "argv", ["canary", "--pr", str(PR), *flags]), redirect_stdout(io.StringIO()) as out:
+                    entry()
+                    self.assertIn("verified_only", out.getvalue())
+            usb.assert_not_called()
+            enroll.assert_not_called()
+            for target, change in [(run, dict(event="pull_request")), (run, dict(run_attempt=2)),
+                                   (run, dict(repository=dict(full_name=field.REPO))),
+                                   (run, dict(triggering_actor=dict(login="other"))),
+                                   (pr, dict(head=dict(sha="b"*40, repo=origin))),
+                                   (listing, dict(total_count=2)), (row, dict(expired=True))]:
+                with patch.dict(target, change), self.assertRaises(field.CanaryError):
+                    field.verify_android_pair(PR, SHA, RUN)
+            with self.assertRaises(field.CanaryError):
+                field.provenance(root, pr=PR, sha=SHA, run_id=RUN)
+            (root / field.FILES[0]).write_bytes(b"substitute")
+            with self.assertRaises(field.CanaryError):
+                field.verify_android_pair(PR, SHA, RUN, root)
+
     def test_exact_pair_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = self.fixture(tmp)

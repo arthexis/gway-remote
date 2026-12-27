@@ -57,5 +57,33 @@ class AgentOpsAdapterTests(unittest.TestCase):
             execute("agent-status", {})
 
 
+
+class AgentStatusQuotaContract(unittest.TestCase):
+    @patch.object(agent_ops_adapter, "_agent_path", return_value="/fixture/agent")
+    @patch.object(agent_ops_adapter.subprocess, "run")
+    def test_mobile_preserves_plan_windows_and_informational_wle(self, run, _path):
+        import json
+        for plan in ("plus", "pro", "prolite"):
+            with self.subTest(plan=plan):
+                both = plan == "plus"
+                window = dict(plan=plan, applicable=True, available=True,
+                              source="codex_app_server_rate_limits",
+                              observed_at="2026-12-04T17:00:00Z",
+                              resets_at="2026-12-04T20:00:00Z", remaining_percent=50)
+                short = window if both else dict(plan=plan, applicable=False, available=False,
+                                                 resets_at=None, remaining_percent=None)
+                envelope = dict(schema_version=1, command="status", status="ok", error=None,
+                    data=dict(quota=dict(plan=plan, informational=True,
+                              applicable_windows=["five_hour", "weekly"] if both else ["weekly"]),
+                              budget=dict(five_hour=short, weekly=window),
+                              budget_pacing=dict(weekly=dict(actual_used_percent=50,
+                                  working_linear_expected_used_percent=6.14))))
+                run.return_value = Mock(returncode=0, stdout=json.dumps(envelope))
+                response = execute("agent-status", {})
+                self.assertEqual(response["data"], envelope["data"])
+                self.assertEqual(run.call_args.args[0], ["/fixture/agent", "status", "--json"])
+        self.assertEqual(run.call_count, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

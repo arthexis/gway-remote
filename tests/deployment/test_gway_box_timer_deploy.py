@@ -39,7 +39,7 @@ class BoxDeployTests(unittest.TestCase):
                           "event": "pull_request", "path": box.WORKFLOW,
                           "head_repository": {"full_name": box.REPO}, "run_number": 1,
                           "run_attempt": 1, "status": "completed", "conclusion": "success"}]},
-            self.jobs: {"total_count": 12, "jobs": [{"name": name, "status": "completed", "conclusion": "success"}
+            self.jobs: {"total_count": 13, "jobs": [{"name": name, "status": "completed", "conclusion": "success"}
                                                     for name in sorted(box.JOBS)]},
         }
 
@@ -90,6 +90,13 @@ class BoxDeployTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.gate()
 
+    def test_legacy_ci_without_operator_policy_is_insufficient(self):
+        rows = self.data[self.jobs]["jobs"]
+        rows.remove(next(row for row in rows if row["name"] == "box-operator-policy"))
+        self.data[self.jobs]["total_count"] = len(rows)
+        with self.assertRaises(ValueError):
+            self.gate()
+
     def test_latest_attempt_must_succeed(self):
         row = copy.deepcopy(self.data[self.runs]["workflow_runs"][0])
         row.update(id=124, run_number=2, status="queued", conclusion=None)
@@ -127,12 +134,14 @@ class RecoveryRuntimeTests(unittest.TestCase):
             target.chmod(0o644)
 
     def make_sources(self, checkout):
-        for relative in (*box.FILES, box.RECOVERY_PLAYBOOK):
+        for relative in (*box.FILES, box.RECOVERY_PLAYBOOK,
+                         "packaging/ansible/tasks/require-inactive-timer.yml"):
             source = checkout / relative
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_text("fixture " + relative)
         (checkout / "scripts/check-timer-install-target.py").write_text(
-            "RECOVERY_RUNTIME_FILES = " + repr(box.FILES) + "\n")
+            "RECOVERY_RUNTIME_FILES = " + repr(box.RUNTIME_FILES) + "\n"
+            "FLEET_FILES = " + repr(box.PROFILE_FILES) + "\n")
 
     def verify(self):
         return box.check_installed(self.checkout, target_root=self.installed,
@@ -153,7 +162,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
                 pass
 
     def test_exact_recovery_closure_and_all_file_receipt(self):
-        self.assertEqual(len(box.FILES), 34)
+        self.assertEqual(len(box.FILES), 37)
         self.assertIn("scripts/recovery-installed.py", box.FILES)
         self.assertIn("scripts/recovery-coordinator.py", box.FILES)
         self.assertIn("scripts/recovery-opportunity.py", box.FILES)
@@ -161,7 +170,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
             self.assertIn(f"scripts/{name}.py", box.FILES)
         box.check_reviewed_closure(self.checkout)
         result = self.verify()
-        self.assertEqual(result["verified_files"], 34)
+        self.assertEqual(result["verified_files"], 37)
         self.assertRegex(result["manifest_sha256"], r"^[a-f0-9]{64}$")
         self.assertEqual(result, self.verify())
         relative = "scripts/recovery-installed.py"
@@ -171,15 +180,32 @@ class RecoveryRuntimeTests(unittest.TestCase):
 
     def test_closure_extension_removal_and_nonliteral_rejected(self):
         checker = self.checkout / "scripts/check-timer-install-target.py"
-        for declaration in (repr(box.FILES + ("etc/private.json",)),
-                            repr(box.FILES[:-1]), "tuple([])"):
-            checker.write_text("RECOVERY_RUNTIME_FILES = " + declaration + "\n")
+        for declaration in (repr(box.RUNTIME_FILES + ("etc/private.json",)),
+                            repr(box.RUNTIME_FILES[:-1]), "tuple([])"):
+            checker.write_text("RECOVERY_RUNTIME_FILES = " + declaration + "\nFLEET_FILES = " + repr(box.PROFILE_FILES) + "\n")
             with self.assertRaises(ValueError):
                 box.check_reviewed_closure(self.checkout)
-        checker.write_text("RECOVERY_RUNTIME_FILES = " + repr(box.FILES) + "\n")
+        checker.write_text("RECOVERY_RUNTIME_FILES = " + repr(box.RUNTIME_FILES) + "\n"
+            "FLEET_FILES = " + repr(box.PROFILE_FILES) + "\n")
         (self.checkout / box.RECOVERY_PLAYBOOK).unlink()
         with self.assertRaises(FileNotFoundError):
             box.check_reviewed_closure(self.checkout)
+
+    def test_profile_closure_and_each_installed_tool_are_mandatory(self):
+        checker = self.checkout / "scripts/check-timer-install-target.py"
+        base = "RECOVERY_RUNTIME_FILES = " + repr(box.RUNTIME_FILES) + "\n"
+        for extra in ("", "FLEET_FILES = ()", "FLEET_FILES = tuple([])",
+                      "FLEET_FILES = " + repr(box.PROFILE_FILES + ("etc/private.json",)),
+                      "FLEET_FILES = " + repr(box.PROFILE_FILES) + "\nFLEET_FILES += ()"):
+            checker.write_text(base + extra)
+            with self.assertRaises(ValueError):
+                box.check_reviewed_closure(self.checkout)
+        for name in box.PROFILE_FILES:
+            path = self.installed / name
+            path.write_bytes(b"drift")
+            with self.assertRaises(ValueError):
+                self.verify()
+            path.write_bytes((self.checkout / name).read_bytes())
 
     def test_missing_changed_symlink_hardlink_or_permissions_fail(self):
         relative = "scripts/recovery-coordinator.py"
@@ -219,7 +245,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
                 self.assertEqual(args[:5], ["/usr/bin/sudo", "-n", "/usr/bin/ansible-playbook",
                                            "-i", "localhost,"])
                 self.assertEqual(Path(args[5]).relative_to(kwargs["cwd"]).as_posix(), box.RECOVERY_PLAYBOOK)
-                self.assertEqual(args[6:], ["--extra-vars", '{"box_timer_install":true}'])
+                self.assertEqual(args[6:], ["--extra-vars", '{"box_timer_install":true,"box_profile_tools":true}'])
         def git(args, **kwargs):
             commands = args[3:]
             return {("rev-parse","HEAD"):rev, ("rev-parse","HEAD^{tree}"):tree,
@@ -234,7 +260,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
              patch.object(box, "verify_release", return_value=evidence) as gate, \
              patch.object(box.subprocess, "run", side_effect=run), \
              patch.object(box.subprocess, "check_output", side_effect=git), \
-             patch.object(box, "check_installed", return_value={"verified_files":34,"manifest_sha256":"a"*64}), \
+             patch.object(box, "check_installed", return_value={"verified_files":37,"manifest_sha256":"a"*64}), \
              patch.dict(box.os.environ, {"GITHUB_REPOSITORY":"arthexis/gway-remote",
                    "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"arthexis","GITHUB_SHA":rev}), \
              contextlib.redirect_stdout(out):
@@ -242,8 +268,9 @@ class RecoveryRuntimeTests(unittest.TestCase):
         self.assertEqual(gate.call_count, 2)
         self.assertEqual(len(operations), 2)
         result = json.loads(out.getvalue().split(" ", 1)[1])
-        self.assertEqual(result["verified_files"], 34)
+        self.assertEqual(result["verified_files"], 37)
         self.assertFalse(result["activation"])
+        self.assertEqual((result["tested_head"], result["tree"]), (sha, tree))
         self.assertEqual(result["revision"], rev)
         self.assertEqual(set(result["timings"]), {"initial_admission_seconds","checkout_and_closure_seconds",
              "final_admission_seconds","ansible_seconds","verification_seconds","total_seconds"})

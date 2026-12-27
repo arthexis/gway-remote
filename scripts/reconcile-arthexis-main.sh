@@ -1,9 +1,14 @@
 #!/bin/bash
 # Trusted GWay main workflow, executed directly on ABB.
 set -euo pipefail
-[[ $# -ge 2 && $# -le 5 ]] || exit 2
+[[ $# -ge 2 && $# -le 6 ]] || exit 2
 [[ $(hostname -s) == ocpp-abb-1 && $(id -un) == ubuntu && "$HOME" == /home/ubuntu ]] || exit 2
-gway=$1; target=$2; retry=${3:-}; provider_only=${4:-0}; preview_only=${5:-0}
+gway=$1; target=$2; retry=${3:-}; provider_only=${4:-0}; preview_only=${5:-0}; pair=${6:-0}
+[[ "$pair" =~ ^[01]$ ]] || exit 2
+if [[ "$pair" == 1 ]]; then
+    [[ "$provider_only" == 0 && "$preview_only" == 0 && -z "$retry" ]] || exit 2
+    [[ "$target" == a0690ea38ad3c5beb0e009fd43e41fef57939cf4 ]] || exit 4
+fi
 [[ "$provider_only" =~ ^[01]$ && ( "$provider_only" == 0 || -z "$retry" ) ]] || exit 2
 [[ -z "$retry" || "$retry" =~ ^[a-f0-9]{32}$ ]] || exit 2
 for sha in "$gway" "$target"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
@@ -36,7 +41,7 @@ sudo -n test ! -L /opt/arthexis/.activation-pending
 systemctl is-active --quiet arthexis.service
 active=$(readlink -f /opt/arthexis/current)
 [[ "$active" =~ ^/opt/arthexis/releases/[a-f0-9]{40}/source$ ]] || exit 4
-if [[ "$provider_only" == 1 ]]; then
+if [[ "$provider_only" == 1 || "$pair" == 1 ]]; then
     [[ "$active" == "/opt/arthexis/releases/$target/source" ]] || exit 4
     [[ ! -L "$state/ocpp-abb-1-deploy.lock" ]] || exit 2
     exec 9>>"$state/ocpp-abb-1-deploy.lock"
@@ -58,6 +63,21 @@ for path in STATE_DIR.glob("request-*.json"):
             and receipt["state"] == "failed" and receipt.get("cleanup_verified") is not True):
         raise RuntimeError("active release failure lacks verified cleanup")
 PYDRAIN
+    if [[ "$pair" == 1 ]]; then
+        sudo -n /bin/bash -s -- "$gway" "$target" <<'PAIR'
+set -euo pipefail
+umask 077
+src=$(mktemp -d /root/abb-intercaller.XXXXXXXX)
+trap 'rm -rf -- "$src"' EXIT
+git clone -q --depth 1 --single-branch --branch main https://github.com/arthexis/gway-remote.git "$src"
+[[ "$(git -C "$src" rev-parse HEAD)" == "$1" ]] || exit 4
+[[ "$(git ls-remote https://github.com/arthexis/arthexis.git refs/heads/main | cut -f1)" == "$2" ]] || exit 4
+/usr/bin/python3 -I -B "$src/deploy/abb/arthexis-intercaller.py" "$2"
+PAIR
+        [[ "$(fingerprint)" == "$before" ]]
+        echo "ARTHEXIS_INTERCALLER_ACCEPTED $target $gway"
+        exit 0
+    fi
     app_before=$(systemctl show arthexis.service -p MainPID -p ExecMainStartTimestampMonotonic)
     sudo -n /bin/bash -s -- "$gway" "$target" <<'PROVIDER'
 set -euo pipefail

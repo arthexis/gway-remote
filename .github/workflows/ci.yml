@@ -36,6 +36,9 @@ jobs:
           sudo apt-get install -y acl
       - name: Run subsystem tests with timings
         run: python -m pytest tests/${{ matrix.group }} -v --durations=0 --durations-min=0
+      - name: Exercise root pytest functions outside unittest discovery
+        if: matrix.group == 'core'
+        run: python -m tests.support.root_pytest
       - name: Exercise AgentOps provider and runtime contract
         if: matrix.group == 'core'
         run: python -m pytest tests/test_agentops_mcp_submit.py tests/test_mcp_agentops_runtime.py -v

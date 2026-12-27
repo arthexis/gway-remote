@@ -1,9 +1,6 @@
 name: Android release acceptance
-run-name: "Android acceptance ${{ inputs.mode || 'conditional' }} PR #${{ inputs.pr_number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }} SHA ${{ inputs.expected_sha || github.event.workflow_run.head_sha }} reset ${{ inputs.canary_reset || 'no' }}"
+run-name: "Android acceptance ${{ inputs.mode || 'conditional' }} PR #${{ inputs.pr_number }} SHA ${{ inputs.expected_sha }} reset ${{ inputs.canary_reset || 'no' }}"
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [requested]
   workflow_dispatch:
     inputs:
       mode:
@@ -30,7 +27,7 @@ on:
         type: boolean
         default: false
 concurrency:
-  group: android-acceptance-pr-${{ inputs.pr_number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
+  group: android-acceptance-pr-${{ inputs.pr_number }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -38,7 +35,7 @@ permissions:
   statuses: write
 jobs:
   classify:
-    if: (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/ci.yml' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && inputs.mode == 'classify')
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && inputs.mode == 'classify')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -49,15 +46,11 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr_number }}
-          SHA: ${{ inputs.expected_sha || github.event.workflow_run.head_sha }}
+          SHA: ${{ inputs.expected_sha }}
+          BASE: ${{ inputs.expected_base }}
         run: |
-          set -euo pipefail
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
-            python3 -m gway_remote.android_release_gate classify-ci --url "$url"
-          else
-            python3 -m gway_remote.android_release_gate conditional --pr "$PR" --sha "$SHA" --url "$url"
-          fi
+          test "$BASE" = "$GITHUB_SHA" || exit 1
+          python3 -m gway_remote.android_release_gate conditional --pr "$PR" --sha "$SHA" --url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
   accept:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && inputs.mode == 'accept'
     runs-on: ubuntu-latest
