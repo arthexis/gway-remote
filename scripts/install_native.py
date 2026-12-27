@@ -30,7 +30,15 @@ def install(root, data=None):
             $acl.SetAccessRuleProtection($true, $false)
             $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
                 $sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-            Set-Acl -LiteralPath $env:GWAY_INSTALL_ROOT -AclObject $acl
+            [System.IO.Directory]::SetAccessControl($env:GWAY_INSTALL_ROOT, $acl)
+            $actual = [System.IO.Directory]::GetAccessControl($env:GWAY_INSTALL_ROOT)
+            $rules = $actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+            if (!$actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+                $rules[0].IdentityReference.Value -ne $sid.Value -or
+                $rules[0].AccessControlType -ne 'Allow' -or
+                $rules[0].FileSystemRights -ne 'FullControl') {
+                throw 'Private directory permissions unavailable'
+            }
         """], env=dict(os.environ, GWAY_INSTALL_ROOT=str(root)), timeout=20, check=True)
     target = root / "node.pyz"
     if data is None:
