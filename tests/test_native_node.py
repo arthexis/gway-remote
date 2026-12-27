@@ -56,6 +56,19 @@ class NativeTests(unittest.TestCase):
         subprocess.run(cmd + ["--uninstall"], env=env, check=True)
         self.assertFalse(app.exists())
 
+    def test_uninstall_rejects_redirected_root(self):
+        from scripts.install_native import uninstall
+        target = self.root / "node.pyz"
+        target.write_bytes(b"untouched")
+        link = self.root / "redirect"
+        try:
+            link.symlink_to(self.root, target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlink unavailable")
+        with self.assertRaises(PermissionError):
+            uninstall(link)
+        self.assertEqual(target.read_bytes(), b"untouched")
+
     def test_registration_recovery(self):
         path = self.root / "identity.json"
         reply = dict(device=DEVICE, public_key=KEY, address="10.0.0.2/32", server_public_key=KEY,

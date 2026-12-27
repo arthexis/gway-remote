@@ -14,12 +14,21 @@ import subprocess
 import tempfile
 import zipfile
 
-def install(root, data=None):
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+def check_root(root):
     # Windows TEMP commonly has an 8.3 alias in a parent directory.
     # Normalize parents while rejecting redirection of the private leaf.
-    if root.resolve() != root.parent.resolve() / root.name:
+    if root.is_symlink() or root.resolve() != root.parent.resolve() / root.name:
         raise PermissionError("unsafe installation directory")
+
+
+def uninstall(root):
+    check_root(root)
+    (root / "node.pyz").unlink(missing_ok=True)
+
+
+def install(root, data=None):
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check_root(root)
     if os.name == "nt":
         # Do not interpolate a user-controlled path into PowerShell source.
         powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -102,7 +111,10 @@ def bootstrap(root, url):
         raise BootstrapError("Cannot read the existing gway tunnel public key.") from None
     if not public or public != reply["public_key"]:
         raise BootstrapError("Grant belongs to a different tunnel.")
+    check_root(root)
     path = root / "identity.json"
+    if path.is_symlink():
+        raise BootstrapError("Redirected identity file.")
     if path.exists():
         state = json.loads(path.read_bytes())
         if any(state.get(k) != reply[r] for k, r in (
@@ -146,7 +158,7 @@ if __name__ == "__main__":
     if args.bootstrap:
         interactive(root)
     elif args.uninstall:
-        (root / "node.pyz").unlink(missing_ok=True)
+        uninstall(root)
     else:
         install(root)
         print(ascii(str(root / "node.pyz")))

@@ -804,8 +804,8 @@ class Ledger:
                 raise EnrollmentRejected("enrollment rejected")
             if invitation["purpose"] != "enroll":
                 raise EnrollmentRejected("enrollment rejected")
-            if managed_fresh:
-                if ssh_host_key is None:
+            if managed_fresh or windows:
+                if managed_fresh and ssh_host_key is None:
                     raise EnrollmentRejected("enrollment rejected")
                 reset = connection.execute(
                     "SELECT prior_state FROM provisioning_resets WHERE device=? AND state='completed' "
