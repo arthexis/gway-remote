@@ -595,16 +595,27 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-        if payload["method"] == "tools/call" and payload.get("params", {}).get("name") in FEED_NAMES:
-            api = getattr(self.server, "activity_feed", None)
-            if api is None:
-                return self.reject(403, reason="feed_unavailable")
-            name = payload["params"]["name"]
-            if name == "feed__publish" and not has_exec:
-                return self.reject(401, scope="gway:execute")
-            if "id" not in payload or set(payload["params"]) - {"name", "arguments", "_meta"}:
-                return self.reject(400)
-            result = call_feed(api, name, payload["params"].get("arguments", {}), token)
+        if payload["method"] == "tools/call" and payload["params"]["name"] in FEED_NAMES | {"watchtower_status"}:
+            if payload["params"]["name"] == "watchtower_status":
+                if not has_read:
+                    return self.reject(401, scope="gway:read")
+                if ("id" not in payload or set(payload["params"]) - {"name", "arguments", "_meta"}
+                        or payload["params"].get("arguments", {}) != {}):
+                    return self.reject(400)
+                from .watchtower_status import snapshot
+                report = snapshot()
+                result = {"content": [{"type": "text", "text": json.dumps(report)}],
+                          "isError": report["state"] == "unavailable"}
+            else:
+                api = getattr(self.server, "activity_feed", None)
+                if api is None:
+                    return self.reject(403, reason="feed_unavailable")
+                name = payload["params"]["name"]
+                if name == "feed__publish" and not has_exec:
+                    return self.reject(401, scope="gway:execute")
+                if "id" not in payload or set(payload["params"]) - {"name", "arguments", "_meta"}:
+                    return self.reject(400)
+                result = call_feed(api, name, payload["params"].get("arguments", {}), token)
             if version == "2026-07-28":
                 result = {"resultType": "complete", **result}
             body = json.dumps({"jsonrpc": "2.0", "id": payload["id"], "result": result},

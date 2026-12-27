@@ -10,7 +10,7 @@ from .mcp_tool_scope import required_scope
 from .node_metadata_mcp import METADATA_TOOL
 from .node_file_upload import TOOL as UPLOAD_TOOL
 
-ALLOWED_TOOLS = frozenset({"mcp_source_status",
+ALLOWED_TOOLS = frozenset({"mcp_source_status", "watchtower_status",
     "node_list", "node_capabilities", "node_file_download", "node_file_upload", "node_exec_preview",
     "node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status",
     "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
@@ -76,6 +76,10 @@ EXEC_TOOLS = (
 )
 
 NODE_TOOLS = (
+    {"name": "watchtower_status", "_meta": READ_SECURITY,
+     "description": "Read Watchtower host resources and service states locally. No node or command.",
+     "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "node_deploy_discovery", "_meta": READ_SECURITY,
      "description": "Inspect live node-owned deployment declarations; no execution or paths.",
      "inputSchema": {"type": "object", "properties": {"node": {"type": "string"}},
