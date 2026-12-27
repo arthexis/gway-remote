@@ -57,9 +57,6 @@ class AgentOpsAdapterTests(unittest.TestCase):
             execute("agent-status", {})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class AgentStatusQuotaContract(unittest.TestCase):
     @patch.object(agent_ops_adapter, "_agent_path", return_value="/fixture/agent")
@@ -86,3 +83,7 @@ class AgentStatusQuotaContract(unittest.TestCase):
                 self.assertEqual(response["data"], envelope["data"])
                 self.assertEqual(run.call_args.args[0], ["/fixture/agent", "status", "--json"])
         self.assertEqual(run.call_count, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

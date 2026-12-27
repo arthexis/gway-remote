@@ -211,8 +211,15 @@ def main():
     parser.add_argument("--artifact-dir", type=Path, required=True)
     parser.add_argument("--verified-installed", action="store_true",
                         help="require matching installed canary and test APK hashes; do not reinstall")
+    parser.add_argument("--verify-android-pair", action="store_true",
+                        help="compare the Android-origin pair without installation or enrollment")
     args = parser.parse_args()
     try:
+        if args.verify_android_pair:
+            if args.verified_installed:
+                raise ProvisionError("verification_only")
+            print(json.dumps(field.verify_android_pair(args.pr, args.sha, args.run_id, args.artifact_dir)))
+            return
         print(json.dumps(run(pr=args.pr, sha=args.sha, run_id=args.run_id,
                              directory=args.artifact_dir,
                              verified_installed=args.verified_installed), sort_keys=True))

@@ -23,12 +23,13 @@ WORKFLOW = ".github/workflows/offline-contract.yml"
 JOBS = frozenset({"unit", "offline-integrity", "postgres-offline", "native-resolver-offline",
                   "ansible-offline", "arm64-offline", "real-components-arm64-offline",
                   "remaining-public-arm64-offline", "owner-components-arm64-offline",
-                  "bastion-arm64-offline", "owner-boundary-offline", "codex-native-offline"})
+                  "bastion-arm64-offline", "owner-boundary-offline", "codex-native-offline",
+                  "box-operator-policy"})
 # Fixed independently reviewed source closure from Box's recovery package.
 # A future closure change requires a reviewed update here; never trust a
 # configuration-supplied path or expand deployment scope dynamically.
 RECOVERY_PLAYBOOK = "packaging/ansible/install-recovery-runtime.yml"
-FILES = (
+RUNTIME_FILES = (
     "scripts/gway-box.py",
     "scripts/recovery-timer.py",
     "scripts/recovery-opportunity.py",
@@ -64,6 +65,9 @@ FILES = (
     "scripts/recovery-base.py",
     "docs/recovery/policy-v1.schema.json",
 )
+PROFILE_FILES = ("scripts/recovery-fleet.py", "scripts/recovery_discovery.py",
+                 "scripts/recovery_providers.py")
+FILES = RUNTIME_FILES + PROFILE_FILES
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 
@@ -131,7 +135,7 @@ def verify_release(revision, number, *, read=api):
     if (jobs["total_count"] != len(JOBS) or len(rows) != len(JOBS)
             or {row["name"] for row in rows} != JOBS
             or any(row["status"] != "completed" or row["conclusion"] != "success" for row in rows)):
-        raise ValueError("all twelve offline jobs must succeed")
+        raise ValueError("all thirteen offline jobs must succeed")
     return {"tree": tree, "head": head, "run_id": run["id"]}
 
 
@@ -168,11 +172,17 @@ def check_reviewed_closure(checkout):
     if len(raw) > 256 * 1024:
         raise ValueError("oversized recovery closure declaration")
     tree = ast.parse(raw, filename=str(checker))
-    assignments = [node for node in tree.body if isinstance(node, ast.Assign) and any(
-        isinstance(t, ast.Name) and t.id == "RECOVERY_RUNTIME_FILES" for t in node.targets)]
-    if len(assignments) != 1 or ast.literal_eval(assignments[0].value) != FILES:
-        raise ValueError("Box recovery source closure differs from reviewed scope")
-    for relative in (*FILES, RECOVERY_PLAYBOOK):
+    for name, expected in (("RECOVERY_RUNTIME_FILES", RUNTIME_FILES),
+                           ("FLEET_FILES", PROFILE_FILES)):
+        writes = [node for node in ast.walk(tree) if isinstance(node, ast.Name)
+                  and node.id == name and isinstance(node.ctx, ast.Store)]
+        assignments = [node for node in tree.body if isinstance(node, ast.Assign)
+                       and node.targets == writes]
+        if (len(writes) != 1 or len(assignments) != 1
+                or ast.literal_eval(assignments[0].value) != expected):
+            raise ValueError("Box recovery source closure differs from reviewed scope")
+    for relative in (*FILES, RECOVERY_PLAYBOOK, "scripts/check-timer-install-target.py",
+                     "packaging/ansible/tasks/require-inactive-timer.yml"):
         source = checkout / relative
         info = source.lstat()
         if source.resolve(strict=True) != source or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -261,7 +271,7 @@ def install(revision, number):
             phase = time.monotonic()
             subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/ansible-playbook", "-i", "localhost,",
                             str(checkout / RECOVERY_PLAYBOOK),
-                            "--extra-vars", '{"box_timer_install":true}'], cwd=checkout,
+                            "--extra-vars", '{"box_timer_install":true,"box_profile_tools":true}'], cwd=checkout,
                            env=env, check=True, timeout=300)
             phases["ansible_seconds"] = round(time.monotonic() - phase, 3)
             phase = time.monotonic()
@@ -269,6 +279,7 @@ def install(revision, number):
             phases["verification_seconds"] = round(time.monotonic() - phase, 3)
     phases["total_seconds"] = round(time.monotonic() - started, 3)
     result = {"revision": revision, "ci_run": evidence["run_id"], "activation": False,
+              "tested_head": evidence["head"], "tree": evidence["tree"],
               "scope": "inactive-recovery-runtime", **receipt, "timings": phases}
     print("BOX_RECOVERY_RUNTIME_INSTALLED " + json.dumps(result, sort_keys=True))
 
