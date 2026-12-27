@@ -258,7 +258,10 @@ class TransitionFences981(unittest.TestCase):
     def test_historical_periodic_uncertainty_is_not_erased(self):
         from gway_remote import periodic_execution_health as p
         from gway_remote.periodic_health_contract import current_slot, NODE_RETENTION
-        slot = current_slot() - NODE_RETENTION - 2
+        # Keep the cutoff fixed during the two probes, even at a five-minute rollover.
+        clock = self.enterContext(patch("gway_remote.periodic_health_contract.current_slot",
+                                        return_value=current_slot()))
+        slot = clock.return_value - NODE_RETENTION - 2
         self.assertTrue(p.claim(self.ledger, "gway-001", slot, "b"*64))
         with self.ledger.connection() as db:
             before = tuple(db.execute("SELECT * FROM periodic_health_receipts").fetchone())
@@ -271,6 +274,13 @@ class TransitionFences981(unittest.TestCase):
         self.assertTrue(p.claim(self.ledger, "gway-001", slot + 1, "b"*64))
         with self.assertRaisesRegex(RuntimeError, "evidence incomplete"):
             self.ledger.freeze_for_legacy_transition(self.token)
+        # In the next slot the same receipt is historical, but remains recorded.
+        clock.return_value += 1
+        self.assertTrue(self.ledger.freeze_for_legacy_transition(self.token)["legacy_rollback_ready"])
+        with self.ledger.connection() as db:
+            rows = db.execute("SELECT slot, state FROM periodic_health_receipts ORDER BY slot")
+            self.assertEqual([tuple(row) for row in rows],
+                             [(slot, "uncertain"), (slot + 1, "uncertain")])
 
     def test_abandoned_claim_recovery_preserves_bindings_and_new_claims(self):
         from types import SimpleNamespace

@@ -45,6 +45,7 @@ OPERATIONS = {
     "result": frozenset({"operation", "node", "request_id", "cursor"}),
     "cancel": frozenset({"operation", "node", "request_id"}),
     "limits": frozenset({"operation", "node", "request_id"}),
+    "file_upload": frozenset({"operation", "node", "request_id", "key", "upload"}),
     "file_read": frozenset({"operation", "node", "request_id", "filename", "offset"}),
     "workspace_inspect": frozenset({"operation", "node", "request_id", "repository"}),
     "deployment_discovery": frozenset({"operation", "node", "request_id"}),
@@ -139,6 +140,13 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
         result = receive(event, trusted_node=host,
                          command_path=executor_path(selected_user()))
         return {"node": host, "request_id": rid, "result": result}
+    if op == "file_upload":
+        upload = req["upload"]
+        if (trusted_relay is not True or type(upload) is not dict
+                or upload.get("node") != host or upload.get("request_id") != rid):
+            raise PermissionError("untrusted upload")
+        from .node_file_upload import receive
+        return receive(upload, req["key"])
     if op == "file_read":
         # Preserve the operator executor identity for all existing operations.
         # Only the exact, sudoers-pinned reader crosses into gway-exec.
@@ -201,7 +209,7 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
     if op in COORDINATION_OPS:
         if trusted_relay is not True:
             raise PermissionError("coordination_requires_trusted_relay")
-        from .agentops_coordination import node_exchange
+        from .agentops_wire import node_exchange
         return {"node":host,"request_id":rid,"result":node_exchange(host,req)}
     if op in OWNER_OPS:
         if trusted_relay is not True:

@@ -226,6 +226,8 @@ def gateway_reconcile(node, revision):
     effective = run_as(user, active,
                        "from gway_remote.node_exec_profile_policy import allowed_profiles;"
                        "print(json.dumps(allowed_profiles(json.load(sys.stdin))))", node)
+    if _gateway_probe_source() != active:
+        raise RuntimeError("gateway runtime changed during policy verification")
     if effective.get("standard") != 300:
         raise RuntimeError("effective gateway policy did not admit standard")
     return {"phase": "gateway-applied", "node": node, "revision": revision,

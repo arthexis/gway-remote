@@ -1,11 +1,10 @@
-# Arthexis automatic deployment to ABB
+# Manual Arthexis deployment to ABB
 
-The owner authorizes automatic reconciliation of Arthexis main on
-ocpp-abb-1. Arthexis runs quality, package, compatibility and secret scan
-on GitHub-hosted runners for each main push. GWay's main-only workflow
-runs every five minutes (GitHub scheduling is best effort), or on an
-owner manual dispatch. It admits only the current exact SHA with all
-four successful push workflows. A newer main supersedes an older one;
+Only the owner can start Reconcile Arthexis main on ABB from GitHub Actions
+on the Remote main branch. The historical filename is retained for existing
+dispatch clients. There is no scheduled reconciliation. Merging Arthexis
+runs hosted CI without requesting deployment. A manual dispatch admits
+only the current exact SHA with all four successful push workflows. A newer main supersedes an older one;
 the workflow does not install stale intermediate revisions.
 
 Hosted CI admission stays on GitHub. The deployment lane runs directly
@@ -17,10 +16,10 @@ authoritative. The request ID is deterministic per SHA; failed or
 uncertain receipts are never automatically replayed. Check the receipt,
 activation journal and active release before any manual recovery.
 
-Already-active healthy revisions are no-ops. A successful rollout
+Ordinary deployments of already-active healthy revisions are no-ops. A successful rollout
 requires exact activation, local health and unchanged OCPP service
 process identities. The canonical activation recipe provides a SQLite
-backup and rollback; a pending activation blocks subsequent automation.
+backup and rollback; a pending activation blocks subsequent deployments.
 No DNS, ingress, runner registration, provider activation or new secrets.
 
 Use an owner-only dispatch with `preview_only=true` and no recovery inputs
@@ -85,7 +84,7 @@ It must be in the deterministic chain for the admitted current Arthexis
 revision, terminal failed with a nonzero exit code and verified cleanup.
 The new ID is derived from the application revision and predecessor; repeated
 dispatches of the same predecessor reconcile the existing child, never
-launch it twice. A subsequent scheduled run observes the latest recorded
+launch it twice. A subsequent manual run observes the latest recorded
 attempt without automatically initiating another. Uncertain or independent
 same-revision receipts require reconciliation instead.
 
@@ -135,3 +134,34 @@ Owner binding and existing authenticated scopes still apply. No new
 OAuth grant, generic provider call or subscription is created.
 An ordinary reconciliation of an already active release refuses a stale
 manifest instead of falsely reporting full success.
+
+## Manual Intercaller attachment
+
+Only for active Arthexis a0690ea38ad3c5beb0e009fd43e41fef57939cf4.
+Select **Reconcile Arthexis main on ABB** from Remote main. Enable only
+`install_intercaller`. Do not combine with preview, retry or provider repair.
+This mode shares both ABB locks, checks receipts and requires a healthy,
+already active exact release. It does not stage an application, migrate
+data, alter the MCP catalog, or install any compiler on the server.
+
+The pinned public ZIP for c68889f4d4f508620cafb597a6993f586877e202
+is 39,136,689 bytes with SHA-256
+`f4d446ff88c3ebffcd30a072f71109d1bb71b8db87b54b3f0987b8f551422d74`.
+The helper verifies the byte pin, member paths, types, size budget, CRCs
+and required members without extraction. It installs the root-owned 0444
+archive under /opt/arthexis and a service-specific 0444 systemd drop-in
+named 60-intercaller.conf. No edit to site.env or runtime.env is required.
+
+On the first attachment only Arthexis restarts. If activation or local
+checks fail, the helper removes its new override, reloads systemd, restarts
+Arthexis and checks that the routes closed again before removing new
+assets. A matching healthy installation is a no-op. Unknown files,
+inconsistent state, failed rollback or interrupted activation require
+owner review. Do not overwrite or bypass them. The versioned pin persists
+across Arthexis restarts. Review the pin again before changing the worker.
+
+Check the Actions log for INTERCALLER_VERIFIED and
+ARTHEXIS_INTERCALLER_ACCEPTED with both repository revisions. Confirm
+the public homepage and /1967, then run a real example on /intercal and
+/uranus in Chromium. A green local route probe alone cannot certify
+browser execution or the external proxy.

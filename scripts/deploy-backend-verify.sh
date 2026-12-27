@@ -35,7 +35,7 @@ if release.name != os.environ["EXPECTED_SHA"]:
     raise SystemExit(f"Active MCP revision drift: {release.name}")
 legacy = ("agent_list_issues", "agent_status", "agent_preview",
           "agent_submit", "agent_observe")
-for module_name in ("mcp_agent.py", "mcp_bearer_gateway.py"):
+for module_name in ("mcp_agent.py", "mcp_bearer_gateway.py", "mcp_gateway_catalog.py"):
     module = release / "gway_remote" / module_name
     if not module.is_file():
         raise SystemExit(f"Missing active MCP module: {module}")

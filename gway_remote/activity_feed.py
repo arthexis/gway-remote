@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 from urllib.parse import urlsplit
+from .activity_feed_visibility import PAIR_INDEX, PROJECTION
 from .activity_feed_quota import CENTRAL_BYTES, CENTRAL_WAL, configure, admit, provision_database
 
 MAX_EVENT_BYTES = 16384
@@ -134,6 +135,7 @@ class ActivityFeedStore:
         self.path = provision_database(path)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.max_rows = max_rows
+        self._last_read = None
         with closing(self._connect()) as db:
             if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                 raise RuntimeError("activity feed requires a persistent WAL database")
@@ -151,6 +153,7 @@ class ActivityFeedStore:
                         UNIQUE(producer, source, event_id))""")
                     db.execute("CREATE INDEX events_received ON events(received_at)")
                     db.execute("PRAGMA user_version=1")
+                db.execute(PAIR_INDEX)
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -214,16 +217,31 @@ class ActivityFeedStore:
             raise ValueError("invalid cursor")
         if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
             raise ValueError("invalid page size")
-        params = [after]
-        sql = "SELECT * FROM events WHERE seq > ?"
+        return self._page(after, limit, category, ascending=True)
+
+    def _page(self, cursor, limit, category, *, ascending):
+        sql = PROJECTION + "SELECT * FROM projected WHERE (visible_until IS NULL OR visible_until > ?)"
+        now = self._now()
+        # A wall clock correction between pages must not revive old rows.
+        self._last_read = max(self._last_read or now, now)
+        params = [_utc((self._last_read - timedelta(days=1)).isoformat()),
+                  _utc(self._last_read.isoformat())]
+        if cursor is not None:
+            sql += " AND seq > ?" if ascending else " AND seq < ?"
+            params.append(cursor)
         if category is not None:
             sql += " AND category=?"
             params.append(_token(category))
-        params.append(limit + 1)
+        sql += " ORDER BY seq ASC LIMIT ?" if ascending else " ORDER BY seq DESC LIMIT ?"
         with closing(self._connect()) as db:
-            rows = db.execute(sql + " ORDER BY seq LIMIT ?", params).fetchall()
-        items = [self._record(row) for row in rows[:limit]]
-        return {"items": items, "next_cursor": items[-1]["seq"] if items else after,
+            rows = db.execute(sql, [*params, limit + 1]).fetchall()
+        items = []
+        for row in rows[:limit]:
+            item = self._record(row)
+            if row["visible_until"]:
+                item["visible_until"] = row["visible_until"]
+            items.append(item)
+        return {"items": items, "next_cursor": items[-1]["seq"] if items else cursor,
                 "has_more": len(rows) > limit}
 
     def get(self, seq):
@@ -238,26 +256,22 @@ class ActivityFeedStore:
             raise ValueError("invalid cursor")
         if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
             raise ValueError("invalid page size")
-        sql, params = "SELECT * FROM events WHERE 1=1", []
-        if before is not None:
-            sql += " AND seq < ?"
-            params.append(before)
-        if category is not None:
-            sql += " AND category=?"
-            params.append(_token(category))
-        with closing(self._connect()) as db:
-            rows = db.execute(sql + " ORDER BY seq DESC LIMIT ?", [*params, limit + 1]).fetchall()
-        items = [self._record(row) for row in rows[:limit]]
-        return {"items": items, "next_cursor": items[-1]["seq"] if items else before,
-                "has_more": len(rows) > limit}
+        return self._page(before, limit, category, ascending=False)
 
     def prune(self, retention_days=180, *, limit=1000):
         if type(retention_days) is not int or not 1 <= retention_days <= 3650:
             raise ValueError("invalid retention")
         if type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError("invalid prune batch size")
-        cutoff = _utc((self._now() - timedelta(days=retention_days)).isoformat())
+        now = self._now()
+        cutoff = _utc((now - timedelta(days=retention_days)).isoformat())
         with closing(self._connect()) as db, self._write(db):
-            return db.execute("""DELETE FROM events WHERE seq IN
-                (SELECT seq FROM events WHERE received_at < ? ORDER BY received_at, seq LIMIT ?)""",
-                (cutoff, limit)).rowcount
+            # Keep dedup keys and direct retrieval through normal retention.
+            # Never retire unresolved incidents or a still-visible resolution.
+            db.execute(PROJECTION + """
+                DELETE FROM events WHERE seq IN (
+                  SELECT seq FROM projected WHERE received_at < ?
+                  AND (visible_until <= ? OR (visible_until IS NULL
+                       AND severity NOT IN ('warning','error') AND kind!='fleet.registration_removed'))
+                  ORDER BY seq LIMIT ?)""", (_utc((now - timedelta(days=1)).isoformat()), cutoff, _utc(now.isoformat()), limit))
+            return db.execute("SELECT changes()").fetchone()[0]

@@ -15,19 +15,63 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class QueueTests(unittest.TestCase):
+    def test_https_reads_do_not_wait_for_publication(self):
+        import textwrap
+        raw = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
+        self.assertNotIn("\nconcurrency:", raw)
+        snippet = raw.split('          case "$PHASE" in', 1)[1].split(
+            "          python3 -IB gway_remote/canary_deploy.py", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = Path(tmp) / "scripts"
+            scripts.mkdir()
+            (scripts / "operator-deploy-lock.sh").write_text(
+                "operator_deploy_lock_acquire() { echo writer; }\n")
+            for phase in raw.split("options: [", 1)[1].split("]", 1)[0].split(", "):
+                read = phase == "trace-task-status" or phase.startswith(("verify-", "preflight-", "inspect-")) and phase != "verify-enable"
+                actual = subprocess.check_output(
+                    ["bash", "-eu", "-c", 'case "$PHASE" in' + textwrap.dedent(snippet)],
+                    cwd=tmp, env={**os.environ, "PHASE": phase}, text=True)
+                self.assertEqual(actual.strip(), "" if read else "writer", phase)
+
     def test_mutating_workflows(self):
-        for name in ("deploy-backend", "appliance-deploy", "remote", "gway-box-timer-deploy",
-                     "agentops-status-https-cutover", "aeon-score-deploy", "webos-tv-deploy",
-                     "ocpp-simulator-deploy"):
+        backend = (ROOT / ".github/workflows/deploy-backend.yml").read_text()
+        self.assertNotIn("concurrency:", backend)
+        raw = (ROOT / ".github/workflows/agentops-status-https-cutover.yml").read_text()
+        self.assertLess(raw.index("operator_deploy_lock_acquire"), raw.index("gway_remote/canary_deploy.py"))
+
+    def test_gateway_publication_scopes(self):
+        workflows = {p.stem: p.read_text() for p in (ROOT / ".github/workflows").glob("*.yml")}
+        def participants(group):
+            return {name for name, raw in workflows.items() if group in raw}
+
+        self.assertFalse(participants("gway-001-deployment"))
+        for workflow in ("watchtower-odoo-stage", "watchtower-odoo-local-optin", "deploy-backend"):
+            self.assertNotIn("concurrency:", workflows[workflow])
+        self.assertFalse(participants("watchtower-gateway-service"))
+        self.assertNotIn("    concurrency:", workflows["deploy-backend"])
+        self.assertIn("format('profile-{0}', github.run_id)", workflows["satellite-runtime-profile"])
+
+    def test_independent_application_publications(self):
+        for name in ("aeon-score-deploy", "webos-tv-deploy",
+                     "gway-box-timer-deploy"):
             with self.subTest(name=name):
                 raw = (ROOT / f".github/workflows/{name}.yml").read_text()
-                policy = raw.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
-                self.assertIn("  queue: max", policy)
-                self.assertIn("  cancel-in-progress: false", policy)
-                self.assertIn("gway-001-deployment", policy)
-                if name not in ("remote", "appliance-deploy", "deploy-backend"):
-                    self.assertLess(raw.index("operator_deploy_lock_acquire"),
-                                    raw.index("gway_remote/canary_deploy.py"))
+                self.assertIn("group: " + name + "\n", raw)
+                self.assertNotIn("operator-deploy-lock", raw)
+                self.assertNotIn("gway-001-deployment", raw)
+                self.assertIn("gway_remote/canary_deploy.py", raw)
+                self.assertIn("queue: max", raw)
+
+    def test_receiver_and_workload_queues_follow_the_mutated_resource(self):
+        remote = (ROOT / ".github/workflows/remote.yml").read_text()
+        self.assertNotIn("gway-001-deployment", remote)
+        for name in ("appliance-gway-lcd-sound", "appliance-ocpp-csms", "remote-system-health"):
+            self.assertIn(name, remote)
+        satellite = (ROOT / ".github/workflows/satellite-runtime-profile.yml").read_text()
+        self.assertIn("inputs.phase == 'node-apply' && format('receiver-{0}', inputs.node)", satellite)
+        self.assertIn("inputs.phase == 'node-plan' && format('observation-{0}', github.run_id)", satellite)
+        routing = (ROOT / ".github/workflows/watchtower-routing-window.yml").read_text()
+        self.assertNotIn("\nconcurrency:", routing)
 
     def test_admission_under_lock_after_wait(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(gate, "local", return_value=True), \

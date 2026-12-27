@@ -27,7 +27,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: gway-001-deployment
+  group: ${{ inputs.phase == 'node-plan' && format('observation-{0}', github.run_id) || inputs.phase == 'node-apply' && format('receiver-{0}', inputs.node) || format('profile-{0}', github.run_id) }}
   queue: max
   cancel-in-progress: false
 

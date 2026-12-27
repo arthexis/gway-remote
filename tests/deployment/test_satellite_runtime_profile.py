@@ -225,6 +225,14 @@ class SatelliteRuntimeProfileTests(unittest.TestCase):
         self.assertEqual(report["remote_capability"]["profile_version"], 3)
         self.assertFalse(report["terminal_execution_verified"])
 
+        # The policy file can commit while a different runtime goes live.
+        revisions = iter((active, active, self.tmp / ("e" * 40)))
+        self.patch_module("gway_remote.managed_satellite",
+                          types.SimpleNamespace(_gateway_probe_source=lambda: next(revisions)))
+        with self.assertRaisesRegex(RuntimeError, "runtime changed during policy verification"):
+            maint.gateway_reconcile("gway-005", active.name)
+        self.assertEqual(changes, ["gway-005", "gway-005"])
+
     def test_workflow_is_explicit_reviewed_fixed_and_independent(self):
         wf = (ROOT / ".github/workflows/satellite-runtime-profile.yml").read_text()
         shell = (ROOT / "scripts/satellite-runtime-profile-root.sh").read_text()

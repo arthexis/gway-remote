@@ -8,7 +8,8 @@ from .mcp_source_policy import classify_source_catalog
 from dataclasses import replace
 import time
 import os
-import pwd
+if os.name != "nt":
+    import pwd
 from .mcp_source_stdio import SourceProtocolError, call_source_tool, list_source_tools
 from .mcp_tool_scope import required_scope
 
@@ -32,6 +33,10 @@ def _node_registration(registration):
     The legacy run_as field is retained in the registry wire format for
     compatibility, but it cannot select a different OS identity here.
     """
+    if os.name == "nt":
+        if registration.source_id != "tabletop" or registration.run_as != "current_user":
+            raise NodeProviderError("invalid_provider")
+        return registration
     if os.geteuid() == 0:
         raise NodeProviderError("root_execution_forbidden",
                                 provider=registration.source_id)
@@ -170,10 +175,7 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
         if required_scope(declaration) == "execute" and authorized_scope != "execute":
             raise NodeProviderError("permission_denied", provider=provider)
     try:
-        # Issue arthexis/odoo-gelectriic#62: one reviewed batch performs up to
-        # four independent Odoo readbacks. Extend ONLY this declared tool's
-        # stdio budget, leaving 5s for the existing 30s gateway deadline.
-        # Authorization and declaration revalidation still run unchanged.
+        from .mcp_provider_deadlines import stdio_timeout
         options = {"authorized_scope": authorized_scope}
         if live_catalog:
             options["live_catalog"] = True
@@ -183,31 +185,9 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
             options["verified_principal"] = verified_principal
         if registration.source_id in ("android", "agentops") and invocation_id is not None:
             options["invocation_id"] = invocation_id
-        if registration.source_id == "odoo" and tool == "customer_vehicle_batch_apply":
-            options["timeout"] = 25
-        # CRM guarded writer has a 25s subprocess budget.
-        if registration.source_id == "odoo" and tool in (
-                "crm_opportunity_create", "crm_opportunity_update",
-                "crm_opportunity_stage_move"):
-            options["timeout"] = 28
-        # Quotation rendering has a measured ~14s runtime; default 10s
-        # stdio killed a legitimate read. Keep this exception tool-specific.
-        if registration.source_id == "odoo" and tool == "quotation_pdf":
-            options["timeout"] = 30
-        # The read-only release dashboard uses a bounded 12s GitHub/ledger
-        # observation budget. Keep transport margin without extending device calls.
-        if registration.source_id == "android" and tool == "release_status":
-            options["timeout"] = 18
-        # Combined PR context has independent live sections. Allow it to
-        # finish under a modest read-only budget rather than misreporting the
-        # ordinary stdio deadline as a gateway authorization failure.
-        if registration.source_id == "repo" and tool == "context" and authorized_scope == "read":
-            options["timeout"] = 18
-        if ssh_deadline is not None:
-            options["timeout"] = ssh_deadline.stdio_seconds
-        if registration.source_id == "android" and tool == "scenario_run":
-            from .android_execution_contract import STDIO_SECONDS
-            options["timeout"] = STDIO_SECONDS
+        timeout = stdio_timeout(registration.source_id, tool, authorized_scope, ssh_deadline)
+        if timeout is not None:
+            options["timeout"] = timeout
         return call_source_tool(_node_registration(registration), tool, arguments, declaration,
                                 **options)
     except SourceProtocolError as exc:

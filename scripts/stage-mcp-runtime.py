@@ -692,6 +692,8 @@ def reconcile_watchtower(prefix, unit_root):
         transition_locked(prefix, "rollback", revision, token, unit_root=unit_root)
         try:
             subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=15)
+            subprocess.run(["/usr/bin/python3", "-IB", "/usr/local/libexec/gway-mcp-writer-policy",
+                            "--restore", "gateway", "link"], check=True, timeout=20)
             for name in UNIT_MODULES:
                 subprocess.run(["/usr/bin/systemctl", "restart", name], check=True, timeout=25)
             transition_locked(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
@@ -737,10 +739,17 @@ def supervised_deploy(source, revision, lock_path, owner_uid):
             actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
             if actual != revision:
                 raise RuntimeError("supervised checkout revision mismatch")
+            # Re-read current after fd handoff, immediately before publication.
+            subprocess.run(["/usr/bin/python3", "-IB", str(checkout / "scripts/backend_publication.py"),
+                            "watchtower", revision], cwd=checkout, check=True)
             supervisor_phase("ansible")
-            subprocess.run(["ansible-playbook", str(checkout / "ansible/playbooks/watchtower-mcp.yml"),
+            import runpy
+            helper = checkout / "scripts/ansible_transaction.py"
+            publish = runpy.run_path(str(helper))["publish"]
+            publish(["/usr/bin/python3", "-IB", str(helper),
+                            str(deploy_fd), "0", "ansible-playbook", str(checkout / "ansible/playbooks/watchtower-mcp.yml"),
                             "-i", "localhost,", "-c", "local", "-e", "mcp_supervised=true"],
-                           cwd=checkout, check=True, pass_fds=(deploy_fd,))
+                    deploy_fd, cwd=checkout)
             supervisor_phase("cleanup")
         supervisor_phase("postcheck")
         if os.path.lexists(journal):

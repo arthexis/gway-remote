@@ -30,6 +30,11 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(report["components"][0]["diagnosis"], "installation-failed")
         self.assertIn("installation-failed", format_diagnosis(report))
 
+    def test_cli_retains_runtime_failure_with_unknown_installation(self):
+        state = {"LoadState": "loaded", "ActiveState": "failed"}
+        item = {"installation": "unknown", "health": "unhealthy"}
+        self.assertEqual(classify(item, state)[0], "runtime-failed")
+
     def test_structured_classification(self):
         base = {"installation": "installed", "health": "healthy",
                 "attempted_sha": "a" * 40, "installed_sha": "a" * 40}

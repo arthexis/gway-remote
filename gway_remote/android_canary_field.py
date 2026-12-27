@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 REPO = "arthexis/gway-remote"
+ANDROID_REPO = "arthexis/gway-android"
 WORKFLOW = "android-canary.yml"
 APP = "com.arthexis.gwayremote.canary"
 TEST = APP + ".test"
@@ -60,8 +61,10 @@ def gh(path):
     return json.loads(command(["gh", "api", path], timeout=25))
 
 
-def provenance(directory, *, pr, sha, run_id, firebase_lab=False):
+def provenance(directory, *, pr, sha, run_id, firebase_lab=False, repository=REPO):
     """Verify both APK hashes, exact trusted workflow provenance and file shape."""
+    if repository not in (REPO, ANDROID_REPO):
+        raise CanaryError("untrusted_repository")
     directory = Path(directory)
     names = set(FILES) | {"PROVENANCE.txt", "SHA256SUMS"}
     if not directory.is_dir() or {p.name for p in directory.iterdir()} != names:
@@ -81,7 +84,7 @@ def provenance(directory, *, pr, sha, run_id, firebase_lab=False):
             raise CanaryError("duplicate_provenance")
         fields[k] = v
     expected = {
-        "Repository": REPO, "Pull-Request": str(pr), "Source-Commit": sha,
+        "Repository": repository, "Pull-Request": str(pr), "Source-Commit": sha,
         "Actions-Run": str(run_id), "Canary-Overlay": "package-and-label-v1",
         "Package": APP, "Test-Package": TEST, "Test-Runner": RUNNER,
         "Signing": "ephemeral Android debug certificate",
@@ -107,6 +110,47 @@ def provenance(directory, *, pr, sha, run_id, firebase_lab=False):
         if digest != hashes[name]:
             raise CanaryError("apk_digest_mismatch")
     return hashes
+
+
+def verify_android_pair(pr, sha, run_id, directory=None):
+    """Verify a pinned Android-origin pair without device or credential access."""
+    if (type(pr) is not int or not 1 <= pr <= 9999999 or type(run_id) is not int
+            or run_id <= 0 or not SHA.fullmatch(sha)):
+        raise CanaryError("invalid_source_identity")
+    prefix = f"repos/{ANDROID_REPO}"
+    request = gh(f"{prefix}/pulls/{pr}")
+    head = request.get("head") or {}
+    if (request.get("number") != pr or head.get("sha") != sha
+            or (head.get("repo") or {}).get("full_name") != ANDROID_REPO
+            or not (request.get("state") == "open" or
+                    (request.get("state") == "closed" and request.get("merged") is True))):
+        raise CanaryError("untrusted_android_pr")
+    run = gh(f"{prefix}/actions/runs/{run_id}")
+    if (run.get("id") != run_id or run.get("path") != f".github/workflows/{WORKFLOW}"
+            or run.get("head_branch") != "main" or run.get("event") != "workflow_dispatch"
+            or run.get("status") != "completed" or run.get("conclusion") != "success"
+            or run.get("run_attempt") != 1
+            or any((run.get(key) or {}).get("id") != 1498223820
+                   or run[key].get("full_name") != ANDROID_REPO
+                   for key in ("repository", "head_repository"))
+            or any((run.get(key) or {}).get("login") != "arthexis"
+                   for key in ("actor", "triggering_actor"))):
+        raise CanaryError("untrusted_android_run")
+    listing = gh(f"{prefix}/actions/runs/{run_id}/artifacts?per_page=100")
+    name = f"android-canary-pr{pr}-{sha[:12]}"
+    rows = listing.get("artifacts") or []
+    if (listing.get("total_count") != 1 or len(rows) != 1 or rows[0].get("name") != name
+            or rows[0].get("expired") is not False
+            or (rows[0].get("workflow_run") or {}).get("id") != run_id):
+        raise CanaryError("ambiguous_android_pair")
+    pins = dict(repository=ANDROID_REPO, pr=pr, sha=sha, run_id=run_id)
+    with tempfile.TemporaryDirectory(prefix="android-canary-verify-") as root:
+        command(["gh", "run", "download", str(run_id), "-R", ANDROID_REPO,
+                 "--name", name, "--dir", root], timeout=70)
+        hashes = provenance(root, **pins)
+    if directory is not None and provenance(directory, **pins) != hashes:
+        raise CanaryError("local_pair_differs_from_run")
+    return {"status": "verified_only", "hashes": hashes, **pins}
 
 
 def eligible_run(pr, expected_run=None):
@@ -343,9 +387,15 @@ def main():
     parser.add_argument("--wake", action="store_true", help="restore screen-off after test")
     parser.add_argument("--retry", action="store_true")
     parser.add_argument("--expected-run", type=int)
+    parser.add_argument("--verify-android-sha", help="Android repository PR SHA, verify only")
     parser.add_argument("--suite", choices=tuple(SUITES), default="baseline")
     args = parser.parse_args()
     try:
+        if args.verify_android_sha is not None:
+            if args.install or args.allow_canary_reset or args.wake or args.retry:
+                raise CanaryError("android_verification_only")
+            print(json.dumps(verify_android_pair(args.pr, args.verify_android_sha, args.expected_run)))
+            return
         print(json.dumps(run(args.pr, install_enabled=args.install,
                              reset=args.allow_canary_reset, wake=args.wake,
                              retry=args.retry, suite=args.suite, expected_run=args.expected_run), sort_keys=True))

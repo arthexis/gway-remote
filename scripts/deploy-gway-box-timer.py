@@ -1,5 +1,6 @@
 """Owner-only fixed inactive runtime deployment, not backup or configuration."""
 import argparse
+from contextlib import contextmanager
 import ast
 import fcntl
 import hashlib
@@ -22,12 +23,13 @@ WORKFLOW = ".github/workflows/offline-contract.yml"
 JOBS = frozenset({"unit", "offline-integrity", "postgres-offline", "native-resolver-offline",
                   "ansible-offline", "arm64-offline", "real-components-arm64-offline",
                   "remaining-public-arm64-offline", "owner-components-arm64-offline",
-                  "bastion-arm64-offline", "owner-boundary-offline", "codex-native-offline"})
+                  "bastion-arm64-offline", "owner-boundary-offline", "codex-native-offline",
+                  "box-operator-policy"})
 # Fixed independently reviewed source closure from Box's recovery package.
 # A future closure change requires a reviewed update here; never trust a
 # configuration-supplied path or expand deployment scope dynamically.
 RECOVERY_PLAYBOOK = "packaging/ansible/install-recovery-runtime.yml"
-FILES = (
+RUNTIME_FILES = (
     "scripts/gway-box.py",
     "scripts/recovery-timer.py",
     "scripts/recovery-opportunity.py",
@@ -63,6 +65,9 @@ FILES = (
     "scripts/recovery-base.py",
     "docs/recovery/policy-v1.schema.json",
 )
+PROFILE_FILES = ("scripts/recovery-fleet.py", "scripts/recovery_discovery.py",
+                 "scripts/recovery_providers.py")
+FILES = RUNTIME_FILES + PROFILE_FILES
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 
@@ -130,22 +135,34 @@ def verify_release(revision, number, *, read=api):
     if (jobs["total_count"] != len(JOBS) or len(rows) != len(JOBS)
             or {row["name"] for row in rows} != JOBS
             or any(row["status"] != "completed" or row["conclusion"] != "success" for row in rows)):
-        raise ValueError("all twelve offline jobs must succeed")
+        raise ValueError("all thirteen offline jobs must succeed")
     return {"tree": tree, "head": head, "run_id": run["id"]}
 
 
-def require_operator_lock(owner):
-    # Inherit and validate the existing GWay Remote deploy/prune lock. The
-    # operator owns both routes; no new authority or lock is created.
-    path = Path(owner.pw_dir) / ".local/state/gway-remote/deploy.lock"
-    named = path.lstat()
-    held = os.fstat(9)
-    if (path.resolve(strict=True) != path or not stat.S_ISREG(held.st_mode)
-            or held.st_uid != owner.pw_uid or held.st_mode & 0o077 or held.st_nlink != 1
-            or (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino)):
-        raise PermissionError("existing operator deployment lock required")
-    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
+@contextmanager
+def runtime_publication(owner):
+    """Only writers of the inactive Box runtime contend here."""
+    directory = Path(owner.pw_dir) / ".local/state/gway-box"
+    if directory.resolve() != directory:
+        raise PermissionError("noncanonical Box state")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != owner.pw_uid
+            or info.st_mode & 0o022 or directory.resolve(strict=True) != directory):
+        raise PermissionError("unsafe Box state")
+    path = directory / "runtime-publication.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        held = os.fstat(fd)
+        if (not stat.S_ISREG(held.st_mode) or held.st_uid != owner.pw_uid
+                or held.st_mode & 0o077 or held.st_nlink != 1):
+            raise PermissionError("unsafe Box runtime lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not os.path.samestat(held, path.lstat()):
+            raise PermissionError("Box runtime lock changed")
+        yield
+    finally:
+        os.close(fd)
 
 
 def check_reviewed_closure(checkout):
@@ -155,11 +172,17 @@ def check_reviewed_closure(checkout):
     if len(raw) > 256 * 1024:
         raise ValueError("oversized recovery closure declaration")
     tree = ast.parse(raw, filename=str(checker))
-    assignments = [node for node in tree.body if isinstance(node, ast.Assign) and any(
-        isinstance(t, ast.Name) and t.id == "RECOVERY_RUNTIME_FILES" for t in node.targets)]
-    if len(assignments) != 1 or ast.literal_eval(assignments[0].value) != FILES:
-        raise ValueError("Box recovery source closure differs from reviewed scope")
-    for relative in (*FILES, RECOVERY_PLAYBOOK):
+    for name, expected in (("RECOVERY_RUNTIME_FILES", RUNTIME_FILES),
+                           ("FLEET_FILES", PROFILE_FILES)):
+        writes = [node for node in ast.walk(tree) if isinstance(node, ast.Name)
+                  and node.id == name and isinstance(node.ctx, ast.Store)]
+        assignments = [node for node in tree.body if isinstance(node, ast.Assign)
+                       and node.targets == writes]
+        if (len(writes) != 1 or len(assignments) != 1
+                or ast.literal_eval(assignments[0].value) != expected):
+            raise ValueError("Box recovery source closure differs from reviewed scope")
+    for relative in (*FILES, RECOVERY_PLAYBOOK, "scripts/check-timer-install-target.py",
+                     "packaging/ansible/tasks/require-inactive-timer.yml"):
         source = checkout / relative
         info = source.lstat()
         if source.resolve(strict=True) != source or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -211,7 +234,6 @@ def install(revision, number):
     owner = pwd.getpwuid(uid)
     if uid == 0 or owner.pw_name != "arthe" or socket.gethostname().split(".")[0] != "gway-001":
         raise PermissionError("existing gway-001 installation owner required")
-    require_operator_lock(owner)
     if (os.environ.get("GITHUB_REPOSITORY") != "arthexis/gway-remote"
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("GITHUB_ACTOR") != "arthexis"
@@ -239,23 +261,25 @@ def install(revision, number):
         check_reviewed_closure(checkout)
         phases["checkout_and_closure_seconds"] = round(time.monotonic() - phase, 3)
         phase = time.monotonic()
-        if verify_release(revision, number) != evidence:
-            raise ValueError("release evidence changed before installation")
-        phases["final_admission_seconds"] = round(time.monotonic() - phase, 3)
-        # Existing installation owner uses existing Ansible escalation only;
-        # never grant sudo, run an arbitrary command, install a policy or arm
-        # either the new or old backup timer.
-        phase = time.monotonic()
-        subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/ansible-playbook", "-i", "localhost,",
-                        str(checkout / RECOVERY_PLAYBOOK),
-                        "--extra-vars", '{"box_timer_install":true}'], cwd=checkout,
-                       env=env, check=True, timeout=300)
-        phases["ansible_seconds"] = round(time.monotonic() - phase, 3)
-        phase = time.monotonic()
-        receipt = check_installed(checkout)
-        phases["verification_seconds"] = round(time.monotonic() - phase, 3)
+        with runtime_publication(owner):
+            if verify_release(revision, number) != evidence:
+                raise ValueError("release evidence changed before installation")
+            phases["final_admission_seconds"] = round(time.monotonic() - phase, 3)
+            # Existing installation owner uses existing Ansible escalation only;
+            # never grant sudo, run an arbitrary command, install a policy or arm
+            # either the new or old backup timer.
+            phase = time.monotonic()
+            subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/ansible-playbook", "-i", "localhost,",
+                            str(checkout / RECOVERY_PLAYBOOK),
+                            "--extra-vars", '{"box_timer_install":true,"box_profile_tools":true}'], cwd=checkout,
+                           env=env, check=True, timeout=300)
+            phases["ansible_seconds"] = round(time.monotonic() - phase, 3)
+            phase = time.monotonic()
+            receipt = check_installed(checkout)
+            phases["verification_seconds"] = round(time.monotonic() - phase, 3)
     phases["total_seconds"] = round(time.monotonic() - started, 3)
     result = {"revision": revision, "ci_run": evidence["run_id"], "activation": False,
+              "tested_head": evidence["head"], "tree": evidence["tree"],
               "scope": "inactive-recovery-runtime", **receipt, "timings": phases}
     print("BOX_RECOVERY_RUNTIME_INSTALLED " + json.dumps(result, sort_keys=True))
 

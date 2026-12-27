@@ -532,7 +532,9 @@ fi
 case "$mode" in start|start_reuse|start_warm|start_navigation|report|stop|ssh_compare|status_concurrency) ;; *) exit 2 ;; esac
 case "$sha" in *[!0-9a-f]*|'') exit 2 ;; esac
 [ "${#sha}" -eq 40 ] && [ "$(id -un)" = ubuntu ] || exit 2
-if [ "$mode" != status_concurrency ]; then
+if [ "$mode" = report ]; then
+  [ "$#" -eq 4 ] || exit 2
+elif [ "$mode" != status_concurrency ]; then
   [ "$#" -eq 3 ] || exit 2
 else
   [ "$#" -eq 5 ] || exit 2
@@ -957,6 +959,11 @@ PY
 fi
 
 if [ "$mode" = start ] || [ "$mode" = start_reuse ] || [ "$mode" = start_warm ] || [ "$mode" = start_navigation ]; then
+  # The reviewed start payload includes the same gateway transaction as
+  # backend publication. Stop delegates to the independent cleanup unit.
+  : "${gateway_guard:?missing gateway transaction}"
+  operator_deploy_lock_acquire existing
+  [ "$(readlink /opt/gway-mcp/current)" = "releases/$sha" ] || exit 3
   health
   [ ! -e "$dropin" ] && [ ! -L "$dropin" ] || exit 3
   if systemctl is-active --quiet "$cleanup.timer"; then
@@ -964,7 +971,11 @@ if [ "$mode" = start ] || [ "$mode" = start_reuse ] || [ "$mode" = start_warm ] 
   fi
   # Arm cleanup before writing the transient override, including if SSH/CI dies.
   sudo -n systemd-run --quiet --unit="$cleanup" --on-active=180s \
-    /bin/sh -ec 'p=/run/systemd/system/gway-mcp-gateway.service.d/96-routing-benchmark.conf
+    /usr/bin/python3 -I -B -c "$gateway_guard
+import sys
+fd = gateway_transaction(cleanup=True)
+os.set_inheritable(fd, True)
+os.execv('/bin/sh', ['/bin/sh', '-ec', *sys.argv[1:]])" 'p=/run/systemd/system/gway-mcp-gateway.service.d/96-routing-benchmark.conf
       if [ -f "$p" ] && [ ! -L "$p" ] && /bin/grep -Fxq "$1" "$p"; then
         /bin/rm -- "$p"
         /bin/systemctl daemon-reload
@@ -984,6 +995,10 @@ if [ "$mode" = start ] || [ "$mode" = start_reuse ] || [ "$mode" = start_warm ] 
   sudo -n systemctl daemon-reload
   sudo -n systemctl restart "$unit"
   wait_health
+  invocation=$(systemctl show "$unit" --property=InvocationID --value)
+  case "$invocation" in *[!0-9a-f]*|'') exit 3 ;; esac
+  [ "${#invocation}" -eq 32 ] || exit 3
+  printf 'routing_invocation=%s\n' "$invocation"
   printf 'watchtower_routing_timers=ready\n'
   if [ "$mode" = start_reuse ]; then
     # Confirm systemd loaded this run's own drop-in without exposing its environment.
@@ -1003,6 +1018,7 @@ fi
 invocation=$(systemctl show "$unit" --property=InvocationID --value)
 case "$invocation" in *[!0-9a-f]*|'') exit 3 ;; esac
 [ "${#invocation}" -eq 32 ] || exit 3
+[ "$invocation" = "$4" ] || exit 3
 # Process only this ephemeral gateway instance and emit aggregate numbers only.
 sudo -n journalctl --quiet --no-pager -o cat -n 2000 "_SYSTEMD_INVOCATION_ID=$invocation" |
 python3 -c '

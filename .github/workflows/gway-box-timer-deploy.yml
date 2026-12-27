@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: gway-001-deployment
+  group: gway-box-timer-deploy
   cancel-in-progress: false
   queue: max
 jobs:
@@ -42,14 +42,13 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Install and verify exact recovery runtime with existing operator lock
+      - name: Install and verify exact recovery runtime under its own runtime transaction
         shell: bash
         env:
           BOX_TARGET_SHA: ${{ inputs.revision }}
           BOX_PULL_REQUEST: ${{ inputs.pull_request }}
         run: |
           set -euo pipefail
-          source scripts/operator-deploy-lock.sh
-          operator_deploy_lock_acquire
+          test "$HOME" = "$(/usr/bin/python3 -I -c 'import os,pwd; print(pwd.getpwuid(os.geteuid()).pw_dir)')"
           python3 -IB gway_remote/canary_deploy.py
           python3 -B scripts/deploy-gway-box-timer.py --install

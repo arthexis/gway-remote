@@ -11,6 +11,11 @@ python3 -m pip install 'pytest>=8,<10'
 python3 -m pytest tests -v --durations=0 --durations-min=0
 ```
 
+Run `python3 -m tests.support.root_pytest` to reproduce the core CI step
+for root-level `tests/test_*.py` modules with top-level test functions.
+It runs each selected module through pytest, including parametrized cases.
+Prefer the existing subsystem directories for new tests.
+
 The legacy `python3 -m unittest discover -s tests -v` command remains supported.
 
 Before a structural refactor, record the baseline with:

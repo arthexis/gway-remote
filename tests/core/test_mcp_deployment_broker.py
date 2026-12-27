@@ -8,10 +8,11 @@ import unittest
 from unittest.mock import patch
 
 from gway_remote import mcp_deployment_broker as broker
+from tests.support.deployment_broker import isolated_broker
 
 SHA = "a" * 40
-DECL = {"schema": 1, "checkout": "/tmp/managed-provider",
-        "runner": "/tmp/managed-provider/deploy.sh",
+DECL = {"schema": 1, "checkout": str(Path(__file__).resolve().parent),
+        "runner": str(Path(__file__).resolve()),
         "revision": SHA}
 
 
@@ -21,15 +22,7 @@ class Result:
 
 class BrokerTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        ledger = broker.Jobs(Path(tmp.name) / "jobs.sqlite3")
-        gate = patch.object(broker, "Jobs", return_value=ledger)
-        gate.start()
-        self.addCleanup(gate.stop)
-        active = patch.object(broker, "_require_current_package")
-        active.start()
-        self.addCleanup(active.stop)
+        self.enterContext(isolated_broker(broker))
 
     def run_managed(self, application, *, state_dir, resolve, invoke):
         broker._private_state(state_dir)

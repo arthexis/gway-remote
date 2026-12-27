@@ -16,10 +16,6 @@ run-name: AgentOps status HTTPS · ${{ inputs.phase }} · ${{ inputs.request_id 
 permissions:
   contents: read
   pull-requests: read
-concurrency:
-  group: gway-001-deployment
-  cancel-in-progress: false
-  queue: max
 jobs:
   cutover:
     if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
@@ -36,8 +32,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          source scripts/operator-deploy-lock.sh
-          operator_deploy_lock_acquire
+          test "$HOME" = "$(/usr/bin/python3 -I -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
+          # verify-enable actually enables the worker. Keep it with writers.
+          case "$PHASE" in
+            verify-enable) publish=yes ;;
+            trace-task-status|preflight-*|inspect-*|verify-*) publish=no ;;
+            *) publish=yes ;;
+          esac
+          if [ "$publish" = yes ]; then
+            source scripts/operator-deploy-lock.sh
+            operator_deploy_lock_acquire
+          fi
           python3 -IB gway_remote/canary_deploy.py
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(gh api repos/arthexis/gway-remote/branches/main --jq '.commit.sha')" = "$GITHUB_SHA"

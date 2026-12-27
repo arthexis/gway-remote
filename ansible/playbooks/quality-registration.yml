@@ -1,0 +1,73 @@
+---
+- name: Register a single reviewed manual quality deployment
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    quality_repos:
+      gway_remote: gway-remote
+      ocpp: ocpp-csms
+      ocpp_reports: ocpp-reports
+    quality_repo: "{{ quality_repos[quality_application] }}"
+    quality_root: "/home/arthe/.local/share/{{ quality_repo }}/checkouts/{{ quality_revision }}"
+    quality_runner: "{{ quality_root }}/quality-deploy"
+    quality_registry: /etc/gway-mcp-providers
+  tasks:
+    - name: Require local quality owner and immutable inputs
+      ansible.builtin.assert:
+        that:
+          - lookup('ansible.builtin.pipe', 'hostname') == 'gway-004'
+          - lookup('ansible.builtin.pipe', 'id -un') == 'arthe'
+          - ansible_connection == 'local'
+          - quality_application in quality_repos
+          - quality_revision is match('^[0-9a-f]{40}$')
+          - quality_runner_sha256 is match('^[0-9a-f]{64}$')
+    - name: Inspect fixed owner recipe
+      ansible.builtin.stat:
+        path: "{{ quality_runner }}"
+        checksum_algorithm: sha256
+        follow: false
+      register: quality_recipe
+    - name: Inspect existing administrative registry
+      ansible.builtin.stat:
+        path: "{{ quality_registry }}"
+        follow: false
+      register: quality_directory
+    - name: Verify independent runner digest and trusted registry
+      ansible.builtin.assert:
+        that:
+          - quality_directory.stat.isdir
+          - quality_directory.stat.uid == 0
+          - quality_directory.stat.mode in ['0755', '0750']
+          - quality_recipe.stat.isreg
+          - quality_recipe.stat.executable
+          - quality_recipe.stat.checksum == quality_runner_sha256
+          - quality_recipe.stat.pw_name == 'arthe'
+          - quality_recipe.stat.mode in ['0755', '0750', '0700']
+    - name: Validate checkout origin revision and cleanliness without activation
+      ansible.builtin.command:
+        argv: ["{{ quality_runner }}", --preview]
+        chdir: "{{ quality_root }}"
+      register: quality_preview
+      changed_when: false
+      check_mode: false
+    - name: Require exact declaration
+      ansible.builtin.assert:
+        that:
+          - (quality_preview.stdout | from_json) == expected_pin
+      vars:
+        expected_pin:
+          schema: 1
+          checkout: "{{ quality_root }}"
+          runner: "{{ quality_runner }}"
+          revision: "{{ quality_revision }}"
+    - name: Publish only the selected deployment when explicitly requested
+      ansible.builtin.copy:
+        dest: "{{ quality_registry }}/{{ quality_application }}.deployment"
+        content: "{{ {'deployment': quality_preview.stdout | from_json, 'sha256': quality_runner_sha256} | to_json }}"
+        owner: root
+        group: root
+        mode: '0644'
+        follow: false
+      become: true
+      when: quality_apply | default(false) | bool
