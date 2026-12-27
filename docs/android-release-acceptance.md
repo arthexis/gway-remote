@@ -1,12 +1,14 @@
 # Android acceptance and publication (#749)
 
-The trusted main workflow Android release acceptance reports the commit status
-Android acceptance on every PR targeting main. Backend-only PRs pass without
+After #1067 the Android repository owns app CI. Remote PRs do not need a second automatic status writer. The former pull_request_target trigger failed before jobs started ([example](https://github.com/arthexis/gway-remote/actions/runs/52168230117)). Leave public repository protections intact. For an exceptional legacy diff only, the owner can select **classify** on main with the exact PR number, head and current base. Classification cannot accept, build, sign or publish a release. The separate manual acceptance route remains available for legacy consumers. Do not require Android acceptance as an automatic Remote branch check.
+
+A manual classification reports the Android acceptance status for the
+selected PR targeting main. Backend-only changes pass classification without
 APK compilation or physical USB use. Android source and the two Android CI
 workflow paths require explicit owner approval, exact head/base, CI, Android
 APK, emulator Compose, both pinned canary APK hashes and a physical receipt.
 
-## Operator contract
+## Legacy manual acceptance contract
 
 1. Integrate current main and review. Use a standalone line Release-Issue: #123
    in the PR body for each release-tracked issue. Remove closing keywords

@@ -1,9 +1,6 @@
 name: Android release acceptance
-run-name: "Android acceptance ${{ inputs.mode || 'conditional' }} PR #${{ inputs.pr_number || github.event.pull_request.number }} SHA ${{ inputs.expected_sha || github.event.pull_request.head.sha }} reset ${{ inputs.canary_reset || 'no' }}"
+run-name: "Android acceptance ${{ inputs.mode || 'conditional' }} PR #${{ inputs.pr_number }} SHA ${{ inputs.expected_sha }} reset ${{ inputs.canary_reset || 'no' }}"
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review, edited]
   workflow_dispatch:
     inputs:
       mode:
@@ -30,7 +27,7 @@ on:
         type: boolean
         default: false
 concurrency:
-  group: android-acceptance-pr-${{ inputs.pr_number || github.event.pull_request.number }}
+  group: android-acceptance-pr-${{ inputs.pr_number }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -38,19 +35,22 @@ permissions:
   statuses: write
 jobs:
   classify:
-    if: github.event_name == 'pull_request_target' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && inputs.mode == 'classify')
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && inputs.mode == 'classify')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ inputs.pr_number || github.event.pull_request.number }}
-          SHA: ${{ inputs.expected_sha || github.event.pull_request.head.sha }}
-        run: python3 -m gway_remote.android_release_gate conditional --pr "$PR" --sha "$SHA" --url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          PR: ${{ inputs.pr_number }}
+          SHA: ${{ inputs.expected_sha }}
+          BASE: ${{ inputs.expected_base }}
+        run: |
+          test "$BASE" = "$GITHUB_SHA" || exit 1
+          python3 -m gway_remote.android_release_gate conditional --pr "$PR" --sha "$SHA" --url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
   accept:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'arthexis' && inputs.mode == 'accept'
     runs-on: ubuntu-latest
