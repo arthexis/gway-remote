@@ -16,28 +16,24 @@ class TestFederatedExecution(unittest.TestCase):
         self.registration = SourceRegistration("odoo", "a" * 40, "/usr/bin/true",
                                                ("/usr/bin/true",), "nobody", True)
         mcp_agent.configure_sources((self.registration,), {"odoo": []})
+        self.discover = self.enterContext(patch.object(mcp_agent, "list_source_tools", return_value=[READ, WRITE]))
+        self.invoke = self.enterContext(patch.object(mcp_agent, "call_source_tool", return_value={"content": []}))
 
     def tearDown(self):
         mcp_agent.configure_sources((), {})
 
     def test_read_token_cannot_execute_provider(self):
-        with patch.object(mcp_agent, "_live_source_catalogs", return_value={"odoo": [WRITE]}), \
-             patch.object(mcp_agent, "call_source_tool") as invoke:
-            with self.assertRaisesRegex(ValueError, "execute_scope_required"):
-                mcp_agent.call_tool("odoo__update", {}, authorized_scope="read")
-            invoke.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "execute_scope_required"):
+            mcp_agent.call_tool("odoo__update", {}, authorized_scope="read")
+        self.invoke.assert_not_called()
 
     def test_execute_token_dispatches_provider(self):
-        with patch.object(mcp_agent, "_live_source_catalogs", return_value={"odoo": [WRITE]}), \
-             patch.object(mcp_agent, "call_source_tool", return_value={"content": []}) as invoke:
-            mcp_agent.call_tool("odoo__update", {}, authorized_scope="execute")
-            self.assertEqual(invoke.call_args.kwargs["authorized_scope"], "execute")
+        mcp_agent.call_tool("odoo__update", {}, authorized_scope="execute")
+        self.invoke.assert_called_once_with(self.registration, "update", {}, WRITE, authorized_scope="execute")
 
     def test_read_provider_still_works(self):
-        with patch.object(mcp_agent, "_live_source_catalogs", return_value={"odoo": [READ]}), \
-             patch.object(mcp_agent, "call_source_tool", return_value={"content": []}) as invoke:
-            mcp_agent.call_tool("odoo__lookup", {}, authorized_scope="read")
-            self.assertEqual(invoke.call_args.kwargs["authorized_scope"], "read")
+        mcp_agent.call_tool("odoo__lookup", {}, authorized_scope="read")
+        self.invoke.assert_called_once_with(self.registration, "lookup", {}, READ, authorized_scope="read")
 
     def test_disabled_provider_cannot_dispatch(self):
         disabled = SourceRegistration("odoo", "a" * 40, "/usr/bin/true",
@@ -45,6 +41,9 @@ class TestFederatedExecution(unittest.TestCase):
         mcp_agent.configure_sources((disabled,), {})
         with self.assertRaisesRegex(ValueError, "mcp_tool_not_allowed"):
             mcp_agent.call_tool("odoo__update", {}, authorized_scope="execute")
+
+        self.discover.assert_not_called()
+        self.invoke.assert_not_called()
 
     def test_retired_builtin_submit_is_not_allowed(self):
         with self.assertRaisesRegex(ValueError, "mcp_tool_not_allowed"):
