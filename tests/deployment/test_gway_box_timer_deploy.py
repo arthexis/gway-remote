@@ -235,8 +235,24 @@ class RecoveryRuntimeTests(unittest.TestCase):
 
     def test_installer_uses_fixed_recovery_playbook_and_emits_timing_receipt(self):
         operations = []
-        rev, sha, tree = "1"*40, "2"*40, "3"*40
+        rev, sha, tree = box.RECEIVERS["gway-001"][0], "2"*40, "3"*40
         evidence = {"head": sha, "tree": tree, "run_id": 123}
+        uid, gid = os.getuid(), os.getgid()
+        plan, digest = box.receiver_plan, box.file_digest
+        def local_plan(*args):
+            return plan(*args, root=self.root, uid=uid, gid=gid)
+        def local_digest(path, *, installed=False, **kwargs):
+            return digest(path, installed=installed, uid=uid, gid=gid)
+        def api(endpoint):
+            if endpoint.endswith("/branches/main"):
+                return {"commit": {"sha": rev}}
+            self.assertEqual(endpoint, "repos/arthexis/gway-remote/contents/scripts?ref=" + rev)
+            rows = []
+            for name in (*box.RECEIVER_FILES, box.RECEIVER_PLAY):
+                data = (ROOT / "scripts" / name).read_bytes()
+                rows.append(dict(type="file", name=name,
+                                 sha=box.hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()))
+            return rows
         def run(args, **kwargs):
             operations.append(args)
             if args[:2] == ["git", "clone"]:
@@ -245,7 +261,17 @@ class RecoveryRuntimeTests(unittest.TestCase):
                 self.assertEqual(args[:5], ["/usr/bin/sudo", "-n", "/usr/bin/ansible-playbook",
                                            "-i", "localhost,"])
                 self.assertEqual(Path(args[5]).relative_to(kwargs["cwd"]).as_posix(), box.RECOVERY_PLAYBOOK)
-                self.assertEqual(args[6:], ["--extra-vars", '{"box_timer_install":true,"box_profile_tools":true}'])
+                play = Path(args[6])
+                self.assertEqual(play, kwargs["cwd"].parent / "receiver" / box.RECEIVER_PLAY)
+                self.assertEqual(play.read_bytes(), (ROOT / "scripts" / box.RECEIVER_PLAY).read_bytes())
+                self.assertEqual(args[7:-1], ["--extra-vars"])
+                self.assertEqual(json.loads(args[-1]), dict(box_timer_install=True,
+                                 box_profile_tools=True, box_receiver_revision=rev))
+                dest = self.root / "gway-box-owner" / rev
+                dest.mkdir(parents=True)
+                for name in box.RECEIVER_FILES:
+                    (dest / name).write_bytes((play.parent / name).read_bytes())
+                    (dest / name).chmod(0o644)
         def git(args, **kwargs):
             commands = args[3:]
             return {("rev-parse","HEAD"):rev, ("rev-parse","HEAD^{tree}"):tree,
@@ -256,19 +282,22 @@ class RecoveryRuntimeTests(unittest.TestCase):
              patch.object(box.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="arthe",pw_dir=str(self.root))), \
              patch.object(box.socket, "gethostname", return_value="gway-001"), \
              patch.object(box, "runtime_publication"), \
-             patch.object(box, "api", return_value={"commit":{"sha":rev}}), \
+             patch.object(box, "api", side_effect=api), \
+             patch.object(box, "receiver_plan", side_effect=local_plan), \
+             patch.object(box, "file_digest", side_effect=local_digest), \
              patch.object(box, "verify_release", return_value=evidence) as gate, \
              patch.object(box.subprocess, "run", side_effect=run), \
              patch.object(box.subprocess, "check_output", side_effect=git), \
              patch.object(box, "check_installed", return_value={"verified_files":37,"manifest_sha256":"a"*64}), \
              patch.dict(box.os.environ, {"GITHUB_REPOSITORY":"arthexis/gway-remote",
-                   "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"arthexis","GITHUB_SHA":rev}), \
+                   "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"arthexis","GITHUB_TRIGGERING_ACTOR":"arthexis","GITHUB_SHA":rev}), \
              contextlib.redirect_stdout(out):
-            box.install(rev, 74)
+            box.install(rev, 174)
         self.assertEqual(gate.call_count, 2)
         self.assertEqual(len(operations), 2)
         result = json.loads(out.getvalue().split(" ", 1)[1])
         self.assertEqual(result["verified_files"], 37)
+        self.assertEqual((result["receiver_files"], result["receiver_revision"]), (2, rev))
         self.assertFalse(result["activation"])
         self.assertEqual((result["tested_head"], result["tree"]), (sha, tree))
         self.assertEqual(result["revision"], rev)
