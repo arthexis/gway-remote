@@ -12,6 +12,14 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        # Linux deployment fixtures contain literal backslashes in filenames.
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /gway_remote/
+            /scripts/install_native.py
+            /tests/test_native_node.py
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
