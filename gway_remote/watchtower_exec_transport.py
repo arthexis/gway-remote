@@ -579,9 +579,19 @@ class PinnedNode:
     identity_file: Path
     host_key_sha256: str
     remote_user: str
+    windows_providers: bool = False
 
     def __post_init__(self):
-        validate_command(self.node, "true")
+        if type(self.windows_providers) is not bool:
+            raise ValueError("invalid Windows transport policy")
+        if self.windows_providers:
+            from .wireguard_enrollment_contract import DEVICE
+            if (type(self.node) is not str or not DEVICE.fullmatch(self.node)
+                    or len(self.node) > 15 or self.node == RELAY_ONLY_NODE
+                    or re.fullmatch(r"gway-[0-9]+", self.node)):
+                raise ValueError("invalid Windows provider node")
+        else:
+            validate_command(self.node, "true")
         try:
             address = ipaddress.ip_address(self.wireguard_address)
             if address.version != 4 or address not in ipaddress.ip_network("10.0.0.0/8"):
@@ -631,6 +641,9 @@ class SSHTransport:
         self._run = run
 
     def invoke(self, payload, *, deadline=None):
+        if getattr(self.node, "windows_providers", False) is True:
+            from .native_receiver import validate_route
+            validate_route(payload, self.node.node)
         from .node_exec_internal_wire import COORDINATION_OPS
         if type(payload) is not dict or payload.get("operation") not in {"power_summary","periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","file_upload","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
             raise ValueError("invalid node operation")

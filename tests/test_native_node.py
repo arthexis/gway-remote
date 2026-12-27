@@ -193,3 +193,104 @@ class BootstrapTests(unittest.TestCase):
             self.assertTrue(json.loads(identity)["registered"])
             with self.assertRaises(launcher.BootstrapError):
                 launcher.bootstrap(root, url)
+
+
+class ReceiverTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="desktop ü ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        package = self.root / "tabletop.pyz"
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr("__main__.py", FAKE)
+        node.save(self.root / "tabletop.json", dict(
+            revision="1"*40, sha256=hashlib.sha256(package.read_bytes()).hexdigest()))
+
+    def test_transport_boundary(self):
+        from gway_remote.native_receiver import check_peer, validate_route
+        state = dict(address="10.0.0.2/32", server_tunnel_ip="10.0.0.1")
+        env = dict(SSH_CONNECTION="10.0.0.1 2222 10.0.0.2 22",
+                   SSH_ORIGINAL_COMMAND="gway-exec-protocol-v1")
+        check_peer(state, env)
+        for change in (dict(SSH_TTY="tty"), dict(SSH_ORIGINAL_COMMAND="other"),
+                       dict(SSH_CONNECTION="10.0.0.3 22 10.0.0.2 22")):
+            with self.assertRaises(PermissionError):
+                check_peer(state, {**env, **change})
+        for change in (dict(authorized_scope="execute"), dict(node="wrong-node"),
+                       dict(operation="submit"), dict(operation="file_upload"),
+                       dict(operation="provider_call", provider="other", tool="probe", arguments={})):
+            with self.assertRaises(PermissionError):
+                validate_route({**REQUEST, **change}, DEVICE)
+
+    def test_gateway_to_desktop(self):
+        import secrets
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        from gway_remote.native_receiver import Desktop, forward
+        from gway_remote.mcp_federated_catalog import catalog_from_nodes, route_provider_call
+
+        def invoke(node_id, request, *, trusted_scope):
+            self.assertEqual("execute" if request["operation"] == "provider_call"
+                             else "read", trusted_scope)
+            payload = dict(request, node=node_id, request_id=rid)
+            task = pool.submit(forward, self.root, DEVICE, json.dumps(payload).encode())
+            while not task.done():
+                desktop.step()
+                time.sleep(.01)
+            return task.result()["result"]
+
+        with self.assertRaises(OSError):
+            forward(self.root, DEVICE, json.dumps(REQUEST).encode())
+        with ThreadPoolExecutor(1) as pool, Desktop(self.root, DEVICE, False) as desktop:
+            rid = secrets.token_hex(16)
+            reply = invoke(DEVICE, {"operation": "provider_list"}, trusted_scope="read")
+            _, routes = catalog_from_nodes([], {DEVICE: reply})
+            def call(name, scope):
+                return route_provider_call(routes, "test_node_tabletop__" + name, {},
+                                           authorized_scope=scope, invoke=invoke)
+            rid = secrets.token_hex(16)
+            self.assertEqual(call("probe", "read")["content"][0]["text"], "ok")
+            with self.assertRaises(PermissionError):
+                call("act", "read")
+            with self.assertRaises(PermissionError):
+                call("act", "execute")
+        with ThreadPoolExecutor(1) as pool, Desktop(self.root, DEVICE, True) as desktop:
+            rid = secrets.token_hex(16)
+            self.assertEqual(call("act", "execute")["content"][0]["text"], "ok")
+            with self.assertRaises(PermissionError):
+                call("act", "execute")
+        with self.assertRaises(OSError):
+            forward(self.root, DEVICE, json.dumps(REQUEST).encode())
+
+    def test_expired_cancelled_and_post_lock_outcomes(self):
+        import time
+        from gway_remote.native_receiver import Desktop, write, load
+        with Desktop(self.root, DEVICE, True) as desktop:
+            slot = desktop.channel / "rpc-expired"
+            slot.mkdir()
+            write(slot / "request", [time.monotonic()-1, REQUEST], 4096)
+            with patch.object(node, "dispatch") as dispatch:
+                desktop.step()
+                dispatch.assert_not_called()
+            self.assertEqual(load(slot / "reply", 256), {"error": "unconfirmed"})
+            slot = desktop.channel / "rpc-locked"
+            slot.mkdir()
+            request = dict(REQUEST, operation="provider_call", provider="tabletop",
+                           tool="act", arguments={})
+            write(slot / "request", [time.monotonic()+8, request], 4096)
+            # The provider owns the session transition and withholds the result.
+            observed = dict(node=DEVICE, request_id=REQUEST["request_id"],
+                            result={"isError": True, "content": [
+                                {"type": "text", "text": "outcome_unknown"}]})
+            with patch.object(node, "dispatch", return_value=observed):
+                desktop.step()
+            self.assertEqual(load(slot / "reply", 4096), observed)
+            slot = desktop.channel / "rpc-cancelled"
+            slot.mkdir()
+            write(slot / "request", [time.monotonic()+8, dict(REQUEST, request_id="f"*32)], 4096)
+            def disconnect(*args, **kwargs):
+                (slot / "claimed").unlink()
+                return observed
+            with patch.object(node, "dispatch", side_effect=disconnect):
+                desktop.step()
+            self.assertFalse((slot / "reply").exists())

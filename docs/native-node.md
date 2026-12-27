@@ -1,6 +1,6 @@
 # Native user node preview (#1270)
 
-This review slice covers foreground registration and local provider requests.
+This review slice covers foreground registration and opt-in typed provider requests.
 It is not a field rollout. Never enroll, install a tunnel, enable SSH or start
 a game as part of CI. Actual acceptance requires separate approval.
 
@@ -9,7 +9,7 @@ a game as part of CI. Actual acceptance requires separate approval.
 | Bootstrap | shell, Ansible, system packages | Python 3.11+ zipapp, no package manager or service |
 | Identity | UID/GID, pwd, root-managed registry and mode bits | current user, private LocalAppData directory with protected DACL and atomic replacement |
 | Runtime | systemd and POSIX paths | foreground console, Ctrl+C, absolute paths and Unicode argv |
-| Transport | enrolled WireGuard and pinned SSH receiver | outbound HTTPS invitation, existing WireGuard handshake observation, local stdin only |
+| Transport | enrolled WireGuard and pinned SSH receiver | outbound HTTPS invitation, existing WireGuard and an optional pinned SSH provider relay |
 | Execution | Linux worker, process groups and selectors | typed MCP only, Windows Job Object, anonymous pipes and bounded waits |
 | Metrics and lifecycle | Linux probes, systemd, deployment | status and handshake only, no Linux metrics, auto-start, firewall rule or deployment |
 
@@ -80,7 +80,7 @@ insufficient permissions yield unavailable or unknown. Monitoring backs off to
 60 seconds, rechecks after resume and sends no synthetic heartbeat. The tunnel
 must supply its own authenticated keepalive. Neither cached registration nor
 a recent handshake grants execution. The preview cannot provision an adapter,
-attest SSH, receive remote jobs or register a new Watchtower transport.
+attest SSH or register a new Watchtower transport.
 
 ## Tabletop handoff (arthexis/gway-tabletop#32)
 
@@ -124,3 +124,66 @@ Use the returned provider tabletop and a live declared tool with arguments
 for provider_read. Successful replies carry node, request_id and result.
 No provider is installed by default. Test with a simulated editor before any
 physical acceptance. No additional registry service, reservations or ledger.
+
+## Authenticated provider acceptance after separate authorization
+
+**Prerequisites.** Use an already approved WireGuard tunnel and an existing
+restricted OpenSSH endpoint reachable only through that tunnel. If either is
+missing, stop. No service, firewall, key installation or access grant is part
+of the launcher. The foreground desktop and the SSH command must run as the
+same non-elevated Windows installation user. This account and its private
+directory are trusted. Do not share the profile with unrelated users.
+
+1. Obtain approval for the exact device, tunnel key and test window. Use the
+   Windows bootstrap above once. Verify the registered address and handshake.
+   Verify the existing SSH host identity through the operator's attestation
+   procedure and independently pin its fingerprint on Watchtower. Registration
+   alone provides neither host attestation nor execution eligibility.
+2. The operator must explicitly grant eligibility to that attested node and
+   add the existing root-controlled SSH pin with windows_providers set to true
+   in the nodes array. Use the canonical hostname and the same HostKeyAlias.
+   Verify the existing Watchtower key is restricted to a single fixed forced
+   command with absolute trusted paths, equivalent to
+   `python.exe -I -S node.pyz receive`. Require the Watchtower tunnel source
+   address and disallow PTY, forwarding, client environment overrides, shell
+   access and other commands for this key. Do not interpolate client text.
+   If these restrictions cannot be verified, leave the route disabled.
+3. Install the approved Tabletop #33 package under the private directory.
+   In the interactive desktop start `py -3.11 -I -S $node serve` for read-only
+   use. The operator may separately authorize `serve --execute` for typed
+   writes. Start with a read-only principal, discover tabletop and check only
+   status. Verify the expected 25 tools for the reviewed #33 release. Confirm
+   read admission rejects deck_deal without calling the editor.
+4. Stop with Ctrl+C and verify that discovery fails. Resume with a new serve
+   process and rediscover before any new request. In a separately authorized
+   test session confirm Tabletop withholds private results while locked.
+   The provider owns its live WTS checks and application policy. A status pong
+   while locked is not permission to play. No automatic game startup.
+5. Close the foreground process, remove the route and revoke test eligibility
+   through the existing operator procedure. Stop the forced command before
+   removing the archive. Never recycle a consumed bootstrap URL.
+
+The SSH server authenticates the key. SSH_CONNECTION and SSH_ORIGINAL_COMMAND
+are additional routing checks, not credentials. The gateway keeps its OAuth
+admission and inventory checks. The Windows pin accepts discovery, provider_read
+and provider_call only. The existing Linux file_upload path (#1271/#1274)
+requires Linux staging semantics and remains unavailable here. Never use
+the desktop exchange directory for uploads, package delivery or shell jobs.
+
+One forced-command process exchanges one bounded JSON request and its observed
+result with the foreground session via a temporary subdirectory in the private
+profile. A new serve process creates a fresh random directory. No prior work
+is drained. The sender removes transient data on return. Forced termination
+may leave private temporary files. After stopping both processes, the user can
+remove stale desktop-* directories and desktop.json without deleting identity.
+There is no listener, automatic retry, application reservation or durable job
+history. Incoming SSH stdin has a three-second budget. Local delivery expires
+after eleven seconds. Each Windows provider wait checks cancellation and the
+job closes on termination. A timeout or interruption can leave the application
+outcome unknown. Never replay a write after an ambiguous exit.
+
+Write IDs are consumed before dispatch and duplicates fail closed during that
+desktop session. After 65,536 distinct write requests restart the session.
+There is no cross-restart deduplication or result cache. Reconcile against
+the provider before authorizing another write. An absent, malformed or
+uncorrelated reply is never reported as success.

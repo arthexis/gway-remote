@@ -127,6 +127,31 @@ class SSHBoundaryTests(unittest.TestCase):
         fields.update(changes)
         return PinnedNode(**fields)
 
+    def test_windows_pin_only_accepts_provider_operations(self):
+        from gway_remote.mcp_provider_transport import ProviderTransport
+        self.known.write_text(self.known.read_text().replace("gway-001", "test-node"))
+        options = dict(node="test-node", ssh_host_alias="test-node")
+        with self.assertRaises(ValueError):
+            self.node(**options)
+        pin = self.node(**options, windows_providers=True)
+        seen = []
+        def fake(argv, **kwargs):
+            payload = json.loads(kwargs["input"])
+            self.assertEqual(argv[-1], "gway-exec-protocol-v1")
+            seen.append(payload["operation"])
+            data = dict(node="test-node", request_id=payload["request_id"], result={"ok": True})
+            return subprocess.CompletedProcess(argv, 0, json.dumps(data).encode(), b"")
+        wire = SSHTransport(pin, run=fake)
+        transport = ProviderTransport(wire)
+        read = dict(operation="provider_read", provider="tabletop", tool="status", arguments={})
+        self.assertTrue(transport.invoke("test-node", read, trusted_scope="read")["ok"])
+        with self.assertRaises(PermissionError):
+            transport.invoke("test-node", dict(read, operation="provider_call"), trusted_scope="read")
+        for op in ("submit", "file_read", "file_upload", "deployment_run", "provider_owner_execute"):
+            with self.assertRaises(PermissionError):
+                wire.invoke(dict(node="test-node", request_id="b"*32, operation=op))
+        self.assertEqual(seen, ["provider_read"])
+
     def test_fixed_ssh_argv_no_client_shell_or_hostname(self):
         seen=[]
         def fake(argv, **kwargs):
