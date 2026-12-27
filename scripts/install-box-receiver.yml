@@ -1,0 +1,36 @@
+---
+- name: Publish inactive Box receiver
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Require fixed release
+      ansible.builtin.assert:
+        that:
+          - box_timer_install is sameas true
+          - box_profile_tools is sameas true
+          - box_receiver_revision is match('^[0-9a-f]{40}$')
+          - box_receiver_revision | length == 40
+    - name: Create protected directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+        follow: false
+      loop:
+        - /opt/gway-box-owner
+        - "/opt/gway-box-owner/{{ box_receiver_revision }}"
+    - name: Install immutable files
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/{{ item }}"
+        dest: "/opt/gway-box-owner/{{ box_receiver_revision }}/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+        follow: false
+        force: false
+      loop:
+        - deploy-gway-box-timer.py
+        - box-owner.py

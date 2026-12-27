@@ -227,6 +227,58 @@ def check_installed(checkout, *, target_root=Path("/opt/gway-box"), uid=0, gid=0
     return {"verified_files": len(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
 
 
+RECEIVERS = {"gway-001": ("1d0cfdc5654a4280668300c53dbdc4a66a98b65b", 174)}
+RECEIVER_FILES = ("box-owner.py", "deploy-gway-box-timer.py")
+RECEIVER_PLAY = "install-box-receiver.yml"
+
+
+def receiver_plan(node, release, revision, source, *, root=Path("/opt"), uid=0, gid=0):
+    """Immutable per-release files. Never adopt or repair untrusted paths."""
+    if (node not in RECEIVERS or release != RECEIVERS[node]
+            or not re.fullmatch("[0-9a-f]{40}", revision)):
+        raise PermissionError("receiver outside reviewed node or release")
+    base = root / "gway-box-owner"
+    dest = base / revision
+    for folder in (root, base, dest):
+        if folder != root and not os.path.lexists(folder):
+            continue
+        info = folder.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_gid != gid
+                or info.st_mode & 0o022 or folder.resolve(strict=True) != folder):
+            raise PermissionError("unsafe receiver directory")
+    if os.path.lexists(base / "disabled"):
+        raise PermissionError("receiver revoked by owner")
+    if dest.exists() and set(p.name for p in dest.iterdir()) - set(RECEIVER_FILES):
+        raise PermissionError("unexpected receiver content")
+    expected = {}
+    for name in RECEIVER_FILES:
+        expected[name] = file_digest(source / name)
+        path = dest / name
+        if os.path.lexists(path) and file_digest(path, installed=True, uid=uid, gid=gid) != expected[name]:
+            raise ValueError("conflicting receiver")
+    return dest, expected
+
+
+def reviewed_receiver(revision, number, remote, bundle):
+    source = Path(__file__).resolve().parent
+    dest, expected = receiver_plan(socket.gethostname(), (revision, number), remote, source)
+    if os.environ.get("GITHUB_TRIGGERING_ACTOR") != "arthexis":
+        raise PermissionError("owner trigger required")
+    # Compare every additional input to the exact public main tree, including
+    # the installer itself. No workflow input can choose a play or path.
+    bundle.mkdir(mode=0o700)
+    tree = api(f"repos/arthexis/gway-remote/contents/scripts?ref={remote}")
+    reviewed = {row["name"]: row["sha"] for row in tree if row["type"] == "file"}
+    for name in (*RECEIVER_FILES, RECEIVER_PLAY):
+        file_digest(source / name)
+        data = (source / name).read_bytes()
+        if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != reviewed[name]:
+            raise ValueError("receiver source drift")
+        # Keep Ansible plugin lookup away from the runner checkout.
+        (bundle / name).write_bytes(data)
+    return bundle / RECEIVER_PLAY, dest, expected
+
+
 def install(revision, number):
     started = time.monotonic()
     phases = {}
@@ -264,18 +316,26 @@ def install(revision, number):
         with runtime_publication(owner):
             if verify_release(revision, number) != evidence:
                 raise ValueError("release evidence changed before installation")
+            remote = os.environ["GITHUB_SHA"]
+            play, dest, expected = reviewed_receiver(revision, number, remote, Path(temp) / 'receiver')
             phases["final_admission_seconds"] = round(time.monotonic() - phase, 3)
             # Existing installation owner uses existing Ansible escalation only;
             # never grant sudo, run an arbitrary command, install a policy or arm
             # either the new or old backup timer.
             phase = time.monotonic()
             subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/ansible-playbook", "-i", "localhost,",
-                            str(checkout / RECOVERY_PLAYBOOK),
-                            "--extra-vars", '{"box_timer_install":true,"box_profile_tools":true}'], cwd=checkout,
+                            str(checkout / RECOVERY_PLAYBOOK), str(play),
+                            "--extra-vars", json.dumps(dict(box_timer_install=True, box_profile_tools=True,
+                                                       box_receiver_revision=remote))], cwd=checkout,
                            env=env, check=True, timeout=300)
             phases["ansible_seconds"] = round(time.monotonic() - phase, 3)
             phase = time.monotonic()
             receipt = check_installed(checkout)
+            if (receiver_plan(socket.gethostname(), (revision, number), remote, play.parent)
+                    != (dest, expected) or any(file_digest(dest / name, installed=True) != digest
+                                            for name, digest in expected.items())):
+                raise ValueError("receiver verification failed")
+            receipt.update(receiver_revision=remote, receiver_files=len(expected))
             phases["verification_seconds"] = round(time.monotonic() - phase, 3)
     phases["total_seconds"] = round(time.monotonic() - started, 3)
     result = {"revision": revision, "ci_run": evidence["run_id"], "activation": False,

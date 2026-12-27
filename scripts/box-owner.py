@@ -256,6 +256,14 @@ def start(box, run_id):
     return "copy-complete-pending-boot"
 
 
+def enabled(base):
+    try:
+        (base / "disabled").lstat()
+    except FileNotFoundError:
+        return
+    raise PermissionError("owner revoked receiver")
+
+
 def accept(run_id):
     require(sys.flags.isolated and sys.dont_write_bytecode and os.getresuid() == (0, 0, 0)
             and socket.gethostname().split(".")[0] == "gway-001")
@@ -264,10 +272,12 @@ def accept(run_id):
     revision = here.parent.name
     require(re.fullmatch("[a-f0-9]{40}", revision)
             and here == Path("/opt/gway-box-owner") / revision / "box-owner.py")
+    enabled(here.parent.parent)
     gate = module(here.with_name("deploy-gway-box-timer.py"))
     operation = approval(gate.api, run_id, revision, time.time())
     gate.verify_release(BOX, 174)
     with stable_runtime():
+        enabled(here.parent.parent)
         runtime(gate)
         require(approval(gate.api, run_id, revision, time.time()) == operation)
         if operation == "provision-unit":

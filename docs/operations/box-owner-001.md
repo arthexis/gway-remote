@@ -1,22 +1,29 @@
 # Box 001 owner handoff for Box #174
 
-Proposed scope for approval before provisioning. There is no privileged
+Owner scope for 001. There is no privileged
 Actions job, self-hosted callback, new sudo rule, listener, timer or Remote
 grant. The workflow is a public approval record. A successful hosted run
 alone never means that a unit was installed or a backup was made.
 
-## Bootstrap by the authenticated local administrator
+## Installation and local acceptance
 
 1. Retain the existing owner-only inactive runtime workflow for the exact
    Box #174 revision 1d0cfdc5654a4280668300c53dbdc4a66a98b65b. Confirm its
    receipt for all 37 files. It must finish before either operation.
-2. From a verified, reviewed Remote main release, the administrator places
-   only scripts/box-owner.py and scripts/deploy-gway-box-timer.py under
-   /opt/gway-box-owner/<full Remote commit>/ as root:root 0644, with
-   root-owned, non-writable-by-others parents. Verify both files against
-   that release independently. Never execute from a runner checkout.
-   Use the existing protected administrator session, a clean environment
-   and an idle maintenance window. No delegation to arthe. The host needs
+2. The same owner-dispatched installation publishes two inactive files
+   from Remote main under /opt/gway-box-owner/<full Remote commit>/ with
+   root:root mode 0644. Require receiver_files=2 and receiver_revision
+   matching that commit. Only the explicit 001 and Box #174 pair is enrolled.
+   Additional nodes or releases require review. The existing Ansible
+   invocation now includes a second fixed play. Stop if the owner's
+   execution policy does not permit it. Never extend general sudo.
+   Keep the runner checkout isolated from untrusted writers throughout.
+   Reinstall verifies existing bytes and can fill missing files. Upgrades
+   use distinct directories. Only current main can accept approvals.
+   To revoke future acceptance and reinstall while idle, the root owner
+   creates a disabled file in /opt/gway-box-owner. This does not cancel
+   work or revoke an existing private authorization.
+   Acceptance still requires a clean authenticated root console. The host needs
    public HTTPS read access to GitHub for both repositories. Fail closed
    on missing access, rate limits, any drift or unresolved prior work.
 3. The sole local interface, from the authenticated root console, is

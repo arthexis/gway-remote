@@ -162,3 +162,84 @@ class OwnerTests(TestCase):
             with patch.dict(review, diff), self.assertRaises(ValueError):
                 owner.private_review(box, "42", 1000)
         self.assertFalse(owner.AUTHORITY.exists())
+
+
+class ReceiverInstallTests(TestCase):
+    def test_versioned_reinstall_scope_and_revocation(self):
+        import os
+        import shutil
+        gate = load("deploy-gway-box-timer.py")
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            base = root / "gway-box-owner"
+            release = (owner.BOX, 174)
+            def plan(rev="a"*40, node="gway-001", box=release):
+                return gate.receiver_plan(node, box, rev, ROOT / "scripts",
+                                          root=root, uid=os.getuid(), gid=os.getgid())
+            for args in (dict(node="gway-004"), dict(rev="../bad"), dict(box=(owner.BOX, 173))):
+                with self.assertRaises(PermissionError):
+                    plan(**args)
+            dest, expected = plan()
+            dest.mkdir(parents=True)
+            for name in expected:
+                shutil.copyfile(ROOT / "scripts" / name, dest / name)
+                (dest / name).chmod(0o644)
+            self.assertEqual(plan(), (dest, expected))
+            self.assertNotEqual(plan("b"*40)[0], dest)
+            self.assertEqual(set(expected), {"box-owner.py", "deploy-gway-box-timer.py"})
+            owner.enabled(base)
+            (base / "disabled").touch()
+            for check in (plan, lambda: owner.enabled(base)):
+                with self.assertRaises(PermissionError):
+                    check()
+            (base / "disabled").unlink()
+            target = dest / "box-owner.py"
+            target.write_text("wrong")
+            with self.assertRaises(ValueError):
+                plan()
+            target.unlink()
+            target.symlink_to(ROOT / "scripts" / "box-owner.py")
+            with self.assertRaises(ValueError):
+                plan()
+
+    def test_install_only(self):
+        play = (ROOT / "scripts/install-box-receiver.yml").read_text()
+        self.assertEqual(play.count("ansible.builtin."), 3)
+        for part in ("ansible.builtin.assert:", "ansible.builtin.file:",
+                     "ansible.builtin.copy:", "force: false", "mode: '0644'"):
+            self.assertIn(part, play)
+        for part in ("sudo", "shell", "systemctl", "/dev/", "grant", "start-once", "/etc/"):
+            self.assertNotIn(part, play)
+
+    def test_local_play(self):
+        import shutil
+        import subprocess
+        if not shutil.which("ansible-playbook"):
+            self.skipTest("run in Ansible Core CI")
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            play = root / "install.yml"
+            source = (ROOT / "scripts/install-box-receiver.yml").read_text()
+            self.assertEqual(source.count("/opt/gway-box-owner"), 3)
+            play.write_text(source.replace("/opt/gway-box-owner", str(root / "receiver"))
+                            .replace("        owner: root\n        group: root\n", ""))
+            files = load("deploy-gway-box-timer.py").RECEIVER_FILES
+            for name in files:
+                shutil.copyfile(ROOT / "scripts" / name, root / name)
+
+            def run(revision):
+                args = dict(box_timer_install=True, box_profile_tools=True,
+                            box_receiver_revision=revision)
+                return subprocess.run(["ansible-playbook", "-i", "localhost,", str(play),
+                                       "--extra-vars", json.dumps(args)], cwd=root,
+                                      stdout=subprocess.PIPE, text=True, timeout=90)
+            self.assertNotEqual(run("../bad").returncode, 0)
+            self.assertFalse((root / "receiver").exists())
+            for revision in ("a"*40, "a"*40, "b"*40):
+                result = run(revision)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                dest = root / "receiver" / revision
+                self.assertEqual(set(p.name for p in dest.iterdir()), set(files))
+                for name in files:
+                    self.assertEqual((dest / name).read_bytes(), (root / name).read_bytes())
+                    self.assertEqual((dest / name).stat().st_mode & 0o777, 0o644)

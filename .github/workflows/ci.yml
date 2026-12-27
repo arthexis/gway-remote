@@ -187,6 +187,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes ansible-core
+      - name: Exercise inactive receiver installation in a private fixture
+        run: python3 -m unittest discover -s tests/deployment -p test_box_owner.py -v
       - name: Syntax-check deployed playbooks
         run: |
           export ANSIBLE_ROLES_PATH="$PWD/ansible/roles"
