@@ -25,6 +25,7 @@ from .bootstrap_script import (
 
 MANAGED_FRESH_PROFILES = (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, REMOTE_ONLY_PROFILE)
 from .wireguard_enrollment_contract import DEVICE
+from .native_package import PROFILE as WINDOWS_PROFILE
 
 
 def _now() -> str:
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS bootstrap_sessions (
     profile TEXT,
     installer_revision TEXT,
     client_sha256 TEXT,
+    windows_public_key TEXT,
     runtime_verified_at TEXT,
     runtime_binding TEXT,
     transport_verified_at TEXT
@@ -170,7 +172,7 @@ class Ledger:
                 connection.execute("ALTER TABLE invitations ADD COLUMN replace_authorized INTEGER NOT NULL DEFAULT 0")
             session_columns = {row['name'] for row in connection.execute('PRAGMA table_info(bootstrap_sessions)')}
             # Additive migration; historical profiles retain their exact behavior.
-            for column in ("profile", "installer_revision", "client_sha256",
+            for column in ("profile", "installer_revision", "client_sha256", "windows_public_key",
                            "runtime_verified_at", "runtime_binding", "transport_verified_at"):
                 if column not in session_columns:
                     connection.execute(f"ALTER TABLE bootstrap_sessions ADD COLUMN {column} TEXT")
@@ -238,7 +240,7 @@ class Ledger:
                 replace=replace, supersede_pending=supersede_pending, fresh_only=fresh_only)
 
     def _register_locked(self, db, device, *, minutes, public_url,
-                         repair_host_identity=False, replace=False, profile=None):
+                         repair_host_identity=False, replace=False, profile=None, windows_public_key=None):
         from urllib.parse import urlsplit
         origin = urlsplit(public_url)
         if (origin.scheme != "https" or origin.hostname != "register.gelectriic.com"
@@ -247,11 +249,20 @@ class Ledger:
             raise ValueError("invalid approved registration origin")
         if repair_host_identity and replace:
             raise ValueError("replacement and host identity repair are mutually exclusive")
+        if windows_public_key is not None and profile != WINDOWS_PROFILE:
+            raise ValueError("unexpected Windows key")
         installer_revision = client_sha256 = None
         if profile is not None:
             if repair_host_identity or replace:
                 raise ValueError("unsupported bootstrap profile or purpose")
-            if profile == REMOTE_ONLY_PROFILE:
+            if profile == WINDOWS_PROFILE:
+                from .native_package import archive_bytes
+                from .wireguard_enrollment_contract import validate_enrollment
+                validate_enrollment(dict(device=device, public_key=windows_public_key, token="x"*32))
+                if minutes > 15 or not re.fullmatch(r"[a-z][a-z0-9-]{1,14}", device):
+                    raise ValueError("invalid Windows bootstrap parameters")
+                client_sha256 = hashlib.sha256(archive_bytes()).hexdigest()
+            elif profile == REMOTE_ONLY_PROFILE:
                 if not is_remote_only_device(device):
                     raise ValueError("unsupported remote-only device")
                 installer_revision = remote_revision(profile)
@@ -269,21 +280,23 @@ class Ledger:
         secret = secrets.token_urlsafe(32)
         session_id = secrets.token_hex(16)
         db.execute("INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at,profile,"
-                   "installer_revision,client_sha256) VALUES(?,?,?,?,?,?,?,?)",
+                   "installer_revision,client_sha256,windows_public_key) VALUES(?,?,?,?,?,?,?,?,?)",
                    (session_id, _digest(secret), invitation["id"], device, invitation["expires_at"],
-                    profile, installer_revision, client_sha256))
+                    profile, installer_revision, client_sha256, windows_public_key))
         return {"id": session_id, "device": device, "repair_host_identity": repair_host_identity,
                 "replace": replace,
-                "url": "https://register.gelectriic.com/v1/bootstrap/" + secret + ("?replace=true" if replace else ""),
+                "url": "https://register.gelectriic.com/v1/bootstrap/" + secret + ("?replace=true" if replace else "")
+                       + ("#windows=" + client_sha256 if profile == WINDOWS_PROFILE else ""),
                 "expires_at": invitation["expires_at"]}
 
     def register(self, device: str, *, minutes: int = 15, public_url: str,
                  repair_host_identity: bool = False, replace: bool = False,
-                 profile: str | None = None) -> dict:
+                 profile: str | None = None, windows_public_key=None) -> dict:
         """Atomically supersede and issue one short-lived bootstrap URL."""
         with self._transaction() as db:
             return self._register_locked(db, device, minutes=minutes, public_url=public_url,
-                repair_host_identity=repair_host_identity, replace=replace, profile=profile)
+                repair_host_identity=repair_host_identity, replace=replace, profile=profile,
+                windows_public_key=windows_public_key)
 
     def _register_collector_locked(self, db, device: str, *, minutes: int, public_url: str,
                                         profile: str = "ocpp-satellite-collector-v1") -> dict:
@@ -334,6 +347,8 @@ class Ledger:
                     or row["purpose"] != "enroll" or row["replace_authorized"]):
                 raise RegistrationLifecycleError("no renewable bootstrap; inspect history and explicitly register the node")
             profile = row["profile"]
+            if profile == WINDOWS_PROFILE:
+                raise RegistrationLifecycleError("explicitly reissue Windows registration with the approved key")
             if profile in COLLECTOR_CONTINUATIONS:
                 return self._register_collector_locked(db, device, minutes=minutes,
                     public_url=public_url, profile=profile)
@@ -523,6 +538,8 @@ class Ledger:
                   "repair_host_identity": row["purpose"] == "host_identity_repair",
                   "replace": bool(row["replace_authorized"]),
                   **({"profile": row["profile"]} if "profile" in row.keys() and row["profile"] else {})}
+        if result.get("profile") == WINDOWS_PROFILE:
+            result.update(client_sha256=row["client_sha256"], windows_public_key=row["windows_public_key"])
         if result.get("profile") == REMOTE_ONLY_PROFILE:
             if (row["installer_revision"] != remote_revision(REMOTE_ONLY_PROFILE)
                     or not isinstance(row["client_sha256"], str)
@@ -762,6 +779,7 @@ class Ledger:
             except ValueError:
                 raise EnrollmentRejected("enrollment rejected") from None
             invitation = connection.execute("SELECT * FROM invitations WHERE token_hash=?", (token_hash,)).fetchone()
+            windows = False
             managed_fresh = False
             if invitation is None:
                 session = connection.execute(
@@ -774,6 +792,10 @@ class Ledger:
                 invitation = connection.execute(
                     "SELECT * FROM invitations WHERE id=?", (session["invitation_id"],),
                 ).fetchone()
+                windows = session["profile"] == WINDOWS_PROFILE
+                if windows and (session["windows_public_key"] != public_key or ssh_host_key is not None
+                                or invitation["consumed_at"]):
+                    raise EnrollmentRejected("enrollment rejected")
                 token_hash = invitation["token_hash"]
                 managed_fresh = session["profile"] in MANAGED_FRESH_PROFILES
             if invitation is None or invitation["revoked_at"]:
@@ -782,8 +804,8 @@ class Ledger:
                 raise EnrollmentRejected("enrollment rejected")
             if invitation["purpose"] != "enroll":
                 raise EnrollmentRejected("enrollment rejected")
-            if managed_fresh:
-                if ssh_host_key is None:
+            if managed_fresh or windows:
+                if managed_fresh and ssh_host_key is None:
                     raise EnrollmentRejected("enrollment rejected")
                 reset = connection.execute(
                     "SELECT prior_state FROM provisioning_resets WHERE device=? AND state='completed' "
@@ -801,7 +823,7 @@ class Ledger:
                 if ssh_host_key is not None and (identity is None or identity["host_public_key"] != ssh_host_key):
                     raise EnrollmentRejected("enrollment rejected")
                 operation = connection.execute("SELECT * FROM operations WHERE id=?", (existing["operation_id"],)).fetchone()
-                if managed_fresh and (not operation or operation["token_hash"] != token_hash):
+                if (managed_fresh or windows) and (not operation or operation["token_hash"] != token_hash):
                     raise EnrollmentRejected("enrollment rejected")
                 if operation and operation["state"] == "committed":
                     return Enrollment(operation["id"], device, public_key, existing["address"], True)
@@ -901,6 +923,10 @@ class Ledger:
                 connection.execute("UPDATE devices SET state='active' WHERE operation_id=?", (operation_id,))
                 connection.execute("UPDATE host_identities SET state='active' WHERE operation_id=?", (operation_id,))
                 connection.execute("UPDATE invitations SET consumed_at=? WHERE token_hash=?", (_now(), operation["token_hash"]))
+                connection.execute(
+                    "UPDATE bootstrap_sessions SET consumed_at=? WHERE profile=? AND invitation_id IN "
+                    "(SELECT id FROM invitations WHERE token_hash=?)",
+                    (_now(), WINDOWS_PROFILE, operation["token_hash"]))
             elif state in {"rolled_back", "failed"}:
                 connection.execute("DELETE FROM host_identities WHERE operation_id=? AND state='pending'", (operation_id,))
                 connection.execute("DELETE FROM devices WHERE operation_id=? AND state='pending'", (operation_id,))
