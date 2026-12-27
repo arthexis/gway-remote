@@ -18,6 +18,7 @@
         that:
           - lookup('ansible.builtin.pipe', 'hostname') == 'gway-004'
           - lookup('ansible.builtin.pipe', 'id -un') == 'arthe'
+          - ansible_connection == 'local'
           - quality_application in quality_repos
           - quality_revision is match('^[0-9a-f]{40}$')
           - quality_runner_sha256 is match('^[0-9a-f]{64}$')

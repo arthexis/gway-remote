@@ -48,3 +48,39 @@ class QualityDeploymentTests(unittest.TestCase):
                 validate_deployment(repo, "gway-004")
             with self.assertRaises(PermissionError):
                 quality_repository(app, "gway-002")
+
+    def test_runner_digest_and_checkout_binding(self):
+        import hashlib
+        import json
+        import tempfile
+        from gway_remote import quality_deploy as quality
+
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            share = Path(folder)
+            stack.enter_context(patch.object(quality, "SHARE", share))
+            stack.enter_context(patch.object(quality, "trusted"))
+            stack.enter_context(patch.object(quality, "socket")).gethostname.return_value = "gway-004"
+            revision = "a" * 40
+            root = share / "ocpp-csms" / "checkouts" / revision
+            root.mkdir(parents=True)
+            runner = root / "quality-deploy"
+            runner.write_bytes(b"fixture")
+            runner.chmod(0o755)
+            record = share / "ocpp.deployment"
+            pin = {"schema": 1, "checkout": str(root), "revision": revision, "runner": str(runner)}
+            record.write_text(json.dumps({"deployment": pin,
+                                          "sha256": hashlib.sha256(b"fixture").hexdigest()}))
+            self.assertEqual(quality.read_pin("ocpp", record), pin)
+            with self.assertRaises(ValueError):
+                quality.read_pin("ocpp_reports", record)
+            runner.write_bytes(b"modified")
+            with self.assertRaises(ValueError):
+                quality.read_pin("ocpp", record)
+
+    def test_registry_owner_must_be_root(self):
+        from gway_remote.quality_deploy import trusted
+
+        path = SimpleNamespace(is_symlink=lambda: False,
+                               lstat=lambda: SimpleNamespace(st_uid=1001, st_mode=0o644))
+        with self.assertRaises(PermissionError):
+            trusted(path, root=True)

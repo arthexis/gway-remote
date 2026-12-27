@@ -29,7 +29,7 @@ def deployment_sources():
     pins = {item.source_id: item for item in quality_sources()}
     for provider in discover_installed_providers():
         pin = pins.pop(provider.source_id, None)
-        if pin is not None and provider.deployment is not None:
+        if pin is not None and (not provider.enabled or provider.deployment is not None):
             raise PermissionError("deployment_declaration_invalid")
         yield pin or provider
     yield from pins.values()
