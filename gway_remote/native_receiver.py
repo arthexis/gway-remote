@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -193,6 +194,34 @@ def read_request():
         raise TimeoutError("incomplete SSH request") from None
 
 
+def check_private_root(root):
+    """Recheck the installer ACL before accepting local handoffs."""
+    if root.resolve() != root.parent.resolve() / root.name:
+        raise PermissionError("redirected installation")
+    if os.name != "nt":
+        return
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    script = """
+        $ErrorActionPreference = 'Stop'
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl = [System.IO.Directory]::GetAccessControl($env:GWAY_INSTALL_ROOT)
+        $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+            $rules[0].IdentityReference.Value -ne $sid.Value -or
+            $rules[0].AccessControlType -ne 'Allow' -or
+            $rules[0].FileSystemRights -ne 'FullControl' -or
+            [int]$rules[0].InheritanceFlags -ne 3 -or
+            [int]$rules[0].PropagationFlags -ne 0) { exit 1 }
+    """
+    try:
+        subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
+                       env={"SystemRoot": os.environ["SystemRoot"], "GWAY_INSTALL_ROOT": str(root)},
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=5, check=True)
+    except subprocess.SubprocessError:
+        raise PermissionError("private installation required") from None
+
+
 def entry(root, state, args):
     node = state["device"]
     if os.name != "nt" or not sys.flags.isolated or node != socket.gethostname().lower():
@@ -202,6 +231,7 @@ def entry(root, state, args):
         return forward(root, node, read_request())
     if not sys.stdin.isatty() or "SSH_CONNECTION" in os.environ:
         raise PermissionError("interactive desktop required")
+    check_private_root(root)
     with Desktop(root, node, args.execute) as desktop:
         print("Desktop provider transport active. Ctrl+C to stop.", file=sys.stderr, flush=True)
         while True:

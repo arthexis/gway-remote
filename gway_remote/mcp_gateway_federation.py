@@ -640,6 +640,14 @@ def federated_tool_result(selected, *, provider=None):
     """
     import json
 
+    if provider == "tabletop" and type(selected) is dict and selected.get("isError") is True:
+        # A write with no verified response must not look like a successful tool call.
+        content = selected.get("content")
+        if (type(content) is not list or len(content) != 1 or type(content[0]) is not dict
+                or content[0].get("type") != "text" or type(content[0].get("text")) is not str):
+            raise ValueError("invalid_tabletop_error")
+        return {"isError": True, "content": [{"type": "text", "text": content[0]["text"]}]}
+
     if provider == "arthexis":
         # Authenticated route identity, never a caller argument.
         if type(selected) is not dict or type(selected.get("isError")) is not bool:

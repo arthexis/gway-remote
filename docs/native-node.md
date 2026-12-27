@@ -187,3 +187,53 @@ desktop session. After 65,536 distinct write requests restart the session.
 There is no cross-restart deduplication or result cache. Reconcile against
 the provider before authorizing another write. An absent, malformed or
 uncorrelated reply is never reported as success.
+
+### Reproducible physical check (not run by CI)
+
+Use an approved, non-production test window. Stop before issuance unless the
+operator has verified the intended laptop, account, tunnel peer, host key and
+exact release. Use a dedicated private known_hosts file containing only the
+verified Ed25519 key under the node alias. Use an absolute path without spaces
+on Watchtower. System host keys and automatic host-key updates are disabled for
+this pin. A wildcard, unrelated second key or host alias mismatch must fail.
+Use the existing key with a restricted, fixed command. Do not open an SSH
+listener, forward a port or enable general execution to perform these checks.
+
+After approval, in the Windows Remote checkout, use the private prompt exactly
+once. Never save the URL in a variable, script, browser, ticket or transcript.
+
+```powershell
+py -3.11 -I scripts\install_native.py --bootstrap
+$node = Join-Path $env:LOCALAPPDATA 'GWay Remote\node.pyz'
+py -3.11 -I -S $node status
+```
+
+Expect registered=true and device matching the verified Windows hostname.
+A local status result does not prove connectivity or SSH eligibility. If
+already registered, skip bootstrap. From the approved Tabletop checkout use
+the exact reviewed revision. The example is the tested Tabletop #33 revision.
+
+```powershell
+$rev = '13b2450c80957e43829e09d0077ccc3744cce5ff'
+if ((git rev-parse --verify HEAD) -ne $rev) { throw 'Unexpected provider revision' }
+py -3.11 -I -S .\install_provider.py --revision $rev --install
+if ($LASTEXITCODE -ne 0) { throw 'Provider install failed' }
+py -3.11 -I -S $node serve
+```
+
+Use only the approved read-only gateway client. Check the canonical
+tabletop__status input schema lists the test node. Call it with
+`{"node":"arth-thinkpad"}` only after confirming that exact target. Expect
+a typed status result. With the editor closed, expect connected=false or an
+explicit unavailability error. With a separately approved blank test Global,
+expect connected=true only after a correlated pong. Confirm that locking the
+desktop reports the locked session without returning private data. Do not
+invoke game mutations or load a save. Ctrl+C must stop reception. Verify a
+fresh request fails, restart serve and confirm fresh discovery and status.
+A lost execute reply returns an error with outcome_unknown, the request ID
+and retryable=false. Do not resubmit. Use simulated faults only for writes.
+
+Record the two release SHAs, UTC time, test hostname, tool count, read-only
+status, lock observation, stopped/reconnected outcomes and cleanup status.
+Exclude URLs, keys, tokens, private paths, hand contents and raw replies.
+Report any unverified prerequisite separately and stop on a mismatch.

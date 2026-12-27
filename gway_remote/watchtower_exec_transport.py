@@ -616,6 +616,14 @@ class PinnedNode:
                    and line.split()[0] == self.ssh_host_alias]
         if len(matches) != 1 or len(matches[0]) < 3:
             raise ValueError("missing or ambiguous pinned SSH host key")
+        if self.windows_providers:
+            # OpenSSH also accepts wildcard and hashed host entries. Keep
+            # Windows pins in single-key files so only the verified key fits.
+            entries = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
+            if (len(entries) != 1 or matches[0][1] != "ssh-ed25519"
+                    or self.ssh_host_alias != self.node
+                    or not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(self.known_hosts))):
+                raise ValueError("dedicated Windows SSH host pin required")
         algorithm, encoded = matches[0][1:3]
         if algorithm not in {"ssh-ed25519","ecdsa-sha2-nistp256","rsa-sha2-512","ssh-rsa"}:
             raise ValueError("unsupported SSH host key")
@@ -625,6 +633,10 @@ class PinnedNode:
             raise ValueError("invalid known_hosts key") from None
         if fingerprint != self.host_key_sha256:
             raise ValueError("host key fingerprint mismatch")
+
+
+class WindowsDeliveryUncertain(OSError):
+    """A Windows execute request was attempted without a verified reply."""
 
 
 class SSHTransportFailure(OSError):
@@ -641,7 +653,8 @@ class SSHTransport:
         self._run = run
 
     def invoke(self, payload, *, deadline=None):
-        if getattr(self.node, "windows_providers", False) is True:
+        windows = getattr(self.node, "windows_providers", False) is True
+        if windows:
             from .native_receiver import validate_route
             validate_route(payload, self.node.node)
         from .node_exec_internal_wire import COORDINATION_OPS
@@ -718,6 +731,11 @@ class SSHTransport:
                 "-i",str(self.node.identity_file),
                 "-l",self.node.remote_user,
                 self.node.wireguard_address, "gway-exec-protocol-v1"]
+        if windows:
+            argv[1:1] = ["-o", "GlobalKnownHostsFile=none", "-o", "UpdateHostKeys=no",
+                         "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ForwardAgent=no",
+                         "-o", "PreferredAuthentications=publickey"]
+        windows_write = windows and payload["operation"] == "provider_call"
         timeout = PROFILE_RPC_SECONDS if payload["operation"] in (
             "runtime_profiles", "submit_profile", "result_profile", "cancel_profile") else 15
         if payload["operation"] in ("provider_read", "provider_call"):
@@ -749,6 +767,8 @@ class SSHTransport:
             else:
                 completed = run_ssh(self.node, payload["operation"], argv, self._run, **options)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if windows_write:
+                raise WindowsDeliveryUncertain("outcome_unknown") from None
             if reviewed_operation(payload) is not None:
                 if isinstance(exc, subprocess.CalledProcessError):
                     failure = ProviderSSHExit(self.node.node, payload["request_id"],
@@ -778,7 +798,19 @@ class SSHTransport:
             limit = reply_limit(payload)
             if size > limit:
                 raise NodeReplyTooLarge(size, limit)
-            result = json.loads(completed.stdout)
+            if windows:
+                from .mcp_provider_delivery import _unique_object
+                result = json.loads(completed.stdout, object_pairs_hook=_unique_object)
+                if (type(result) is not dict or set(result) != {"node", "request_id", "result"}
+                        or type(result["result"]) is not dict):
+                    raise ValueError("invalid Windows reply")
+                if payload["operation"] in ("provider_read", "provider_call"):
+                    observed = result["result"]
+                    if (type(observed.get("content")) is not list or not observed["content"]
+                            or type(observed.get("isError", False)) is not bool):
+                        raise ValueError("missing Windows provider result")
+            else:
+                result = json.loads(completed.stdout)
             if (type(result) is not dict or result.get("request_id") != payload["request_id"]
                     or result.get("node") != self.node.node):
                 raise ValueError("incorrect node response identity")
@@ -788,8 +820,10 @@ class SSHTransport:
                 if set(result) != {"node", "request_id", "result"}:
                     raise NodeReplyTooLarge(size, MAX_REPLY_BYTES)
                 validate_capture_image(result["result"])
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             gateway_receipt(payload, "ssh_reply_invalid", delivery_started)
+            if windows_write:
+                raise WindowsDeliveryUncertain("outcome_unknown") from None
             raise
         gateway_receipt(payload, "ssh_reply_verified", delivery_started)
         return result

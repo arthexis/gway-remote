@@ -48,6 +48,8 @@ class NativeTests(unittest.TestCase):
         for _ in range(2):
             subprocess.run(cmd, env=env, check=True)
         app, = self.root.rglob("node.pyz")
+        from gway_remote.native_receiver import check_private_root
+        check_private_root(app.parent)
         with patch("scripts.install_native.os.replace", side_effect=OSError):
             with self.assertRaises(OSError):
                 install(app.parent)
@@ -259,6 +261,13 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(call("act", "execute")["content"][0]["text"], "ok")
             with self.assertRaises(PermissionError):
                 call("act", "execute")
+            # An interrupted write remains consumed even without a reply.
+            rid = secrets.token_hex(16)
+            with patch.object(node, "dispatch", side_effect=TimeoutError()) as attempted:
+                for _ in range(2):
+                    with self.assertRaises(PermissionError):
+                        call("act", "execute")
+                self.assertEqual(attempted.call_count, 1)
         with self.assertRaises(OSError):
             forward(self.root, DEVICE, json.dumps(REQUEST).encode())
 
