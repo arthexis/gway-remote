@@ -183,6 +183,8 @@ def archive_previous(box, claim):
     if not any(os.path.lexists(path) for path in paths):
         return
     require(unit_state() == "inactive")
+    require(all(os.path.lexists(path) for path in paths)
+            and os.path.lexists(box.PILOT_STATE / "terminal.json"))
     box._pilot_idle()
     box._archive_inputs()
     protected(box.PILOT_STATE, directory=True)
