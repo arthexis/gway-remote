@@ -44,16 +44,7 @@ class CheckedNodeTransport:
     def invoke(self, payload, *, deadline=None):
         node = self.node
         try:
-            inventory = node_registry_inventory.load()
-            matches = [row for row in inventory["nodes"]
-                       if row["node"] == node.node
-                       and row["registered"] is True
-                       and row["identity_verified"] is True
-                       and row["address"] == node.wireguard_address
-                       and row["execute_eligible"] is True
-                       and row["reachable"] == "reachable"]
-            if len(matches) != 1:
-                raise ValueError("ineligible node")
+            node_registry_inventory.require_execution(node.node, node)
         except (OSError, ValueError, TypeError, KeyError):
             raise NodeUnavailable("node unavailable") from None
         return SSHTransport(node).invoke(payload, **(

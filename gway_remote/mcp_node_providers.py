@@ -183,7 +183,7 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
             options["expected_scope"] = required_android_scope
         if verified_principal is not None:
             options["verified_principal"] = verified_principal
-        if registration.source_id in ("android", "agentops") and invocation_id is not None:
+        if invocation_id is not None:
             options["invocation_id"] = invocation_id
         timeout = stdio_timeout(registration.source_id, tool, authorized_scope, ssh_deadline)
         if timeout is not None:
@@ -241,7 +241,7 @@ def dispatch_node_provider_request(registrations, request, *, node_id, trusted_s
             options["ssh_deadline"] = ssh_deadline
         if node_id == "gway-001" and request["provider"] == "android":
             options["android_single_session"] = True
-        if invocation_id is not None and request["provider"] in ("android", "agentops"):
+        if invocation_id is not None:
             options["invocation_id"] = invocation_id
         return provider_call(registrations, provider=request["provider"],
                              tool=request["tool"], arguments=request["arguments"], **options)
