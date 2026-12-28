@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 LAUNCHER = '''import importlib
@@ -73,12 +74,13 @@ HELD_TRANSITION_LOCK = ContextVar("held_transition_lock", default=None)
 
 
 @contextmanager
-def transition_lock(prefix):
+def transition_lock(prefix, *, create=True):
     if (not prefix.is_absolute() or any(p.is_symlink() for p in (prefix,*prefix.parents))
             or not prefix.is_dir() or prefix.stat().st_uid != os.geteuid()
             or prefix.stat().st_mode & 0o022):
         raise PermissionError("unsafe runtime transition root")
-    fd = os.open(prefix / LOCK, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(prefix / LOCK, flags | (os.O_CREAT if create else 0), 0o600)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
@@ -268,14 +270,14 @@ def verify_processes(prefix,revision,unit_root):
 
 def read_journal(prefix, *, local=False):
     try:
-        fd = os.open(prefix / JOURNAL, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(prefix / JOURNAL, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
     with os.fdopen(fd) as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 100000:
             raise PermissionError("unsafe runtime transition journal")
-        record = json.load(stream)
+        record = json.load(stream, object_pairs_hook=_manifest_object)
     if (type(record) is not dict or ("supervised" in record and record["supervised"] is not True)
             or set(record) - {"supervised"} != {"token","previous","target","digests","phase","selected","units","auxiliary"}
             or not isinstance(record["token"],str) or not TOKEN.fullmatch(record["token"])
@@ -672,6 +674,183 @@ def verify_watchtower_http():
             if attempt == 4:
                 raise RuntimeError("Watchtower loopback health not verified") from None
             time.sleep(1)
+
+
+RECOVERY_UNIT = "gway-mcp-boot-reconciliation.service"
+
+
+def recovery_invocation():
+    """Read and project fixed systemd fields and allowlisted journal evidence."""
+    def query(argv):
+        return subprocess.run(argv, capture_output=True, text=True, check=True,
+                              timeout=10).stdout
+
+    fields = dict(line.split("=", 1) for line in query([
+        "/usr/bin/systemctl", "show", RECOVERY_UNIT, "--property=InvocationID",
+        "--property=Result", "--property=ExecMainStatus",
+    ]).splitlines() if "=" in line)
+    invocation = fields.get("InvocationID", "")
+    result = fields.get("Result", "")
+    status = fields.get("ExecMainStatus", "")
+    report = {
+        "result": result if result in ("success", "exit-code", "signal", "timeout",
+                                       "resources", "start-limit-hit") else "unavailable",
+        "exit_status": int(status) if re.fullmatch(r"[0-9]{1,3}", status) else None,
+        "phase": None,
+        "failure": "unavailable",
+    }
+    if not TOKEN.fullmatch(invocation) or invocation == "0" * 32:
+        # A failed oneshot may already have lost its in-memory invocation ID.
+        rows = query(["/usr/bin/journalctl", "--no-pager", "--output=json",
+                      "--output-fields=_SYSTEMD_INVOCATION_ID", "-n", "1",
+                      "_SYSTEMD_UNIT=" + RECOVERY_UNIT]).splitlines()
+        invocation = json.loads(rows[0]).get("_SYSTEMD_INVOCATION_ID", "") if rows else ""
+        if not isinstance(invocation, str) or not TOKEN.fullmatch(invocation):
+            return report
+    report["invocation"] = invocation
+    lines = query(["/usr/bin/journalctl", "--no-pager", "--output=cat", "-n", "50",
+                   "-u", RECOVERY_UNIT, "_SYSTEMD_INVOCATION_ID=" + invocation]).splitlines()
+    errors = {
+        "unsafe runtime transition journal": "unsafe_journal",
+        "invalid runtime transition journal": "invalid_journal",
+        "runtime manifest changed": "manifest_mismatch",
+        "verified selection changed": "selection_mismatch",
+        "unsafe recovery policy directory": "unsafe_recovery_policy",
+        "unsafe deployment lock identity": "unsafe_deployment_lock",
+        "unsafe runtime transition lock": "unsafe_transition_lock",
+        "unsafe runtime transition root": "unsafe_runtime_root",
+        "Watchtower loopback health not verified": "health_failed",
+        "gateway drain evidence incomplete": "drain_unverified",
+        "unsupervised transition requires operator review": "unsupervised_journal",
+        "unrecognized service unit during rollback": "unexpected_unit",
+    }
+    for line in lines:
+        phase = re.fullmatch(r"watchtower_recovery_phase (prepared|compatible|frozen|verified)", line)
+        if phase:
+            report["phase"] = phase[1]
+        error = re.fullmatch(r"(?:RuntimeError|PermissionError|ValueError): (.*)", line)
+        if error and error[1] in errors:
+            report["failure"] = errors[error[1]]
+        elif re.fullmatch(r"BlockingIOError: \[Errno (11|35)\] .*", line):
+            report["failure"] = "lock_busy"
+        elif line.startswith("FileNotFoundError: "):
+            report["failure"] = "required_file_missing"
+    return report
+
+
+def inspect_fence(path, table, token, uid):
+    """Read committed SQLite state without schema creation or fence operations."""
+    import sqlite3
+    parent = path.parent.lstat()
+    info = path.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != uid or parent.st_mode & 0o077
+            or not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077):
+        return "unsafe_ledger"
+    # Do not create SQLite WAL/SHM files from diagnostics.
+    with path.open("rb") as handle:
+        header = handle.read(20)
+    if len(header) != 20 or header[:16] != b"SQLite format 3\x00":
+        return "invalid_ledger"
+    if header[18:20] == b"\x02\x02":
+        for suffix in ("-wal", "-shm"):
+            sidecar = path.with_name(path.name + suffix).lstat()
+            if not stat.S_ISREG(sidecar.st_mode) or sidecar.st_uid != uid or sidecar.st_mode & 0o077:
+                return "unsafe_ledger_sidecar"
+    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)
+    try:
+        db.execute("PRAGMA query_only=ON")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is None:
+            return "gate_table_absent"
+        queries = {
+            "request_admission_gate": "SELECT token FROM request_admission_gate LIMIT 2",
+            "coordination_transition_gate": "SELECT token FROM coordination_transition_gate LIMIT 2",
+        }
+        rows = db.execute(queries[table]).fetchall()
+        if not rows:
+            return "clear"
+        if len(rows) != 1 or type(rows[0][0]) is not str or not TOKEN.fullmatch(rows[0][0]):
+            return "invalid_fence"
+        return "owned" if rows[0][0] == token else "foreign"
+    finally:
+        db.close()
+
+
+def inspect_watchtower(prefix, unit_root, config):
+    """Project evidence only. Never reopen admission, stage or run recovery."""
+    import sqlite3
+
+    report = {"schema": "watchtower-recovery-inspection/v1"}
+    try:
+        report["last_invocation"] = recovery_invocation()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        report["last_invocation"] = {"result": "unavailable"}
+
+    stage = "deployment_lock"
+    try:
+        lock, uid = configured_deployment_lock(config)
+        with existing_deployment_lock(lock, uid):
+            stage = "transition_lock"
+            with transition_lock(prefix, create=False):
+                stage = "journal"
+                record = read_journal(prefix)
+                if record is None:
+                    report["journal"] = "absent"
+                    return report
+                report["journal"] = "present"
+                report["correlation_sha256"] = hashlib.sha256(record["token"].encode()).hexdigest()
+                report.update({key: record[key] for key in ("phase", "previous", "selected", "target")})
+                report["supervised"] = record.get("supervised") is True
+                def selected_units():
+                    revision = record["selected"]
+                    if revision == record["previous"] and revision != record["target"]:
+                        if snapshot_units(unit_root) != record["units"]:
+                            raise RuntimeError("snapshot mismatch")
+                    else:
+                        selected = prefix / "releases" / revision / "deploy/mcp-bearer"
+                        if any(unit_bytes(unit_root, name) != (selected / name).read_bytes()
+                               for name in UNIT_MODULES):
+                            raise RuntimeError("selected unit mismatch")
+
+                for key, check in (
+                    ("manifests", lambda: validate_runtime_manifests(prefix, record)),
+                    ("pointer", lambda: current_revision(prefix)),
+                    ("units", selected_units),
+                    ("processes", lambda: verify_processes(prefix, record["selected"], unit_root)),
+                    ("loopback_health", verify_watchtower_http),
+                ):
+                    if key in ("units", "processes") and report["manifests"] != "verified":
+                        report[key] = "not_checked"
+                        continue
+                    try:
+                        value = check()
+                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                        report[key] = "failed"
+                    else:
+                        report[key] = (value or "absent") if key == "pointer" else "verified"
+                names = {"primary": ("requests.sqlite3", "request_admission_gate")}
+                for name, db in (("coordination", "agentops-coordination.sqlite3"),
+                                 ("coordination_canary", "agentops-coordination-canary.sqlite3")):
+                    if name in record["auxiliary"]:
+                        names[name] = (db, "coordination_transition_gate")
+                fences = {}
+                report["fences"] = fences
+                stage = "fence_identity"
+                gateway_uid = pwd.getpwnam("gway-mcp-gateway").pw_uid
+                if gateway_uid == 0:
+                    raise PermissionError("unsafe gateway identity")
+                for name, (filename, table) in names.items():
+                    try:
+                        fences[name] = inspect_fence(Path("/var/lib/gway-mcp-exec") / filename,
+                                                    table, record["token"], gateway_uid)
+                    except (OSError, ValueError, sqlite3.Error):
+                        fences[name] = "unavailable"
+    except BlockingIOError:
+        report["blocked"] = stage + "_busy"
+    except FileNotFoundError:
+        report["blocked"] = stage + "_missing"
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        report["blocked"] = stage + "_unverified"
+    return report
 
 
 def reconcile_watchtower(prefix, unit_root):
@@ -1412,6 +1591,7 @@ def main():
     parser.add_argument("--revision")
     parser.add_argument("--recover-abandoned-preparation", action="store_true")
     parser.add_argument("--reconcile-watchtower", action="store_true")
+    parser.add_argument("--inspect-watchtower", action="store_true")
     parser.add_argument("--supervised", action="store_true")
     parser.add_argument("--supervised-deploy", action="store_true")
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
@@ -1425,6 +1605,12 @@ def main():
     parser.add_argument("--maintenance-transition", action="store_true",
                         help="explicitly authorize an incompatible runtime transition")
     args = parser.parse_args()
+    if args.inspect_watchtower:
+        if (os.geteuid() != 0 or args.prefix != WATCHTOWER_ROOT or len(sys.argv) != 2):
+            parser.error("standalone Watchtower inspection requires the existing administrator")
+        print(json.dumps(inspect_watchtower(WATCHTOWER_ROOT, UNIT_ROOT,
+              Path("/etc/gway-remote/watchtower-recovery.json")), sort_keys=True))
+        return
     if args.supervised and args.operation != "begin":
         parser.error("supervision applies only to begin")
     if args.recover_abandoned_preparation or args.reconcile_watchtower or args.supervised_deploy:
