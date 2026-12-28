@@ -30,7 +30,7 @@ JOBS = frozenset({"unit", "offline-integrity", "postgres-offline", "native-resol
 # configuration-supplied path or expand deployment scope dynamically.
 RECOVERY_PLAYBOOK = "packaging/ansible/install-owner-review-001.yml"
 STATIC_UNIT = "packaging/systemd/gway-box-owner-once.service"
-STATIC_UNIT_SHA = "0bb1940683f4b01de47fe8e0aaa616f553695c8ea848c2635abccb0757e0dd1f"
+STATIC_UNIT_SHA = "66b02563ddf1220a83b13bde4ab108467135ab4206e03ec9e21d9ac5ae4d239e"
 PROPOSAL_INPUTS = (STATIC_UNIT, "packaging/ansible/install-recovery-runtime.yml",
                    "scripts/compose-recovery-dispatch.py", "scripts/compose-recovery-selection.py",
                    "docs/recovery/gway-001.resources.json", "docs/recovery/gway-001.selection.json",
@@ -255,7 +255,7 @@ def check_installed(checkout, *, target_root=Path("/opt/gway-box"), uid=0, gid=0
     return {"verified_files": len(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
 
 
-RECEIVERS = {"gway-001": ("3cf978a508315ebf3372701f791e0cd1106ae927", 193)}
+RECEIVERS = {"gway-001": ("2b0f9ae5ae488cabfd5af86e9b179b9f1521bf6f", 194)}
 RECEIVER_FILES = ("box-owner.py", "deploy-gway-box-timer.py")
 RECEIVER_PLAY = "install-box-receiver.yml"
 

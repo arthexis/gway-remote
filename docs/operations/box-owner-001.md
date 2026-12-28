@@ -1,6 +1,6 @@
 # Box 001 archive with Remote initial node authority
 
-Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #193 (3cf978a508315ebf3372701f791e0cd1106ae927) accepts the fixed administrative operations below.
+Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #194 (2b0f9ae5ae488cabfd5af86e9b179b9f1521bf6f) accepts the fixed administrative operations below.
 
 * The receiver's --archive-check validates the pinned release, private input identities, power component availability, request-relative deadline and exact card metadata. It publishes nothing. Device custody and capacity remain pending.
 * --start-once repeats those checks, exclusively publishes a local one-use claim and hands the matching bounded record to the static owner unit. The receiver never accepts a caller-controlled path, node, command, profile, target or grant. A submitted result is not a completed copy.
@@ -39,3 +39,5 @@ restore delegation entry points into the active path.
 No Box scheduler is installed. Legacy calendar data is inert. A manual request has a fixed four-hour budget. A local receiver disablement or invalid Remote authority still blocks execution.
 
 The 40-file closure includes digest-named public archive power and custody modules. The installer leaves private provider modules intact. Missing or modified installed bytes stop admission.
+
+`--archive-custody-check` runs the selected package, source, and physical custody checks in a separate mount namespace with slave propagation. The media provider performs read-only filesystem checks and mounts, then unmounts and releases custody. A successful preflight expires with the observation. Starting an archive always repeats admission. The preflight preserves previous claims and terminal receipts.
