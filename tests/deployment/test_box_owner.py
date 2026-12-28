@@ -32,7 +32,7 @@ class OwnerTests(TestCase):
         for forbidden in ("self-hosted", "secrets.", "--install", "sudo", "systemctl", "id-token"):
             self.assertNotIn(forbidden, workflow)
         self.assertEqual(set(owner.BLOBS), set(load("deploy-gway-box-timer.py").FILES))
-        self.assertEqual(len(owner.BLOBS), 37)
+        self.assertEqual(len(owner.BLOBS), 38)
         self.assertNotIn(b"[Install]", owner.UNIT_BYTES)
         self.assertIn(b"Restart=no", owner.UNIT_BYTES)
         self.assertIn(b"recovery-installed.py --owner-once", owner.UNIT_BYTES)
@@ -360,7 +360,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 185)
+            release = (owner.BOX, 186)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())

@@ -71,7 +71,17 @@ RUNTIME_FILES = (
 )
 PROFILE_FILES = ("scripts/recovery-fleet.py", "scripts/recovery_discovery.py",
                  "scripts/recovery_providers.py")
-FILES = RUNTIME_FILES + PROFILE_FILES
+ADAPTER = "owners/components/group-adapters.py"
+ADAPTER_SHA = "4843ddbfc0af0a69bbed0fa8c71eb32542aa3b4d8e7c391f3711a41890e42d29"
+FILES = RUNTIME_FILES + PROFILE_FILES + (ADAPTER,)
+
+
+def installed_relative(name):
+    if name not in FILES:
+        raise ValueError("outside reviewed recovery closure")
+    return f"scripts/group-adapters-{ADAPTER_SHA}.py" if name == ADAPTER else name
+
+
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 
@@ -175,6 +185,8 @@ def check_reviewed_closure(checkout):
     raw = checker.read_bytes()
     if len(raw) > 256 * 1024:
         raise ValueError("oversized recovery closure declaration")
+    if file_digest(checkout / ADAPTER) != ADAPTER_SHA:
+        raise ValueError("owner adapter differs from reviewed release")
     tree = ast.parse(raw, filename=str(checker))
     for name, expected in (("RECOVERY_RUNTIME_FILES", RUNTIME_FILES),
                            ("FLEET_FILES", PROFILE_FILES)):
@@ -223,15 +235,15 @@ def check_installed(checkout, *, target_root=Path("/opt/gway-box"), uid=0, gid=0
     manifest = {}
     for relative in FILES:
         source = file_digest(checkout / relative)
-        target = file_digest(target_root / relative, installed=True, uid=uid, gid=gid)
-        if source != target:
+        target = file_digest(target_root / installed_relative(relative), installed=True, uid=uid, gid=gid)
+        if source != target or (relative == ADAPTER and source != ADAPTER_SHA):
             raise ValueError("installed recovery runtime did not match reviewed source")
         manifest[relative] = source
     raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("ascii")
     return {"verified_files": len(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
 
 
-RECEIVERS = {"gway-001": ("10b2a6b40288b54a4f1a95248db078e52efac36a", 185)}
+RECEIVERS = {"gway-001": ("924e02551ee159e1f14f383d5399b422e1f5fea0", 186)}
 RECEIVER_FILES = ("box-owner.py", "deploy-gway-box-timer.py")
 RECEIVER_PLAY = "install-box-receiver.yml"
 

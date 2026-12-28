@@ -1,5 +1,6 @@
 """Hermetic release gate checks; never dispatch, install or contact GitHub."""
 import copy
+import hashlib
 import importlib.util
 import contextlib
 import io
@@ -23,6 +24,10 @@ class BoxDeployTests(unittest.TestCase):
 
     def setUp(self):
         base = "repos/arthexis/gway-box"
+        digest = hashlib.sha256(("fixture " + box.ADAPTER).encode()).hexdigest()
+        replacement = patch.object(box, "ADAPTER_SHA", digest)
+        replacement.start()
+        self.addCleanup(replacement.stop)
         self.branch = f"{base}/branches/main"
         self.pr = f"{base}/pulls/68"
         self.head_commit = f"{base}/git/commits/{self.head}"
@@ -128,7 +133,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
         self.installed = self.root / "installed"
         self.make_sources(self.checkout)
         for relative in box.FILES:
-            target = self.installed / relative
+            target = self.installed / box.installed_relative(relative)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((self.checkout / relative).read_bytes())
             target.chmod(0o644)
@@ -161,8 +166,27 @@ class RecoveryRuntimeTests(unittest.TestCase):
             with box.runtime_publication(owner):
                 pass
 
+    def test_adapter_missing_drift_and_recovery(self):
+        target = self.installed / box.installed_relative(box.ADAPTER)
+        self.assertNotEqual(target, self.installed / box.ADAPTER)
+        old = self.installed / box.ADAPTER
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_bytes(b"old")
+        before = self.verify()
+        content = target.read_bytes()
+        target.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.verify()
+        target.write_bytes(b"wrong")
+        with self.assertRaises(ValueError):
+            self.verify()
+        target.write_bytes(content)
+        target.chmod(0o644)
+        self.assertEqual(self.verify(), before)
+        self.assertEqual(old.read_bytes(), b"old")
+
     def test_exact_recovery_closure_and_all_file_receipt(self):
-        self.assertEqual(len(box.FILES), 37)
+        self.assertEqual(len(box.FILES), 38)
         self.assertIn("scripts/recovery-installed.py", box.FILES)
         self.assertIn("scripts/recovery-coordinator.py", box.FILES)
         self.assertIn("scripts/recovery-opportunity.py", box.FILES)
@@ -170,7 +194,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
             self.assertIn(f"scripts/{name}.py", box.FILES)
         box.check_reviewed_closure(self.checkout)
         result = self.verify()
-        self.assertEqual(result["verified_files"], 37)
+        self.assertEqual(result["verified_files"], 38)
         self.assertRegex(result["manifest_sha256"], r"^[a-f0-9]{64}$")
         self.assertEqual(result, self.verify())
         relative = "scripts/recovery-installed.py"
@@ -300,15 +324,15 @@ class RecoveryRuntimeTests(unittest.TestCase):
              patch.object(box, "verify_release", return_value=evidence) as gate, \
              patch.object(box.subprocess, "run", side_effect=run), \
              patch.object(box.subprocess, "check_output", side_effect=git), \
-             patch.object(box, "check_installed", return_value={"verified_files":37,"manifest_sha256":"a"*64}), \
+             patch.object(box, "check_installed", return_value={"verified_files":38,"manifest_sha256":"a"*64}), \
              patch.dict(box.os.environ, {"GITHUB_REPOSITORY":"arthexis/gway-remote",
                    "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"arthexis","GITHUB_TRIGGERING_ACTOR":"arthexis","GITHUB_SHA":rev}), \
              contextlib.redirect_stdout(out):
-            box.install(rev, 185)
+            box.install(rev, 186)
         self.assertEqual(gate.call_count, 2)
         self.assertEqual(len(operations), 2)
         result = json.loads(out.getvalue().split(" ", 1)[1])
-        self.assertEqual(result["verified_files"], 37)
+        self.assertEqual(result["verified_files"], 38)
         self.assertEqual((result["receiver_files"], result["receiver_revision"]), (2, rev))
         self.assertFalse(result["activation"])
         self.assertEqual((result["tested_head"], result["tree"]), (sha, tree))
