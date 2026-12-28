@@ -50,6 +50,23 @@ contain ownership material and must remain private. Existing deployment
 diagnostics and request history are preserved. A failed verification leaves
 the journal for review or a later authorized reconciliation.
 
+## Pending journal during reviewed deployment
+
+The normal installer stages the reviewed recovery helper under the existing
+deployment lock. On a pending journal it releases that descriptor and starts
+the existing journal-conditioned unit synchronously. The unit takes the
+deployment and runtime locks and applies the phase-specific checks above.
+For a rollback it also retains the exact pre-rollback journal under its digest
+in the private .runtime-recovery-receipts directory. The existing completion
+and preparation archives still record the disposition.
+
+The installer resumes only after successful recovery, reacquiring the same
+lock inode, observing a clear journal and rechecking the reviewed publication.
+In the parallel lane, a changed runtime selection requires a new plan.
+Failure reports fixed checkpoints for the recovery invocation when available.
+Inspect the private recovery service log and retained journal through the
+authorized operator console. Do not retry an interrupted deployment.
+
 ## Validation boundary
 
 GitHub CI runs the focused tests on the exact PR commit. A disposable
