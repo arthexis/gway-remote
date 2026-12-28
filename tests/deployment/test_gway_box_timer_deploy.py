@@ -24,10 +24,6 @@ class BoxDeployTests(unittest.TestCase):
 
     def setUp(self):
         base = "repos/arthexis/gway-box"
-        digest = hashlib.sha256(("fixture " + box.ADAPTER).encode()).hexdigest()
-        replacement = patch.object(box, "ADAPTER_SHA", digest)
-        replacement.start()
-        self.addCleanup(replacement.stop)
         self.branch = f"{base}/branches/main"
         self.pr = f"{base}/pulls/68"
         self.head_commit = f"{base}/git/commits/{self.head}"
@@ -131,6 +127,10 @@ class RecoveryRuntimeTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.checkout = self.root / "source"
         self.installed = self.root / "installed"
+        digest = hashlib.sha256(("fixture " + box.ADAPTER).encode()).hexdigest()
+        replacement = patch.object(box, "ADAPTER_SHA", digest)
+        replacement.start()
+        self.addCleanup(replacement.stop)
         self.make_sources(self.checkout)
         for relative in box.FILES:
             target = self.installed / box.installed_relative(relative)
