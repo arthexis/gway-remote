@@ -41,3 +41,5 @@ No Box scheduler is installed. Legacy calendar data is inert. A manual request h
 The 40-file closure includes digest-named public archive power and custody modules. The installer leaves private provider modules intact. Missing or modified installed bytes stop admission.
 
 `--archive-custody-check` runs the selected package, source, and physical custody checks using ordinary mounts on the dedicated burner. The media provider performs read-only filesystem checks and mounts, then unmounts and releases custody. A successful preflight expires with the observation. Starting an archive always repeats admission. The preflight preserves previous claims and terminal receipts.
+
+A new explicit start can reconcile a matching incomplete request with no consumed or pending receipt. The receiver moves the original claim, grant and entire writer state into the root-only terminal-attempts directory. It refuses mismatched, consumed or partially reconciled state. An interrupted migration stops before publication and leaves both the old evidence and archive available for review. A read-only custody check leaves the active slot untouched.
