@@ -59,7 +59,7 @@ class OwnerTests(TestCase):
                 patch.object(owner, "module", side_effect=[gate,box,gate]), \
                 patch.object(owner, "archive_once", return_value="checked") as action:
             self.assertEqual(owner.accept("--archive-check"), "checked")
-            gate.verify_release.assert_called_once_with(owner.BOX,196)
+            gate.verify_release.assert_called_once_with(owner.BOX,197)
             validate.assert_called_once_with(gate)
             action.assert_called_once_with(box,revision,"--archive-check")
             gate.api.return_value = {"commit":{"sha":"b"*40}}
@@ -129,7 +129,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 196)
+            release = (owner.BOX, 197)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())
@@ -315,7 +315,7 @@ class CustodyPreflightTests(TestCase):
         box._archive_inputs.return_value = ({}, b"policy", {}, {}, {})
         box._archive_pins.return_value = dict(operational_policy_sha256="policy",
             selection_sha256="selection", erase_enrollment_sha256="media")
-        box._archive_layout.return_value = ({}, [], {})
+        box._archive_layout.return_value = ({"plan":{"base_capture":{}}}, [], {})
         provider, power, held = Mock(), Mock(), Mock()
         custody = Mock(return_value=nullcontext(held))
         provider.return_value = {"hold_custody": custody}
@@ -332,6 +332,7 @@ class CustodyPreflightTests(TestCase):
              patch.object(owner, "publish") as publish, patch.object(owner, "ctl") as ctl:
             self.assertEqual(owner.archive_custody_check(box, Path("/fixture")),
                              "archive-custody-verified read_only=true activation=false")
+        box.coordinator.assembly.base_capture.prepare_archive_source.assert_called_once()
         custody.assert_called_once()
         held.recheck.assert_called_once()
         box.archive_grant.assert_not_called()
