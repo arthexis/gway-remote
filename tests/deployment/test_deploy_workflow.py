@@ -44,7 +44,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
         self.assertNotIn("GH_TOKEN", targets)
         self.assertEqual(targets.count("Verify admitted local revision"), 6)
         self.assertEqual(targets.count('test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"'), 6)
-        self.assertEqual(targets.count('"$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT"'), 6)
+        self.assertEqual(targets.count('"$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT"'), 7)
         verify = targets.split("\n  verify:\n", 1)[1].split("\n  summary:\n", 1)[0]
         self.assertLess(verify.index("Verify admitted local revision"), verify.index("deploy-backend-verify.sh"))
 
@@ -67,7 +67,9 @@ class DeploymentWorkflowTests(unittest.TestCase):
                          "status": "completed", "conclusion": "success"}]}}
         self.assertEqual(authorize(env, sha, rows.__getitem__),
                          {"sha": sha, "attempt": "1", "deploy": "true", "watchtower_deploy": "true"})
-        for key, value in (("GITHUB_EVENT_NAME","push"), ("REQUESTED_SHA",head),
+        self.assertEqual(authorize({**env, "REQUESTED_MODE": "inspect"}, sha, rows.__getitem__),
+                         {"sha": sha, "attempt": "1", "deploy": "false", "watchtower_deploy": "false"})
+        for key, value in (("REQUESTED_MODE", "unknown"), ("GITHUB_EVENT_NAME","push"), ("REQUESTED_SHA",head),
                            ("GITHUB_RUN_ATTEMPT",""), ("GITHUB_ACTOR","other"),
                            ("GITHUB_TRIGGERING_ACTOR","other"), ("GITHUB_REF","refs/heads/feature")):
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -82,6 +84,17 @@ class DeploymentWorkflowTests(unittest.TestCase):
              {"total_count":0,"workflow_runs":[]})):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 authorize(env,sha,{**rows,key:replacement}.__getitem__)
+
+    def test_inspect_uses_only_watchtower_runner_and_fixed_read_only_mode(self):
+        job = self.workflow.split("\n  inspect-watchtower:\n", 1)[1].split("\n  summary:", 1)[0]
+        self.assertIn("runs-on: [self-hosted, Linux, watchtower]", job)
+        self.assertIn("inputs.mode == 'inspect'", job)
+        self.assertIn("needs.admission.result == 'success'", job)
+        for output in ("deploy", "watchtower_deploy"):
+            self.assertIn(f"needs.admission.outputs.{output} == 'false'", job)
+        self.assertIn("sudo -n /usr/bin/python3 -IB scripts/stage-mcp-runtime.py --inspect-watchtower", job)
+        for text in ("--reconcile-watchtower", "systemctl start", "gway-001", "ansible-playbook"):
+            self.assertNotIn(text, job)
 
     def test_manual_retirement_cannot_reenable_watcher(self):
         role = ROOT / "ansible/roles/gway_remote/tasks"

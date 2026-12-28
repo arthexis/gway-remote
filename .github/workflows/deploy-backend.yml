@@ -7,6 +7,11 @@ on:
         description: Exact reviewed main commit SHA
         required: true
         type: string
+      mode:
+        description: Deploy the reviewed revision or inspect Watchtower recovery
+        type: choice
+        options: [deploy, inspect]
+        default: deploy
 
 permissions:
   contents: read
@@ -36,6 +41,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.sha }}
           REQUESTED_SHA: ${{ inputs.revision }}
+          REQUESTED_MODE: ${{ inputs.mode }}
         run: python3 scripts/authorize-backend-release.py
 
   watchtower-baseline:
@@ -238,6 +244,29 @@ jobs:
           [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
           test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
       - run: bash scripts/deploy-backend-verify.sh
+
+  inspect-watchtower:
+    needs: admission
+    if: github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && inputs.mode == 'inspect' && needs.admission.result == 'success' && needs.admission.outputs.deploy == 'false' && needs.admission.outputs.watchtower_deploy == 'false'
+    runs-on: [self-hosted, Linux, watchtower]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Inspect recovery without starting services
+        env:
+          ADMITTED_SHA: ${{ needs.admission.outputs.admitted_sha }}
+          ADMITTED_ATTEMPT: ${{ needs.admission.outputs.admitted_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ && "$ADMITTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          [[ "$(git rev-parse HEAD)" == "$ADMITTED_SHA" ]]
+          git diff --quiet "$ADMITTED_SHA" -- scripts/stage-mcp-runtime.py
+          sudo -n /usr/bin/python3 -IB scripts/stage-mcp-runtime.py --inspect-watchtower
 
   summary:
     name: Deployment execution summary

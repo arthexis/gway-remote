@@ -67,6 +67,21 @@ Failure reports fixed checkpoints for the recovery invocation when available.
 Inspect the private recovery service log and retained journal through the
 authorized operator console. Do not retry an interrupted deployment.
 
+## Inspect a retained Watchtower transition
+
+Dispatch Deploy GWay Remote backend with mode inspect and the exact reviewed
+current main SHA. Hosted admission verifies the same PR and CI evidence as a
+deployment and disables both deployment lanes. The inspection runs only on
+the dedicated Watchtower runner. It acquires existing locks without creating
+them and never starts the recovery unit or opens a transition.
+
+Read the fixed JSON fields from the inspection step. The journal correlation
+is the SHA-256 of the private token. Stage results include the active pointer,
+journal selection, manifests, units, service processes, loopback health and
+matching fence ownership. This is observational evidence. An unavailable
+fence or blocked lock cannot establish a clear gate. The last invocation's
+fixed error vocabulary omits raw journal messages and tokens.
+
 ## Validation boundary
 
 GitHub CI runs the focused tests on the exact PR commit. A disposable
