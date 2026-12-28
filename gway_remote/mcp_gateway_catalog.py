@@ -22,6 +22,19 @@ EXEC_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:execute
 READ_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:read"]}]}
 
 
+_REQUEST_ID = {"type": "string", "pattern": "^[0-9a-f]{32}$",
+               "minLength": 32, "maxLength": 32}
+_NEW_REQUEST_ID = {
+    **_REQUEST_ID,
+    "description": "Generate 16 random bytes as 32 lowercase hex characters "
+                   "(Python: secrets.token_hex(16)). Keep the same ID to reconcile this operation.",
+}
+_EXISTING_REQUEST_ID = {
+    **_REQUEST_ID,
+    "description": "Use the exact request_id from the original operation or receipt.",
+}
+
+
 EXEC_TOOLS = (
     {**UPLOAD_TOOL, "_meta": EXEC_SECURITY},
     {"name": "node_inspect", "_meta": EXEC_SECURITY,
@@ -38,7 +51,7 @@ EXEC_TOOLS = (
      "description": "Read owned ledger state and bounded failure evidence; never executes.",
      "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {
-         "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+         "request_id": dict(_EXISTING_REQUEST_ID)},
          "required": ["request_id"], "additionalProperties": False}},
     {"name": "node_deploy", "_meta": EXEC_SECURITY,
      "description": "Start an allowlisted Ansible deployment on an attested node using a fixed root-owned service. Follow with node_deploy_status using the same request_id. No arbitrary shell, path, or options.",
@@ -46,7 +59,7 @@ EXEC_TOOLS = (
          "node": {"type": "string"},
          "application": {"type": "string"},
          "revision": {"type": "string", "enum": ["main"]},
-         "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+         "request_id": dict(_NEW_REQUEST_ID)},
          "required": ["node", "application", "request_id"], "additionalProperties": False}},
     {"name": "node_deploy_status", "_meta": EXEC_SECURITY,
      "description": "Read the same deployment request_id. Inspect progress.outcome for verified revision and health. Never resubmit an uncertain start.",
@@ -54,12 +67,12 @@ EXEC_TOOLS = (
          "node": {"type": "string"},
          "application": {"type": "string"},
          "revision": {"type": "string", "enum": ["main"]},
-         "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+         "request_id": dict(_EXISTING_REQUEST_ID)},
          "required": ["node", "application", "request_id"], "additionalProperties": False}},
     {"name":"node_exec", "_meta": EXEC_SECURITY, "description":"Run a command on an eligible node; return short job results inline, or a request_id for longer jobs.",
      "inputSchema":{"type":"object","properties":{
          "node":{"type":"string"},"command":{"type":"string","maxLength":4096},
-         "request_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+         "request_id": dict(_NEW_REQUEST_ID),
          "wait_seconds":{"type":"integer","minimum":0,"maximum":10,"description":"Use 0 for a handle immediately after dispatch. Inline polling stops early when the response budget is low."},
          "profile":{"type":"string","enum":["standard","extended","auto"],
                     "description":"Asynchronous. Auto requires both minima and selects the smallest allowed profile. Omit for ordinary execution."},
@@ -68,10 +81,10 @@ EXEC_TOOLS = (
          "required":["node","command","request_id"],"additionalProperties":False}},
     {"name":"node_result", "_meta": EXEC_SECURITY, "description":"Read output using the original request_id. For active jobs, pass progress.resume_cursor as the next integer byte offset. For completed pages, use cursor until null.",
      "inputSchema":{"type":"object","properties":{
-         "request_id":{"type":"string"},"cursor":{"type":"integer","minimum":0}},
+         "request_id": dict(_EXISTING_REQUEST_ID),"cursor":{"type":"integer","minimum":0}},
          "required":["request_id"],"additionalProperties":False}},
     {"name":"node_cancel", "_meta": EXEC_SECURITY, "description":"Cancel the requester's remote job.",
-     "inputSchema":{"type":"object","properties":{"request_id":{"type":"string"}},
+     "inputSchema":{"type":"object","properties":{"request_id": dict(_EXISTING_REQUEST_ID)},
          "required":["request_id"],"additionalProperties":False}},
 )
 

@@ -41,6 +41,16 @@ from .node_metadata_mcp import call_owner_metadata
 from .mcp_node_inspect import inspect_nodes
 
 
+_REQUEST_ID_TOOLS = frozenset({
+    "node_exec", "node_result", "node_cancel", "node_exec_diagnostic",
+    "node_deploy", "node_deploy_status", "node_file_upload",
+})
+
+
+class _InvalidRequestID(ValueError):
+    """The gateway rejected the caller's ID before any operation dispatch."""
+
+
 def _visible_guidance(result):
     """Mirror only fixed public guidance. Keep the original receipt at index zero."""
     for key in ("gway/reconciliation", "gway/recovery"):
@@ -752,6 +762,10 @@ class Handler(BaseHTTPRequestHandler):
             failures = FailureReceipts(getattr(self.server.execution, "ledger", None))
             try:
                 principal = self.server.registry.execution_principal(token)
+                if name in _REQUEST_ID_TOOLS:
+                    request_id = args.get("request_id")
+                    if type(request_id) is not str or not REQUEST_ID.fullmatch(request_id):
+                        raise _InvalidRequestID
                 self._audit_execution(name, args, "received")
                 if name == "node_inspect":
                     def execute_inspection(arguments):
@@ -815,6 +829,15 @@ class Handler(BaseHTTPRequestHandler):
                     result["_meta"] = {"gway/reconciliation": progress}
                 elif reason:
                     result["_meta"] = {"gway/recovery": guidance(reason)}
+            except _InvalidRequestID:
+                result = {"content": [{"type": "text", "text": json.dumps({
+                    "code": "invalid_request_id",
+                    "status": "rejected",
+                    "dispatched": False,
+                    "message": "request_id must be exactly 32 lowercase hexadecimal characters. "
+                               "For a new operation generate it with secrets.token_hex(16). "
+                               "For follow-up calls use the original ID from the receipt.",
+                })}], "isError": True}
             except (PermissionError, ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
                 if principal is not None:
                     self._audit_execution(name, args, "rejected")
