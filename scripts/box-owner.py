@@ -102,7 +102,7 @@ def runtime(gate):
 
 
 @contextlib.contextmanager
-def stable_runtime():
+def stable_runtime(*, mutate=False):
     # Share only the existing Box publication transaction. Never create
     # runner-owned files or change ownership from this owner process.
     owner = pwd.getpwnam("arthe")
@@ -113,7 +113,7 @@ def stable_runtime():
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_uid == owner.pw_uid
                 and info.st_nlink == 1 and not info.st_mode & 0o077)
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        fcntl.flock(fd, (fcntl.LOCK_EX if mutate else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         require(os.path.samestat(info, lock.lstat()))
         yield
     finally:
@@ -177,6 +177,43 @@ class ReviewError(Exception):
     """Fixed operator guidance only."""
 
 
+def archive_previous(box, claim):
+    """Move a matched terminal, pre-write attempt out of the active slot."""
+    paths = (AUTHORITY, claim, box.PILOT_STATE)
+    if not any(os.path.lexists(path) for path in paths):
+        return
+    require(unit_state() == "inactive")
+    box._pilot_idle()
+    box._archive_inputs()
+    protected(box.PILOT_STATE, directory=True)
+    require(not any(os.path.lexists(box.PILOT_STATE / name) for name in
+                    ("consumed.json", "consumed.json.pending", "terminal.json.pending")))
+    def record(path):
+        protected(path)
+        return box._parse(box._read(path, uid=0, private=True))
+    active = record(claim)
+    authority = record(AUTHORITY)
+    terminal = record(box.PILOT_STATE / "terminal.json")
+    request = active["request_id"]
+    require(type(request) is str and re.fullmatch("[a-f0-9]{32}", request)
+            and authority["request_id"] == terminal["request_id"] == request
+            and authority["schema_version"] == 2
+            and authority["single_use"] == box.PILOT and authority["modes"] == ["manual"]
+            and terminal["status"] == "incomplete" and terminal["restore_verified"] is False)
+    history = STATE / "terminal-attempts"
+    history.mkdir(mode=0o700, exist_ok=True)
+    protected(history, directory=True)
+    require(stat.S_IMODE(history.lstat().st_mode) == 0o700)
+    require(all(path.lstat().st_dev == history.stat().st_dev for path in paths))
+    archive = history / request
+    archive.mkdir(mode=0o700)
+    sync(history)
+    for path in paths:
+        path.rename(archive / path.name)
+        sync(path.parent)
+        sync(archive)
+
+
 def archive_once(box, revision, operation):
     """An OS administrator already selected by node_exec. No caller supplied path or plan."""
     require(operation in ("--archive-check", "--start-once"))
@@ -184,8 +221,11 @@ def archive_once(box, revision, operation):
     enabled(base)
     require(unit_state() == "inactive" and box.AUTHORIZATION == AUTHORITY)
     claim = STATE / "owner-001-start.json"
-    for path in (REVIEW, CANDIDATE, DELEGATION, AUTHORITY, claim, box.PILOT_STATE, box.DISPATCH):
+    for path in (REVIEW, CANDIDATE, DELEGATION, box.DISPATCH):
         require(not os.path.lexists(path))
+    if operation == "--start-once":
+        archive_previous(box, claim)
+    require(not any(os.path.lexists(path) for path in (AUTHORITY, claim, box.PILOT_STATE)))
     protected(box.OWNER_PROPOSAL)
     protected(box.POLICY)
     request = os.urandom(16).hex()
@@ -284,7 +324,7 @@ def accept(run_id):
     gate = module(here.with_name("deploy-gway-box-timer.py"))
     require(gate.api("repos/" + REMOTE + "/branches/main")["commit"]["sha"] == revision)
     gate.verify_release(BOX, 196)
-    with stable_runtime():
+    with stable_runtime(mutate=run_id == "--start-once"):
         enabled(here.parent.parent)
         runtime(gate)
         box = module(RUNTIME / "scripts/recovery-installed.py")

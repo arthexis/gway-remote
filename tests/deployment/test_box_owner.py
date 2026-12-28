@@ -338,3 +338,41 @@ class CustodyPreflightTests(TestCase):
         box._archive_transfer.assert_not_called()
         publish.assert_not_called()
         ctl.assert_not_called()
+
+
+
+class TerminalArchiveTests(TestCase):
+    def test_only_matching_unconsumed_attempt_is_moved(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            grant = root / "authority.json"
+            claim = root / "claim.json"
+            state = root / "pilot"
+            state.mkdir()
+            terminal = state / "terminal.json"
+            consumed = state / "consumed.json"
+            request = "a"*32
+            grant.write_text(json.dumps(dict(request_id=request, schema_version=2, modes=["manual"], single_use="pilot")))
+            claim.write_text(json.dumps(dict(request_id=request)))
+            good = dict(request_id=request, status="incomplete", restore_verified=False)
+            terminal.write_text(json.dumps(good))
+            box = Mock(PILOT="pilot", PILOT_STATE=state)
+            box._parse.side_effect = json.loads
+            box._read.side_effect = lambda path, **kwargs: path.read_bytes()
+            with patch.object(owner, "STATE", root), patch.object(owner, "AUTHORITY", grant), \
+                 patch.object(owner, "protected"), patch.object(owner, "unit_state", return_value="inactive"):
+                consumed.touch()
+                with self.assertRaises(ValueError):
+                    owner.archive_previous(box, claim)
+                consumed.unlink()
+                terminal.write_text(json.dumps(dict(good, request_id="b"*32)))
+                with self.assertRaises(ValueError):
+                    owner.archive_previous(box, claim)
+                terminal.write_text(json.dumps(good))
+                before = [path.read_bytes() for path in (grant, claim, terminal)]
+                owner.archive_previous(box, claim)
+                archive = root / "terminal-attempts" / request
+                self.assertEqual([path.read_bytes() for path in
+                                  (archive/grant.name, archive/claim.name, archive/state.name/terminal.name)], before)
+                self.assertFalse(any(path.exists() for path in (grant, claim, state)))
+                owner.archive_previous(box, claim)
