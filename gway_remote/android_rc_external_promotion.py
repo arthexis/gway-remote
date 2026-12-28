@@ -33,10 +33,9 @@ TAG = re.compile(r"android-v0[.]2[.]([1-9][0-9]*)\Z")
 def validate_recovery_ancestry(gate, approved_revision, revision, *, error="publication_repair_not_admitted"):
     """Allow a reviewed descendant to reconcile the exact existing release.
 
-    The approval binds the artifact and destination, not an arbitrary number
-    of backend commits. Preflight separately verifies the current protected
-    main, its review, the original approval binding and the existing release.
-    A missing release must never be recreated using a historical approval.
+    The approval binds the artifact and destination. Preflight separately
+    verifies current protected main, its review and the original approval.
+    A missing release requires proof that draft creation did not start.
     """
     require(SHA.fullmatch(approved_revision or "") and SHA.fullmatch(revision or ""),
             "repair_revision_invalid")
@@ -122,6 +121,67 @@ def validate_stage(ledger, candidate, stage, evidence):
         require(type(release) is int and release > 0, "external_release_identity_invalid")
         expected["release_id"] = release
     require(evidence == expected, "external_promotion_evidence_mismatch")
+DRAFT_READY = "external_draft_ready"
+DRAFT_SEND = "external_draft_send"
+
+# Legacy CLI request 398e16410f00e598b4cd8019e144f8ba exited at fresh()
+# in the no-draft branch (line 459 at f9bcaa9), before release create.
+# Both repositories were checked for an exact tag, draft and release.
+# This reviewed observation only supplies the missing pre-send checkpoint.
+OBSERVED_NO_SEND_831 = {
+    "candidate_id": "32603dc40d3736a65ce877aa9c65bf86a45046e12cba60a7b88212145b0f0eb9",
+    "source_sha": "51a49c3c7cc8c94a34e9df3f788e7dbe30333f53",
+    "source_tree": "1021647e1c8934378a7862275269b3a2155b2493",
+    "version_code": 831,
+    "destination": EXTRACTED,
+    "publication_revision": "f9bcaa9f217079ccb0908ec1944ebd9319d65977",
+    "build_run": 52349773266,
+    "signing_run": 52350892728,
+    "artifact_id": 18074225356,
+    "apk_sha256": "37606a6bd9b64de0f0b406afc1dff3bd532c75715b86b8963d1ce0e9fe01dd21",
+    "certificate_sha256": "ead21dc9471b403e1331a87d5a67f1e86a2a52a3ae2a5d40ffd8c468d3afc7ce",
+    "approval_run": 52351621772,
+}
+
+
+def draft_intent(ledger, plan, stage):
+    rows = ledger.db.execute(
+        "SELECT inputs,run_id FROM dispatch_intent WHERE candidate_id=? AND stage=?",
+        (plan["candidate_id"], stage),
+    ).fetchall()
+    if not rows:
+        return False
+    require(rows == [(ledger.encode(plan), None)], "external_draft_checkpoint_conflict")
+    return True
+
+
+def record_draft_intent(ledger, plan, stage):
+    # Autocommit and the existing unique candidate/stage key fence a second send.
+    ledger.db.execute(
+        "INSERT INTO dispatch_intent (candidate_id,stage,inputs) VALUES (?,?,?)",
+        (plan["candidate_id"], stage, ledger.encode(plan)),
+    )
+
+
+def may_resume_before_draft(ledger, state, plan):
+    if (state.get("approved") != plan or state.get("accepted") != plan
+            or "published" in state or draft_intent(ledger, plan, DRAFT_SEND)):
+        return False
+    return (draft_intent(ledger, plan, DRAFT_READY)
+            or all(plan.get(key) == value for key, value in OBSERVED_NO_SEND_831.items()))
+
+
+def verify_no_draft_tag(gate, plan):
+    tag = tag_for(plan)
+    for repo in (LEGACY, EXTRACTED):
+        refs = json.loads(gate.gh("api", f"repos/{repo}/git/matching-refs/tags/{tag}"))
+        require(type(refs) is list and all(isinstance(row, dict)
+                and isinstance(row.get("ref"), str) for row in refs),
+                "external_draft_tag_lookup_invalid")
+        require(all(row["ref"] != "refs/tags/" + tag for row in refs),
+                "external_draft_tag_already_present")
+
+
 def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     from gway_remote.android_rc_contracts import protected_review_main, premerge_review, successful_run
     from gway_remote.android_rc_coordinator import local_artifact
@@ -169,11 +229,15 @@ def preflight(ledger, candidate, destination, revision, artifact_dir, gate):
     require(artifact.apk_sha256 == plan["apk_sha256"], "local_candidate_mismatch")
     match = verify_channel(ledger, candidate, plan, gate)
     if repair:
-        require(match is not None, "publication_repair_requires_existing_release")
-        verify_release(prior, match, draft=match.get("draft") is True)
-        if "published" in state:
-            require(state["published"] == {**prior, "release_id": match["id"]}
-                    and match["draft"] is False, "publication_repair_receipt_mismatch")
+        if match is None:
+            require(may_resume_before_draft(ledger, state, prior),
+                    "publication_repair_requires_existing_release")
+            verify_no_draft_tag(gate, prior)
+        else:
+            verify_release(prior, match, draft=match.get("draft") is True)
+            if "published" in state:
+                require(state["published"] == {**prior, "release_id": match["id"]}
+                        and match["draft"] is False, "publication_repair_receipt_mismatch")
     for stage in ("accepted", "approved"):
         if stage in state:
             prior = state[stage]
@@ -430,12 +494,13 @@ def publish_exact(ledger, candidate, *, destination, revision, artifact_dir, gat
     plan, match = preflight(ledger, candidate, destination, revision, artifact_dir, gate)
     require(expected_digest == plan["apk_sha256"], "approved_digest_mismatch")
     verify_approval(plan, gate, approval_run)
-    plan["approval_run"] = approval_run
+    plan = {**plan, "approval_run": approval_run}
     state = ledger.read(candidate.candidate_id)
     prior = state.get("approved")
     require(prior is None or prior == plan, "external_approval_conflict")
     require(state.get("accepted") in (None, plan), "external_acceptance_conflict")
-    require(match is not None or prior is None, "publication_intent_uncertain")
+    require(match is not None or prior is None or may_resume_before_draft(ledger, state, plan),
+            "publication_intent_uncertain")
     # Validate the tag before recording intent; never replay uncertain creation.
     verify_tag(gate, plan, required=False)
     if match is not None:
@@ -443,8 +508,10 @@ def publish_exact(ledger, candidate, *, destination, revision, artifact_dir, gat
     ledger.record(candidate.candidate_id, "accepted", plan)
     ledger.record(candidate.candidate_id, "approved", plan)
     repo, tag = destination, tag_for(plan)
-    def fresh():
-        current, _ = preflight(ledger, candidate, destination, revision, artifact_dir, gate)
+    def fresh(*, before_create=False):
+        current, existing = preflight(ledger, candidate, destination, revision, artifact_dir, gate)
+        if before_create:
+            require(existing is None, "external_draft_appeared_before_create")
         require(current == {k:v for k,v in plan.items() if k != "approval_run"},
                 "external_promotion_plan_changed")
         verify_approval(plan, gate, approval_run)
@@ -456,13 +523,17 @@ def publish_exact(ledger, candidate, *, destination, revision, artifact_dir, gat
         require(row["id"] == rid, "external_release_identity_mismatch")
         return row
     if match is None:
-        fresh()
+        if prior is None:
+            record_draft_intent(ledger, plan, DRAFT_READY)
+        fresh(before_create=True)
+        verify_no_draft_tag(gate, plan)
         apk = _private_artifact_dir(artifact_dir)/f"{candidate.candidate_id}.apk"
         with tempfile.TemporaryDirectory() as tmp:
             local = Path(tmp)/"gway-remote.apk"
             local.write_bytes(apk.read_bytes())
             require(hashlib.sha256(local.read_bytes()).hexdigest() == expected_digest,
                     "local_candidate_mismatch")
+            record_draft_intent(ledger, plan, DRAFT_SEND)
             gate.gh("release", "create", tag, str(local), "-R", repo, "--draft",
                     "--target", plan["target_commit"], "--title", "GWay Android " + tag,
                     "--notes", release_notes(plan))
