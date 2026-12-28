@@ -7,7 +7,7 @@ phase=$1; node=$2; revision=$3
 case "$node" in gway-002|gway-005|gway-003) ;; *) exit 2 ;; esac
 case "$phase" in
   node-plan|node-apply) [[ $(hostname -s) == "$node" ]] || exit 2 ;;
-  gateway-apply) [[ ! $(hostname -s) =~ ^gway-[0-9]+$ ]] || exit 2 ;;
+  gateway-plan|gateway-apply) [[ ! $(hostname -s) =~ ^gway-[0-9]+$ ]] || exit 2 ;;
   *) exit 2 ;;
 esac
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || exit 2

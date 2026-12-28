@@ -37,3 +37,32 @@ To roll back, restore the previous reviewed Remote package through the manual
 deployment path on the affected components. Keep inventory, identity policy,
 revocations and request ledgers intact. Reconcile in-flight receipts by ID
 before considering a new request. Never replay an uncertain write.
+
+## Secondary decision inventory after #1315 and #1316
+
+* Standard receiver maintenance now verifies both existing settings from
+  one reviewed apply. See [rollout and recovery](satellite-runtime-profile-rollout.md).
+  This does not authorize a new host or raise a resource limit.
+* The approved_sources parameter of mcp_bearer_gateway.inspect_rpc is
+  unused by the JSON-RPC shape check. Its caller passes the cached mapping.
+  make_server and startup still validate configured catalogs. The explicit
+  two-argument call in tests/infrastructure/test_mcp_source_federation.py
+  exercises compatibility. Remove the unused parameter separately after
+  migrating callers and proving malformed names, unknown tools, changed
+  declarations and read-only access remain denied at their proper boundaries.
+* manual_deploy_async calls manual_deploy_broker.authorize_deploy. The
+  broker, manual_deploy_git and manual_deploy_recipe use validate_deployment
+  to bind repository, destination and revision on the legacy pilot. This
+  limits a different operation from shell execution. quality_deploy and
+  repository_retirement import other contracts from the same module.
+  Source references do not prove active installations. Require evidence of
+  retired callers and reconciled receipts before removing the pilot. Keep
+  quality and repository validation covered independently.
+* mobile.py dispatches to mobile_deploy_dispatch.dispatch. Its confirm=true
+  is explicit intent for an external workflow, independent of authentication.
+  mobile_deploy_follow uses observation only. Preserve confirmation, target
+  validation and ambiguous-result deduplication. See tests/mobile/test_deploy_dispatch.py.
+  Removal would require equivalent explicit intent in every supported client.
+* Box owner and timer workflows stay out of this migration. Reconcile
+  outstanding receipts, prove replacement acceptance and absence of consumers,
+  and preserve media consent and records before retiring auxiliary routes.
