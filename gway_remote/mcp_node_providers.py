@@ -56,7 +56,12 @@ def _catalog(registration, requested_tool=None):
     registration = _node_registration(registration)
     try:
         options = {"requested_tool": requested_tool} if requested_tool is not None else {}
-        return classify_source_catalog(registration, list_source_tools(registration, **options))
+        catalog = classify_source_catalog(registration, list_source_tools(registration, **options))
+        fixed = getattr(registration, "administrative_tool", None)
+        if fixed is not None and (catalog["read"] or
+                [item["name"] for item in catalog["execute_required"]] != [fixed]):
+            raise ValueError("administrative catalog mismatch")
+        return catalog
     except SourceProtocolError as exc:
         raise NodeProviderError(exc.code, provider=registration.source_id,
                                 stage=exc.stage, retryable=exc.retryable) from exc
@@ -145,8 +150,12 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
     registration = _registration(registrations, provider)
     fixed = getattr(registration, "administrative_tool", None)
     if fixed is not None:
-        from .agentops_invocation_trace import valid_id
-        if (authorized_scope != "execute" or not valid_id(invocation_id)
+        from .node_exec_contract import validate_request_id
+        try:
+            validate_request_id(invocation_id)
+        except ValueError as exc:
+            raise NodeProviderError("permission_denied", provider=provider) from exc
+        if (authorized_scope != "execute"
                 or tool != fixed or arguments):
             raise NodeProviderError("permission_denied", provider=provider)
     from .android_path_timing import expected_scope as android_scope

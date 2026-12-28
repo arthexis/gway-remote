@@ -311,8 +311,12 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
         raise SourceProtocolError("permission_denied")
     rpc_id = 3
     if invocation_id is not None:
-        from .agentops_invocation_trace import valid_id
-        if (fixed is None and registration.source_id not in ("android", "agentops")) or not valid_id(invocation_id):
+        from .node_exec_contract import validate_request_id
+        try:
+            validate_request_id(invocation_id)
+        except ValueError as exc:
+            raise SourceProtocolError("invalid invocation id") from exc
+        if fixed is None and registration.source_id not in ("android", "agentops"):
             raise SourceProtocolError("invalid invocation id")
         rpc_id = invocation_id
     if timeout > 30:

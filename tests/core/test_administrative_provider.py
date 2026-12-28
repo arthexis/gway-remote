@@ -43,7 +43,7 @@ class AdministrativeProviderTests(unittest.TestCase):
 
     def test_denied_before_call(self):
         for args in (dict(trusted=False), dict(node="gway-009"), dict(operation="provider_read"),
-                     dict(tool="other"), dict(arguments={"command": "ignored"}),
+                     dict(request_id="000"), dict(tool="other"), dict(arguments={"command": "ignored"}),
                      dict(authorized_scope="execute")):
             with self.subTest(args=args), self.assertRaises((PermissionError, ValueError, NodeProviderError)):
                 self.invoke(**args)
