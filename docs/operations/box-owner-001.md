@@ -1,6 +1,6 @@
 # Box 001 archive with Remote initial node authority
 
-Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #195 (3a0701eab03d8f0ca7080e7cfe7331036e0509e5) accepts the fixed administrative operations below.
+Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #196 (07efac197434a0212a8108dc2f93c57635302483) accepts the fixed administrative operations below.
 
 * The receiver's --archive-check validates the pinned release, private input identities, power component availability, request-relative deadline and exact card metadata. It publishes nothing. Device custody and capacity remain pending.
 * --start-once repeats those checks, exclusively publishes a local one-use claim and hands the matching bounded record to the static owner unit. The receiver never accepts a caller-controlled path, node, command, profile, target or grant. A submitted result is not a completed copy.
