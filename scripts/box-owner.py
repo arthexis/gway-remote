@@ -21,7 +21,7 @@ import time
 
 REMOTE = "arthexis/gway-remote"
 WORKFLOW = ".github/workflows/gway-box-owner.yml"
-BOX = "0f6188f3889cd96af487d07a06fa71d72cc9914d"
+BOX = "10b2a6b40288b54a4f1a95248db078e52efac36a"
 UNIT = "gway-box-owner-once.service"
 DEST = Path("/etc/systemd/system") / UNIT
 RUNTIME = Path("/opt/gway-box")
@@ -29,7 +29,7 @@ AUTHORITY = Path("/etc/gway-box/recovery-run-authority.json")
 STATE = Path("/var/lib/gway-box-opportunities")
 REVIEW = Path("/etc/gway-box/owner-once-review.json")
 UNIT_BYTES = "[Unit]\nDescription=Box 001 single authorized manual recovery copy\nConditionHost=gway-001\nConditionPathExists=/etc/gway-box/recovery-run-authority.json\n\n[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nStateDirectory=gway-box-owner-once\nStateDirectoryMode=0700\nExecStart=/usr/bin/python3 -IB /opt/gway-box/scripts/recovery-installed.py --owner-once\nTimeoutStartSec=infinity\nRestart=no\n".encode("ascii")
-# Git blob identities from the independent, CI-verified Box #183 tree.
+# Git blob identities from the independent, CI-verified Box #185 tree.
 BLOBS = {
     "scripts/gway-box.py": "e78f3b12f53eded17db1d44615a4dec630e49f8c",
     "scripts/recovery-timer.py": "6bed0324cf7766a5cf995436e24768e4230c46a6",
@@ -54,12 +54,12 @@ BLOBS = {
     "scripts/restore-sqlite.py": "aa53149594b159af248861cc0ab779c5ad7c4b0e",
     "scripts/snapshot-postgresql.py": "d19a62b626870587d93b2f3533fae333842c9406",
     "scripts/recovery-media.py": "3a891fa0c5e7db866c117b538a51b72873cbb048",
-    "scripts/recovery-card-writer.py": "bbc07775c33c74b471117844289ed38ba2bd81c7",
+    "scripts/recovery-card-writer.py": "ac17d150dbb4c647f12b936b9cc2e2cc43648b39",
     "scripts/recovery-journal.py": "81c0a88432a6ea25bc56655c84c9059573b8ebd2",
     "scripts/recovery-owner-bridge.py": "bd00ba3d4c6d92bbde09c47d797d062b23385859",
     "scripts/recovery-assembly.py": "15a5fa28d7b164902f4f84c3cae8225bdb2def6e",
-    "scripts/recovery-coordinator.py": "a23e5e7c73fc5648eb0a556b32798246a86cf558",
-    "scripts/recovery-installed.py": "99d5e82707c4c8bfb9288596b5051c661d52c8f6",
+    "scripts/recovery-coordinator.py": "4b2edf646455b028d159c33928be0d2e00a338b3",
+    "scripts/recovery-installed.py": "3bdc510d1af3a267d7923f72e3e3f35c80cf0dc0",
     "scripts/recovery-notices.py": "dbe7889c28ace387563e1e67c3585528097a7512",
     "scripts/recovery-audit.py": "0f8e38df426757f1270f7016cacab8a4d6d362a5",
     "scripts/recovery-generation.py": "f128ca9d9cb291bbbe17955805d7764fa34da064",
@@ -474,7 +474,7 @@ def accept(run_id):
     else:
         operation = approval(gate.api, run_id, revision, time.time())
         require(manager == (operation == "delegated-once"))
-    gate.verify_release(BOX, 183)
+    gate.verify_release(BOX, 185)
     with stable_runtime():
         enabled(here.parent.parent)
         runtime(gate)
