@@ -360,7 +360,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 187)
+            release = (owner.BOX, 188)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())
