@@ -75,12 +75,18 @@ PROFILE_FILES = ("scripts/recovery-fleet.py", "scripts/recovery_discovery.py",
                  "scripts/recovery_providers.py")
 ADAPTER = "owners/components/group-adapters.py"
 ADAPTER_SHA = "4843ddbfc0af0a69bbed0fa8c71eb32542aa3b4d8e7c391f3711a41890e42d29"
-FILES = RUNTIME_FILES + PROFILE_FILES + (ADAPTER,)
+ARCHIVE = {
+    "owners/components/root.py": "c6e710e1340c6a31f1bfc84bfac98327bec0f8fc66b2098474a32d7be947853c",
+    "owners/components/media.py": "54d66ce396e7b2ee4fd33ef0361bc69aa1e1c3532311e7d4041930e286d9eed1"
+}
+FILES = RUNTIME_FILES + PROFILE_FILES + (ADAPTER, *ARCHIVE)
 
 
 def installed_relative(name):
     if name not in FILES:
         raise ValueError("outside reviewed recovery closure")
+    if name in ARCHIVE:
+        return f"scripts/archive-{Path(name).stem}-{ARCHIVE[name]}.py"
     return f"scripts/group-adapters-{ADAPTER_SHA}.py" if name == ADAPTER else name
 
 
@@ -191,6 +197,8 @@ def check_reviewed_closure(checkout):
         raise ValueError("unreviewed owner unit")
     if file_digest(checkout / ADAPTER) != ADAPTER_SHA:
         raise ValueError("owner adapter differs from reviewed release")
+    if any(file_digest(checkout / name) != pin for name, pin in ARCHIVE.items()):
+        raise ValueError("archive module differs from reviewed release")
     tree = ast.parse(raw, filename=str(checker))
     for name, expected in (("RECOVERY_RUNTIME_FILES", RUNTIME_FILES),
                            ("FLEET_FILES", PROFILE_FILES)):
@@ -240,14 +248,14 @@ def check_installed(checkout, *, target_root=Path("/opt/gway-box"), uid=0, gid=0
     for relative in FILES:
         source = file_digest(checkout / relative)
         target = file_digest(target_root / installed_relative(relative), installed=True, uid=uid, gid=gid)
-        if source != target or (relative == ADAPTER and source != ADAPTER_SHA):
+        if source != target or source != ARCHIVE.get(relative, source) or (relative == ADAPTER and source != ADAPTER_SHA):
             raise ValueError("installed recovery runtime did not match reviewed source")
         manifest[relative] = source
     raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("ascii")
     return {"verified_files": len(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
 
 
-RECEIVERS = {"gway-001": ("f284dacef35c497d418613417c4c63326ad6f023", 192)}
+RECEIVERS = {"gway-001": ("3cf978a508315ebf3372701f791e0cd1106ae927", 193)}
 RECEIVER_FILES = ("box-owner.py", "deploy-gway-box-timer.py")
 RECEIVER_PLAY = "install-box-receiver.yml"
 

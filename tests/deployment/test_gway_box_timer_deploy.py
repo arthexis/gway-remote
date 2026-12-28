@@ -129,6 +129,9 @@ class RecoveryRuntimeTests(unittest.TestCase):
         self.installed = self.root / "installed"
         digest = hashlib.sha256(("fixture " + box.ADAPTER).encode()).hexdigest()
         replacement = patch.object(box, "ADAPTER_SHA", digest)
+        archive = patch.dict(box.ARCHIVE, {k:hashlib.sha256(("fixture " + k).encode()).hexdigest() for k in box.ARCHIVE})
+        archive.start()
+        self.addCleanup(archive.stop)
         replacement.start()
         self.addCleanup(replacement.stop)
         self.make_sources(self.checkout)
@@ -177,6 +180,17 @@ class RecoveryRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unreviewed owner unit"):
             box.check_reviewed_closure(self.checkout)
 
+    def test_archive_module_release_and_drift(self):
+        for name in box.ARCHIVE:
+            path = self.installed / box.installed_relative(name)
+            self.assertNotEqual(path, self.installed / name)
+            raw = path.read_bytes()
+            path.write_bytes(raw+b" drift")
+            with self.assertRaises(ValueError):
+                self.verify()
+            path.write_bytes(raw)
+            self.verify()
+
     def test_adapter_missing_drift_and_recovery(self):
         target = self.installed / box.installed_relative(box.ADAPTER)
         self.assertNotEqual(target, self.installed / box.ADAPTER)
@@ -197,7 +211,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
         self.assertEqual(old.read_bytes(), b"old")
 
     def test_exact_recovery_closure_and_all_file_receipt(self):
-        self.assertEqual(len(box.FILES), 38)
+        self.assertEqual(len(box.FILES), 40)
         self.assertIn("scripts/recovery-installed.py", box.FILES)
         self.assertIn("scripts/recovery-coordinator.py", box.FILES)
         self.assertIn("scripts/recovery-opportunity.py", box.FILES)
@@ -205,7 +219,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
             self.assertIn(f"scripts/{name}.py", box.FILES)
         box.check_reviewed_closure(self.checkout)
         result = self.verify()
-        self.assertEqual(result["verified_files"], 38)
+        self.assertEqual(result["verified_files"], 40)
         self.assertRegex(result["manifest_sha256"], r"^[a-f0-9]{64}$")
         self.assertEqual(result, self.verify())
         relative = "scripts/recovery-installed.py"
@@ -335,15 +349,15 @@ class RecoveryRuntimeTests(unittest.TestCase):
              patch.object(box, "verify_release", return_value=evidence) as gate, \
              patch.object(box.subprocess, "run", side_effect=run), \
              patch.object(box.subprocess, "check_output", side_effect=git), \
-             patch.object(box, "check_installed", return_value={"verified_files":38,"manifest_sha256":"a"*64}), \
+             patch.object(box, "check_installed", return_value={"verified_files":40,"manifest_sha256":"a"*64}), \
              patch.dict(box.os.environ, {"GITHUB_REPOSITORY":"arthexis/gway-remote",
                    "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"arthexis","GITHUB_TRIGGERING_ACTOR":"arthexis","GITHUB_SHA":rev}), \
              contextlib.redirect_stdout(out):
-            box.install(rev, 192)
+            box.install(rev, 193)
         self.assertEqual(gate.call_count, 2)
         self.assertEqual(len(operations), 2)
         result = json.loads(out.getvalue().split(" ", 1)[1])
-        self.assertEqual(result["verified_files"], 38)
+        self.assertEqual(result["verified_files"], 40)
         self.assertEqual((result["receiver_files"], result["receiver_revision"]), (2, rev))
         self.assertFalse(result["activation"])
         self.assertEqual((result["tested_head"], result["tree"]), (sha, tree))
