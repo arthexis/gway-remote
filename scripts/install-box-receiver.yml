@@ -47,3 +47,12 @@
       loop:
         - deploy-gway-box-timer.py
         - box-owner.py
+    - name: Retire only recognized superseded entry points after both files are installed
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -IBS
+          - "{{ playbook_dir }}/retire-box-proposal.py"
+          - "{{ box_receiver_revision }}"
+      register: retired_box
+      changed_when: retired_box.stdout == 'retired'

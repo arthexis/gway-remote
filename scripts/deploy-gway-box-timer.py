@@ -289,7 +289,7 @@ def reviewed_receiver(revision, number, remote, bundle):
     bundle.mkdir(mode=0o700)
     tree = api(f"repos/arthexis/gway-remote/contents/scripts?ref={remote}")
     reviewed = {row["name"]: row["sha"] for row in tree if row["type"] == "file"}
-    for name in (*RECEIVER_FILES, RECEIVER_PLAY):
+    for name in (*RECEIVER_FILES, RECEIVER_PLAY, "retire-box-proposal.py"):
         file_digest(source / name)
         data = (source / name).read_bytes()
         if hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != reviewed[name]:
