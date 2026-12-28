@@ -193,7 +193,7 @@ class OwnerTests(TestCase):
             def order():
                 return owner.central_once(box, gate, "e"*40, "42")
             self.assertEqual(order(), "done")
-            self.assertEqual(approve.call_count, 2)
+            self.assertEqual(approve.call_count, 3)
             self.assertGreaterEqual(approve.call_args.kwargs["after"], box.DISPATCH.stat().st_ctime)
             self.assertEqual(grant.call_args.args[-1], pins["operational_policy_sha256"])
             self.assertEqual(grant.call_args.args[3]["selection_sha256"], pins["selection_sha256"])
@@ -208,9 +208,50 @@ class OwnerTests(TestCase):
                 order()
             grant.side_effect = None
             box.DISPATCH.unlink()
-            with self.assertRaises(FileNotFoundError):
+            with self.assertRaisesRegex(owner.ReviewError, "owner-recurring-pair-unavailable"):
                 order()
             start.assert_not_called()
+
+            import hashlib
+            import contextlib
+            source = self.root/"recurring.draft.json"
+            box.FLEET_ROOT = self.root/"fleet"
+            box.PROVIDER = self.root/"provider"
+            box.PROVIDER.write_bytes(b"fixture")
+            box.OWNER_PROPOSAL.write_text("{}")
+            box.LIMIT = 65536
+            box._node_scope.side_effect = lambda doc: contextlib.nullcontext()
+            box.coordinator.card.media.local_node.return_value = "gway-001"
+            template = dict(review=dict(mode="manual"), selection={}, enrollment={})
+            raw = json.dumps(dict(schema_version=3, modes=["manual"], template=template))
+            source.write_text(json.dumps({"site.py":"fixture", "recovery-dispatch.json":raw}))
+            source.chmod(0o600)
+            box.validate_recurring.return_value = template
+            box._component_bytes.return_value = {"site": b"fixture"}
+            pins["dispatch_sha256"] = hashlib.sha256(raw.encode()).hexdigest()
+            with patch.object(owner, "approval", return_value="provision-unit"), \
+                 patch.object(owner, "protected", side_effect=AssertionError):
+                with self.assertRaises(ValueError):
+                    order()
+            for method in (box._validate, box._match_distribution, box._pilot_target):
+                method.side_effect = ValueError("rejected")
+                with self.assertRaises(ValueError):
+                    order()
+                method.side_effect = None
+                self.assertFalse(box.DISPATCH.exists())
+            with patch.object(owner, "approval", side_effect=["start-once","start-once","delegated-once"]):
+                with self.assertRaises(ValueError):
+                    order()
+            self.assertFalse(box.DISPATCH.exists())
+            start.assert_not_called()
+            self.assertEqual(order(), "done")
+            self.assertEqual(box.DISPATCH.read_text(), raw)
+            self.assertEqual(box.DISPATCH.stat().st_mode & 0o777, 0o600)
+            start.assert_called_once()
+            box.PILOT_STATE.mkdir()
+            with self.assertRaises(ValueError):
+                order()
+            start.assert_called_once()
 
     def test_local_policy_and_exact_one_attempt(self):
         import contextlib
