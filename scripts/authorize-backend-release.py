@@ -24,7 +24,9 @@ def authorize(env, checkout, get=read):
     target, requested = env.get("TARGET_SHA", ""), env.get("REQUESTED_SHA", "")
     attempt = env.get("GITHUB_RUN_ATTEMPT", "")
     mode = env.get("REQUESTED_MODE", "deploy")
-    require(mode in ("deploy", "inspect"))
+    correlation = env.get("REQUESTED_CORRELATION", "")
+    require(mode in ("deploy", "inspect", "finish-original"))
+    require(bool(re.fullmatch("[0-9a-f]{64}", correlation)) if mode == "finish-original" else not correlation)
     require(env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_REPOSITORY") == REPO
             and env.get("GITHUB_ACTOR") == "arthexis"

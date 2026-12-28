@@ -39,7 +39,7 @@ remain available through the explicit operator recovery procedures.
 | Journal phase | Permitted recovery |
 | --- | --- |
 | Prepared | Prove the original pointer, releases, units, processes and loopback health. Compensate only same-token fences with exact membership. |
-| Compatible | Verify compatibility and absence of a primary fence. Restore the original runtime without freezing or thawing admission. |
+| Compatible | Verify compatibility and absence of a primary fence. If the original pointer and unit bytes are already selected, verify both live services and archive without restarting. Otherwise restore the original runtime without freezing or thawing admission. |
 | Frozen | Require the owned gate and drain evidence. Restore the previous pointer and unit bytes, restart both services and verify health before thaw. |
 | Verified | Recheck the selected revision and service evidence. Complete a pending owned thaw or confirm release without restarting or reacquiring a fence. |
 
@@ -81,6 +81,14 @@ journal selection, manifests, units, service processes, loopback health and
 matching fence ownership. This is observational evidence. An unavailable
 fence or blocked lock cannot establish a clear gate. The last invocation's
 fixed error vocabulary omits raw journal messages and tokens.
+
+If the inspected compatible journal still selects the healthy original
+runtime, mode finish-original takes its recovery_correlation from the
+inspection report. It runs only on Watchtower and uses the same exact
+revision and CI authorization. Under the existing locks, the stager checks
+the correlation, previous pointer, unit bytes, manifests, processes, health
+and absence of a fence. Any disagreement blocks the action. This mode never
+restarts services, switches the release or deploys to either host.
 
 ## Validation boundary
 

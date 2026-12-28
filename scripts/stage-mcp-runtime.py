@@ -853,7 +853,7 @@ def inspect_watchtower(prefix, unit_root, config):
     return report
 
 
-def reconcile_watchtower(prefix, unit_root):
+def reconcile_watchtower(prefix, unit_root, *, original_correlation=None):
     """Caller holds deploy.lock. Keep the runtime lock through verification."""
     with transition_lock(prefix):
         record = read_journal(prefix)
@@ -861,6 +861,12 @@ def reconcile_watchtower(prefix, unit_root):
             return False
         if not record.get("supervised") or set(record["units"]) != set(UNIT_MODULES):
             raise RuntimeError("unsupervised transition requires operator review")
+        if original_correlation is not None:
+            if (record["phase"] != "compatible"
+                    or hashlib.sha256(record["token"].encode()).hexdigest() != original_correlation
+                    or current_revision(prefix) != record["previous"]
+                    or snapshot_units(unit_root) != record["units"]):
+                raise RuntimeError("inspected original no longer matches")
         print("watchtower_recovery_phase", record["phase"], flush=True)
         if record["phase"] == "prepared":
             recover_prepared_locked(prefix, record, unit_root)
@@ -876,6 +882,15 @@ def reconcile_watchtower(prefix, unit_root):
             return True
         revision = record["previous"]
         retain_journal(prefix, ".runtime-recovery-receipts")
+        if (record["phase"] == "compatible" and current_revision(prefix) == revision
+                and snapshot_units(unit_root) == record["units"]):
+            # The original runtime may have stayed live or already been
+            # restored. The same finish path proves manifests, processes,
+            # HTTP health and absence of fences before archiving.
+            transition_locked(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
+            return True
+        if original_correlation is not None:
+            raise RuntimeError("inspected original changed during recovery")
         transition_locked(prefix, "rollback", revision, token, unit_root=unit_root)
         print("watchtower_recovery_step restored_pointer_and_units", flush=True)
         try:
@@ -1592,6 +1607,7 @@ def main():
     parser.add_argument("--recover-abandoned-preparation", action="store_true")
     parser.add_argument("--reconcile-watchtower", action="store_true")
     parser.add_argument("--inspect-watchtower", action="store_true")
+    parser.add_argument("--finish-watchtower-original", metavar="CORRELATION_SHA256")
     parser.add_argument("--supervised", action="store_true")
     parser.add_argument("--supervised-deploy", action="store_true")
     parser.add_argument("--prefix", type=Path, default=Path("/opt/gway-mcp"))
@@ -1605,6 +1621,25 @@ def main():
     parser.add_argument("--maintenance-transition", action="store_true",
                         help="explicitly authorize an incompatible runtime transition")
     args = parser.parse_args()
+    if args.finish_watchtower_original is not None:
+        correlation = args.finish_watchtower_original
+        if (os.geteuid() != 0 or args.prefix != WATCHTOWER_ROOT
+                or len(sys.argv) != 3 or not re.fullmatch(r"[0-9a-f]{64}", correlation)):
+            parser.error("standalone Watchtower original recovery requires the inspected correlation")
+        try:
+            lock, uid = configured_deployment_lock(Path("/etc/gway-remote/watchtower-recovery.json"))
+            with existing_deployment_lock(lock, uid):
+                finished = reconcile_watchtower(WATCHTOWER_ROOT, UNIT_ROOT,
+                                               original_correlation=correlation)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError):
+            print("Watchtower original recovery unresolved; retained evidence requires inspection",
+                  file=sys.stderr)
+            raise SystemExit(1) from None
+        if not finished:
+            print("Watchtower original recovery found no journal", file=sys.stderr)
+            raise SystemExit(1)
+        print("Watchtower verified original recovery archived")
+        return
     if args.inspect_watchtower:
         if (os.geteuid() != 0 or args.prefix != WATCHTOWER_ROOT or len(sys.argv) != 2):
             parser.error("standalone Watchtower inspection requires the existing administrator")
