@@ -8,26 +8,15 @@ from __future__ import annotations
 import re
 import subprocess
 
-from .manual_deploy_policy import validate_deployment
+from .manual_deploy_policy import validated_recipe
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
-# Recipes must be installed root-owned by Ansible; caller cannot choose a path.
-RECIPES = {
-    ("arthexis/ocpp-reports", "gway-001"): (
-        "/usr/local/libexec/gway-deploy-ocpp-reports-gway-001",),
-    ("arthexis/ocpp-reports", "ocpp-abb-1"): (
-        "/usr/local/libexec/gway-deploy-ocpp-reports-ocpp-abb-1",),
-}
 
 
 def recipe_argv(repository, node, sha):
-    validate_deployment(repository, node, sha)
+    recipe = validated_recipe(repository, node, sha)
     if type(sha) is not str or not _SHA.fullmatch(sha):
         raise ValueError("immutable SHA required")
-    try:
-        recipe = RECIPES[(repository, node)]
-    except KeyError:
-        raise PermissionError("no installed deployment recipe") from None
     return [*recipe, sha]
 
 

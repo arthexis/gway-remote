@@ -26,25 +26,31 @@ def quality_repository(application, node):
     return QUALITY_APPLICATIONS[application]
 
 
-# Legacy pilot only. The broker must enforce this independently of node_exec.
-MANUAL_DEPLOY_TARGETS = {
-    "gway-001": frozenset({"arthexis/ocpp-reports"}),
-    "ocpp-abb-1": frozenset({"arthexis/ocpp-reports"}),
+# Only explicit entries here authorize pilot targets. Never discover paths.
+# Recipes must be installed root-owned by Ansible; caller cannot choose a path.
+_APPROVED_RECIPES = {
+    ("arthexis/ocpp-reports", "gway-001"): (
+        "/usr/local/libexec/gway-deploy-ocpp-reports-gway-001",),
+    ("arthexis/ocpp-reports", "ocpp-abb-1"): (
+        "/usr/local/libexec/gway-deploy-ocpp-reports-ocpp-abb-1",),
 }
 
 
-def validate_deployment(repository: str, node: str, revision: str = "main") -> dict:
-    """Validate the requested operation before any remote dispatch.
-
-    A later broker must also verify active enrollment, attestation, reachability,
-    immutable SHA resolution and its root-owned deployment authorization.
-    """
+def validated_recipe(repository: str, node: str, revision: str) -> tuple[str, ...]:
+    """Bind the pilot target to its fixed executable at each trust boundary."""
     if type(node) is not str or not DEVICE_RE.fullmatch(node):
         raise ValueError("invalid deployment node")
     if type(repository) is not str or not REPOSITORY_RE.fullmatch(repository):
         raise ValueError("invalid deployment repository")
-    if repository not in MANUAL_DEPLOY_TARGETS.get(node, ()):
+    recipe = _APPROVED_RECIPES.get((repository, node))
+    if recipe is None:
         raise PermissionError("repository is not approved for deployment on node")
     if type(revision) is not str or not REVISION_RE.fullmatch(revision):
         raise ValueError("deployment revision must be main or a full commit SHA")
+    return recipe
+
+
+def validate_deployment(repository: str, node: str, revision: str = "main") -> dict:
+    """Keep the broker request separate from local executable paths."""
+    validated_recipe(repository, node, revision)
     return {"node": node, "repository": repository, "revision": revision}
