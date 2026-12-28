@@ -21,3 +21,17 @@ If validation fails, stop before publishing a claim. Restore a compatible,
 reviewed runtime and receiver pair through normal installation. Keep the
 isolated inactive unit. Do not reactivate an old approval path or replace an
 existing claim. A submitted request requires receipt reconciliation first.
+
+## Retiring the standalone proposal installer
+
+Normal publication verifies the new receiver pair before retiring the earlier
+standalone proposal unit and its adapter. Only recognized legacy receiver
+blobs move. The live writer still consumes gway-box-owner-once.service.
+No timer, start, policy edit, grant removal or data cleanup is involved.
+
+Each original moves by rename into its parent's root-only .retired directory
+with suffix .saved. An interrupted manager reload is completed on the next
+installation. A conflicting file requires inspection. For rollback, use the
+saved bytes to verify the original release offline and reinstall a reviewed
+compatible runtime and central receiver through the normal play. Never
+restore delegation entry points into the active path.

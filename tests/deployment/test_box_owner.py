@@ -161,7 +161,7 @@ class ReceiverInstallTests(TestCase):
 
     def test_install_only(self):
         play = (ROOT / "scripts/install-box-receiver.yml").read_text()
-        self.assertEqual(play.count("ansible.builtin."), 5)
+        self.assertEqual(play.count("ansible.builtin."), 6)
         self.assertEqual(play.count("ansible.builtin.assert:"), 2)
         self.assertEqual(play.count("ansible.builtin.debug:"), 1)
         self.assertIn("BOX_OWNER_PROPOSAL {{ (owner_proposal.stdout | from_json).status }}", play)
@@ -188,6 +188,11 @@ class ReceiverInstallTests(TestCase):
             for name in files:
                 shutil.copyfile(ROOT / "scripts" / name, root / name)
 
+            # Never call the production system manager from a play fixture.
+            (root / "retire-box-proposal.py").write_text(
+                "import sys, pathlib\n"
+                "assert (pathlib.Path(__file__).parent/'receiver'/sys.argv[1]/'box-owner.py').is_file()\n"
+                "print('unchanged')\n")
             first = root / "box.yml"
 
             def run(revision, status="unchanged", admitted=False):
@@ -214,3 +219,88 @@ class ReceiverInstallTests(TestCase):
                 for name in files:
                     self.assertEqual((dest / name).read_bytes(), (root / name).read_bytes())
                     self.assertEqual((dest / name).stat().st_mode & 0o777, 0o644)
+
+
+class RetirementTests(TestCase):
+    def setUp(self):
+        m = self.m = load("retire-box-proposal.py")
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = root = Path(tmp.name).resolve()
+        self.source = ROOT / "scripts"
+        self.rev = "d"*40
+        self.base = base = root/"opt/gway-box-owner"
+        current = base/self.rev
+        current.mkdir(parents=True)
+        for name in ("box-owner.py", "deploy-gway-box-timer.py"):
+            (current/name).write_bytes((self.source/name).read_bytes())
+        self.old = base/("e"*40)/"box-owner.py"
+        self.old.parent.mkdir()
+        self.old.write_bytes(b"legacy")
+        m.RETIRED = {m.blob(b"legacy")}
+        self.unit = root/"etc/systemd/system"/m.UNIT
+        self.unit.parent.mkdir(parents=True)
+        self.unit.write_bytes(m.FRAGMENT)
+        self.adapter = root/"opt/gway-box-owner-review"/m.REV/"proposal.py"
+        self.adapter.parent.mkdir(parents=True)
+        self.adapter.write_bytes(b"adapter")
+        self.marker = root/"etc/gway-box/owner-proposal-approval.json"
+        self.marker.parent.mkdir()
+        self.marker.write_text(json.dumps(dict(node="gway-001", revision=m.REV,
+            operation="stage-001-owner-proposal-v1",
+            adapter_sha256=m.hashlib.sha256(b"adapter").hexdigest())))
+        self.loaded = True
+        self.busy = False
+        self.reloads = 0
+        m.ctl = self.control
+
+    def control(self, action, *args):
+        if action == "daemon-reload":
+            self.reloads += 1
+            self.loaded = self.unit.exists()
+            return ""
+        self.assertEqual(action, "show")
+        unit = args[-1]
+        loaded = unit != self.m.UNIT or self.loaded
+        return ("ActiveState=inactive\nDropInPaths=\nRequiredBy=\nWantedBy=\nTriggeredBy=\n"
+                "UnitFileState=static\nJob=" + ("17" if self.busy else "") + "\n" +
+                ("LoadState=loaded\nFragmentPath=/etc/systemd/system/" + unit
+                 if loaded else "LoadState=not-found\nFragmentPath="))
+
+    def migrate(self):
+        return self.m.retire(self.root, self.rev, self.source)
+
+    def test_reinstall_and_rollback_bytes(self):
+        files = {p:p.read_bytes() for p in (self.unit, self.adapter, self.old)}
+        marker = self.marker.read_bytes()
+        self.assertTrue(self.migrate())
+        self.assertFalse(self.migrate())
+        self.assertEqual(self.reloads, 1)
+        self.assertEqual(self.marker.read_bytes(), marker)
+        for path, original in files.items():
+            self.assertFalse(path.exists())
+            self.assertEqual((path.parent/".retired"/(path.name+".saved")).read_bytes(), original)
+        self.assertTrue((self.base/self.rev/"box-owner.py").exists())
+
+    def test_interrupted_before_reload(self):
+        self.m.save(self.root, self.unit)
+        self.assertTrue(self.migrate())
+        self.assertFalse(self.loaded)
+        self.assertFalse(self.migrate())
+
+    def test_conflict_or_busy_changes_nothing(self):
+        self.busy = True
+        with self.assertRaises(ValueError):
+            self.migrate()
+        self.busy = False
+        self.unit.write_bytes(b"local override")
+        with self.assertRaises(ValueError):
+            self.migrate()
+        self.unit.write_bytes(self.m.FRAGMENT)
+        self.old.unlink()
+        self.old.symlink_to(self.marker)
+        with self.assertRaises(ValueError):
+            self.migrate()
+        self.assertTrue(self.unit.exists())
+        self.assertTrue(self.adapter.exists())
+        self.assertEqual(self.reloads, 0)

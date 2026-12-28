@@ -294,7 +294,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
                 return {"commit": {"sha": rev}}
             self.assertEqual(endpoint, "repos/arthexis/gway-remote/contents/scripts?ref=" + rev)
             rows = []
-            for name in (*box.RECEIVER_FILES, box.RECEIVER_PLAY):
+            for name in (*box.RECEIVER_FILES, box.RECEIVER_PLAY, "retire-box-proposal.py"):
                 data = (ROOT / "scripts" / name).read_bytes()
                 rows.append(dict(type="file", name=name,
                                  sha=box.hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()))
