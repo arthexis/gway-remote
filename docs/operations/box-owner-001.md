@@ -1,6 +1,6 @@
 # Box 001 archive with Remote initial node authority
 
-Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #196 (07efac197434a0212a8108dc2f93c57635302483) accepts the fixed administrative operations below.
+Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #197 (955c98c638db1af24b200cc4e38d6d75420755a7) accepts the fixed administrative operations below.
 
 * The receiver's --archive-check validates the pinned release, private input identities, power component availability, request-relative deadline and exact card metadata. It publishes nothing. Device custody and capacity remain pending.
 * --start-once repeats those checks, exclusively publishes a local one-use claim and hands the matching bounded record to the static owner unit. The receiver never accepts a caller-controlled path, node, command, profile, target or grant. A submitted result is not a completed copy.
@@ -43,3 +43,5 @@ The 40-file closure includes digest-named public archive power and custody modul
 `--archive-custody-check` runs the selected package, source, and physical custody checks using ordinary mounts on the dedicated burner. The media provider performs read-only filesystem checks and mounts, then unmounts and releases custody. A successful preflight expires with the observation. Starting an archive always repeats admission. The preflight preserves previous claims and terminal receipts.
 
 A new explicit start can reconcile a matching incomplete request with no consumed or pending receipt. The receiver moves the original claim, grant and entire writer state into the root-only terminal-attempts directory. It refuses mismatched, consumed or partially reconciled state. An interrupted migration stops before publication and leaves both the old evidence and archive available for review. A read-only custody check leaves the active slot untouched.
+
+The read-only check uses the same source discovery as the writer before opening the media for writing. It can inspect a terminal consumed attempt without moving receipts or clearing the spent authorization. The archive records that volatile /tmp contents were omitted and keeps the directory's source metadata.
