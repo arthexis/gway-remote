@@ -349,7 +349,11 @@ class ReceiverInstallTests(TestCase):
 
     def test_install_only(self):
         play = (ROOT / "scripts/install-box-receiver.yml").read_text()
-        self.assertEqual(play.count("ansible.builtin."), 3)
+        self.assertEqual(play.count("ansible.builtin."), 5)
+        self.assertEqual(play.count("ansible.builtin.assert:"), 2)
+        self.assertEqual(play.count("ansible.builtin.debug:"), 1)
+        self.assertIn("BOX_OWNER_PROPOSAL {{ (owner_proposal.stdout | from_json).status }}", play)
+        self.assertNotIn("var: owner_proposal", play)
         for part in ("ansible.builtin.assert:", "ansible.builtin.file:",
                      "ansible.builtin.copy:", "force: false", "mode: '0644'"):
             self.assertIn(part, play)
