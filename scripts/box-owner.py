@@ -15,18 +15,18 @@ import sys
 import time
 
 REMOTE = "arthexis/gway-remote"
-BOX = "3cf978a508315ebf3372701f791e0cd1106ae927"
+BOX = "3a0701eab03d8f0ca7080e7cfe7331036e0509e5"
 UNIT = "gway-box-owner-once.service"
 DEST = Path("/etc/systemd/system") / UNIT
 RUNTIME = Path("/opt/gway-box")
 AUTHORITY = Path("/etc/gway-box/recovery-run-authority.json")
 STATE = Path("/var/lib/gway-box-opportunities")
 REVIEW = Path("/etc/gway-box/owner-once-review.json")
-UNIT_BYTES = "[Unit]\nDescription=Box 001 single authorized manual recovery copy\nConditionHost=gway-001\nConditionPathExists=/etc/gway-box/recovery-run-authority.json\n\n[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nPrivateMounts=yes\nStateDirectory=gway-box-owner-once\nStateDirectoryMode=0700\nExecStart=/usr/bin/python3 -IB /opt/gway-box/scripts/recovery-installed.py --owner-once\nTimeoutStartSec=infinity\nRestart=no\n".encode("ascii")
-# Git blob identities from the independent, CI-verified Box #193 tree.
+UNIT_BYTES = "[Unit]\nDescription=Box 001 single authorized manual recovery copy\nConditionHost=gway-001\nConditionPathExists=/etc/gway-box/recovery-run-authority.json\n\n[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nStateDirectory=gway-box-owner-once\nStateDirectoryMode=0700\nExecStart=/usr/bin/python3 -IB /opt/gway-box/scripts/recovery-installed.py --owner-once\nTimeoutStartSec=infinity\nRestart=no\n".encode("ascii")
+# Git blob identities from the independent, CI-verified Box #195 tree.
 BLOBS = {
     "owners/components/root.py": "e569db52f1a7461ed75a5c95b2ed11e08f2ebb9c",
-    "owners/components/media.py": "67f96741397fdbd22c4e2102cc24c52936f0016a",
+    "owners/components/media.py": "a8e1fa8cbb81e34f15d0bcedaf88467e104ecb5f",
     "owners/components/group-adapters.py": "5d14998fc83814cba41cc77a59509ea2e78ed622",
     "scripts/gway-box.py": "ceb893d57af7fdc3ccaf7f88c8114268f1e900b3",
     "scripts/recovery-timer.py": "7df2c4a89b2b1153807669d80b8796fde7ce5f73",
@@ -56,7 +56,7 @@ BLOBS = {
     "scripts/recovery-owner-bridge.py": "bd00ba3d4c6d92bbde09c47d797d062b23385859",
     "scripts/recovery-assembly.py": "15a5fa28d7b164902f4f84c3cae8225bdb2def6e",
     "scripts/recovery-coordinator.py": "a76571570ea7637d498ebe79dd6c86cd456de7f5",
-    "scripts/recovery-installed.py": "56f86925ae3bf2c6e5313770dafa10e6f31d20a8",
+    "scripts/recovery-installed.py": "5867acf3eb6b642946b1a0995bd24e8ecf11b8c2",
     "scripts/recovery-notices.py": "dbe7889c28ace387563e1e67c3585528097a7512",
     "scripts/recovery-audit.py": "0f8e38df426757f1270f7016cacab8a4d6d362a5",
     "scripts/recovery-generation.py": "f128ca9d9cb291bbbe17955805d7764fa34da064",
@@ -153,11 +153,12 @@ def ctl(*args, wait=False):
 def unit_state():
     protected(DEST)
     require(DEST.read_bytes() == UNIT_BYTES)
-    fields = "LoadState,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState,ActiveState,Job"
+    fields = "LoadState,FragmentPath,DropInPaths,NeedDaemonReload,UnitFileState,ActiveState,Job,PrivateMounts,MountFlags"
     state = dict(line.split("=", 1) for line in
                  ctl("show", "--all", "--property=" + fields, UNIT).stdout.splitlines())
     require(state["LoadState"] == "loaded" and state["FragmentPath"] == str(DEST)
             and state["DropInPaths"] == "" and state["NeedDaemonReload"] == "no"
+            and state["PrivateMounts"] == "no" and state["MountFlags"] == ""
             and state["UnitFileState"] == "static" and state["Job"] in ("", "0"))
     return state["ActiveState"]
 
@@ -222,8 +223,56 @@ def archive_once(box, revision, operation):
     return "archive-submitted custody=pending request_id=" + request
 
 
+def archive_custody_check(box, base):
+    """Exercise real admission until read-only custody exits."""
+    require(unit_state() == "inactive")
+    protected(box.PILOT_STATE, directory=True)
+    require(not any(os.path.lexists(box.PILOT_STATE / name)
+                    for name in ("consumed.json", "consumed.json.pending", "terminal.json.pending")))
+    deadline = time.monotonic() + 540
+    phase = "inputs"
+    try:
+        box._pilot_idle()
+        require(box.systemd.verify_legacy_inactive() is True)
+        proposal, raw, policy, enrollment, source = box._archive_inputs()
+        pins = box._archive_pins(proposal, raw, enrollment, source)
+        authority, power = box._archive_components()
+        def guard():
+            enabled(base)
+            power(80000, box.coordinator.supervisor.remaining(deadline))
+            require(box._read(box.POLICY, uid=0, private=True) == raw
+                    and box._parse(box._read(box.OWNER_PROPOSAL, uid=0, private=True)) == proposal)
+            return True
+        phase = "budget"
+        initial = box.coordinator._initial_budget(box._archive_budget(), box.PILOT_STATE,
+                                                  deadline=deadline, window_open=guard)
+        require(all(initial.get(k) is True for k in (
+            "initial_budget_verified", "resource_pressure_clear", "private_staging_storage_verified")))
+        phase = "layout"
+        review = dict(request_id=os.urandom(16).hex(), policy_sha256=pins["operational_policy_sha256"],
+                      selection_sha256=pins["selection_sha256"], enrollment_sha256=pins["erase_enrollment_sha256"],
+                      single_reader=True, disposable_target=True, prior_generation_sha256=None,
+                      target_reserve_bytes=32*1024**2, target_reserve_inodes=8192)
+        bundle, exclusions, _ = box._archive_layout(proposal, policy, enrollment, review)
+        phase = "packages"
+        with box.coordinator.system.hold_debian_packages() as packages:
+            box.coordinator._proof(packages, {}, ("root_package_lock_held",))
+            phase = "source"
+            require(box.coordinator.assembly.base_capture.verify_source_closure(
+                Path("/"), exclusions, guard, deadline))
+            phase = "custody"
+            media = authority(bundle, runtime=box.coordinator)
+            with media["hold_custody"](deadline, guard) as custody:
+                box._pilot_recheck(custody.device, box.coordinator._observe(deadline))
+                custody.recheck()
+        require(guard())
+    except Exception as error:
+        raise ReviewError("archive-custody-" + phase + "-refused " + box.public_reason(error)) from None
+    return "archive-custody-verified read_only=true activation=false"
+
+
 def accept(run_id):
-    require(run_id in ("--archive-check", "--start-once"))
+    require(run_id in ("--archive-check", "--start-once", "--archive-custody-check"))
     require(sys.flags.isolated and sys.dont_write_bytecode and os.getresuid() == (0, 0, 0)
             and socket.gethostname().split(".")[0] == "gway-001")
     here = Path(__file__)
@@ -234,11 +283,14 @@ def accept(run_id):
     enabled(here.parent.parent)
     gate = module(here.with_name("deploy-gway-box-timer.py"))
     require(gate.api("repos/" + REMOTE + "/branches/main")["commit"]["sha"] == revision)
-    gate.verify_release(BOX, 193)
+    gate.verify_release(BOX, 195)
     with stable_runtime():
         enabled(here.parent.parent)
         runtime(gate)
-        return archive_once(module(RUNTIME / "scripts/recovery-installed.py"), revision, run_id)
+        box = module(RUNTIME / "scripts/recovery-installed.py")
+        if run_id == "--archive-custody-check":
+            return archive_custody_check(box, here.parent.parent)
+        return archive_once(box, revision, run_id)
 
 
 def main(argv):

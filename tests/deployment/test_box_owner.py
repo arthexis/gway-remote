@@ -59,7 +59,7 @@ class OwnerTests(TestCase):
                 patch.object(owner, "module", side_effect=[gate,box,gate]), \
                 patch.object(owner, "archive_once", return_value="checked") as action:
             self.assertEqual(owner.accept("--archive-check"), "checked")
-            gate.verify_release.assert_called_once_with(owner.BOX,193)
+            gate.verify_release.assert_called_once_with(owner.BOX,195)
             validate.assert_called_once_with(gate)
             action.assert_called_once_with(box,revision,"--archive-check")
             gate.api.return_value = {"commit":{"sha":"b"*40}}
@@ -129,7 +129,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 193)
+            release = (owner.BOX, 195)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())
@@ -304,3 +304,37 @@ class RetirementTests(TestCase):
         self.assertTrue(self.unit.exists())
         self.assertTrue(self.adapter.exists())
         self.assertEqual(self.reloads, 0)
+
+
+
+class CustodyPreflightTests(TestCase):
+    def test_custody_only_passes_through_read_only_provider(self):
+        from contextlib import nullcontext
+        box = Mock()
+        box.PILOT_STATE = Path("/fixture")
+        box._archive_inputs.return_value = ({}, b"policy", {}, {}, {})
+        box._archive_pins.return_value = dict(operational_policy_sha256="policy",
+            selection_sha256="selection", erase_enrollment_sha256="media")
+        box._archive_layout.return_value = ({}, [], {})
+        provider, power, held = Mock(), Mock(), Mock()
+        custody = Mock(return_value=nullcontext(held))
+        provider.return_value = {"hold_custody": custody}
+        box._archive_components.return_value = provider, power
+        box.coordinator.system.hold_debian_packages.return_value = nullcontext({})
+        box.coordinator._initial_budget.return_value = dict(initial_budget_verified=True,
+            resource_pressure_clear=True, private_staging_storage_verified=True)
+        box.coordinator.assembly.base_capture.verify_source_closure.return_value = True
+        box.systemd.verify_legacy_inactive.return_value = True
+        box._parse.return_value = {}
+        box._read.return_value = b"policy"
+        with patch.object(owner, "unit_state", return_value="inactive"), \
+             patch.object(owner, "protected"), patch.object(owner.os.path, "lexists", return_value=False), \
+             patch.object(owner, "publish") as publish, patch.object(owner, "ctl") as ctl:
+            self.assertEqual(owner.archive_custody_check(box, Path("/fixture")),
+                             "archive-custody-verified read_only=true activation=false")
+        custody.assert_called_once()
+        held.recheck.assert_called_once()
+        box.archive_grant.assert_not_called()
+        box._archive_transfer.assert_not_called()
+        publish.assert_not_called()
+        ctl.assert_not_called()

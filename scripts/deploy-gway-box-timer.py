@@ -30,7 +30,7 @@ JOBS = frozenset({"unit", "offline-integrity", "postgres-offline", "native-resol
 # configuration-supplied path or expand deployment scope dynamically.
 RECOVERY_PLAYBOOK = "packaging/ansible/install-owner-review-001.yml"
 STATIC_UNIT = "packaging/systemd/gway-box-owner-once.service"
-STATIC_UNIT_SHA = "0bb1940683f4b01de47fe8e0aaa616f553695c8ea848c2635abccb0757e0dd1f"
+STATIC_UNIT_SHA = "a788c15dbc49e26751589e52791906eaf328635e67fa7902793ff1c131712c51"
 PROPOSAL_INPUTS = (STATIC_UNIT, "packaging/ansible/install-recovery-runtime.yml",
                    "scripts/compose-recovery-dispatch.py", "scripts/compose-recovery-selection.py",
                    "docs/recovery/gway-001.resources.json", "docs/recovery/gway-001.selection.json",
@@ -77,7 +77,7 @@ ADAPTER = "owners/components/group-adapters.py"
 ADAPTER_SHA = "4843ddbfc0af0a69bbed0fa8c71eb32542aa3b4d8e7c391f3711a41890e42d29"
 ARCHIVE = {
     "owners/components/root.py": "c6e710e1340c6a31f1bfc84bfac98327bec0f8fc66b2098474a32d7be947853c",
-    "owners/components/media.py": "54d66ce396e7b2ee4fd33ef0361bc69aa1e1c3532311e7d4041930e286d9eed1"
+    "owners/components/media.py": "2c9d5d890b48d0aa413047981d4cb17b91b78c5a743bfb565b1ec71b0b1c5a98"
 }
 FILES = RUNTIME_FILES + PROFILE_FILES + (ADAPTER, *ARCHIVE)
 
@@ -255,7 +255,7 @@ def check_installed(checkout, *, target_root=Path("/opt/gway-box"), uid=0, gid=0
     return {"verified_files": len(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
 
 
-RECEIVERS = {"gway-001": ("3cf978a508315ebf3372701f791e0cd1106ae927", 193)}
+RECEIVERS = {"gway-001": ("3a0701eab03d8f0ca7080e7cfe7331036e0509e5", 195)}
 RECEIVER_FILES = ("box-owner.py", "deploy-gway-box-timer.py")
 RECEIVER_PLAY = "install-box-receiver.yml"
 
