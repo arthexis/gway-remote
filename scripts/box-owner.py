@@ -21,7 +21,7 @@ import time
 
 REMOTE = "arthexis/gway-remote"
 WORKFLOW = ".github/workflows/gway-box-owner.yml"
-BOX = "10b2a6b40288b54a4f1a95248db078e52efac36a"
+BOX = "924e02551ee159e1f14f383d5399b422e1f5fea0"
 UNIT = "gway-box-owner-once.service"
 DEST = Path("/etc/systemd/system") / UNIT
 RUNTIME = Path("/opt/gway-box")
@@ -29,8 +29,9 @@ AUTHORITY = Path("/etc/gway-box/recovery-run-authority.json")
 STATE = Path("/var/lib/gway-box-opportunities")
 REVIEW = Path("/etc/gway-box/owner-once-review.json")
 UNIT_BYTES = "[Unit]\nDescription=Box 001 single authorized manual recovery copy\nConditionHost=gway-001\nConditionPathExists=/etc/gway-box/recovery-run-authority.json\n\n[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nStateDirectory=gway-box-owner-once\nStateDirectoryMode=0700\nExecStart=/usr/bin/python3 -IB /opt/gway-box/scripts/recovery-installed.py --owner-once\nTimeoutStartSec=infinity\nRestart=no\n".encode("ascii")
-# Git blob identities from the independent, CI-verified Box #185 tree.
+# Git blob identities from the independent, CI-verified Box #186 tree.
 BLOBS = {
+    "owners/components/group-adapters.py": "5d14998fc83814cba41cc77a59509ea2e78ed622",
     "scripts/gway-box.py": "e78f3b12f53eded17db1d44615a4dec630e49f8c",
     "scripts/recovery-timer.py": "6bed0324cf7766a5cf995436e24768e4230c46a6",
     "scripts/recovery-opportunity.py": "36e83fd022a67e95bd28913b2676f7a994dc74e0",
@@ -59,7 +60,7 @@ BLOBS = {
     "scripts/recovery-owner-bridge.py": "bd00ba3d4c6d92bbde09c47d797d062b23385859",
     "scripts/recovery-assembly.py": "15a5fa28d7b164902f4f84c3cae8225bdb2def6e",
     "scripts/recovery-coordinator.py": "4b2edf646455b028d159c33928be0d2e00a338b3",
-    "scripts/recovery-installed.py": "3bdc510d1af3a267d7923f72e3e3f35c80cf0dc0",
+    "scripts/recovery-installed.py": "1a4843ebe7e33224bc7c9d26e48f1f249949d683",
     "scripts/recovery-notices.py": "dbe7889c28ace387563e1e67c3585528097a7512",
     "scripts/recovery-audit.py": "0f8e38df426757f1270f7016cacab8a4d6d362a5",
     "scripts/recovery-generation.py": "f128ca9d9cb291bbbe17955805d7764fa34da064",
@@ -118,9 +119,9 @@ def approval(read, run_id, revision, now, *, after=0):
 
 
 def runtime(gate):
-    require(set(gate.FILES) == set(BLOBS) and len(BLOBS) == 37)
+    require(set(gate.FILES) == set(BLOBS) and len(BLOBS) == 38)
     for name, expected in BLOBS.items():
-        path = RUNTIME / name
+        path = RUNTIME / gate.installed_relative(name)
         protected(path)
         gate.file_digest(path, installed=True)
         data = path.read_bytes()
@@ -454,6 +455,38 @@ def local_confirmation(prompt):
     return sys.stdin.readline(32).rstrip("\n")
 
 
+def central_once(box, gate, revision, run_id):
+    """One fresh owner workflow for a pre-existing, validated local distribution."""
+    base = Path(__file__).parent.parent
+    def inputs():
+        enabled(base)
+        require(not any(os.path.lexists(p) for p in
+                        (REVIEW, CANDIDATE, DELEGATION, AUTHORITY, box.PILOT_STATE)))
+        stamps = []
+        for path in (box.OWNER_PROPOSAL, box.DISPATCH, box.POLICY):
+            protected(path)
+            st = path.lstat()
+            require(stat.S_IMODE(st.st_mode) == 0o600)
+            stamps.append((st.st_dev, st.st_ino, st.st_ctime_ns))
+        return stamps
+
+    initial = inputs()
+    cutoff = max(row[2] for row in initial) / 1_000_000_000
+    def validate():
+        require(inputs() == initial and approval(gate.api, run_id, revision, time.time(),
+                                               after=cutoff) == "start-once")
+    validate()
+    pins = box.owner_order()
+    require(set(pins) == {"dispatch_sha256", "selection_sha256", "erase_enrollment_sha256",
+                          "operational_policy_sha256"})
+    now = int(time.time())
+    review = dict(run_id=run_id, scope=SCOPE, valid_until=now + 86400,
+                  **{k: v for k, v in pins.items() if k != "operational_policy_sha256"})
+    grant = reviewed_grant(box, run_id, now, review, pins["operational_policy_sha256"])
+    validate()
+    return start(box, run_id, grant=grant)
+
+
 def accept(run_id):
     require(sys.flags.isolated and sys.dont_write_bytecode and os.getresuid() == (0, 0, 0)
             and socket.gethostname().split(".")[0] == "gway-001")
@@ -474,7 +507,7 @@ def accept(run_id):
     else:
         operation = approval(gate.api, run_id, revision, time.time())
         require(manager == (operation == "delegated-once"))
-    gate.verify_release(BOX, 185)
+    gate.verify_release(BOX, 186)
     with stable_runtime():
         enabled(here.parent.parent)
         runtime(gate)
@@ -487,7 +520,8 @@ def accept(run_id):
         require(approval(gate.api, run_id, revision, time.time()) == operation)
         if operation == "provision-unit":
             return provision()
-        return start(module(RUNTIME / "scripts/recovery-installed.py"), run_id)
+        require(operation == "start-once")
+        return central_once(module(RUNTIME / "scripts/recovery-installed.py"), gate, revision, run_id)
 
 
 def main(argv):
