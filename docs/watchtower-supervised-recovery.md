@@ -82,6 +82,14 @@ matching fence ownership. This is observational evidence. An unavailable
 fence or blocked lock cannot establish a clear gate. The last invocation's
 fixed error vocabulary omits raw journal messages and tokens.
 
+Inspection also projects failed task labels from the last supervised
+deployment invocation. Labels must match static names in the reviewed
+Watchtower playbook tree. Dynamic or unfamiliar labels are omitted. The
+report preserves failure order, including failures before Ansible rescue took
+over, with bounded error codes. When the journal is absent, inspection can
+independently attest the active revision from the selected immutable files,
+both running processes and loopback health.
+
 If the inspected compatible journal still selects the healthy original
 runtime, mode finish-original takes its recovery_correlation from the
 inspection report. It runs only on Watchtower and uses the same exact

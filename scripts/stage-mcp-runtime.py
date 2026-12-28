@@ -738,6 +738,82 @@ def recovery_invocation():
     return report
 
 
+SUPERVISOR_UNIT = "gway-mcp-transaction.service"
+SUPERVISOR_MARKER = r"gway_mcp_transaction ([0-9a-f]{32}) (configuration|admission|checkout|ansible|cleanup|postcheck|complete)"
+
+
+def reviewed_watchtower_task_names():
+    """Only static task labels from the protected checkout can be published."""
+    root = Path(__file__).resolve().parent.parent / "ansible"
+    paths = [root / "playbooks/watchtower-mcp.yml",
+             *sorted((root / "playbooks/tasks/watchtower").glob("mcp-*.yml")),
+             *sorted((root / "roles/gway_remote/tasks").glob("watchtower-mcp-*.yml"))]
+    return {match[1] for path in paths for line in path.read_text().splitlines()
+            if (match := re.fullmatch(r" *- name: ([A-Za-z0-9][A-Za-z0-9 /_-]{0,127})", line))}
+
+
+def supervisor_evidence(lines, attempt, task_names):
+    failures = []
+    task = None
+    phase = None
+    codes = {
+        "Watchtower admission failed without a validated diagnostic": "admission_unclassified",
+        "runtime manifest changed": "manifest_mismatch",
+        "watchtower compatible runtime changed": "compatibility_changed",
+    }
+    for line in lines:
+        marker = re.fullmatch(SUPERVISOR_MARKER, line)
+        if marker:
+            if marker[1] != attempt:
+                raise ValueError("mixed Watchtower supervisor transcript")
+            phase = marker[2]
+            task = None
+        elif phase == "ansible":
+            heading = re.fullmatch(r"TASK \[(.*)\] +\*+", line)
+            if heading:
+                label = heading[1].rsplit(" : ", 1)[-1]
+                task = label if label in task_names else None
+                continue
+            if line.startswith(("fatal: [localhost]: FAILED!", "fatal: [localhost]: UNREACHABLE!")):
+                code = "unreachable" if ": UNREACHABLE!" in line else "task_failed"
+                message = line.partition(" => ")[2]
+                if message.startswith("{"):
+                    try:
+                        payload = json.loads(message)
+                        if isinstance(payload, dict) and isinstance(payload.get("msg"), str):
+                            code = codes.get(payload["msg"], code)
+                            gate = re.fullmatch(r"watchtower_gate (owner|freeze) (owner_mismatch|permission_denied|ledger_busy|ledger_error|helper_timeout|helper_exit_failed)", payload["msg"])
+                            if gate:
+                                code = "gate_" + gate[1] + "_" + gate[2]
+                    except ValueError:
+                        pass
+                failures.append({"task": task, "code": code})
+    return {"attempt": attempt, "phase": phase, "failures": failures[-8:]}
+
+
+def inspect_supervisor():
+    """Read only the last transaction invocation, without copying its log."""
+    def query(argv):
+        return subprocess.run(argv, capture_output=True, text=True, check=True,
+                              timeout=10).stdout
+
+    journal = ["/usr/bin/journalctl", "--no-pager", "_SYSTEMD_UNIT=" + SUPERVISOR_UNIT]
+    found = query([*journal, "--output=json", "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID",
+                   "-n", "1", "--grep=^" + SUPERVISOR_MARKER + "$"])
+    if not found:
+        return {"status": "unavailable"}
+    row = json.loads(found)
+    marker = re.fullmatch(SUPERVISOR_MARKER, row["MESSAGE"])
+    invocation = row["_SYSTEMD_INVOCATION_ID"]
+    if marker is None or not isinstance(invocation, str) or not TOKEN.fullmatch(invocation):
+        return {"status": "unavailable"}
+    lines = query([*journal, "_SYSTEMD_INVOCATION_ID=" + invocation, "--output=cat",
+                   "-n", "250", r"--grep=^(gway_mcp_transaction |TASK \[|fatal: \[)"]).splitlines()
+    report = supervisor_evidence(lines, marker[1], reviewed_watchtower_task_names())
+    report["phase"] = marker[2]
+    return report
+
+
 def inspect_fence(path, table, token, uid):
     """Read committed SQLite state without schema creation or fence operations."""
     import sqlite3
@@ -785,6 +861,11 @@ def inspect_watchtower(prefix, unit_root, config):
     except (OSError, ValueError, subprocess.SubprocessError):
         report["last_invocation"] = {"result": "unavailable"}
 
+    try:
+        report["last_supervisor"] = inspect_supervisor()
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        report["last_supervisor"] = {"status": "unavailable"}
+
     stage = "deployment_lock"
     try:
         lock, uid = configured_deployment_lock(config)
@@ -795,6 +876,19 @@ def inspect_watchtower(prefix, unit_root, config):
                 record = read_journal(prefix)
                 if record is None:
                     report["journal"] = "absent"
+                    stage = "active_runtime"
+                    revision = current_revision(prefix)
+                    report["pointer"] = revision
+                    if revision is None:
+                        report["active_runtime"] = "unavailable"
+                        return report
+                    first = watchtower_release_digest(prefix, revision)
+                    verify_processes(prefix, revision, unit_root)
+                    verify_watchtower_http()
+                    verify_processes(prefix, revision, unit_root)
+                    if watchtower_release_digest(prefix, revision) != first:
+                        raise RuntimeError("runtime drift during inspection")
+                    report["active_runtime"] = "verified"
                     return report
                 report["journal"] = "present"
                 report["correlation_sha256"] = hashlib.sha256(record["token"].encode()).hexdigest()
