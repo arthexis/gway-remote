@@ -1,4 +1,4 @@
-# Box 001 owner handoff for Box #182
+# Box 001 owner handoff for Box #183
 
 The fixed deployment installs the inactive runtime and asks Box to stage
 its private review during that installation. Only the existing owner job on
@@ -16,12 +16,12 @@ alone never means that a unit was installed or a backup was made.
 ## Installation and local acceptance
 
 1. Retain the existing owner-only inactive runtime workflow for the exact
-   Box #182 revision 667b411e75063743625df48cb4e2fe0bdb35f7d0. Confirm its
+   Box #183 revision 0f6188f3889cd96af487d07a06fa71d72cc9914d. Confirm its
    receipt for all 37 files. It must finish before either operation.
 2. The same owner-dispatched installation publishes two inactive files
    from Remote main under /opt/gway-box-owner/<full Remote commit>/ with
    root:root mode 0644. Require receiver_files=2 and receiver_revision
-   matching that commit. Only the explicit 001 and Box #182 pair is enrolled.
+   matching that commit. Only the explicit 001 and Box #183 pair is enrolled.
    Additional nodes or releases require review. The existing Ansible
    invocation now includes a second fixed play. Stop if the owner's
    execution policy does not permit it. Never extend general sudo.
@@ -45,13 +45,13 @@ alone never means that a unit was installed or a backup was made.
 
 * Dispatch gway-box-owner.yml on main with provision-unit. Within 15 minutes
   of the original dispatch, accept its numeric ID locally. This can create
-  only the static gway-box-owner-once.service from #182, using exclusive
+  only the static gway-box-owner-once.service from #183, using exclusive
   publication and daemon-reload. The owner must first confirm no unrelated
   pending manager configuration. A conflicting unit, drop-in or existing
   authority requires owner inspection. No activation occurs. Check static,
   inactive and exact bytes. A partial publication must be reconciled locally.
 * Separately review the full legacy or fleet dispatch under the Box owner's
-  [single-use contract](https://github.com/arthexis/gway-box/blob/667b411e75063743625df48cb4e2fe0bdb35f7d0/docs/recovery/owner-once-001.md).
+  [single-use contract](https://github.com/arthexis/gway-box/blob/0f6188f3889cd96af487d07a06fa71d72cc9914d/docs/recovery/owner-once-001.md).
   Review the operational policy, remaining window, physical card, all
   namespaces, protected source and unlock USB, service recovery, current
   private components, exclusions and every Kindle archive selector. Never
@@ -100,7 +100,7 @@ The exact JSON object has these keys and no others.
 
 * node = gway-001, scope = 001-full-system-complete-kindle-archive-only,
   operation = gway-001-full-kindle-archive-sdb-v1.
-* remote = full reviewed Remote main commit, box = 667b411e75063743625df48cb4e2fe0bdb35f7d0.
+* remote = full reviewed Remote main commit, box = 0f6188f3889cd96af487d07a06fa71d72cc9914d.
 * dispatch_sha256, selection_sha256, erase_enrollment_sha256 as above,
   operational_policy_sha256 for the exact recovery-policy.json bytes.
   These four lowercase SHA-256 pins stay local.
@@ -136,7 +136,7 @@ Box checks still own idle status, profile, source, enrolled card, namespaces,
 holders, capacity, custody and restoration of services. No grant is issued
 for enrollment alone. The existing private claim and consumed/terminal
 receipts remain authoritative. Duplicate delivery cannot launch twice.
-Box #182 supports exactly one pilot, including interrupted attempts. This
+Box #183 supports exactly one pilot, including interrupted attempts. This
 policy cannot reset consumption or authorize a second backup.
 
 Revoke while idle with the protected disabled marker above and withdraw
