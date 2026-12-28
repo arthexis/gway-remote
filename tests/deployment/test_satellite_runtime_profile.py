@@ -170,7 +170,8 @@ class SatelliteRuntimeProfileTests(unittest.TestCase):
         self.patch(maint.socket, "gethostname", lambda: "gway-005")
         self.patch(maint, "live_package", lambda: target if "install" in calls else current)
         self.patch(maint, "fingerprint", lambda: ("unchanged", "unchanged"))
-        self.patch(policy, "allowed_profiles", lambda node: {})
+        profiles = {}
+        self.patch(policy, "allowed_profiles", lambda node: profiles)
         self.patch(policy, "enable_standard", lambda node: calls.append("policy") or True)
         def run(argv, **kw):
             if "install-package-archive.py" in Path(argv[3]).name:
@@ -185,7 +186,7 @@ class SatelliteRuntimeProfileTests(unittest.TestCase):
                 self.assertEqual(source, current)
                 return True
             self.assertEqual(source, target)
-            self.assertEqual(calls, ["install", "policy"])
+            self.assertEqual(calls, ["install"])
             return reply_for(payload)
         self.patch(maint, "run_as", as_user)
         with self.assertRaisesRegex(RuntimeError, "memory controller"):
@@ -195,12 +196,22 @@ class SatelliteRuntimeProfileTests(unittest.TestCase):
         delegated.return_value = True
         self.assertEqual(maint.node_reconcile("gway-005", "c" * 40, apply=False)["phase"], "node-plan")
         self.assertEqual(calls, [])
+        with self.assertRaises(PermissionError):
+            maint.node_reconcile("gway-005", "c" * 40, apply=True)
+        self.assertEqual(calls, [])
+        profiles["standard"] = 300
         report = maint.node_reconcile("gway-005", "c" * 40, apply=True)
-        self.assertEqual(calls, ["install", "policy"])
+        self.assertEqual(calls, ["install"])
+        self.assertFalse(report["policy_changed"])
         self.assertEqual(report["package"], target.name)
+        calls.clear()
+        with mock.patch.object(policy, "allowed_profiles", side_effect=[profiles, {}]):
+            with self.assertRaises(PermissionError):
+                maint.node_reconcile("gway-005", "c" * 40, apply=True)
+        self.assertEqual(calls, ["install"])
         self.assertFalse(report["gateway_verified"])
 
-    def test_gateway_requires_real_remote_profile_before_policy_change(self):
+    def test_gateway_verifies_both_policies_without_writes(self):
         changes = []
         active = self.tmp / ("d" * 40)
         self.patch_module("gway_remote.managed_satellite",
@@ -209,6 +220,7 @@ class SatelliteRuntimeProfileTests(unittest.TestCase):
         self.patch(maint, "run", lambda args, **kw: "gway-mcp")
         self.patch(policy, "enable_standard", lambda node: changes.append(node) or True)
         self.patch(maint, "run_as", lambda user, source, code, payload:
+                   {"standard": 300} if isinstance(payload, str) else
                    {**reply_for(payload), "memory_profile_version": 2})
         with self.assertRaises(RuntimeError):
             maint.gateway_reconcile("gway-005", active.name)
@@ -219,19 +231,70 @@ class SatelliteRuntimeProfileTests(unittest.TestCase):
             if isinstance(payload, str):
                 return {"standard": 300}
             return reply_for(payload)
+        for missing in ({}, {"standard": 600}, {"extended": 300}):
+            with mock.patch.object(maint, "run_as", return_value=missing) as probe:
+                with self.assertRaises(PermissionError):
+                    maint.gateway_reconcile("gway-005", active.name, preflight=True)
+                probe.assert_called_once()
+        with mock.patch.object(maint, "run_as", wraps=good) as probe:
+            plan = maint.gateway_reconcile("gway-005", active.name, preflight=True)
+            self.assertFalse(plan["gateway_verified"])
+            probe.assert_called_once()
+            self.assertIn("require_execution(", probe.call_args.args[2])
+        def revoked(user, source, code, payload):
+            if isinstance(payload, str):
+                return next(policies)
+            return reply_for(payload)
+        policies = iter(({"standard": 300}, {}))
+        with mock.patch.object(maint, "run_as", revoked), self.assertRaises(PermissionError):
+            maint.gateway_reconcile("gway-005", active.name)
         self.patch(maint, "run_as", good)
         report = maint.gateway_reconcile("gway-005", active.name)
-        self.assertEqual(changes, ["gway-005"])
+        self.assertEqual(changes, [])
+        self.assertFalse(report["policy_changed"])
+        self.assertFalse(maint.gateway_reconcile("gway-005", active.name)["policy_changed"])
         self.assertEqual(report["remote_capability"]["profile_version"], 3)
         self.assertFalse(report["terminal_execution_verified"])
 
-        # The policy file can commit while a different runtime goes live.
-        revisions = iter((active, active, self.tmp / ("e" * 40)))
+        # The runtime can change during the final read.
+        revisions = iter((active, active, active, self.tmp / ("e" * 40)))
         self.patch_module("gway_remote.managed_satellite",
                           types.SimpleNamespace(_gateway_probe_source=lambda: next(revisions)))
         with self.assertRaisesRegex(RuntimeError, "runtime changed during policy verification"):
             maint.gateway_reconcile("gway-005", active.name)
-        self.assertEqual(changes, ["gway-005", "gway-005"])
+        self.assertEqual(changes, [])
+
+    def test_gateway_plan_entrypoint_checks_live_eligibility_and_policy(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout, redirect_stderr
+        active = self.tmp / ("d" * 40)
+        self.patch_module("gway_remote.managed_satellite",
+                          types.SimpleNamespace(_gateway_probe_source=lambda: active))
+        self.patch(maint.socket, "gethostname", lambda: "watchtower")
+        self.patch(maint, "verify_source", lambda revision: None)
+        self.patch(maint, "run", lambda args, **kw: "gway-mcp")
+        def simulate(user, source, code, payload):
+            self.assertEqual((user, source, payload), ("gway-mcp", active, "gway-005"))
+            with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), redirect_stdout(io.StringIO()) as out:
+                exec(code, {"sys": sys, "json": json})
+            return json.loads(out.getvalue())
+        self.patch(maint, "run_as", simulate)
+        pin = types.SimpleNamespace(node="gway-005", wireguard_address="10.0.0.5")
+        row = dict(node=pin.node, address=pin.wireguard_address, registered=True,
+                   identity_verified=True, reachable="reachable", execute_eligible=True)
+        with (mock.patch.object(sys, "argv", ["test", "gateway-plan", pin.node, active.name]),
+              mock.patch("gway_remote.watchtower_exec_service.configured_transports",
+                         return_value={pin.node: types.SimpleNamespace(node=pin)}),
+              mock.patch("gway_remote.node_registry_inventory.load", return_value={"nodes": [row]}),
+              mock.patch.object(policy, "allowed_profiles", return_value={"standard": 300}),
+              mock.patch.object(policy, "enable_standard") as write,
+              redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO())):
+            self.assertEqual(maint.main(), 0)
+            self.assertEqual(json.loads(output.getvalue())["phase"], "gateway-plan")
+            row["execute_eligible"] = False
+            self.assertEqual(maint.main(), 2)
+            write.assert_not_called()
 
     def test_workflow_is_explicit_reviewed_fixed_and_independent(self):
         wf = (ROOT / ".github/workflows/satellite-runtime-profile.yml").read_text()
@@ -241,6 +304,15 @@ class SatelliteRuntimeProfileTests(unittest.TestCase):
                        "StrictHostKeyChecking=yes", "UpdateHostKeys=no",
                        "runs-on: [self-hosted, Linux, watchtower]"):
             self.assertIn(marker, wf)
+        preflight, rest = wf.split("  satellite:\n")
+        satellite, gateway = rest.split("  gateway:\n")
+        self.assertIn("sh gateway-plan", preflight)
+        self.assertIn("needs: [admission, preflight]", satellite)
+        self.assertIn("inputs.phase == 'node-apply' && needs.preflight.result == 'success'", satellite)
+        self.assertIn("needs: [admission, satellite]", gateway)
+        self.assertIn("inputs.phase == 'node-apply' && needs.satellite.result == 'success'", gateway)
+        self.assertIn("sh gateway-apply", gateway)
+        self.assertNotIn("enable_standard", Path(maint.__file__).read_text())
         for marker in ("push:", "StrictHostKeyChecking=no", "UserKnownHostsFile=/dev/null"):
             self.assertNotIn(marker, wf)
         self.assertIn("gway-exec-[0-9a-f]{32}", shell)
