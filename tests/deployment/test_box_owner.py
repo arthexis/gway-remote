@@ -169,6 +169,49 @@ class OwnerTests(TestCase):
         self.assertFalse(owner.AUTHORITY.exists())
 
 
+    def test_single_central_order_binds_both_private_inputs(self):
+        from contextlib import ExitStack
+        box = self.box()
+        box.OWNER_PROPOSAL = self.root/"proposal"
+        box.DISPATCH = self.root/"dispatch"
+        box.POLICY = self.root/"policy"
+        for path in (box.OWNER_PROPOSAL, box.DISPATCH, box.POLICY):
+            path.write_bytes(b"fixture")
+            path.chmod(0o600)
+        pins = dict(dispatch_sha256="a"*64, selection_sha256="b"*64,
+                    erase_enrollment_sha256="c"*64, operational_policy_sha256="d"*64)
+        box.owner_order.return_value = pins
+        gate = Mock()
+        with ExitStack() as stack:
+            for k in ("REVIEW", "CANDIDATE", "DELEGATION", "AUTHORITY"):
+                stack.enter_context(patch.object(owner, k, self.root/k))
+            stack.enter_context(patch.object(owner, "protected"))
+            stack.enter_context(patch.object(owner, "enabled"))
+            approve = stack.enter_context(patch.object(owner,"approval",return_value="start-once"))
+            grant = stack.enter_context(patch.object(owner,"reviewed_grant",return_value={"bounded":True}))
+            start = stack.enter_context(patch.object(owner,"start",return_value="done"))
+            def order():
+                return owner.central_once(box, gate, "e"*40, "42")
+            self.assertEqual(order(), "done")
+            self.assertEqual(approve.call_count, 2)
+            self.assertGreaterEqual(approve.call_args.kwargs["after"], box.DISPATCH.stat().st_ctime)
+            self.assertEqual(grant.call_args.args[-1], pins["operational_policy_sha256"])
+            self.assertEqual(grant.call_args.args[3]["selection_sha256"], pins["selection_sha256"])
+            start.assert_called_once_with(box, "42", grant={"bounded":True})
+            start.reset_mock()
+            approve.return_value = "provision-unit"
+            with self.assertRaises(ValueError):
+                order()
+            approve.return_value = "start-once"
+            grant.side_effect = lambda *_: box.DISPATCH.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                order()
+            grant.side_effect = None
+            box.DISPATCH.unlink()
+            with self.assertRaises(FileNotFoundError):
+                order()
+            start.assert_not_called()
+
     def test_local_policy_and_exact_one_attempt(self):
         import contextlib
         import hashlib

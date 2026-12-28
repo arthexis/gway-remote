@@ -454,6 +454,38 @@ def local_confirmation(prompt):
     return sys.stdin.readline(32).rstrip("\n")
 
 
+def central_once(box, gate, revision, run_id):
+    """One fresh owner workflow for a pre-existing, validated local distribution."""
+    base = Path(__file__).parent.parent
+    def inputs():
+        enabled(base)
+        require(not any(os.path.lexists(p) for p in
+                        (REVIEW, CANDIDATE, DELEGATION, AUTHORITY, box.PILOT_STATE)))
+        stamps = []
+        for path in (box.OWNER_PROPOSAL, box.DISPATCH, box.POLICY):
+            protected(path)
+            st = path.lstat()
+            require(stat.S_IMODE(st.st_mode) == 0o600)
+            stamps.append((st.st_dev, st.st_ino, st.st_ctime_ns))
+        return stamps
+
+    initial = inputs()
+    cutoff = max(row[2] for row in initial) / 1_000_000_000
+    def validate():
+        require(inputs() == initial and approval(gate.api, run_id, revision, time.time(),
+                                               after=cutoff) == "start-once")
+    validate()
+    pins = box.owner_order()
+    require(set(pins) == {"dispatch_sha256", "selection_sha256", "erase_enrollment_sha256",
+                          "operational_policy_sha256"})
+    now = int(time.time())
+    review = dict(run_id=run_id, scope=SCOPE, valid_until=now + 86400,
+                  **{k: v for k, v in pins.items() if k != "operational_policy_sha256"})
+    grant = reviewed_grant(box, run_id, now, review, pins["operational_policy_sha256"])
+    validate()
+    return start(box, run_id, grant=grant)
+
+
 def accept(run_id):
     require(sys.flags.isolated and sys.dont_write_bytecode and os.getresuid() == (0, 0, 0)
             and socket.gethostname().split(".")[0] == "gway-001")
@@ -487,7 +519,8 @@ def accept(run_id):
         require(approval(gate.api, run_id, revision, time.time()) == operation)
         if operation == "provision-unit":
             return provision()
-        return start(module(RUNTIME / "scripts/recovery-installed.py"), run_id)
+        require(operation == "start-once")
+        return central_once(module(RUNTIME / "scripts/recovery-installed.py"), gate, revision, run_id)
 
 
 def main(argv):
