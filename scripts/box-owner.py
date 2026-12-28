@@ -15,7 +15,7 @@ import sys
 import time
 
 REMOTE = "arthexis/gway-remote"
-BOX = "ab58cebee58deb89504920f36ed57a5771f0344e"
+BOX = "2d7ff5a8f91ac7bee3654082bad1b823bc5e07a1"
 UNIT = "gway-box-owner-once.service"
 DEST = Path("/etc/systemd/system") / UNIT
 RUNTIME = Path("/opt/gway-box")
@@ -23,7 +23,7 @@ AUTHORITY = Path("/etc/gway-box/recovery-run-authority.json")
 STATE = Path("/var/lib/gway-box-opportunities")
 REVIEW = Path("/etc/gway-box/owner-once-review.json")
 UNIT_BYTES = "[Unit]\nDescription=Box 001 single authorized manual recovery copy\nConditionHost=gway-001\nConditionPathExists=/etc/gway-box/recovery-run-authority.json\n\n[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nStateDirectory=gway-box-owner-once\nStateDirectoryMode=0700\nExecStart=/usr/bin/python3 -IB /opt/gway-box/scripts/recovery-installed.py --owner-once\nTimeoutStartSec=infinity\nRestart=no\n".encode("ascii")
-# Git blob identities from the independent, CI-verified Box #198 tree.
+# Git blob identities from the independent, CI-verified Box #199 tree.
 BLOBS = {
     "owners/components/root.py": "e569db52f1a7461ed75a5c95b2ed11e08f2ebb9c",
     "owners/components/media.py": "a8e1fa8cbb81e34f15d0bcedaf88467e104ecb5f",
@@ -56,7 +56,7 @@ BLOBS = {
     "scripts/recovery-owner-bridge.py": "bd00ba3d4c6d92bbde09c47d797d062b23385859",
     "scripts/recovery-assembly.py": "15a5fa28d7b164902f4f84c3cae8225bdb2def6e",
     "scripts/recovery-coordinator.py": "a76571570ea7637d498ebe79dd6c86cd456de7f5",
-    "scripts/recovery-installed.py": "360e2bdeac8789c9a598e4ed99c0beb97b918f81",
+    "scripts/recovery-installed.py": "6d3f8dc59cb68a68aabf0a46a6d3bb5cac801128",
     "scripts/recovery-notices.py": "dbe7889c28ace387563e1e67c3585528097a7512",
     "scripts/recovery-audit.py": "0f8e38df426757f1270f7016cacab8a4d6d362a5",
     "scripts/recovery-generation.py": "f128ca9d9cb291bbbe17955805d7764fa34da064",
@@ -186,7 +186,6 @@ def archive_previous(box, claim, after_incomplete=None):
     require(unit_state() == "inactive")
     require(all(os.path.lexists(path) for path in paths)
             and os.path.lexists(box.PILOT_STATE / "terminal.json"))
-    box._pilot_idle()
     box._archive_inputs()
     protected(box.PILOT_STATE, directory=True)
     require(not any(os.path.lexists(box.PILOT_STATE / name) for name in
@@ -253,7 +252,7 @@ def archive_once(box, revision, operation, after_incomplete=None):
                 phase = {"_archive_policy":"policy", "_archive_selection":"selectors",
                          "_archive_absences":"omissions", "_archive_components":"components",
                          "_archive_window":"deadline", "archive_device_inputs":"media",
-                         "_pilot_idle":"activity", "_pilot_target":"media"}.get(
+                         "_pilot_target":"media"}.get(
                              frame.f_code.co_name, phase)
             trace = trace.tb_next
         raise ReviewError("archive-check-refused-" + phase) from None
@@ -289,7 +288,6 @@ def archive_custody_check(box, base):
     deadline = time.monotonic() + 540
     phase = "inputs"
     try:
-        box._pilot_idle()
         require(box.systemd.verify_legacy_inactive() is True)
         proposal, raw, policy, enrollment, source = box._archive_inputs()
         pins = box._archive_pins(proposal, raw, enrollment, source)
@@ -325,7 +323,7 @@ def archive_custody_check(box, base):
             phase = "custody"
             media = authority(bundle, runtime=box.coordinator)
             with media["hold_custody"](deadline, guard) as custody:
-                box._pilot_recheck(custody.device, box.coordinator._observe(deadline))
+                box._pilot_target(custody.device, box.coordinator._observe(deadline))
                 custody.recheck()
         require(guard())
     except Exception as error:
@@ -347,7 +345,7 @@ def accept(run_id, after_incomplete=None):
     enabled(here.parent.parent)
     gate = module(here.with_name("deploy-gway-box-timer.py"))
     require(gate.api("repos/" + REMOTE + "/branches/main")["commit"]["sha"] == revision)
-    gate.verify_release(BOX, 198)
+    gate.verify_release(BOX, 199)
     with stable_runtime(mutate=run_id == "--start-once"):
         enabled(here.parent.parent)
         runtime(gate)
