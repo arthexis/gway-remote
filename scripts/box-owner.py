@@ -177,10 +177,11 @@ class ReviewError(Exception):
     """Fixed operator guidance only."""
 
 
-def archive_previous(box, claim):
-    """Move a matched terminal, pre-write attempt out of the active slot."""
+def archive_previous(box, claim, after_incomplete=None):
+    """Preserve a matched terminal attempt before a new explicit dispatch."""
     paths = (AUTHORITY, claim, box.PILOT_STATE)
     if not any(os.path.lexists(path) for path in paths):
+        require(after_incomplete is None)
         return
     require(unit_state() == "inactive")
     require(all(os.path.lexists(path) for path in paths)
@@ -189,7 +190,7 @@ def archive_previous(box, claim):
     box._archive_inputs()
     protected(box.PILOT_STATE, directory=True)
     require(not any(os.path.lexists(box.PILOT_STATE / name) for name in
-                    ("consumed.json", "consumed.json.pending", "terminal.json.pending")))
+                    ("consumed.json.pending", "terminal.json.pending")))
     def record(path):
         protected(path)
         return box._parse(box._read(path, uid=0, private=True))
@@ -202,6 +203,15 @@ def archive_previous(box, claim):
             and authority["schema_version"] == 2
             and authority["single_use"] == box.PILOT and authority["modes"] == ["manual"]
             and terminal["status"] == "incomplete" and terminal["restore_verified"] is False)
+    consumed_path = box.PILOT_STATE / "consumed.json"
+    if os.path.lexists(consumed_path):
+        require(after_incomplete == request)
+        consumed = record(consumed_path)
+        require(consumed["request_id"] == request and consumed["operation"] == box.PILOT
+                and type(consumed["started"]) is int
+                and authority["valid_from"] <= consumed["started"] < authority["valid_until"])
+    else:
+        require(after_incomplete is None)
     history = STATE / "terminal-attempts"
     history.mkdir(mode=0o700, exist_ok=True)
     protected(history, directory=True)
@@ -216,7 +226,7 @@ def archive_previous(box, claim):
         sync(archive)
 
 
-def archive_once(box, revision, operation):
+def archive_once(box, revision, operation, after_incomplete=None):
     """An OS administrator already selected by node_exec. No caller supplied path or plan."""
     require(operation in ("--archive-check", "--start-once"))
     base = Path(__file__).parent.parent
@@ -226,7 +236,7 @@ def archive_once(box, revision, operation):
     for path in (REVIEW, CANDIDATE, DELEGATION, box.DISPATCH):
         require(not os.path.lexists(path))
     if operation == "--start-once":
-        archive_previous(box, claim)
+        archive_previous(box, claim, after_incomplete)
     require(not any(os.path.lexists(path) for path in (AUTHORITY, claim, box.PILOT_STATE)))
     protected(box.OWNER_PROPOSAL)
     protected(box.POLICY)
@@ -325,7 +335,7 @@ def archive_custody_check(box, base):
             f" sockets={counts['socket']} fifos={counts['fifo']} runtime_fifos={counts['runtime-fifo']}")
 
 
-def accept(run_id):
+def accept(run_id, after_incomplete=None):
     require(run_id in ("--archive-check", "--start-once", "--archive-custody-check"))
     require(sys.flags.isolated and sys.dont_write_bytecode and os.getresuid() == (0, 0, 0)
             and socket.gethostname().split(".")[0] == "gway-001")
@@ -344,13 +354,21 @@ def accept(run_id):
         box = module(RUNTIME / "scripts/recovery-installed.py")
         if run_id == "--archive-custody-check":
             return archive_custody_check(box, here.parent.parent)
+        if after_incomplete is not None:
+            return archive_once(box, revision, run_id, after_incomplete)
         return archive_once(box, revision, run_id)
 
 
 def main(argv):
     try:
-        require(len(argv) == 1)
-        status = accept(argv[0])
+        if len(argv) == 3:
+            operation, qualifier, request = argv
+            require(operation == "--start-once" and qualifier == "--after-incomplete"
+                    and re.fullmatch("[a-f0-9]{32}", request))
+            status = accept(operation, request)
+        else:
+            require(len(argv) == 1)
+            status = accept(argv[0])
     except ReviewError as error:
         print(str(error))
         return 1

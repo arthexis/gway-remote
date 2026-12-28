@@ -47,3 +47,9 @@ A new explicit start can reconcile a matching incomplete request with no consume
 The read-only check uses the same source discovery as the writer before opening the media for writing. It can inspect a terminal consumed attempt without moving receipts or clearing the spent authorization. The archive records that volatile /tmp contents were omitted and keeps the directory's source metadata.
 
 The read-only receipt reports socket omissions, persistent FIFO recreations and runtime FIFO omissions as counts. A blocked source plan reports its inventory by class before media access.
+
+After a consumed incomplete attempt, a newly authorized administrator can use
+`--start-once --after-incomplete <prior-request-id>`. The exact active claim,
+old grant, consumed marker and incomplete terminal receipt must agree. The
+receiver archives the previous evidence and issues a new request identity.
+The same prior identity cannot be used to repeat the operation after archival.

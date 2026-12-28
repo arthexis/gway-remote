@@ -345,7 +345,7 @@ class CustodyPreflightTests(TestCase):
 
 
 class TerminalArchiveTests(TestCase):
-    def test_only_matching_unconsumed_attempt_is_moved(self):
+    def test_only_matching_terminal_attempt_is_moved(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             grant = root / "authority.json"
@@ -355,7 +355,8 @@ class TerminalArchiveTests(TestCase):
             terminal = state / "terminal.json"
             consumed = state / "consumed.json"
             request = "a"*32
-            grant.write_text(json.dumps(dict(request_id=request, schema_version=2, modes=["manual"], single_use="pilot")))
+            grant.write_text(json.dumps(dict(request_id=request, schema_version=2, modes=["manual"], single_use="pilot",
+                                                   valid_from=1, valid_until=100)))
             claim.write_text(json.dumps(dict(request_id=request)))
             good = dict(request_id=request, status="incomplete", restore_verified=False)
             terminal.write_text(json.dumps(good))
@@ -367,15 +368,31 @@ class TerminalArchiveTests(TestCase):
                 consumed.touch()
                 with self.assertRaises(ValueError):
                     owner.archive_previous(box, claim)
-                consumed.unlink()
+                consumed.write_text(json.dumps(dict(request_id=request, operation="pilot", started=5)))
+                with self.assertRaises(ValueError):
+                    owner.archive_previous(box, claim, "b"*32)
                 terminal.write_text(json.dumps(dict(good, request_id="b"*32)))
                 with self.assertRaises(ValueError):
-                    owner.archive_previous(box, claim)
+                    owner.archive_previous(box, claim, request)
                 terminal.write_text(json.dumps(good))
-                before = [path.read_bytes() for path in (grant, claim, terminal)]
-                owner.archive_previous(box, claim)
+                before = [path.read_bytes() for path in (grant, claim, terminal, consumed)]
+                owner.archive_previous(box, claim, request)
                 archive = root / "terminal-attempts" / request
                 self.assertEqual([path.read_bytes() for path in
-                                  (archive/grant.name, archive/claim.name, archive/state.name/terminal.name)], before)
+                                  (archive/grant.name, archive/claim.name, archive/state.name/terminal.name,
+                                   archive/state.name/consumed.name)], before)
                 self.assertFalse(any(path.exists() for path in (grant, claim, state)))
                 owner.archive_previous(box, claim)
+
+
+
+class ConsumedRetryEntryTests(TestCase):
+    def test_requires_exact_incomplete_request(self):
+        with patch.object(owner, "accept", return_value="accepted") as accept, redirect_stdout(io.StringIO()):
+            request = "a"*32
+            self.assertEqual(owner.main(["--start-once","--after-incomplete",request]), 0)
+            accept.assert_called_once_with("--start-once", request)
+            for invalid in (request+"a", request.upper(), "bad"):
+                self.assertEqual(owner.main(["--start-once","--after-incomplete",invalid]), 1)
+            self.assertEqual(owner.main(["--archive-custody-check","--after-incomplete",request]), 1)
+            accept.assert_called_once()
