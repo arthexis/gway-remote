@@ -5,7 +5,7 @@ import secrets
 import time
 
 from .mcp_bridge_transport import call_unix
-from .node_exec_worker import validate_request_id
+from .node_exec_contract import validate_request_id
 
 CONTROL_AUDIENCE = "gway-000"  # Reserved control-plane envelope, never a satellite.
 
