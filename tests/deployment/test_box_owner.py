@@ -309,6 +309,69 @@ class OwnerTests(TestCase):
                 self.assertNotIn(private, out.getvalue())
 
 
+    def test_exact_local_dispatch_recovery(self):
+        import contextlib
+        import hashlib
+        box = self.box()
+        box.DISPATCH = self.root / "recovery-dispatch.json"
+        box.POLICY = self.root / "policy"
+        box.PROVIDER = self.root / "provider"
+        box.FLEET_ROOT = self.root / "fleet"
+        box.COMPONENTS = self.root
+        box.LIMIT = 1024
+        box.POLICY.write_bytes(b"private policy")
+        box.PROVIDER.write_bytes(b"private provider")
+        manifest = {"scripts/fixture.py": "a"*64}
+        document = dict(schema_version=3, modes=["manual"], template=dict(
+            review=dict(mode="manual"), plan=dict(generation_evidence=dict(runtime_manifest=manifest))))
+        box.validate_recurring.side_effect = lambda doc: doc["template"]
+        raw = json.dumps(document).encode()
+        archive = self.root / "dispatch.json"
+        draft = self.root / "recurring.draft.json"
+        out = io.StringIO()
+        with contextlib.ExitStack() as ctx:
+            ctx.enter_context(redirect_stdout(out))
+            for name in ("CANDIDATE", "DELEGATION", "REVIEW"):
+                ctx.enter_context(patch.object(owner, name, self.root/name))
+            ctx.enter_context(patch.object(owner, "enabled"))
+            ctx.enter_context(patch.object(owner, "summary", return_value=(
+                dict(operational_policy_sha256=hashlib.sha256(b"private policy").hexdigest()), 3, 600)))
+            ctl = ctx.enter_context(patch.object(owner, "ctl"))
+            def recover(answer="RECUPERAR 001"):
+                return owner.recover_local(box, "a"*40, manifest, lambda _: answer)
+            with self.assertRaises(owner.ReviewError):
+                recover()
+            archive.write_bytes(raw)
+            self.assertEqual(recover("no"), "cancelled")
+            box._component_bytes.side_effect = ValueError("private error")
+            with self.assertRaises(owner.ReviewError):
+                recover()
+            box._component_bytes.side_effect = None
+            (self.root / "site.py").write_text("site")
+            def pair(data):
+                draft.write_text(json.dumps({"site.py":"site","recovery-dispatch.json":data}))
+            pair("different")
+            with self.assertRaises(owner.ReviewError):
+                recover()
+            pair(raw.decode())
+            with self.assertRaises(owner.ReviewError):
+                owner.recover_local(box, "a"*40, {}, lambda _: "RECUPERAR 001")
+            self.assertFalse(box.DISPATCH.exists())
+            archive.unlink()
+            self.assertEqual(recover(), "dispatch-restored-inactive")
+            self.assertEqual(box.DISPATCH.read_bytes(), raw)
+            self.assertEqual(box.DISPATCH.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(owner.ReviewError):
+                recover()
+            self.assertTrue(draft.exists())
+            self.assertFalse(owner.AUTHORITY.exists())
+            self.assertEqual(box.POLICY.read_bytes(), b"private policy")
+            ctl.assert_not_called()
+            box.coordinator._observe.assert_not_called()
+            self.assertNotIn("private policy", out.getvalue())
+            self.assertNotIn("a"*64, out.getvalue())
+
+
 class ReceiverInstallTests(TestCase):
     def test_versioned_reinstall_scope_and_revocation(self):
         import os

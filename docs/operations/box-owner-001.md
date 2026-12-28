@@ -167,3 +167,35 @@ from confirmation, limited further by operational policy. One use only.
 Repeat with unchanged unused files to verify without extending the window.
 On stale or conflicting files stop for local owner reconciliation. The
 disabled marker still revokes acceptance. Never clear a prior consumption.
+
+### Missing private dispatch on a previously enrolled legacy site
+
+The inactive installer never generates private owner decisions. Box profile
+init -M previews providers.d and the system baseline. It cannot infer the
+old inventory, approved selectors, per-group service reviews, mappings,
+original custody and enrollment from policy or executable files. Applying
+a new node profile also makes a legacy dispatch inadmissible. Keep the
+legacy choices intact while recovering this installation.
+
+Use the current reviewed receiver from the authenticated local console
+with --recover-local before --prepare-local. This is a separate, local
+configuration operation. It checks at most eight root-private regular
+files under /etc/gway-box named dispatch.json, recovery-dispatch.json with
+one dotted archive suffix, or recurring.draft.json from the official
+offline migration. The latter must embed the exact installed site.py.
+No other directory is searched. Only one distinct v3 document is allowed.
+An archived grant, profile-import.json or history receipt cannot substitute.
+
+The operator must establish provenance of the private owner copy before
+typing RECUPERAR 001. Preview checks the installed runtime manifest,
+components, policy, template and complete pilot resource scope. The same
+checks run again before exclusive publication of the original bytes.
+Existing profiles, grants and files are preserved. No device observation,
+activation, automatic enrollment or policy creation occurs. Actual card
+and source checks remain mandatory during subsequent local enrollment.
+
+If no compatible original exists, obtain the protected v3 pair from the
+owner's review package. For older pairs use the [Box offline migration](https://github.com/arthexis/gway-box/blob/1d0cfdc5654a4280668300c53dbdc4a66a98b65b/docs/recovery/recurring-owners.md)
+with its independent predecessor pin and group contracts before review.
+Without that material the owner must supply a new reviewed selection,
+inventory, plan and enrollment. Never manufacture them from current devices.
