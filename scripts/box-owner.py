@@ -15,7 +15,7 @@ import sys
 import time
 
 REMOTE = "arthexis/gway-remote"
-BOX = "bcf50bf6bd2243994791c740506433f48e0a72d6"
+BOX = "f284dacef35c497d418613417c4c63326ad6f023"
 UNIT = "gway-box-owner-once.service"
 DEST = Path("/etc/systemd/system") / UNIT
 RUNTIME = Path("/opt/gway-box")
@@ -23,20 +23,20 @@ AUTHORITY = Path("/etc/gway-box/recovery-run-authority.json")
 STATE = Path("/var/lib/gway-box-opportunities")
 REVIEW = Path("/etc/gway-box/owner-once-review.json")
 UNIT_BYTES = "[Unit]\nDescription=Box 001 single authorized manual recovery copy\nConditionHost=gway-001\nConditionPathExists=/etc/gway-box/recovery-run-authority.json\n\n[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nPrivateMounts=yes\nStateDirectory=gway-box-owner-once\nStateDirectoryMode=0700\nExecStart=/usr/bin/python3 -IB /opt/gway-box/scripts/recovery-installed.py --owner-once\nTimeoutStartSec=infinity\nRestart=no\n".encode("ascii")
-# Git blob identities from the independent, CI-verified Box #191 tree.
+# Git blob identities from the independent, CI-verified Box #192 tree.
 BLOBS = {
     "owners/components/group-adapters.py": "5d14998fc83814cba41cc77a59509ea2e78ed622",
-    "scripts/gway-box.py": "e78f3b12f53eded17db1d44615a4dec630e49f8c",
-    "scripts/recovery-timer.py": "6bed0324cf7766a5cf995436e24768e4230c46a6",
-    "scripts/recovery-opportunity.py": "36e83fd022a67e95bd28913b2676f7a994dc74e0",
-    "scripts/recovery-schedule.py": "3ef35a48f2e0fbddd90a6602bb85037d3f16f2b9",
-    "scripts/recovery-policy.py": "bd9094053309eb268d4782b69e5341ad8c827df8",
+    "scripts/gway-box.py": "ceb893d57af7fdc3ccaf7f88c8114268f1e900b3",
+    "scripts/recovery-timer.py": "7df2c4a89b2b1153807669d80b8796fde7ce5f73",
+    "scripts/recovery-opportunity.py": "7df2c4a89b2b1153807669d80b8796fde7ce5f73",
+    "scripts/recovery-schedule.py": "94f309326d5fda31dc3a54b59828811a56cddc4a",
+    "scripts/recovery-policy.py": "241ade0095febfc5ac0e4545e295231974b02e6a",
     "scripts/recovery-owner-reservation.py": "a47642efae6375c49a6dee8194948b03dce95773",
     "scripts/shared-maintenance-lock.py": "1c35f3a5ca6391a6c85a4465497af0682857cfce",
     "scripts/recovery-system-admission.py": "f50eb55ea5732a54bf2c720c0f2a6b4b1c4c9dca",
     "scripts/recovery-systemd.py": "b1d7d102a2663a66c85fcf693409d4cda143a9ea",
     "scripts/recovery-quiescence.py": "7580ddcec5993b48a74d308a6e1dfee1c1d74121",
-    "scripts/recovery-selected-stage.py": "a46e66c6321bffdfc93e62fd981e69ab1044d08e",
+    "scripts/recovery-selected-stage.py": "fcab86a7b7d519d785fe54aa5a78d50cee0379e9",
     "scripts/recovery-supervisor.py": "98772b777d2030433b0169a3e8b90e200a93b85d",
     "scripts/recovery-selection.py": "7d08bfc1cc618234c3839b882cecdd68cf3afb10",
     "scripts/recovery-inventory.py": "2d2e002306ecd1d29c7b0cfbe61f76376a0020c7",
@@ -53,14 +53,14 @@ BLOBS = {
     "scripts/recovery-journal.py": "81c0a88432a6ea25bc56655c84c9059573b8ebd2",
     "scripts/recovery-owner-bridge.py": "bd00ba3d4c6d92bbde09c47d797d062b23385859",
     "scripts/recovery-assembly.py": "15a5fa28d7b164902f4f84c3cae8225bdb2def6e",
-    "scripts/recovery-coordinator.py": "4b2edf646455b028d159c33928be0d2e00a338b3",
-    "scripts/recovery-installed.py": "2c15abdae53a4bb5f564c2086422103eb5c2b4d5",
+    "scripts/recovery-coordinator.py": "a76571570ea7637d498ebe79dd6c86cd456de7f5",
+    "scripts/recovery-installed.py": "6f76d0638d1941296841a64e33e85886525d7429",
     "scripts/recovery-notices.py": "dbe7889c28ace387563e1e67c3585528097a7512",
     "scripts/recovery-audit.py": "0f8e38df426757f1270f7016cacab8a4d6d362a5",
     "scripts/recovery-generation.py": "f128ca9d9cb291bbbe17955805d7764fa34da064",
-    "scripts/recovery-base.py": "71b7c4a40bc2dc6e2b78ac9336dbfbf60cf74467",
-    "docs/recovery/policy-v1.schema.json": "f5c09b5cc296b7ad75348db9e82d0cab61f66f08",
-    "scripts/recovery-fleet.py": "7016647cb6bd64c09c967e659d4dcedd76fe19f0",
+    "scripts/recovery-base.py": "a5c3b0575aad98868ed6376e76381747dd83e668",
+    "docs/recovery/policy-v1.schema.json": "a2302a381f77f1b51778a109ea9421483fc44f5e",
+    "scripts/recovery-fleet.py": "b0c65c82a78cad2666598bf9bb5f901e594ff36a",
     "scripts/recovery_discovery.py": "d191980e56cb9b9586420b37456f834165e6e82b",
     "scripts/recovery_providers.py": "a1a177b6535ddeeacec2f263235a5d5fe6fc8969"
 }
@@ -197,13 +197,13 @@ def archive_once(box, revision, operation):
             if frame.f_globals is vars(box):
                 phase = {"_archive_policy":"policy", "_archive_selection":"selectors",
                          "_archive_absences":"omissions", "_archive_components":"components",
-                         "_archive_window":"window", "archive_device_inputs":"media",
+                         "_archive_window":"deadline", "archive_device_inputs":"media",
                          "_pilot_idle":"activity", "_pilot_target":"media"}.get(
                              frame.f_code.co_name, phase)
             trace = trace.tb_next
         raise ReviewError("archive-check-refused-" + phase) from None
     require(grant["request_id"] == request and grant["single_use"] == box.PILOT
-            and grant["enabled"] is True and grant["modes"] == ["manual"]
+            and grant["schema_version"] == 2 and "enabled" not in grant and grant["modes"] == ["manual"]
             and grant["valid_from"] <= time.time() < grant["valid_until"])
     if operation == "--archive-check":
         return "archive-inputs-verified custody=pending activation=false"
@@ -232,7 +232,7 @@ def accept(run_id):
     enabled(here.parent.parent)
     gate = module(here.with_name("deploy-gway-box-timer.py"))
     require(gate.api("repos/" + REMOTE + "/branches/main")["commit"]["sha"] == revision)
-    gate.verify_release(BOX, 191)
+    gate.verify_release(BOX, 192)
     with stable_runtime():
         enabled(here.parent.parent)
         runtime(gate)

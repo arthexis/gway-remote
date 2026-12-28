@@ -59,7 +59,7 @@ class OwnerTests(TestCase):
                 patch.object(owner, "module", side_effect=[gate,box,gate]), \
                 patch.object(owner, "archive_once", return_value="checked") as action:
             self.assertEqual(owner.accept("--archive-check"), "checked")
-            gate.verify_release.assert_called_once_with(owner.BOX,191)
+            gate.verify_release.assert_called_once_with(owner.BOX,192)
             validate.assert_called_once_with(gate)
             action.assert_called_once_with(box,revision,"--archive-check")
             gate.api.return_value = {"commit":{"sha":"b"*40}}
@@ -90,7 +90,7 @@ class OwnerTests(TestCase):
         box.OWNER_PROPOSAL = self.root/"proposal"
         box.POLICY = self.root/"policy"
         box.archive_grant.side_effect = lambda request: dict(request_id=request, single_use="test",
-            enabled=True, modes=["manual"], valid_from=1, valid_until=4102444800)
+            schema_version=2, modes=["manual"], valid_from=1, valid_until=4102444800)
         with patch.object(owner, "unit_state", return_value="inactive"), \
                 patch.object(owner, "enabled") as enabled, patch.object(owner, "ctl") as ctl, \
                 patch.multiple(owner, REVIEW=self.root/"review", CANDIDATE=self.root/"candidate",
@@ -129,7 +129,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 191)
+            release = (owner.BOX, 192)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())
