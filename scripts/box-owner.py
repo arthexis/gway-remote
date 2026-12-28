@@ -455,15 +455,48 @@ def local_confirmation(prompt):
     return sys.stdin.readline(32).rstrip("\n")
 
 
+def checked_draft(box, path):
+    """Use the existing Box recurring pair. Never install or execute its site code."""
+    pair = box._parse(box._read(path, uid=0, private=True))
+    require(set(pair) == {"site.py", "recovery-dispatch.json"}
+            and all(type(x) is str for x in pair.values()))
+    raw = pair["recovery-dispatch.json"].encode()
+    require(0 < len(raw) <= box.LIMIT)
+    document = box._parse(raw)
+    bundle = box.validate_recurring(document)
+    require(document["modes"] == ["manual"] and bundle["review"]["mode"] == "manual"
+            and "fleet" not in bundle and not os.path.lexists(box.FLEET_ROOT / "profile.json")
+            and not os.path.lexists(box.FLEET_ROOT.parent / "node-profile.json"))
+    proposal = box._parse(box._read(box.OWNER_PROPOSAL, uid=0, private=True))
+    policy = box._read(box.POLICY, uid=0, private=True)
+    provider = box._read(box.PROVIDER, uid=0, private=False)
+    with box._node_scope(document):
+        require(box.coordinator.card.media.local_node() == "gway-001")
+        box._validate(bundle, policy, provider, "manual")
+        require(box._component_bytes(bundle)["site"] == pair["site.py"].encode())
+        box._match_distribution(proposal, bundle)
+        box._pilot_selection(bundle, {"selection_sha256": box.digest(bundle["selection"])})
+        box._pilot_idle()
+        observation = box.coordinator._observe(time.monotonic() + 10)
+        device = box.coordinator.card.media.match(bundle["enrollment"], observation)
+        box._pilot_target(device, observation)
+    return raw
+
+
 def central_once(box, gate, revision, run_id):
-    """One fresh owner workflow for a pre-existing, validated local distribution."""
+    """Authenticate before consulting any private input, even on first use."""
+    require(approval(gate.api, run_id, revision, time.time()) == "start-once")
     base = Path(__file__).parent.parent
+    fresh = not os.path.lexists(box.DISPATCH)
+    source = box.DISPATCH.with_name("recurring.draft.json") if fresh else box.DISPATCH
     def inputs():
         enabled(base)
         require(not any(os.path.lexists(p) for p in
                         (REVIEW, CANDIDATE, DELEGATION, AUTHORITY, box.PILOT_STATE)))
         stamps = []
-        for path in (box.OWNER_PROPOSAL, box.DISPATCH, box.POLICY):
+        for path in (box.OWNER_PROPOSAL, source, box.POLICY):
+            if path == source and fresh and not os.path.lexists(path):
+                raise ReviewError("owner-recurring-pair-unavailable")
             protected(path)
             st = path.lstat()
             require(stat.S_IMODE(st.st_mode) == 0o600)
@@ -476,7 +509,14 @@ def central_once(box, gate, revision, run_id):
         require(inputs() == initial and approval(gate.api, run_id, revision, time.time(),
                                                after=cutoff) == "start-once")
     validate()
+    issued = None
+    if fresh:
+        raw = checked_draft(box, source)
+        validate()
+        issued = publish(box.DISPATCH, raw, 0o600)
     pins = box.owner_order()
+    if fresh:
+        require(pins["dispatch_sha256"] == hashlib.sha256(raw).hexdigest())
     require(set(pins) == {"dispatch_sha256", "selection_sha256", "erase_enrollment_sha256",
                           "operational_policy_sha256"})
     now = int(time.time())
@@ -484,6 +524,9 @@ def central_once(box, gate, revision, run_id):
                   **{k: v for k, v in pins.items() if k != "operational_policy_sha256"})
     grant = reviewed_grant(box, run_id, now, review, pins["operational_policy_sha256"])
     validate()
+    if issued is not None:
+        current = box.DISPATCH.lstat()
+        require(os.path.samestat(current, issued) and current.st_ctime_ns == issued.st_ctime_ns)
     return start(box, run_id, grant=grant)
 
 
