@@ -326,7 +326,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
                 self.assertEqual(play.read_bytes(), (ROOT / "scripts" / box.RECEIVER_PLAY).read_bytes())
                 self.assertEqual(args[7:-1], ["--extra-vars"])
                 self.assertEqual(json.loads(args[-1]), dict(box_timer_install=True,
-                                 box_profile_tools=True, box_receiver_revision=rev))
+                                 box_profile_tools=True, box_001_owner_adapter=True, box_receiver_revision=rev))
                 dest = self.root / "gway-box-owner" / rev
                 dest.mkdir(parents=True)
                 for name in box.RECEIVER_FILES:

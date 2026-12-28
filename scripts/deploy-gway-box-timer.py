@@ -358,6 +358,7 @@ def install(revision, number):
             subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/ansible-playbook", "-i", "localhost,",
                             str(checkout / RECOVERY_PLAYBOOK), str(play),
                             "--extra-vars", json.dumps(dict(box_timer_install=True, box_profile_tools=True,
+                                                         box_001_owner_adapter=True,
                                                        box_receiver_revision=remote))], cwd=checkout,
                            env=env, check=True, timeout=300)
             phases["ansible_seconds"] = round(time.monotonic() - phase, 3)
