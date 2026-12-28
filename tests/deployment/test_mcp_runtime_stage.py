@@ -67,12 +67,17 @@ class MCPRuntimeStageTests(unittest.TestCase):
                       "digests": {previous: "digest", target: "digest"},
                       "units": dict.fromkeys(STAGE.UNIT_MODULES, "original")}
             calls = Mock()
+            STAGE.write_journal(self.prefix, record)
+            raw = (self.prefix / STAGE.JOURNAL).read_bytes()
             with patch.object(STAGE, "read_journal", return_value=record), \
                     patch.object(STAGE, "verify_release", return_value="digest"), \
                     patch.object(STAGE, "transition_locked", calls.transition_locked), \
                     patch.object(STAGE.subprocess, "run", calls.run), \
                     patch.object(STAGE, "recovery_receipt", calls.receipt):
                 self.assertTrue(STAGE.reconcile_watchtower(self.prefix, self.root))
+            import hashlib
+            archive = self.prefix / ".runtime-recovery-receipts" / (hashlib.sha256(raw).hexdigest() + ".json")
+            self.assertEqual(archive.read_bytes(), raw)
             self.assertEqual([c[0] for c in calls.mock_calls],
                              ["transition_locked", "run", "run", "run", "run", "transition_locked", "receipt"])
             commands = [call.args[0] for call in calls.run.call_args_list]

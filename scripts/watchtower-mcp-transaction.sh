@@ -10,13 +10,45 @@ watchtower_mcp_transaction() {
   git -C "$1" diff --quiet "$2" -- scripts/stage-mcp-runtime.py \
     scripts/verify-mcp-writer.py scripts/mcp-deployment-receipt.py ansible/playbooks/watchtower-mcp-supervisor.yml \
     deploy/mcp-bearer/gway-mcp-boot-reconciliation.service deploy.sh scripts/watchtower-mcp-transaction.sh scripts/operator-deploy-lock.sh || exit 3
-  if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
-     [ -L /opt/gway-mcp/.runtime-transition.json ]; then
-    echo "Pending Watchtower recovery under deployment lock" >&2
-    exit 3
-  fi
   ansible-playbook "$1/ansible/playbooks/watchtower-mcp-supervisor.yml" -i localhost, -c local \
     -e "mcp_operator=$operator"
+  if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
+     [ -L /opt/gway-mcp/.runtime-transition.json ]; then
+    # Reuse the installed bounded recovery unit. It acquires both existing
+    # locks and verifies the durable phase before touching services or fences.
+    recovery_baseline=$(readlink /opt/gway-mcp/current)
+    exec 9>&-
+    if sudo -n /usr/bin/systemctl start gway-mcp-boot-reconciliation.service; then
+      :
+    else
+      # Only report fixed checkpoints from this failed service invocation.
+      # The service's private journal may contain sensitive exceptions.
+      recovery_invocation=$(systemctl show -p InvocationID --value gway-mcp-boot-reconciliation.service 2>/dev/null || :)
+      if printf '%s\n' "$recovery_invocation" | grep -Eq '^[0-9a-f]{32}$'; then
+        recovery_pattern='^watchtower_recovery_(phase (prepared|compatible|frozen|verified)|step restored_pointer_and_units)$'
+        timeout 5s sudo -n /usr/bin/journalctl --no-pager --output=cat \
+          "_SYSTEMD_INVOCATION_ID=$recovery_invocation" --grep="$recovery_pattern" -n 2 2>/dev/null | \
+          grep -E "$recovery_pattern" >&2 || :
+      fi
+      echo "Watchtower recovery unresolved; inspect the local recovery service and retained journal" >&2
+      return 3
+    fi
+    operator_deploy_lock_acquire existing
+    [ "$(operator_deploy_lock_inode)" = "$held_inode" ] || { echo "Deployment lock replaced during recovery" >&2; return 3; }
+    if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
+       [ -L /opt/gway-mcp/.runtime-transition.json ]; then
+      echo "Watchtower recovery did not clear the verified transition" >&2
+      return 3
+    fi
+    if [ "${GWAY_DEPLOY_PARALLEL:-false}" = true ] &&
+       [ "$(readlink /opt/gway-mcp/current)" != "$recovery_baseline" ]; then
+      echo "Watchtower baseline changed during recovery; replan before deployment" >&2
+      return 3
+    fi
+    [ "$(git -C "$1" rev-parse --verify HEAD)" = "$2" ] || return 3
+    /usr/bin/python3 -IB "$1/scripts/backend_publication.py" watchtower "$2" || return 3
+    echo "Watchtower recovery verified; continuing reviewed deployment"
+  fi
   # The supervisor owns the same lock. Never hold our descriptor while
   # waiting for it; the local transaction rechecks the journal after locking.
   attempt=$(/usr/bin/python3 -I -c 'import uuid; print(uuid.uuid4().hex)')

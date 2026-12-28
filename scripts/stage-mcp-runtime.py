@@ -532,9 +532,9 @@ def abort_prepared(prefix, revision, token, unit_root):
         sync_directory(prefix)
 
 
-def archive_preparation(prefix, *, completed=False):
-    """Retain the original journal bytes; safely retry after a lost acknowledgement."""
-    history = prefix / (".runtime-transition-receipts" if completed else ".runtime-preparation-receipts")
+def retain_journal(prefix, directory):
+    """Durably retain the exact journal inode under its content digest."""
+    history = prefix / directory
     history.mkdir(mode=0o700, exist_ok=True)
     info = history.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
@@ -549,7 +549,13 @@ def archive_preparation(prefix, *, completed=False):
             raise RuntimeError("preparation receipt identity mismatch")
     sync_directory(history)
     sync_directory(prefix)
-    journal.unlink()
+
+
+def archive_preparation(prefix, *, completed=False):
+    """Retain the journal before clearing the verified transition."""
+    retain_journal(prefix, ".runtime-transition-receipts" if completed
+                   else ".runtime-preparation-receipts")
+    (prefix / JOURNAL).unlink()
     sync_directory(prefix)
 
 
@@ -676,6 +682,7 @@ def reconcile_watchtower(prefix, unit_root):
             return False
         if not record.get("supervised") or set(record["units"]) != set(UNIT_MODULES):
             raise RuntimeError("unsupervised transition requires operator review")
+        print("watchtower_recovery_phase", record["phase"], flush=True)
         if record["phase"] == "prepared":
             recover_prepared_locked(prefix, record, unit_root)
             return True
@@ -689,7 +696,9 @@ def reconcile_watchtower(prefix, unit_root):
             transition_locked(prefix, "finish", revision, token, verified=True, unit_root=unit_root)
             return True
         revision = record["previous"]
+        retain_journal(prefix, ".runtime-recovery-receipts")
         transition_locked(prefix, "rollback", revision, token, unit_root=unit_root)
+        print("watchtower_recovery_step restored_pointer_and_units", flush=True)
         try:
             subprocess.run(["/usr/bin/systemctl", "daemon-reload"], check=True, timeout=15)
             subprocess.run(["/usr/bin/python3", "-IB", "/usr/local/libexec/gway-mcp-writer-policy",
