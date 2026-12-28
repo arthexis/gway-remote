@@ -21,7 +21,7 @@ import time
 
 REMOTE = "arthexis/gway-remote"
 WORKFLOW = ".github/workflows/gway-box-owner.yml"
-BOX = "86d77a90a791de4dccedc363451d1f133e0b903b"
+BOX = "83f7d82f7fbe5abd12ab60e2886c43c610fc226f"
 UNIT = "gway-box-owner-once.service"
 DEST = Path("/etc/systemd/system") / UNIT
 RUNTIME = Path("/opt/gway-box")
@@ -29,7 +29,7 @@ AUTHORITY = Path("/etc/gway-box/recovery-run-authority.json")
 STATE = Path("/var/lib/gway-box-opportunities")
 REVIEW = Path("/etc/gway-box/owner-once-review.json")
 UNIT_BYTES = "[Unit]\nDescription=Box 001 single authorized manual recovery copy\nConditionHost=gway-001\nConditionPathExists=/etc/gway-box/recovery-run-authority.json\n\n[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nStateDirectory=gway-box-owner-once\nStateDirectoryMode=0700\nExecStart=/usr/bin/python3 -IB /opt/gway-box/scripts/recovery-installed.py --owner-once\nTimeoutStartSec=infinity\nRestart=no\n".encode("ascii")
-# Git blob identities from the independent, CI-verified Box #188 tree.
+# Git blob identities from the independent, CI-verified Box #189 tree.
 BLOBS = {
     "owners/components/group-adapters.py": "5d14998fc83814cba41cc77a59509ea2e78ed622",
     "scripts/gway-box.py": "e78f3b12f53eded17db1d44615a4dec630e49f8c",
@@ -550,7 +550,7 @@ def accept(run_id):
     else:
         operation = approval(gate.api, run_id, revision, time.time())
         require(manager == (operation == "delegated-once"))
-    gate.verify_release(BOX, 188)
+    gate.verify_release(BOX, 189)
     with stable_runtime():
         enabled(here.parent.parent)
         runtime(gate)
