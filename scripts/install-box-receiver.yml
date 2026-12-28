@@ -11,6 +11,19 @@
           - box_profile_tools is sameas true
           - box_receiver_revision is match('^[0-9a-f]{40}$')
           - box_receiver_revision | length == 40
+    - name: Require the fixed Box play's inert result before receiver publication
+      ansible.builtin.assert:
+        that:
+          - owner_proposal is defined
+          - owner_proposal.rc == 0
+          - (owner_proposal.stdout | from_json).admitted is sameas false
+          - (owner_proposal.stdout | from_json).activation_authorized is sameas false
+          - (owner_proposal.stdout | from_json).dispatch_created is sameas false
+          - (owner_proposal.stdout | from_json).status in ['private-proposal-created', 'unchanged', 'existing-configuration-preserved']
+      no_log: true
+    - name: Report only the allowlisted proposal status
+      ansible.builtin.debug:
+        msg: "BOX_OWNER_PROPOSAL {{ (owner_proposal.stdout | from_json).status }}"
     - name: Create protected directories
       ansible.builtin.file:
         path: "{{ item }}"
