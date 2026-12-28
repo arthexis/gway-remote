@@ -737,6 +737,36 @@ class MCPRuntimeStageTests(unittest.TestCase):
                              verified=True, unit_root=units)
             output.assert_not_called()
 
+    def test_compatible_recovery_archives_proven_original_without_restart(self):
+        units, record, original, _ = self.supervised_pair("compatible")
+        journal = self.prefix / STAGE.JOURNAL
+        raw = journal.read_bytes()
+        import hashlib
+        correlation = hashlib.sha256(record["token"].encode()).hexdigest()
+        owner = {"frozen": False, "auxiliary": []}
+        with (patch.object(STAGE, "compatible_transition", return_value=True),
+              patch.object(STAGE, "verify_processes"),
+              patch.object(STAGE, "verify_watchtower_http", side_effect=[RuntimeError("unhealthy"), None]),
+              patch.object(STAGE, "gate_call", return_value=owner) as gate,
+              patch.object(STAGE, "switch_pointer") as switch,
+              patch.object(STAGE.subprocess, "run") as systemd):
+            with self.assertRaisesRegex(RuntimeError, "no longer matches"):
+                STAGE.reconcile_watchtower(self.prefix, units, original_correlation="f" * 64)
+            self.assertEqual(journal.read_bytes(), raw)
+            with self.assertRaisesRegex(RuntimeError, "unhealthy"):
+                STAGE.reconcile_watchtower(self.prefix, units, original_correlation=correlation)
+            self.assertEqual(journal.read_bytes(), raw)
+            self.assertTrue(STAGE.reconcile_watchtower(self.prefix, units, original_correlation=correlation))
+            self.assertFalse(STAGE.reconcile_watchtower(self.prefix, units, original_correlation=correlation))
+            switch.assert_not_called()
+            systemd.assert_not_called()
+            self.assertEqual({call.args[2] for call in gate.call_args_list}, {"owner"})
+        self.assertEqual(STAGE.current_revision(self.prefix), original.name)
+        before, = (self.prefix / ".runtime-recovery-receipts").glob("*.json")
+        self.assertEqual(before.read_bytes(), raw)
+        after, = (self.prefix / ".runtime-transition-receipts").glob("*.json")
+        self.assertEqual(json.loads(after.read_text())["selected"], original.name)
+
     def test_compatible_finish_rejects_pointer_change_without_fencing(self):
         units, record, original, candidate = self.supervised_pair("compatible")
         owner = {"frozen": False, "auxiliary": []}
