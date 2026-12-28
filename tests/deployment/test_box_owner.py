@@ -240,6 +240,75 @@ class OwnerTests(TestCase):
             owner.latest(read)
 
 
+    def test_interactive_enrollment_is_private_and_never_starts(self):
+        import contextlib
+        import hashlib
+        box = self.box()
+        box.PILOT = "gway-001-full-kindle-archive-sdb-v1"
+        box.PILOT_RESOURCES = {"kindle-state", "worktrees"}
+        box.digest.return_value = "a"*64
+        box.DISPATCH, box.POLICY = self.root/"dispatch", self.root/"policy"
+        box.POLICY.write_bytes(b"{}")
+        base = Path("/private/kindle-postbox")
+        pair = ("state", "devices")
+        kindle = dict(id="kindle-state", kindle_disposition="archive-only-v1",
+                      selectors=[dict(id=k) for k in pair])
+        work = dict(id="worktrees", selectors=[dict(id="repo", kind="git-worktree", path=str(base))])
+        template = dict(selection=dict(bindings=[kindle, work]), enrollment={},
+                        approval=dict(selection_sha256="a"*64),
+                        review=dict(selection_sha256="a"*64, enrollment_sha256="e"*64,
+                                    estimated_seconds=600, policy_sha256=hashlib.sha256(b"{}").hexdigest()),
+                        plan=dict(base_capture=dict(strategy="local-system-v1"),
+                                  mappings=[dict(resource="kindle-state", source=k) for k in pair]))
+        envelope = dict(schema_version=3, modes=["manual"], template=template)
+        box.DISPATCH.write_text(json.dumps(envelope))
+        box._installed_inputs.return_value = (envelope, b"{}", b"")
+        box._node_scope.side_effect = lambda *a: contextlib.nullcontext()
+        box.selected.selection_module.kindle_delegation.return_value = pair
+        box.coordinator.assembly.kindle_overlays.return_value = {
+            (base / k).relative_to("/"): "repo" for k in pair}
+        rows = [(dict(mountpoints=[None]), "/dev/sdb", None) for i in range(3)]
+        box.coordinator.card.media.flatten.return_value = rows
+        revision = "f"*40
+        out = io.StringIO()
+        candidate, active = self.root/"candidate", self.root/"active"
+        with contextlib.ExitStack() as ctx:
+            ctx.enter_context(redirect_stdout(out))
+            for key, value in dict(CANDIDATE=candidate, DELEGATION=active, REVIEW=self.root/"review").items():
+                ctx.enter_context(patch.object(owner, key, value))
+            ctx.enter_context(patch.object(owner, "enabled"))
+            ctx.enter_context(patch.object(owner, "unit_state", return_value="inactive"))
+            ctl = ctx.enter_context(patch.object(owner, "ctl", return_value=Mock(stdout="not-found")))
+            def prepare(answer="ALTA 001"):
+                return owner.prepare(box, revision, lambda _: answer)
+            self.assertEqual(prepare("no"), "cancelled")
+            for diff in (dict(kindle_disposition="import"), dict(selectors=[])):
+                with patch.dict(kindle, diff), self.assertRaises(owner.ReviewError):
+                    box.DISPATCH.write_text(json.dumps(envelope))
+                    prepare()
+            box.DISPATCH.write_text(json.dumps(envelope))
+            box.coordinator._observe.assert_not_called()
+            rows[0][0]["mountpoints"] = ["/mounted"]
+            with self.assertRaises(owner.ReviewError):
+                prepare()
+            rows[0][0]["mountpoints"] = [None]
+            box._pilot_target.side_effect = ValueError("private")
+            with self.assertRaises(owner.ReviewError):
+                prepare()
+            box._pilot_target.side_effect = None
+            self.assertFalse(candidate.exists() or active.exists())
+            self.assertEqual(prepare(), "delegation-installed-inactive")
+            before = candidate.read_bytes()
+            self.assertEqual(active.read_bytes(), before)
+            self.assertEqual(candidate.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(prepare(), "delegation-unchanged")
+            self.assertEqual(candidate.read_bytes(), before)
+            self.assertEqual([c.args[0] for c in ctl.call_args_list], ["show", "daemon-reload"])
+            self.assertFalse(owner.AUTHORITY.exists())
+            for private in ("a"*64, "e"*64, "private"):
+                self.assertNotIn(private, out.getvalue())
+
+
 class ReceiverInstallTests(TestCase):
     def test_versioned_reinstall_scope_and_revocation(self):
         import os

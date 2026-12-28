@@ -353,6 +353,107 @@ def latest(read):
     return str(rows[0]["id"])
 
 
+class ReviewError(Exception):
+    """Fixed operator guidance only."""
+
+
+def summary(box, revision):
+    raw = box._read(box.DISPATCH, uid=0, private=True)
+    operational = box._read(box.POLICY, uid=0, private=True)
+    document = box._parse(raw)
+    require(document["schema_version"] == 3 and "manual" in document["modes"])
+    template = document["template"]
+    review = template["review"]
+    selection = template["selection"]
+    plan = template["plan"]
+    require(plan["base_capture"]["strategy"] == "local-system-v1")
+    bindings = {row["id"]: row for row in selection["bindings"]}
+    require(set(bindings) == box.PILOT_RESOURCES and len(bindings) == len(selection["bindings"]))
+    kindle = bindings["kindle-state"]
+    work = [s for s in bindings["worktrees"]["selectors"]
+            if s["kind"] == "git-worktree" and Path(s["path"]).name == "kindle-postbox"]
+    require(len(work) == 1 and kindle["kindle_disposition"] == "archive-only-v1")
+    source = Path(work[0]["path"])
+    require({s["id"] for s in kindle["selectors"]} ==
+            {row["source"] for row in plan["mappings"] if row["resource"] == "kindle-state"})
+    require(source.is_absolute() and ".." not in source.parts)
+    pair = box.selected.selection_module.kindle_delegation(bindings, source)
+    require(tuple(pair) == ("state", "devices"))
+    overlays = box.coordinator.assembly.kindle_overlays(plan["mappings"])
+    require(all(overlays.get((source / name).relative_to("/")) == work[0]["id"] for name in pair))
+    pins = dict(dispatch_sha256=hashlib.sha256(raw).hexdigest(),
+                operational_policy_sha256=hashlib.sha256(operational).hexdigest(),
+                selection_sha256=box.digest(selection),
+                erase_enrollment_sha256=review["enrollment_sha256"])
+    require(pins["selection_sha256"] == review["selection_sha256"]
+            == template["approval"]["selection_sha256"]
+            and pins["operational_policy_sha256"] == review["policy_sha256"]
+            and all(re.fullmatch("[a-f0-9]{64}", value) for value in pins.values()))
+    box._pilot_selection(template, pins)
+    estimate = review["estimated_seconds"]
+    require(type(estimate) is int and 0 < estimate < 86400)
+    return dict(pins, node="gway-001", scope=SCOPE, remote=revision, box=BOX,
+                operation=box.PILOT, grant_seconds=86400), len(kindle["selectors"]), estimate
+
+
+def prepare(box, revision, confirm):
+    # Before consent only read private configuration. No probing, grant or unit.
+    try:
+        policy, count, estimate = summary(box, revision)
+    except Exception:
+        raise ReviewError("Revisar despacho manual v3, política, selección completa y rutas Kindle state/devices.") from None
+    print("001 | sistema y firmware | Kindle solo archivo, sin importación | selectores Kindle", count)
+    print("Origen /dev/mmcblk0 | destino previsto USB /dev/sdb 125069950976 bytes | excluir /dev/sda")
+    print("Estimación en segundos", estimate, "| máximo 24 h | un intento | sin iniciar copia")
+    if confirm("Confirme selección completa de Kindle, tarjeta y ventana sin cambios pendientes. Escriba ALTA 001: ") != "ALTA 001":
+        return "cancelled"
+    try:
+        enabled(Path(__file__).parent.parent)
+        require(not any(os.path.lexists(p) for p in (AUTHORITY, REVIEW, box.PILOT_STATE,
+                                                     STATE / "owner-001-start.json")))
+        require(summary(box, revision) == (policy, count, estimate))
+        envelope, operational, _ = box._installed_inputs(policy["dispatch_sha256"], "manual")
+        require(hashlib.sha256(operational).hexdigest() == policy["operational_policy_sha256"])
+        template = envelope["template"]
+        box._pilot_selection(template, policy)
+    except Exception:
+        raise ReviewError("Revisar perfil, versiones, operación previa y autorización privada. No sobrescribir.") from None
+    try:
+        with box._node_scope(envelope):
+            box._pilot_idle()
+            observation = box.coordinator._observe(time.monotonic() + 10)
+            device = box.coordinator.card.media.match(template["enrollment"], observation)
+            box._pilot_target(device, observation)
+            rows = box.coordinator.card.media.flatten(observation)
+            target = [row for row, disk, _ in rows if disk == "/dev/sdb"]
+            require(len(target) == 3 and all(not any(row["mountpoints"]) for row in target))
+    except Exception:
+        raise ReviewError("Comprobar inactividad, origen, USB autorizado desmontado y disco excluido.") from None
+    try:
+        now = int(time.time())
+        enabled(Path(__file__).parent.parent)
+        if os.path.lexists(CANDIDATE):
+            _, existing = delegation(box, CANDIDATE, revision, now)
+            require(existing == dict(policy, not_before=existing["not_before"], expires=existing["expires"])
+                    and existing["expires"] - existing["not_before"] <= 86400)
+        else:
+            require(not os.path.lexists(DELEGATION))
+            candidate = dict(policy, not_before=now, expires=now + 86400)
+            publish(CANDIDATE, box.selected.supervisor.canonical_json(candidate), 0o600)
+        return enroll(box, revision, now)
+    except Exception:
+        raise ReviewError("Inspeccionar candidato, caducidad, unidad y política local. No reemplazar ni reactivar.") from None
+
+
+def local_confirmation(prompt):
+    import select
+    require(sys.stdin.isatty() and sys.stdout.isatty())
+    print(prompt, end="", flush=True)
+    if not select.select([sys.stdin], [], [], 120)[0]:
+        return ""
+    return sys.stdin.readline(32).rstrip("\n")
+
+
 def accept(run_id):
     require(sys.flags.isolated and sys.dont_write_bytecode and os.getresuid() == (0, 0, 0)
             and socket.gethostname().split(".")[0] == "gway-001")
@@ -364,7 +465,8 @@ def accept(run_id):
     enabled(here.parent.parent)
     gate = module(here.with_name("deploy-gway-box-timer.py"))
     manager = run_id == "--accept-approved"
-    enrolling = run_id == "--enroll-local"
+    preparing = run_id == "--prepare-local"
+    enrolling = preparing or run_id == "--enroll-local"
     if manager:
         run_id = latest(gate.api)
     if enrolling:
@@ -376,6 +478,8 @@ def accept(run_id):
     with stable_runtime():
         enabled(here.parent.parent)
         runtime(gate)
+        if preparing:
+            return prepare(module(RUNTIME / "scripts/recovery-installed.py"), revision, local_confirmation)
         if enrolling:
             return enroll(module(RUNTIME / "scripts/recovery-installed.py"), revision, int(time.time()))
         if manager:
@@ -390,6 +494,9 @@ def main(argv):
     try:
         require(len(argv) == 1)
         status = accept(argv[0])
+    except ReviewError as error:
+        print(str(error))
+        return 1
     except Exception:
         print("owner-operation-not-confirmed")
         return 1
