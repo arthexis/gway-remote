@@ -143,6 +143,12 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
     elif verified_principal is not None:
         raise NodeProviderError("unexpected_provider_principal", provider=provider)
     registration = _registration(registrations, provider)
+    fixed = getattr(registration, "administrative_tool", None)
+    if fixed is not None:
+        from .agentops_invocation_trace import valid_id
+        if (authorized_scope != "execute" or not valid_id(invocation_id)
+                or tool != fixed or arguments):
+            raise NodeProviderError("permission_denied", provider=provider)
     from .android_path_timing import expected_scope as android_scope
     required_android_scope = (android_scope(tool, arguments)
                               if android_single_session and provider == "android" else None)
@@ -163,6 +169,8 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
                         "quotation_get", "quotation_search", "quotation_pdf",
                         "purchase_order_get", "purchase_order_search", "tax_list",
                         "uom_list", "pricelist_list")))
+    if fixed is not None:
+        live_catalog = False
     declaration = None
     if not live_catalog:
         catalog = (_catalog(registration, tool) if registration.source_id == "odoo"
@@ -172,6 +180,8 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
         if len(matching) != 1:
             raise NodeProviderError("tool_not_found", provider=provider)
         declaration = matching[0]
+        if fixed is not None and required_scope(declaration) != "execute":
+            raise NodeProviderError("permission_denied", provider=provider)
         if required_scope(declaration) == "execute" and authorized_scope != "execute":
             raise NodeProviderError("permission_denied", provider=provider)
     try:
@@ -183,7 +193,7 @@ def provider_call(registrations, *, provider, tool, arguments, authorized_scope,
             options["expected_scope"] = required_android_scope
         if verified_principal is not None:
             options["verified_principal"] = verified_principal
-        if registration.source_id in ("android", "agentops") and invocation_id is not None:
+        if (fixed is not None or registration.source_id in ("android", "agentops")) and invocation_id is not None:
             options["invocation_id"] = invocation_id
         timeout = stdio_timeout(registration.source_id, tool, authorized_scope, ssh_deadline)
         if timeout is not None:
@@ -241,7 +251,9 @@ def dispatch_node_provider_request(registrations, request, *, node_id, trusted_s
             options["ssh_deadline"] = ssh_deadline
         if node_id == "gway-001" and request["provider"] == "android":
             options["android_single_session"] = True
-        if invocation_id is not None and request["provider"] in ("android", "agentops"):
+        if invocation_id is not None and (request["provider"] in ("android", "agentops") or
+                any(getattr(r, "administrative_tool", None) and r.source_id == request["provider"]
+                    for r in registrations)):
             options["invocation_id"] = invocation_id
         return provider_call(registrations, provider=request["provider"],
                              tool=request["tool"], arguments=request["arguments"], **options)

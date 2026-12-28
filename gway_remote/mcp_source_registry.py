@@ -24,6 +24,7 @@ class SourceRegistration:
     run_as: str
     enabled: bool = False
     deployment: object = None
+    administrative_tool: str | None = None
 
     def __post_init__(self):
         if not isinstance(self.source_id, str) or not _NAME.fullmatch(self.source_id):
@@ -49,6 +50,11 @@ class SourceRegistration:
             raise ValueError("invalid service identity")
         if type(self.enabled) is not bool:
             raise ValueError("enabled must be boolean")
+        if self.administrative_tool is not None:
+            if (type(self.administrative_tool) is not str
+                    or not _TOOL.fullmatch(self.administrative_tool)
+                    or self.deployment is not None or self.argv != (self.executable,)):
+                raise ValueError("invalid fixed administrative provider")
         if self.deployment is not None:
             from .mcp_deployment_contract import validate_deployment
             validate_deployment(self.deployment)

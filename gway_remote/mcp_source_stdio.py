@@ -304,10 +304,15 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
         validate_owner_arguments(arguments)
     elif verified_principal is not None:
         raise SourceProtocolError("unexpected_provider_identity")
+    fixed = getattr(registration, "administrative_tool", None)
+    if fixed is not None and (authorized_scope != "execute" or invocation_id is None
+                              or live_catalog or required_scope(declared_tool) != "execute"
+                              or name != fixed or arguments):
+        raise SourceProtocolError("permission_denied")
     rpc_id = 3
     if invocation_id is not None:
         from .agentops_invocation_trace import valid_id
-        if registration.source_id not in ("android", "agentops") or not valid_id(invocation_id):
+        if (fixed is None and registration.source_id not in ("android", "agentops")) or not valid_id(invocation_id):
             raise SourceProtocolError("invalid invocation id")
         rpc_id = invocation_id
     if timeout > 30:

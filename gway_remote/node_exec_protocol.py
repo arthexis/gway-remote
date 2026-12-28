@@ -284,7 +284,11 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             options["ssh_deadline"] = deadline
         android_call = request.get("provider") == "android"
         started = time.monotonic_ns()
-        if android_call or request.get("provider") == "agentops":
+        fixed = any(getattr(r, "administrative_tool", None) and
+                    r.source_id == request.get("provider") for r in registrations)
+        if fixed and (trusted_relay is not True or op != "provider_call"):
+            raise PermissionError("administrative operation requires authenticated execute relay")
+        if fixed or android_call or request.get("provider") == "agentops":
             options["invocation_id"] = rid
         from . import android_path_timing as timing
         android_timing = agentops_timing = None
