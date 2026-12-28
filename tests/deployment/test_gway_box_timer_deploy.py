@@ -144,6 +144,11 @@ class RecoveryRuntimeTests(unittest.TestCase):
             source = checkout / relative
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_text("fixture " + relative)
+        import ast
+        tree = ast.parse((ROOT / "scripts/box-owner.py").read_text())
+        unit, = [n.value.func.value.value for n in tree.body if isinstance(n, ast.Assign)
+                 and getattr(n.targets[0], "id", None) == "UNIT_BYTES"]
+        (checkout / box.STATIC_UNIT).write_bytes(unit.encode("ascii"))
         (checkout / "scripts/check-timer-install-target.py").write_text(
             "RECOVERY_RUNTIME_FILES = " + repr(box.RUNTIME_FILES) + "\n"
             "FLEET_FILES = " + repr(box.PROFILE_FILES) + "\n")
@@ -165,6 +170,12 @@ class RecoveryRuntimeTests(unittest.TestCase):
                     raise RuntimeError("interrupted")
             with box.runtime_publication(owner):
                 pass
+
+    def test_static_unit_rejects_drift(self):
+        box.check_reviewed_closure(self.checkout)
+        (self.checkout / box.STATIC_UNIT).write_bytes(b"[Install]")
+        with self.assertRaisesRegex(ValueError, "unreviewed owner unit"):
+            box.check_reviewed_closure(self.checkout)
 
     def test_adapter_missing_drift_and_recovery(self):
         target = self.installed / box.installed_relative(box.ADAPTER)
@@ -328,7 +339,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
              patch.dict(box.os.environ, {"GITHUB_REPOSITORY":"arthexis/gway-remote",
                    "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"arthexis","GITHUB_TRIGGERING_ACTOR":"arthexis","GITHUB_SHA":rev}), \
              contextlib.redirect_stdout(out):
-            box.install(rev, 188)
+            box.install(rev, 189)
         self.assertEqual(gate.call_count, 2)
         self.assertEqual(len(operations), 2)
         result = json.loads(out.getvalue().split(" ", 1)[1])

@@ -29,7 +29,9 @@ JOBS = frozenset({"unit", "offline-integrity", "postgres-offline", "native-resol
 # A future closure change requires a reviewed update here; never trust a
 # configuration-supplied path or expand deployment scope dynamically.
 RECOVERY_PLAYBOOK = "packaging/ansible/install-owner-review-001.yml"
-PROPOSAL_INPUTS = ("packaging/ansible/install-recovery-runtime.yml",
+STATIC_UNIT = "packaging/systemd/gway-box-owner-once.service"
+STATIC_UNIT_SHA = "a788c15dbc49e26751589e52791906eaf328635e67fa7902793ff1c131712c51"
+PROPOSAL_INPUTS = (STATIC_UNIT, "packaging/ansible/install-recovery-runtime.yml",
                    "scripts/compose-recovery-dispatch.py", "scripts/compose-recovery-selection.py",
                    "docs/recovery/gway-001.resources.json", "docs/recovery/gway-001.selection.json",
                    "docs/recovery/gway-001.dependencies.json")
@@ -185,6 +187,8 @@ def check_reviewed_closure(checkout):
     raw = checker.read_bytes()
     if len(raw) > 256 * 1024:
         raise ValueError("oversized recovery closure declaration")
+    if file_digest(checkout / STATIC_UNIT) != STATIC_UNIT_SHA:
+        raise ValueError("unreviewed owner unit")
     if file_digest(checkout / ADAPTER) != ADAPTER_SHA:
         raise ValueError("owner adapter differs from reviewed release")
     tree = ast.parse(raw, filename=str(checker))
@@ -243,7 +247,7 @@ def check_installed(checkout, *, target_root=Path("/opt/gway-box"), uid=0, gid=0
     return {"verified_files": len(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
 
 
-RECEIVERS = {"gway-001": ("86d77a90a791de4dccedc363451d1f133e0b903b", 188)}
+RECEIVERS = {"gway-001": ("83f7d82f7fbe5abd12ab60e2886c43c610fc226f", 189)}
 RECEIVER_FILES = ("box-owner.py", "deploy-gway-box-timer.py")
 RECEIVER_PLAY = "install-box-receiver.yml"
 
