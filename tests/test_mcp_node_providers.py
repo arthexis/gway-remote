@@ -20,6 +20,30 @@ WRITE = {"name": "customer_update", "inputSchema": {"type": "object"},
 
 @patch("gway_remote.mcp_node_providers._node_registration", side_effect=lambda registration: registration)
 class NodeProviderTests(unittest.TestCase):
+    def test_execute_correlation_without_provider_grant(self, identity):
+        import json
+        from gway_remote.node_exec_protocol import serve_one
+        request = {"operation": "provider_call", "node": "gway-123", "request_id": "f" * 32,
+                   "provider": "odoo", "tool": WRITE["name"], "arguments": {"id": 1}}
+        with (patch("gway_remote.node_exec_protocol.require_account") as account,
+              patch("gway_remote.mcp_installed_providers.discover_installed_providers",
+                    return_value=[REG]),
+              patch("gway_remote.mcp_node_providers.list_source_tools", return_value=[READ, WRITE]),
+              patch("gway_remote.mcp_source_stdio._Session") as session):
+            rpc = session.return_value.__enter__.return_value.request
+            rpc.side_effect = [{"tools": [READ, WRITE]}, {"content": []}]
+            reply = serve_one(json.dumps(request).encode(), hostname=request["node"], trusted_relay=True)
+            account.assert_called_once()
+            self.assertEqual(reply["request_id"], request["request_id"])
+            rpc.assert_called_with(request["request_id"], "tools/call",
+                                   {"name": WRITE["name"], "arguments": {"id": 1}})
+            for changes in ({"invocation_id": "e" * 32}, {"request_id": "bad"},
+                            {"authorized_scope": "execute"}):
+                with self.assertRaises(ValueError):
+                    serve_one(json.dumps({**request, **changes}).encode(),
+                              hostname=request["node"], trusted_relay=True)
+            self.assertEqual(rpc.call_count, 2)
+
     @patch("gway_remote.mcp_node_providers.list_source_tools", return_value=[READ, WRITE])
     def test_local_catalog_includes_writes(self, discovery, identity):
         result = provider_list([REG], node_id="gway-001")

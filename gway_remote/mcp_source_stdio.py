@@ -306,10 +306,14 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
         raise SourceProtocolError("unexpected_provider_identity")
     rpc_id = 3
     if invocation_id is not None:
-        from .agentops_invocation_trace import valid_id
-        if registration.source_id not in ("android", "agentops") or not valid_id(invocation_id):
+        # Correlation only. Neither this value nor provider input grants authority.
+        from .node_exec_contract import validate_request_id
+        if authorized_scope != "execute" and registration.source_id not in ("android", "agentops"):
             raise SourceProtocolError("invalid invocation id")
-        rpc_id = invocation_id
+        try:
+            rpc_id = validate_request_id(invocation_id)
+        except ValueError:
+            raise SourceProtocolError("invalid invocation id") from None
     if timeout > 30:
         from .android_execution_contract import STDIO_SECONDS
         if registration.source_id != "android" or name != "scenario_run" or timeout != STDIO_SECONDS:

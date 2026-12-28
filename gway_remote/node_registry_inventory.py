@@ -301,6 +301,22 @@ def load(path=SNAPSHOT, *, require_owner=True):
     return data
 
 
+def require_execution(node, pinned):
+    """Re-read the protected projection at admission and immediately before SSH.
+
+    Enrollment alone grants nothing. Only the identity-bound eligibility
+    published by the registry authorizes the existing installation account.
+    """
+    rows = [row for row in load()["nodes"] if row["node"] == node]
+    if (len(rows) != 1 or node != pinned.node
+            or rows[0].get("registered") is not True
+            or rows[0].get("identity_verified") is not True
+            or rows[0].get("execute_eligible") is not True
+            or rows[0].get("reachable") != "reachable"
+            or rows[0].get("address") != pinned.wireguard_address):
+        raise PermissionError("current enrolled execution eligibility denied")
+
+
 def public_nodes(path=SNAPSHOT, *, execution_enabled=False):
     """Remove management addresses and identifying host keys from MCP output."""
     data = load(path)

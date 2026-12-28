@@ -284,7 +284,8 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
             options["ssh_deadline"] = deadline
         android_call = request.get("provider") == "android"
         started = time.monotonic_ns()
-        if android_call or request.get("provider") == "agentops":
+        if ((trusted_relay is True and op == "provider_call")
+                or android_call or request.get("provider") == "agentops"):
             options["invocation_id"] = rid
         from . import android_path_timing as timing
         android_timing = agentops_timing = None
@@ -501,6 +502,11 @@ def main():
                        and os.environ.get("SUDO_UID") == str(relay.pw_uid))
         except KeyError:
             trusted = False
+        # This process entry point is exclusively the installed ForceCommand.
+        # Fail on a missing transition before consuming input. SSH and sudoers
+        # enforce provenance; serve_one independently requires the selected UID.
+        if not trusted or os.getuid() != os.geteuid() or os.geteuid() == 0:
+            raise PermissionError("invalid relay transition")
         started = time.monotonic_ns()
         raw = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)
         result = serve_one(raw, trusted_relay=trusted)

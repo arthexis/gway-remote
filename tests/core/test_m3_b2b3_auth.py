@@ -114,6 +114,29 @@ class DispatchTests(unittest.TestCase):
                 self.submit(principal="f"*24)
         self.assertEqual(self.relay.calls, 1)
 
+    def test_initial_grant_must_be_unambiguous_and_current_at_ssh(self):
+        from gway_remote.watchtower_exec_service import CheckedNodeTransport, NodeUnavailable
+        from unittest.mock import PropertyMock
+        pin = self.relay.transport.node
+        row = self.granted["nodes"][0]
+        missing = dict(row)
+        del missing["execute_eligible"]
+        for rows in ([], [missing], [row, missing], [{**row, "execute_eligible": False}],
+                     [{**row, "identity_verified": False}], [{**row, "registered": False}],
+                     [{**row, "address": "10.90.0.99"}], [{**row, "reachable": "unknown"}]):
+            with (self.subTest(rows=rows),
+                  patch("gway_remote.node_registry_inventory.load",
+                        side_effect=[self.granted, {"nodes": rows}, {"nodes": rows}]),
+                  patch.object(CheckedNodeTransport, "node", new_callable=PropertyMock,
+                               return_value=pin),
+                  patch("gway_remote.watchtower_exec_service.SSHTransport") as ssh):
+                self.service._current_eligibility(pin.node)
+                with self.assertRaises(NodeUnavailable):
+                    CheckedNodeTransport({}).invoke({})
+                with self.assertRaises(PermissionError):
+                    self.service._current_eligibility(pin.node)
+                ssh.assert_not_called()
+
     def test_revoked_eligibility_rejected_before_dispatch(self):
         denied = {"nodes": [{**self.granted["nodes"][0], "execute_eligible": False}]}
         with patch("gway_remote.node_registry_inventory.load", return_value=denied):

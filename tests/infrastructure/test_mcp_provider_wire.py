@@ -248,6 +248,30 @@ class ProviderWireTests(unittest.TestCase):
         self.assertTrue(caught.exception.reply_exit)
         self.assertEqual(run.call_count, 1)
 
+    def test_force_command_requires_relay_transition_and_selected_nonroot_uid(self):
+        import io
+        from types import SimpleNamespace
+        from gway_remote.node_exec_protocol import main
+
+        for user, uid, real, effective in (("", "", 1000, 1000), ("other", "123", 1000, 1000),
+                                           ("gway-relay", "124", 1000, 1000),
+                                           ("gway-relay", "123", 0, 0),
+                                           ("gway-relay", "123", 1001, 1000),
+                                           ("gway-relay", "123", 1001, 1001)):
+            with (self.subTest(user=user, uid=uid, real=real, effective=effective),
+                  patch("sys.stdin", SimpleNamespace(buffer=io.BytesIO(b"{}"))),
+                  patch("sys.stdout", io.StringIO()) as output,
+                  patch.dict("os.environ", {"SUDO_USER": user, "SUDO_UID": uid}),
+                  patch("os.getuid", return_value=real),
+                  patch("os.geteuid", return_value=effective),
+                  patch("gway_remote.node_exec_identity.selected_user", return_value="installer"),
+                  patch("pwd.getpwnam", side_effect=lambda name: SimpleNamespace(
+                      pw_name=name, pw_uid=123 if name == "gway-relay" else 1000)),
+                  patch("gway_remote.node_exec_protocol.json.loads") as parse):
+                self.assertEqual(main(), 1)
+                parse.assert_not_called()
+                self.assertIn("node operation rejected", output.getvalue())
+
     def test_relay_stdout_flush_receipt_distinguishes_local_write_failure(self):
         import io
         import json
@@ -267,6 +291,8 @@ class ProviderWireTests(unittest.TestCase):
             with (self.subTest(phase=phase),
                   patch("sys.stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode()))),
                   patch("sys.stdout", stdout),
+                  patch("os.getuid", return_value=1000),
+                  patch("os.geteuid", return_value=1000),
                   patch.dict("os.environ", {"SUDO_USER": "gway-relay", "SUDO_UID": "123"}),
                   patch("pwd.getpwnam", return_value=SimpleNamespace(pw_name="gway-relay", pw_uid=123)),
                   patch("socket.gethostname", return_value="gway-001"),
