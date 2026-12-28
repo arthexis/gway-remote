@@ -119,12 +119,18 @@ def approval(read, run_id, revision, now, *, after=0):
 
 def runtime(gate):
     require(set(gate.FILES) == set(BLOBS) and len(BLOBS) == 37)
+    manifest = {}
     for name, expected in BLOBS.items():
         path = RUNTIME / name
         protected(path)
-        gate.file_digest(path, installed=True)
+        digest = gate.file_digest(path, installed=True)
+        if name in gate.RUNTIME_FILES:
+            manifest[name] = digest
         data = path.read_bytes()
         require(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == expected)
+
+    require(set(manifest) == set(gate.RUNTIME_FILES))
+    return manifest
 
 
 @contextlib.contextmanager
@@ -357,8 +363,82 @@ class ReviewError(Exception):
     """Fixed operator guidance only."""
 
 
-def summary(box, revision):
-    raw = box._read(box.DISPATCH, uid=0, private=True)
+def archived_dispatch(box):
+    """Bounded owner-only discovery. Never load a provider or follow a link."""
+    directory = box.DISPATCH.parent
+    protected(directory, directory=True)
+    results = set()
+    matches = 0
+    for index, path in enumerate(directory.iterdir()):
+        require(index < 256)
+        if not (path.name in {"dispatch.json", "recurring.draft.json"}
+                or re.fullmatch(r"recovery-dispatch[.]json[.][A-Za-z0-9_-]{1,64}", path.name)):
+            continue
+        matches += 1
+        require(matches <= 8)
+        raw = box._read(path, uid=0, private=True)
+        if path.name == "recurring.draft.json":
+            draft = box._parse(raw)
+            require(set(draft) == {"site.py", "recovery-dispatch.json"}
+                    and draft["site.py"].encode() ==
+                    box._read(box.COMPONENTS / "site.py", uid=0, private=False))
+            raw = draft["recovery-dispatch.json"].encode()
+        require(0 < len(raw) <= box.LIMIT)
+        results.add(raw)
+    if not results:
+        raise ReviewError("Falta el despacho privado v3. Recuperar la copia revisada dispatch.json "
+                          "o recurring.draft.json del propietario. El perfil de descubrimiento no la sustituye.")
+    if len(results) != 1:
+        raise ReviewError("Hay varios despachos privados distintos. El propietario debe conciliar versiones.")
+    return results.pop()
+
+
+def restore_proposal(box, revision, manifest):
+    if any(os.path.lexists(p) for p in (box.DISPATCH, AUTHORITY, CANDIDATE, DELEGATION, REVIEW,
+            box.PILOT_STATE, STATE / "owner-001-start.json", box.FLEET_ROOT / "profile.json",
+            box.DISPATCH.parent / "node-profile.json")):
+        raise ReviewError("Hay configuración o actividad previa. Conservarla y revisar con el propietario.")
+    raw = archived_dispatch(box)
+    try:
+        document = box._parse(raw)
+        template = box.validate_recurring(document)
+        require("fleet" not in template and "manual" in document["modes"])
+        require(template["plan"]["generation_evidence"]["runtime_manifest"] == manifest)
+        policy = box._read(box.POLICY, uid=0, private=True)
+        provider = box._read(box.PROVIDER, uid=0, private=False)
+        box._validate(template, policy, provider, template["review"]["mode"])
+        box._component_bytes(template)
+        pins, count, estimate = summary(box, revision, raw=raw)
+        require(pins["operational_policy_sha256"] == hashlib.sha256(policy).hexdigest())
+        return raw, count, estimate
+    except Exception:
+        raise ReviewError("El contrato privado no coincide con el runtime, política o selección. "
+                          "Revisar la migración offline del propietario sin modificar los originales.") from None
+
+
+def recover_local(box, revision, manifest, confirm):
+    """Reinstate an exact private dispatch only, never its prior authority."""
+    try:
+        first = restore_proposal(box, revision, manifest)
+        print("001 | despacho v3 privado | sistema y firmware | Kindle solo archivo")
+        print("Selectores Kindle", first[1], "| estimación en segundos", first[2])
+        print("Solo recuperar configuración. Sin perfil nuevo, autorización ni respaldo.")
+        if confirm("Confirme la procedencia del despacho revisado. Escriba RECUPERAR 001: ") != "RECUPERAR 001":
+            return "cancelled"
+        enabled(Path(__file__).parent.parent)
+        box._pilot_idle()
+        require(restore_proposal(box, revision, manifest) == first)
+        publish(box.DISPATCH, first[0], 0o600)
+        return "dispatch-restored-inactive"
+    except ReviewError:
+        raise
+    except Exception:
+        raise ReviewError("Revisar permisos, inactividad y publicación local. No sobrescribir archivos.") from None
+
+
+def summary(box, revision, *, raw=None):
+    if raw is None:
+        raw = box._read(box.DISPATCH, uid=0, private=True)
     operational = box._read(box.POLICY, uid=0, private=True)
     document = box._parse(raw)
     require(document["schema_version"] == 3 and "manual" in document["modes"])
@@ -466,7 +546,8 @@ def accept(run_id):
     gate = module(here.with_name("deploy-gway-box-timer.py"))
     manager = run_id == "--accept-approved"
     preparing = run_id == "--prepare-local"
-    enrolling = preparing or run_id == "--enroll-local"
+    recovering = run_id == "--recover-local"
+    enrolling = preparing or recovering or run_id == "--enroll-local"
     if manager:
         run_id = latest(gate.api)
     if enrolling:
@@ -477,7 +558,10 @@ def accept(run_id):
     gate.verify_release(BOX, 174)
     with stable_runtime():
         enabled(here.parent.parent)
-        runtime(gate)
+        manifest = runtime(gate)
+        if recovering:
+            return recover_local(module(RUNTIME / "scripts/recovery-installed.py"), revision,
+                                 manifest, local_confirmation)
         if preparing:
             return prepare(module(RUNTIME / "scripts/recovery-installed.py"), revision, local_confirmation)
         if enrolling:
