@@ -113,6 +113,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
     def test_inspection_projects_supervisor_failures_without_raw_results(self):
         attempt, invocation = "a" * 32, "b" * 32
         raw = [
+            f"gway_mcp_transaction {attempt} configuration",
             f"gway_mcp_transaction {attempt} ansible",
             "TASK [Journal exact releases and guard incompatible transitions] ****",
             'fatal: [localhost]: FAILED! => {"censored":"private fixture"}',
@@ -121,7 +122,7 @@ class MCPRuntimeStageTests(unittest.TestCase):
             "TASK [secret dynamic fixture] ****",
             'fatal: [localhost]: FAILED! => {"msg":"secret diagnostic fixture"}',
         ]
-        row = json.dumps({"MESSAGE": raw[0], "_SYSTEMD_INVOCATION_ID": invocation})
+        row = json.dumps({"MESSAGE": raw[1], "_SYSTEMD_INVOCATION_ID": invocation})
         with patch.object(STAGE.subprocess, "run", side_effect=[
                 Mock(stdout=row), Mock(stdout="\n".join(raw))]) as query:
             result = STAGE.inspect_supervisor()
@@ -135,6 +136,20 @@ class MCPRuntimeStageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mixed"):
             STAGE.supervisor_evidence(raw + ["gway_mcp_transaction " + "c" * 32 + " complete"],
                                       attempt, set())
+
+    def test_supervisor_uses_unit_index_without_invocation_and_rejects_truncation(self):
+        attempt = "1" * 32
+        origin = f"gway_mcp_transaction {attempt} configuration"
+        marker = f"gway_mcp_transaction {attempt} ansible"
+        scripts = [
+            (origin + "\n" + marker, {"attempt": attempt, "phase": "ansible", "failures": []}),
+            (marker, {"status": "attempt_start_unavailable", "attempt": attempt, "phase": "ansible"}),
+        ]
+        for raw, expected in scripts:
+            with self.subTest(raw=raw), patch.object(STAGE.subprocess, "run", side_effect=[
+                    Mock(stdout=json.dumps({"MESSAGE": marker})), Mock(stdout=raw)]) as query:
+                self.assertEqual(STAGE.inspect_supervisor(), expected)
+                self.assertIn("--unit=gway-mcp-transaction.service", query.call_args.args[0])
 
     def test_inspection_checks_active_runtime_after_journal_archived(self):
         self.prefix.mkdir()
