@@ -59,7 +59,7 @@ class OwnerTests(TestCase):
                 patch.object(owner, "module", side_effect=[gate,box,gate]), \
                 patch.object(owner, "archive_once", return_value="checked") as action:
             self.assertEqual(owner.accept("--archive-check"), "checked")
-            gate.verify_release.assert_called_once_with(owner.BOX,197)
+            gate.verify_release.assert_called_once_with(owner.BOX,198)
             validate.assert_called_once_with(gate)
             action.assert_called_once_with(box,revision,"--archive-check")
             gate.api.return_value = {"commit":{"sha":"b"*40}}
@@ -129,7 +129,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 197)
+            release = (owner.BOX, 198)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())
@@ -324,6 +324,8 @@ class CustodyPreflightTests(TestCase):
         box.coordinator._initial_budget.return_value = dict(initial_budget_verified=True,
             resource_pressure_clear=True, private_staging_storage_verified=True)
         box.coordinator.assembly.base_capture.verify_source_closure.return_value = True
+        box.coordinator.assembly.base_capture.prepare_archive_source.return_value = (({
+            "socket": 4, "fifo": 1, "runtime-fifo": 5},), set())
         box.systemd.verify_legacy_inactive.return_value = True
         box._parse.return_value = {}
         box._read.return_value = b"policy"
@@ -331,7 +333,7 @@ class CustodyPreflightTests(TestCase):
              patch.object(owner, "protected"), patch.object(owner.os.path, "lexists", return_value=False), \
              patch.object(owner, "publish") as publish, patch.object(owner, "ctl") as ctl:
             self.assertEqual(owner.archive_custody_check(box, Path("/fixture")),
-                             "archive-custody-verified read_only=true activation=false")
+                             "archive-custody-verified read_only=true activation=false sockets=4 fifos=1 runtime_fifos=5")
         box.coordinator.assembly.base_capture.prepare_archive_source.assert_called_once()
         custody.assert_called_once()
         held.recheck.assert_called_once()
