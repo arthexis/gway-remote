@@ -43,26 +43,33 @@ before considering a new request. Never replay an uncertain write.
 * Standard receiver maintenance now verifies both existing settings from
   one reviewed apply. See [rollout and recovery](satellite-runtime-profile-rollout.md).
   This does not authorize a new host or raise a resource limit.
-* The approved_sources parameter of mcp_bearer_gateway.inspect_rpc is
-  unused by the JSON-RPC shape check. Its caller passes the cached mapping.
-  make_server and startup still validate configured catalogs. The explicit
-  two-argument call in tests/infrastructure/test_mcp_source_federation.py
-  exercises compatibility. Remove the unused parameter separately after
-  migrating callers and proving malformed names, unknown tools, changed
-  declarations and read-only access remain denied at their proper boundaries.
-* manual_deploy_async calls manual_deploy_broker.authorize_deploy. The
-  broker, manual_deploy_git and manual_deploy_recipe use validate_deployment
-  to bind repository, destination and revision on the legacy pilot. This
-  limits a different operation from shell execution. quality_deploy and
-  repository_retirement import other contracts from the same module.
-  Source references do not prove active installations. Require evidence of
-  retired callers and reconciled receipts before removing the pilot. Keep
-  quality and repository validation covered independently.
-* mobile.py dispatches to mobile_deploy_dispatch.dispatch. Its confirm=true
-  is explicit intent for an external workflow, independent of authentication.
-  mobile_deploy_follow uses observation only. Preserve confirmation, target
-  validation and ambiguous-result deduplication. See tests/mobile/test_deploy_dispatch.py.
-  Removal would require equivalent explicit intent in every supported client.
+* Removed the unused approved_sources argument from inspect_rpc and its
+  per-server copy. The only production caller was the HTTP handler. Internal
+  callers now pass just the wire payload. Startup still composes the catalog
+  and make_server validates the supplied mapping. JSON-RPC syntax alone
+  grants nothing. tests/infrastructure/test_mcp_source_federation.py covers
+  valid and malformed names, mismatched and destructive entries, disabled
+  routes and successful backend dispatch. tests/test_workspace_inspect_mcp.py
+  exercises the HTTP handler without a catalog attribute.
+* Removed the duplicate pilot target table. manual_deploy_policy now binds
+  exactly arthexis/ocpp-reports on gway-001 and ocpp-abb-1 to their original
+  fixed executables. No recipe is inferred from enrollment or installed files.
+  manual_deploy_async calls manual_deploy_broker.authorize_deploy, which
+  checks registration, identity, reachability and resolved revision. The
+  executor checks the same binding again and requires an immutable SHA.
+  tests/core/test_manual_deploy_recipe.py verifies both paths, the request
+  shape and negative cases. The Git resolver had an unused policy import,
+  now removed. Its fixed URL protects a separate network boundary. Keep
+  quality_repository for gway-004 and REPOSITORY_RE for repository_retirement.
+  Retiring the pilot requires evidence of inactive consumers and reconciled
+  receipts. No second human grant was found in the pilot.
+* Retained confirm=true. mobile.py forwards the dispatch arguments to
+  mobile_deploy_dispatch.dispatch. Neither the target nor the request ID
+  establishes intent to POST appliance-deploy.yml. The GitHub credential
+  identifies the sender. Observation through mobile_deploy_follow is separate.
+  tests/mobile/test_deploy_dispatch.py covers absent consent, replay and
+  uncertain results. Preserve this check until all clients express the same
+  explicit intent elsewhere.
 * Box owner and timer workflows stay out of this migration. Reconcile
   outstanding receipts, prove replacement acceptance and absence of consumers,
   and preserve media consent and records before retiring auxiliary routes.

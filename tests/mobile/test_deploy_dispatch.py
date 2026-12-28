@@ -38,6 +38,8 @@ class DeploymentDispatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sender = Mock()
             for args in (
+                {"target": "all", "request_id": KEY},
+                {"target": "all", "request_id": KEY, "confirm": 1},
                 {"target": "all", "request_id": KEY, "confirm": False},
                 {"target": "gway-remote", "request_id": KEY, "confirm": True},
                 {"target": "all", "request_id": "not-an-id", "confirm": True},

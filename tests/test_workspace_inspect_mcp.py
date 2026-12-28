@@ -117,7 +117,7 @@ class WorkspaceInspectMCPTests(unittest.TestCase):
         data = json.dumps(payload).encode("utf-8")
         handler = Handler.__new__(Handler)
         handler.server = SimpleNamespace(
-            approved_sources={}, federation=None, bridge_transport=None,
+            federation=None, bridge_transport=None,
             execution=None,
         )
         handler.headers = Message()

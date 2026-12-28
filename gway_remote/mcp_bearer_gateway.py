@@ -122,7 +122,8 @@ def payload_is_exec(raw):
             and type(payload.get("params")) is dict
             and payload["params"].get("name") in EXEC_TOOL_NAMES)
 
-def inspect_rpc(raw, approved_sources=()):
+def inspect_rpc(raw):
+    """Check wire syntax only. The dispatcher resolves and authorizes each route."""
     try:
         data = json.loads(raw)
     except (ValueError, UnicodeError):
@@ -553,7 +554,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if body:self.wfile.write(body)
             return
-        if not inspect_rpc(raw, self.server.approved_sources):
+        if not inspect_rpc(raw):
             return self.reject(403, reason="rpc_policy")
         # Only a valid read credential reaches here. Missing execute scope
         # triggers the MCP tool-level OAuth UI without dispatching anything.
@@ -1354,7 +1355,6 @@ def make_server(address, registry, upstream, backend_token, *, execution=None, b
     server.lcd_sound_ingress_enabled = lcd_sound_ingress_enabled
     server.lcd_sound_dispatch = lcd_sound_dispatch
     server.lcd_sound_grants_loader = lcd_sound_grants_loader
-    server.approved_sources = approved_sources
     server.federation = federation
     server.registry = registry
     server.execution = execution

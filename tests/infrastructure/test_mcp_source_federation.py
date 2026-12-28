@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from gway_remote import mcp_agent
-from gway_remote.mcp_bearer_gateway import inspect_rpc
+from gway_remote.mcp_bearer_gateway import inspect_rpc, make_server
 from gway_remote.mcp_source_registry import SourceRegistration
 
 TOOL = {"name": "ping", "description": "Read status",
@@ -42,7 +42,23 @@ class FederationIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mcp_tool_not_allowed"):
                 mcp_agent.call_tool("odoo__ping", {})
             invoke.assert_not_called()
-        self.assertTrue(inspect_rpc(payload, {"odoo__ping": {**TOOL, "name": "odoo__ping"}}))
+        self.assertFalse(inspect_rpc(payload.replace(b"odoo__ping", b"bad/name")))
+
+    @patch("gway_remote.mcp_bearer_gateway.GatewayServer")
+    def test_startup_still_validates_catalog_without_granting_routes(self, server):
+        def start(tool):
+            return make_server(("127.0.0.1", 0), None, "http://127.0.0.1:8080/mcp",
+                               "fixture", approved_sources={"odoo__ping": tool})
+
+        valid = {**TOOL, "name": "odoo__ping"}
+        self.assertIs(start(valid), server.return_value)
+        self.assertNotIn("approved_sources", vars(server.return_value))
+        with self.assertRaisesRegex(ValueError, "mcp_tool_not_allowed"):
+            mcp_agent.call_tool("odoo__ping", {})
+        for invalid in (TOOL, {**valid, "annotations": {"readOnlyHint": False}},
+                        {**valid, "annotations": {"readOnlyHint": True, "destructiveHint": True}}):
+            with self.subTest(tool=invalid), self.assertRaisesRegex(ValueError, "invalid approved source"):
+                start(invalid)
 
 
 if __name__ == "__main__":
