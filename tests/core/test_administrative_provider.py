@@ -15,15 +15,18 @@ class AdministrativeProviderTests(unittest.TestCase):
                                    "operator", True, administrative_tool="maintain")
         self.req = dict(node="gway-001", request_id="a"*32, operation="provider_call",
                         provider="example", tool="maintain", arguments={})
-        self.declaration = {"name": "maintain", "annotations": {"readOnlyHint": False}}
-        self.enterContext(patch.object(wire, "require_account"))
-        self.enterContext(patch("gway_remote.mcp_installed_providers.discover_installed_providers",
+        self.declaration = {"name": "maintain", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": False}}
+        import contextlib
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(wire, "require_account"))
+        stack.enter_context(patch("gway_remote.mcp_installed_providers.discover_installed_providers",
                                 return_value=(fixed,)))
-        self.enterContext(patch("gway_remote.mcp_node_providers._node_registration",
+        stack.enter_context(patch("gway_remote.mcp_node_providers._node_registration",
                                 side_effect=lambda reg: reg))
-        self.enterContext(patch("gway_remote.mcp_node_providers.list_source_tools",
+        stack.enter_context(patch("gway_remote.mcp_node_providers.list_source_tools",
                                 return_value=[self.declaration]))
-        self.session = self.enterContext(patch("gway_remote.mcp_source_stdio._Session"))
+        self.session = stack.enter_context(patch("gway_remote.mcp_source_stdio._Session"))
         self.client = self.session.return_value.__enter__.return_value
         self.client.request.side_effect = [{"tools": [self.declaration]}, {"content": []}]
 
