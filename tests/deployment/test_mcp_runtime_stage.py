@@ -110,6 +110,54 @@ class MCPRuntimeStageTests(unittest.TestCase):
                                  "failure": "manifest_mismatch"})
         self.assertIn("_SYSTEMD_INVOCATION_ID=" + invocation, run.call_args.args[0])
 
+    def test_inspection_projects_supervisor_failures_without_raw_results(self):
+        attempt, invocation = "a" * 32, "b" * 32
+        raw = [
+            f"gway_mcp_transaction {attempt} ansible",
+            "TASK [Journal exact releases and guard incompatible transitions] ****",
+            'fatal: [localhost]: FAILED! => {"censored":"private fixture"}',
+            "TASK [Report only validated gateway admission diagnostics] ****",
+            'fatal: [localhost]: FAILED! => {"msg":"watchtower_gate freeze ledger_busy","cmd":"private fixture"}',
+            "TASK [secret dynamic fixture] ****",
+            'fatal: [localhost]: FAILED! => {"msg":"secret diagnostic fixture"}',
+        ]
+        row = json.dumps({"MESSAGE": raw[0], "_SYSTEMD_INVOCATION_ID": invocation})
+        with patch.object(STAGE.subprocess, "run", side_effect=[
+                Mock(stdout=row), Mock(stdout="\n".join(raw))]) as query:
+            result = STAGE.inspect_supervisor()
+        self.assertEqual(result, {"attempt": attempt, "phase": "ansible", "failures": [
+            {"task": "Journal exact releases and guard incompatible transitions", "code": "task_failed"},
+            {"task": "Report only validated gateway admission diagnostics", "code": "gate_freeze_ledger_busy"},
+            {"task": None, "code": "task_failed"},
+        ]})
+        self.assertNotIn("fixture", json.dumps(result))
+        self.assertIn("_SYSTEMD_INVOCATION_ID=" + invocation, query.call_args.args[0])
+        with self.assertRaisesRegex(ValueError, "mixed"):
+            STAGE.supervisor_evidence(raw + ["gway_mcp_transaction " + "c" * 32 + " complete"],
+                                      attempt, set())
+
+    def test_inspection_checks_active_runtime_after_journal_archived(self):
+        self.prefix.mkdir()
+        revision = "d" * 40
+        (self.prefix / "current").symlink_to("releases/" + revision)
+        (self.prefix / STAGE.LOCK).touch(mode=0o600)
+        lock = self.root / "deploy.lock"
+        lock.touch(mode=0o600)
+        with (patch.object(STAGE, "configured_deployment_lock", return_value=(lock, os.geteuid())),
+              patch.object(STAGE, "recovery_invocation", return_value={}),
+              patch.object(STAGE, "inspect_supervisor", return_value={"phase": "ansible"}),
+              patch.object(STAGE, "verify_watchtower_http"),
+              patch.object(STAGE, "verify_processes") as processes,
+              patch.object(STAGE, "watchtower_release_digest", side_effect=["digest", "digest", "digest", "changed"])):
+            report = STAGE.inspect_watchtower(self.prefix, self.root, self.root / "policy")
+            self.assertEqual(report["journal"], "absent")
+            self.assertEqual(report["pointer"], revision)
+            self.assertEqual(report["active_runtime"], "verified")
+            self.assertEqual(processes.call_count, 2)
+            report = STAGE.inspect_watchtower(self.prefix, self.root, self.root / "policy")
+            self.assertEqual(report["blocked"], "active_runtime_unverified")
+            self.assertNotIn("active_runtime", report)
+
     def test_inspection_connection_preserves_ledger_bytes(self):
         import sqlite3
         parent = self.root / "protected"
