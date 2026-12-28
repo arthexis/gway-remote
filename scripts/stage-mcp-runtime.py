@@ -797,20 +797,37 @@ def inspect_supervisor():
         return subprocess.run(argv, capture_output=True, text=True, check=True,
                               timeout=10).stdout
 
-    journal = ["/usr/bin/journalctl", "--no-pager", "_SYSTEMD_UNIT=" + SUPERVISOR_UNIT]
+    journal = ["/usr/bin/journalctl", "--no-pager", "--unit=" + SUPERVISOR_UNIT]
     found = query([*journal, "--output=json", "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID",
                    "-n", "1", "--grep=^" + SUPERVISOR_MARKER + "$"])
     if not found:
-        return {"status": "unavailable"}
+        return {"status": "marker_unavailable"}
     row = json.loads(found)
-    marker = re.fullmatch(SUPERVISOR_MARKER, row["MESSAGE"])
-    invocation = row["_SYSTEMD_INVOCATION_ID"]
-    if marker is None or not isinstance(invocation, str) or not TOKEN.fullmatch(invocation):
-        return {"status": "unavailable"}
-    lines = query([*journal, "_SYSTEMD_INVOCATION_ID=" + invocation, "--output=cat",
-                   "-n", "250", r"--grep=^(gway_mcp_transaction |TASK \[|fatal: \[)"]).splitlines()
-    report = supervisor_evidence(lines, marker[1], reviewed_watchtower_task_names())
-    report["phase"] = marker[2]
+    message = row.get("MESSAGE")
+    marker = re.fullmatch(SUPERVISOR_MARKER, message) if isinstance(message, str) else None
+    if marker is None:
+        return {"status": "invalid_marker"}
+    invocation = row.get("_SYSTEMD_INVOCATION_ID")
+    filters = ["--output=cat", "-n", "250",
+               r"--grep=^(gway_mcp_transaction |TASK \[|fatal: \[)"]
+    if isinstance(invocation, str) and TOKEN.fullmatch(invocation):
+        try:
+            lines = query([*journal, "_SYSTEMD_INVOCATION_ID=" + invocation, *filters]).splitlines()
+        except subprocess.SubprocessError:
+            lines = []
+    else:
+        lines = []
+
+    origin = f"gway_mcp_transaction {marker[1]} configuration"
+    if origin not in lines:
+        # Some journal records are indexed by the systemd unit but have no
+        # invocation field. Accept only a complete, bounded attempt segment.
+        lines = query([*journal, *filters]).splitlines()
+    if origin not in lines:
+        return {"status": "attempt_start_unavailable", "attempt": marker[1], "phase": marker[2]}
+    report = supervisor_evidence(lines[lines.index(origin):], marker[1], reviewed_watchtower_task_names())
+    if report["phase"] != marker[2]:
+        return {"status": "attempt_changed", "attempt": marker[1]}
     return report
 
 
