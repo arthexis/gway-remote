@@ -1,4 +1,4 @@
-"""Owner-only fixed inactive runtime deployment, not backup or configuration."""
+"""Owner-only inactive runtime and private draft installation on 001."""
 import argparse
 from contextlib import contextmanager
 import ast
@@ -28,7 +28,11 @@ JOBS = frozenset({"unit", "offline-integrity", "postgres-offline", "native-resol
 # Fixed independently reviewed source closure from Box's recovery package.
 # A future closure change requires a reviewed update here; never trust a
 # configuration-supplied path or expand deployment scope dynamically.
-RECOVERY_PLAYBOOK = "packaging/ansible/install-recovery-runtime.yml"
+RECOVERY_PLAYBOOK = "packaging/ansible/install-owner-review-001.yml"
+PROPOSAL_INPUTS = ("packaging/ansible/install-recovery-runtime.yml",
+                   "scripts/compose-recovery-dispatch.py", "scripts/compose-recovery-selection.py",
+                   "docs/recovery/gway-001.resources.json", "docs/recovery/gway-001.selection.json",
+                   "docs/recovery/gway-001.dependencies.json")
 RUNTIME_FILES = (
     "scripts/gway-box.py",
     "scripts/recovery-timer.py",
@@ -181,7 +185,7 @@ def check_reviewed_closure(checkout):
         if (len(writes) != 1 or len(assignments) != 1
                 or ast.literal_eval(assignments[0].value) != expected):
             raise ValueError("Box recovery source closure differs from reviewed scope")
-    for relative in (*FILES, RECOVERY_PLAYBOOK, "scripts/check-timer-install-target.py",
+    for relative in (*FILES, RECOVERY_PLAYBOOK, *PROPOSAL_INPUTS, "scripts/check-timer-install-target.py",
                      "packaging/ansible/tasks/require-inactive-timer.yml"):
         source = checkout / relative
         info = source.lstat()
@@ -227,7 +231,7 @@ def check_installed(checkout, *, target_root=Path("/opt/gway-box"), uid=0, gid=0
     return {"verified_files": len(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
 
 
-RECEIVERS = {"gway-001": ("1d0cfdc5654a4280668300c53dbdc4a66a98b65b", 174)}
+RECEIVERS = {"gway-001": ("43b5d1cc17ec41e64e7e49539f9382ba3b46a861", 179)}
 RECEIVER_FILES = ("box-owner.py", "deploy-gway-box-timer.py")
 RECEIVER_PLAY = "install-box-receiver.yml"
 
@@ -318,6 +322,10 @@ def install(revision, number):
                 raise ValueError("release evidence changed before installation")
             remote = os.environ["GITHUB_SHA"]
             play, dest, expected = reviewed_receiver(revision, number, remote, Path(temp) / 'receiver')
+            # Recheck the entire pinned play and local imports immediately before use.
+            if git(checkout, "status", "--porcelain", "--untracked-files=all", "--ignored"):
+                raise ValueError("unexpected owner play inputs")
+            check_reviewed_closure(checkout)
             phases["final_admission_seconds"] = round(time.monotonic() - phase, 3)
             # Existing installation owner uses existing Ansible escalation only;
             # never grant sudo, run an arbitrary command, install a policy or arm
@@ -340,7 +348,7 @@ def install(revision, number):
     phases["total_seconds"] = round(time.monotonic() - started, 3)
     result = {"revision": revision, "ci_run": evidence["run_id"], "activation": False,
               "tested_head": evidence["head"], "tree": evidence["tree"],
-              "scope": "inactive-recovery-runtime", **receipt, "timings": phases}
+              "scope": "inactive-recovery-runtime-and-private-proposal", **receipt, "timings": phases}
     print("BOX_RECOVERY_RUNTIME_INSTALLED " + json.dumps(result, sort_keys=True))
 
 

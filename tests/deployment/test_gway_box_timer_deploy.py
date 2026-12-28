@@ -134,7 +134,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
             target.chmod(0o644)
 
     def make_sources(self, checkout):
-        for relative in (*box.FILES, box.RECOVERY_PLAYBOOK,
+        for relative in (*box.FILES, box.RECOVERY_PLAYBOOK, *box.PROPOSAL_INPUTS,
                          "packaging/ansible/tasks/require-inactive-timer.yml"):
             source = checkout / relative
             source.parent.mkdir(parents=True, exist_ok=True)
@@ -233,6 +233,17 @@ class RecoveryRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def test_owner_play_requires_integrated_inputs(self):
+        self.assertEqual(box.RECOVERY_PLAYBOOK, "packaging/ansible/install-owner-review-001.yml")
+        for path in box.PROPOSAL_INPUTS:
+            with self.subTest(path=path):
+                source = self.checkout / path
+                data = source.read_bytes()
+                source.unlink()
+                with self.assertRaises((OSError, ValueError)):
+                    box.check_reviewed_closure(self.checkout)
+                source.write_bytes(data)
+
     def test_installer_uses_fixed_recovery_playbook_and_emits_timing_receipt(self):
         operations = []
         rev, sha, tree = box.RECEIVERS["gway-001"][0], "2"*40, "3"*40
@@ -276,6 +287,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
             commands = args[3:]
             return {("rev-parse","HEAD"):rev, ("rev-parse","HEAD^{tree}"):tree,
                     ("status","--porcelain","--untracked-files=all"):"",
+                    ("status","--porcelain","--untracked-files=all","--ignored"):"",
                     ("remote","get-url","origin"):box.ORIGIN}[tuple(commands)]
         out = io.StringIO()
         with patch.object(box.os, "geteuid", return_value=1000), \
@@ -292,7 +304,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
              patch.dict(box.os.environ, {"GITHUB_REPOSITORY":"arthexis/gway-remote",
                    "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"arthexis","GITHUB_TRIGGERING_ACTOR":"arthexis","GITHUB_SHA":rev}), \
              contextlib.redirect_stdout(out):
-            box.install(rev, 174)
+            box.install(rev, 179)
         self.assertEqual(gate.call_count, 2)
         self.assertEqual(len(operations), 2)
         result = json.loads(out.getvalue().split(" ", 1)[1])

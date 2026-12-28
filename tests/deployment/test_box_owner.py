@@ -317,7 +317,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 174)
+            release = (owner.BOX, 179)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())
@@ -349,7 +349,11 @@ class ReceiverInstallTests(TestCase):
 
     def test_install_only(self):
         play = (ROOT / "scripts/install-box-receiver.yml").read_text()
-        self.assertEqual(play.count("ansible.builtin."), 3)
+        self.assertEqual(play.count("ansible.builtin."), 5)
+        self.assertEqual(play.count("ansible.builtin.assert:"), 2)
+        self.assertEqual(play.count("ansible.builtin.debug:"), 1)
+        self.assertIn("BOX_OWNER_PROPOSAL {{ (owner_proposal.stdout | from_json).status }}", play)
+        self.assertNotIn("var: owner_proposal", play)
         for part in ("ansible.builtin.assert:", "ansible.builtin.file:",
                      "ansible.builtin.copy:", "force: false", "mode: '0644'"):
             self.assertIn(part, play)
@@ -372,17 +376,27 @@ class ReceiverInstallTests(TestCase):
             for name in files:
                 shutil.copyfile(ROOT / "scripts" / name, root / name)
 
-            def run(revision):
+            first = root / "box.yml"
+
+            def run(revision, status="unchanged", admitted=False):
+                result = json.dumps(dict(status=status, admitted=admitted,
+                                         activation_authorized=False, dispatch_created=False))
+                first.write_text(json.dumps([dict(hosts="localhost", connection="local",
+                    gather_facts=False, tasks=[{"ansible.builtin.command":
+                        {"argv": ["/usr/bin/printf", "%s", result]}, "register": "owner_proposal"}])]))
                 args = dict(box_timer_install=True, box_profile_tools=True,
                             box_receiver_revision=revision)
-                return subprocess.run(["ansible-playbook", "-i", "localhost,", str(play),
+                return subprocess.run(["ansible-playbook", "-i", "localhost,", str(first), str(play),
                                        "--extra-vars", json.dumps(args)], cwd=root,
                                       stdout=subprocess.PIPE, text=True, timeout=90)
             self.assertNotEqual(run("../bad").returncode, 0)
+            self.assertNotEqual(run("a"*40, "owner-review-drift").returncode, 0)
+            self.assertNotEqual(run("a"*40, admitted=True).returncode, 0)
             self.assertFalse((root / "receiver").exists())
             for revision in ("a"*40, "a"*40, "b"*40):
                 result = run(revision)
                 self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn("BOX_OWNER_PROPOSAL unchanged", result.stdout)
                 dest = root / "receiver" / revision
                 self.assertEqual(set(p.name for p in dest.iterdir()), set(files))
                 for name in files:
