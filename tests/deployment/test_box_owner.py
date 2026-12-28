@@ -106,6 +106,37 @@ class OwnerTests(TestCase):
         box._parse.side_effect = json.loads
         return box
 
+    def test_authenticated_archive_submit_once(self):
+        box = self.box()
+        box.DISPATCH = self.root/"dispatch"
+        box.OWNER_PROPOSAL = self.root/"proposal"
+        box.POLICY = self.root/"policy"
+        box.archive_grant.side_effect = lambda request: dict(request_id=request, single_use="test",
+            enabled=True, modes=["manual"], valid_from=1, valid_until=4102444800)
+        with patch.object(owner, "unit_state", return_value="inactive"), \
+                patch.object(owner, "enabled") as enabled, patch.object(owner, "ctl") as ctl, \
+                patch.multiple(owner, REVIEW=self.root/"review", CANDIDATE=self.root/"candidate",
+                               DELEGATION=self.root/"delegation"):
+            def submit(op):
+                return owner.archive_once(box, "a"*40, op)
+            self.assertIn("activation=false", submit("--archive-check"))
+            ctl.assert_not_called()
+            self.assertFalse(owner.AUTHORITY.exists())
+            with self.assertRaises(ValueError):
+                submit("--start-once /dev/other")
+            enabled.side_effect = PermissionError()
+            with self.assertRaises(PermissionError):
+                submit("--start-once")
+            enabled.side_effect = None
+            ctl.side_effect = TimeoutError()
+            with self.assertRaises(TimeoutError):
+                submit("--start-once")
+            claim = json.loads((self.root/"owner-001-start.json").read_bytes())
+            self.assertEqual(json.loads(owner.AUTHORITY.read_bytes())["request_id"], claim["request_id"])
+            with self.assertRaises(ValueError):
+                submit("--start-once")
+            ctl.assert_called_once_with("--no-block", "start", owner.UNIT)
+
     def test_receipt_bound_and_no_replay(self):
         box = self.box()
         def execute(*args, **kwargs):
@@ -401,7 +432,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 189)
+            release = (owner.BOX, 190)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())

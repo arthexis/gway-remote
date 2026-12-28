@@ -21,15 +21,15 @@ import time
 
 REMOTE = "arthexis/gway-remote"
 WORKFLOW = ".github/workflows/gway-box-owner.yml"
-BOX = "83f7d82f7fbe5abd12ab60e2886c43c610fc226f"
+BOX = "40f9c37e7265bb643ae08ddf57e066f029c4b28c"
 UNIT = "gway-box-owner-once.service"
 DEST = Path("/etc/systemd/system") / UNIT
 RUNTIME = Path("/opt/gway-box")
 AUTHORITY = Path("/etc/gway-box/recovery-run-authority.json")
 STATE = Path("/var/lib/gway-box-opportunities")
 REVIEW = Path("/etc/gway-box/owner-once-review.json")
-UNIT_BYTES = "[Unit]\nDescription=Box 001 single authorized manual recovery copy\nConditionHost=gway-001\nConditionPathExists=/etc/gway-box/recovery-run-authority.json\n\n[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nStateDirectory=gway-box-owner-once\nStateDirectoryMode=0700\nExecStart=/usr/bin/python3 -IB /opt/gway-box/scripts/recovery-installed.py --owner-once\nTimeoutStartSec=infinity\nRestart=no\n".encode("ascii")
-# Git blob identities from the independent, CI-verified Box #189 tree.
+UNIT_BYTES = "[Unit]\nDescription=Box 001 single authorized manual recovery copy\nConditionHost=gway-001\nConditionPathExists=/etc/gway-box/recovery-run-authority.json\n\n[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nPrivateMounts=yes\nStateDirectory=gway-box-owner-once\nStateDirectoryMode=0700\nExecStart=/usr/bin/python3 -IB /opt/gway-box/scripts/recovery-installed.py --owner-once\nTimeoutStartSec=infinity\nRestart=no\n".encode("ascii")
+# Git blob identities from the independent, CI-verified Box #190 tree.
 BLOBS = {
     "owners/components/group-adapters.py": "5d14998fc83814cba41cc77a59509ea2e78ed622",
     "scripts/gway-box.py": "e78f3b12f53eded17db1d44615a4dec630e49f8c",
@@ -60,11 +60,11 @@ BLOBS = {
     "scripts/recovery-owner-bridge.py": "bd00ba3d4c6d92bbde09c47d797d062b23385859",
     "scripts/recovery-assembly.py": "15a5fa28d7b164902f4f84c3cae8225bdb2def6e",
     "scripts/recovery-coordinator.py": "4b2edf646455b028d159c33928be0d2e00a338b3",
-    "scripts/recovery-installed.py": "0ed8c7464630e8ca4bc92c76a5251407a5a02b28",
+    "scripts/recovery-installed.py": "e5c1f4419a3778fe539da4e9c960fba1561b0ad7",
     "scripts/recovery-notices.py": "dbe7889c28ace387563e1e67c3585528097a7512",
     "scripts/recovery-audit.py": "0f8e38df426757f1270f7016cacab8a4d6d362a5",
     "scripts/recovery-generation.py": "f128ca9d9cb291bbbe17955805d7764fa34da064",
-    "scripts/recovery-base.py": "c5e11d1bce28d16db89a884462196a9b1fb92e30",
+    "scripts/recovery-base.py": "71b7c4a40bc2dc6e2b78ac9336dbfbf60cf74467",
     "docs/recovery/policy-v1.schema.json": "f5c09b5cc296b7ad75348db9e82d0cab61f66f08",
     "scripts/recovery-fleet.py": "7016647cb6bd64c09c967e659d4dcedd76fe19f0",
     "scripts/recovery_discovery.py": "d191980e56cb9b9586420b37456f834165e6e82b",
@@ -530,6 +530,52 @@ def central_once(box, gate, revision, run_id):
     return start(box, run_id, grant=grant)
 
 
+def archive_once(box, revision, operation):
+    """An OS administrator already selected by node_exec. No caller supplied path or plan."""
+    require(operation in ("--archive-check", "--start-once"))
+    base = Path(__file__).parent.parent
+    enabled(base)
+    require(unit_state() == "inactive" and box.AUTHORIZATION == AUTHORITY)
+    claim = STATE / "owner-001-start.json"
+    for path in (REVIEW, CANDIDATE, DELEGATION, AUTHORITY, claim, box.PILOT_STATE, box.DISPATCH):
+        require(not os.path.lexists(path))
+    protected(box.OWNER_PROPOSAL)
+    protected(box.POLICY)
+    request = os.urandom(16).hex()
+    try:
+        grant = box.archive_grant(request)
+    except Exception as error:
+        # Selected fixed names only. Never include paths, data or exception messages.
+        phase = "inputs"
+        trace = error.__traceback__
+        while trace:
+            frame = trace.tb_frame
+            if frame.f_globals is vars(box):
+                phase = {"_archive_policy":"policy", "_archive_selection":"selectors",
+                         "_archive_absences":"omissions", "_archive_components":"components",
+                         "_archive_window":"window", "archive_device_inputs":"media",
+                         "_pilot_idle":"activity", "_pilot_target":"media"}.get(
+                             frame.f_code.co_name, phase)
+            trace = trace.tb_next
+        raise ReviewError("archive-check-refused-" + phase) from None
+    require(grant["request_id"] == request and grant["single_use"] == box.PILOT
+            and grant["enabled"] is True and grant["modes"] == ["manual"]
+            and grant["valid_from"] <= time.time() < grant["valid_until"])
+    if operation == "--archive-check":
+        return "archive-inputs-verified custody=pending activation=false"
+    enabled(base)
+    require(unit_state() == "inactive")
+    box.selected.supervisor.private_directory(STATE)
+    raw = box.selected.supervisor.canonical_json(grant)
+    # Both durable publications are exclusive. Never replace a previous
+    # claim or redispatch after loss of the systemd reply.
+    publish(claim, json.dumps({"request_id":request,"revision":revision}).encode(), 0o600)
+    publish(AUTHORITY, raw, 0o600)
+    enabled(base)
+    ctl("--no-block", "start", UNIT)
+    return "archive-submitted custody=pending request_id=" + request
+
+
 def accept(run_id):
     require(sys.flags.isolated and sys.dont_write_bytecode and os.getresuid() == (0, 0, 0)
             and socket.gethostname().split(".")[0] == "gway-001")
@@ -540,20 +586,23 @@ def accept(run_id):
             and here == Path("/opt/gway-box-owner") / revision / "box-owner.py")
     enabled(here.parent.parent)
     gate = module(here.with_name("deploy-gway-box-timer.py"))
+    archive = run_id in ("--archive-check", "--start-once")
     manager = run_id == "--accept-approved"
     preparing = run_id == "--prepare-local"
     enrolling = preparing or run_id == "--enroll-local"
     if manager:
         run_id = latest(gate.api)
-    if enrolling:
+    if enrolling or archive:
         require(gate.api("repos/" + REMOTE + "/branches/main")["commit"]["sha"] == revision)
     else:
         operation = approval(gate.api, run_id, revision, time.time())
         require(manager == (operation == "delegated-once"))
-    gate.verify_release(BOX, 189)
+    gate.verify_release(BOX, 190)
     with stable_runtime():
         enabled(here.parent.parent)
         runtime(gate)
+        if archive:
+            return archive_once(module(RUNTIME / "scripts/recovery-installed.py"), revision, run_id)
         if preparing:
             return prepare(module(RUNTIME / "scripts/recovery-installed.py"), revision, local_confirmation)
         if enrolling:

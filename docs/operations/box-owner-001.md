@@ -1,4 +1,17 @@
-# Box 001 owner handoff for Box #189
+# Box 001 archive with Remote initial node authority
+
+Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #190 (40f9c37e7265bb643ae08ddf57e066f029c4b28c) accepts the fixed administrative operations below.
+
+* The receiver's --archive-check validates the pinned release, private input identities, power component availability, active policy window and exact card metadata. It publishes nothing. Device custody and capacity remain pending.
+* --start-once repeats those checks, exclusively publishes a local one-use claim and hands the matching bounded record to the static owner unit. The receiver never accepts a caller-controlled path, node, command, profile, target or grant. A submitted result is not a completed copy.
+* Reconcile a lost reply from the existing owner-001-start.json and the matching consumed.json and terminal.json under the service state directory. Never dispatch again. Preserve the Reports continuity warning. Pending boot does not authorize service replay or certify restoration.
+
+The fixed receiver requires a root-owned installed revision and the existing system administrator. The request ID is correlation only. Respect the disabled marker. Never infer an OS permission from Watchtower eligibility. Do not change sudoers. Any unrecognized unit, private grant, alternate review, deployment drift or stale proposal fails closed.
+
+## Previous application recovery interface
+
+The remaining instructions describe the existing separate application recovery path. They are not prerequisites for the archive. Keep old review material intact while a legacy consumer remains. After physical acceptance, inventory references to approval-only workflows, local enrollment, candidate files and service overrides before considering any retirement.
+
 
 The fixed deployment installs the inactive runtime and asks Box to stage
 its private review during that installation. Only the existing owner job on
@@ -26,12 +39,12 @@ publication under an authenticated start-once order.
 ## Installation and local acceptance
 
 1. Retain the existing owner-only inactive runtime workflow for the exact
-   Box #189 revision 83f7d82f7fbe5abd12ab60e2886c43c610fc226f. Confirm its
+   Box #190 revision 40f9c37e7265bb643ae08ddf57e066f029c4b28c. Confirm its
    receipt for all 38 files. It must finish before either operation.
 2. The same owner-dispatched installation publishes two inactive files
    from Remote main under /opt/gway-box-owner/<full Remote commit>/ with
    root:root mode 0644. Require receiver_files=2 and receiver_revision
-   matching that commit. Only the explicit 001 and Box #189 pair is enrolled.
+   matching that commit. Only the explicit 001 and Box #190 pair is enrolled.
    Additional nodes or releases require review. The existing Ansible
    invocation now includes a second fixed play. Stop if the owner's
    execution policy does not permit it. Never extend general sudo.
@@ -58,7 +71,7 @@ publication under an authenticated start-once order.
   conflicting unit, drop-in or existing authority needs owner inspection.
   A partial publication must be reconciled before starting a copy.
 * Separately review the full legacy or fleet dispatch under the Box owner's
-  [single-use contract](https://github.com/arthexis/gway-box/blob/83f7d82f7fbe5abd12ab60e2886c43c610fc226f/docs/recovery/owner-once-001.md).
+  [single-use contract](https://github.com/arthexis/gway-box/blob/40f9c37e7265bb643ae08ddf57e066f029c4b28c/docs/recovery/owner-once-001.md).
   Review the operational policy, remaining window, physical card, all
   namespaces, protected source and unlock USB, service recovery, current
   private components, exclusions and every Kindle archive selector. Never
@@ -107,7 +120,7 @@ The exact JSON object has these keys and no others.
 
 * node = gway-001, scope = 001-full-system-complete-kindle-archive-only,
   operation = gway-001-full-kindle-archive-sdb-v1.
-* remote = full reviewed Remote main commit, box = 83f7d82f7fbe5abd12ab60e2886c43c610fc226f.
+* remote = full reviewed Remote main commit, box = 40f9c37e7265bb643ae08ddf57e066f029c4b28c.
 * dispatch_sha256, selection_sha256, erase_enrollment_sha256 as above,
   operational_policy_sha256 for the exact recovery-policy.json bytes.
   These four lowercase SHA-256 pins stay local.
@@ -143,7 +156,7 @@ Box checks still own idle status, profile, source, enrolled card, namespaces,
 holders, capacity, custody and restoration of services. No grant is issued
 for enrollment alone. The existing private claim and consumed/terminal
 receipts remain authoritative. Duplicate delivery cannot launch twice.
-Box #189 supports exactly one pilot, including interrupted attempts. This
+Box #190 supports exactly one pilot, including interrupted attempts. This
 policy cannot reset consumption or authorize a second backup.
 
 Revoke while idle with the protected disabled marker above and withdraw
