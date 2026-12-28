@@ -24,8 +24,8 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify Box 180 and the exact tested release without node access
+      - name: Verify Box 181 and the exact tested release without node access
         env:
-          BOX_TARGET_SHA: '25f4d9c0da788cade0df46eb402fef28f84c18ac'
-          BOX_PULL_REQUEST: '180'
+          BOX_TARGET_SHA: '1f000e5073436846f3d65fea07180d0d55e30de5'
+          BOX_PULL_REQUEST: '181'
         run: python3 -IB scripts/deploy-gway-box-timer.py --verify-only
