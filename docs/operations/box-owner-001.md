@@ -53,13 +53,10 @@ publication under an authenticated start-once order.
 
 ## Two separate decisions
 
-* Dispatch gway-box-owner.yml on main with provision-unit. Within 15 minutes
-  of the original dispatch, accept its numeric ID locally. This can create
-  only the static gway-box-owner-once.service from #189, using exclusive
-  publication and daemon-reload. The owner must first confirm no unrelated
-  pending manager configuration. A conflicting unit, drop-in or existing
-  authority requires owner inspection. No activation occurs. Check static,
-  inactive and exact bytes. A partial publication must be reconciled locally.
+* Confirm no unrelated pending manager configuration before installation.
+  Verify the static, inactive unit from the installation receipt. A
+  conflicting unit, drop-in or existing authority needs owner inspection.
+  A partial publication must be reconciled before starting a copy.
 * Separately review the full legacy or fleet dispatch under the Box owner's
   [single-use contract](https://github.com/arthexis/gway-box/blob/83f7d82f7fbe5abd12ab60e2886c43c610fc226f/docs/recovery/owner-once-001.md).
   Review the operational policy, remaining window, physical card, all
