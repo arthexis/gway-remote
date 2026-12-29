@@ -346,10 +346,12 @@ def live_package_epoch(package):
 
 
 def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None,
-            maintenance_transition=False, live_update=None):
+            maintenance_transition=False, live_update=None, expected_artifact=None):
     _validate_root(root, expected_uid=expected_uid)
     revision, archive = artifacts.committed_archive(source)
     digest = artifacts.sha256(archive)
+    if expected_artifact is not None and (revision, digest) != expected_artifact:
+        raise RuntimeError("maintenance source changed before staging")
     if live_update is not None:
         node, expected_revision, expected_digest, observed_digest = live_update
         if (gate is None or maintenance_transition or node != os.uname().nodename
