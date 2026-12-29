@@ -1,6 +1,6 @@
 # Box 001 archive with Remote initial node authority
 
-Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #204 (bc8a7338d728545ed04828bebe7d9df4d4f16546) accepts the fixed administrative operations below.
+Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #209 (3a7c897e2af5dfc0249f50c3e4cb16f4ab59aef4) accepts the fixed administrative operations below.
 
 * The receiver's --archive-check validates the pinned release, private input identities, power component availability, request-relative deadline and exact card metadata. It publishes nothing. Device custody and capacity remain pending.
 * --start-once repeats those checks, exclusively publishes a local one-use claim and hands the matching bounded record to the static owner unit. The receiver never accepts a caller-controlled path, node, command, profile, target or grant. A submitted result is not a completed copy.
@@ -71,3 +71,5 @@ Rerun the receiver's `--archive-check` after applying. It validates the updated 
 Use the fixed receiver operation `--archive-source-check` to run source discovery with the installed Box build. It does not enter media custody. Its receipt contains the path and SHA-256 of a fresh JSON report under `/run`, including declared and discovered SQLite families, resource identifiers and stat metadata. The report is transient and does not attest to database integrity. Auditors should verify its digest and use the report as a point-in-time inventory.
 
 The receiver publishes reports atomically as root with mode 0640 and the existing installation account's primary group. It refuses publication if any other account belongs to that group. The installer can read the report without modifying it or granting another account access. No SQLite content is added to the report.
+
+The installed writer selects the private Box SQLite runtime before reading a backup order. Normal installation stages the exact ARM64 .deb over HTTPS, checks its SHA-256 as the installer, and verifies it again in a root-owned staging directory before dpkg. The installer verifies the engine source ID and untrusted schema default. It keeps system SQLite and earlier versioned runtimes in place. Audit the revised source plan with the same fixed receiver, then use the private launcher to validate each family in bounded RAM before any media write.

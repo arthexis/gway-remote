@@ -97,7 +97,7 @@ class OwnerTests(TestCase):
                 patch.object(owner, "module", side_effect=[gate,box,gate]), \
                 patch.object(owner, "archive_once", return_value="checked") as action:
             self.assertEqual(owner.accept("--archive-check"), "checked")
-            gate.verify_release.assert_called_once_with(owner.BOX,204)
+            gate.verify_release.assert_called_once_with(owner.BOX,209)
             validate.assert_called_once_with(gate)
             action.assert_called_once_with(box,revision,"--archive-check")
             gate.api.return_value = {"commit":{"sha":"b"*40}}
@@ -167,7 +167,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 204)
+            release = (owner.BOX, 209)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())
@@ -199,8 +199,8 @@ class ReceiverInstallTests(TestCase):
 
     def test_install_only(self):
         play = (ROOT / "scripts/install-box-receiver.yml").read_text()
-        self.assertEqual(play.count("ansible.builtin."), 6)
-        self.assertEqual(play.count("ansible.builtin.assert:"), 2)
+        self.assertEqual(play.count("ansible.builtin."), 14)
+        self.assertEqual(play.count("ansible.builtin.assert:"), 3)
         self.assertEqual(play.count("ansible.builtin.debug:"), 1)
         self.assertIn("BOX_OWNER_PROPOSAL {{ (owner_proposal.stdout | from_json).status }}", play)
         self.assertNotIn("var: owner_proposal", play)
@@ -211,6 +211,9 @@ class ReceiverInstallTests(TestCase):
             self.assertNotIn(part, play)
 
     def test_local_play(self):
+        import hashlib
+        import os
+        import re
         import shutil
         import subprocess
         if not shutil.which("ansible-playbook"):
@@ -220,8 +223,26 @@ class ReceiverInstallTests(TestCase):
             play = root / "install.yml"
             source = (ROOT / "scripts/install-box-receiver.yml").read_text()
             self.assertEqual(source.count("/opt/gway-box-owner"), 3)
-            play.write_text(source.replace("/opt/gway-box-owner", str(root / "receiver"))
-                            .replace("        owner: root\n        group: root\n", ""))
+            package = b"synthetic .deb fixture"
+            (root / "gway-box-sqlite-3-55-0_3.55.0-1_arm64.deb").write_bytes(package)
+            dpkg = root / "verify-staged-package"
+            dpkg.write_text("#!/usr/bin/python3\nimport pathlib, sys\n"
+                            f"assert pathlib.Path(sys.argv[2]).read_bytes() == {package!r}\n")
+            dpkg.chmod(0o755)
+            opt = root / "opt"
+            runtime = opt / "gway-box-sqlite/3.55.0/bin"
+            runtime.mkdir(parents=True)
+            engine = runtime / "python"
+            engine.write_text("#!/bin/sh\nprintf 'fixture-source-id\\n0\\n'\n")
+            engine.chmod(0o755)
+            local_source = source.replace("/opt/gway-box-owner", str(root / "receiver"))
+            local_source = local_source.replace("/opt/gway-box-sqlite", str(opt / "gway-box-sqlite"))
+            local_source = local_source.replace("- /opt\n", f"- {opt}\n")
+            local_source = local_source.replace("path: /run\n", f"path: {root}\n")
+            local_source = local_source.replace("/usr/bin/dpkg", str(dpkg))
+            local_source = local_source.replace("stat.uid != 0", f"stat.uid != {os.getuid()}")
+            local_source = local_source.replace("stat.uid == 0", f"stat.uid == {os.getuid()}")
+            play.write_text(re.sub(r"(?m)^ +(?:owner|group): root\n", "", local_source))
             files = load("deploy-gway-box-timer.py").RECEIVER_FILES
             for name in files:
                 shutil.copyfile(ROOT / "scripts" / name, root / name)
@@ -240,7 +261,9 @@ class ReceiverInstallTests(TestCase):
                     gather_facts=False, tasks=[{"ansible.builtin.command":
                         {"argv": ["/usr/bin/printf", "%s", result]}, "register": "owner_proposal"}])]))
                 args = dict(box_timer_install=True, box_profile_tools=True,
-                            box_receiver_revision=revision)
+                            box_receiver_revision=revision,
+                            box_sqlite_package_sha256=hashlib.sha256(package).hexdigest(),
+                            box_sqlite_source_id="fixture-source-id")
                 return subprocess.run(["ansible-playbook", "-i", "localhost,", str(first), str(play),
                                        "--extra-vars", json.dumps(args)], cwd=root,
                                       stdout=subprocess.PIPE, text=True, timeout=90)
