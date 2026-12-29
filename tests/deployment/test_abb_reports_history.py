@@ -32,10 +32,61 @@ class PrivateSnapshot(unittest.TestCase):
         self.side = self.root / "warehouse.sqlite.lineage.json"
         self.side.write_text("[]")
         self.dest = self.root / "12-1"
-        with sqlite3.connect(self.db) as c:
+        conn = sqlite3.connect(self.db)
+        self.addCleanup(conn.close)
+        conn.execute("pragma journal_mode=wal")
+        with conn as c:
             c.executescript(
                 "create table collector_latest(i);create table collector_cursors(i);insert into collector_latest values(1);"
             )
+
+    def test_delete_refused_before_copy(self):
+        other = self.root / "other.sqlite"
+        with sqlite3.connect(other) as writer:
+            writer.execute("create table t(i)")
+            with self.assertRaises(ValueError):
+                app.copy_snapshot(other, self.root, self.dest)
+            self.assertFalse(self.dest.exists())
+            self.assertEqual(
+                writer.execute("pragma journal_mode").fetchone()[0], "delete"
+            )
+            writer.execute("insert into t values(1)")
+
+    def test_pinned_wal_and_restore(self):
+        with sqlite3.connect(self.db, timeout=0) as writer:
+            writer.execute("create table extra(value)")
+            writer.execute("insert into extra values(zeroblob(4194304))")
+            writer.commit()
+            original = app.pin
+
+            def pin_then_commit(src):
+                result = original(src)
+                writer.execute("insert into collector_latest values(2)")
+                writer.commit()
+                return result
+
+            with patch.object(app, "pin", side_effect=pin_then_commit):
+                proof = app.backup(self.db, self.dest)
+            self.assertGreater(proof["snapshot"]["pages"], 256)
+            self.assertEqual(
+                writer.execute("select count(*) from collector_latest").fetchone()[0], 2
+            )
+            for file in ("warehouse.sqlite", "restore.sqlite"):
+                with sqlite3.connect(self.dest / file) as check:
+                    self.assertEqual(
+                        check.execute("select i from collector_latest").fetchall(),
+                        [(1,)],
+                    )
+
+    def test_limits_release_reader(self):
+        for name in ("MAX_WAL", "MAX_SECONDS"):
+            with patch.object(app, name, -1), self.assertRaises(ValueError):
+                app.copy_snapshot(self.db, self.root, self.dest)
+            with sqlite3.connect(self.db, timeout=0) as writer:
+                self.assertEqual(
+                    writer.execute("pragma wal_checkpoint(truncate)").fetchone()[0], 0
+                )
+        self.assertFalse(self.dest.exists())
 
     def test_copy_restore_and_scope(self):
         before = app.checksum(self.db)

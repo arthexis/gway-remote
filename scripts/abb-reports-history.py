@@ -59,6 +59,98 @@ def check_copy(path):
             db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone()
 
 
+MAX_WAL = 512 * 1024**2
+MAX_SECONDS = 1200
+RESERVE = 1024**3
+
+
+def pin(src):
+    src.execute("PRAGMA query_only=ON")
+    src.execute("BEGIN")
+    # BEGIN alone is deferred. Force an actual snapshot before inspecting mode.
+    src.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+    if src.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+        print("backup refused: WAL required; journal mode unchanged", flush=True)
+        raise ValueError("Unapproved writer blocking risk")
+    return src.execute("PRAGMA page_count").fetchone()[0], src.execute(
+        "PRAGMA page_size"
+    ).fetchone()[0]
+
+
+def copy_snapshot(db, dest, snap):
+    wal = db.with_name(db.name + "-wal")
+    start = time.monotonic()
+    last = start
+    copied = busy = peak = 0
+    with closing(source(db)) as src:
+        pages, page_size = pin(src)
+        size = pages * page_size
+
+        def guard():
+            nonlocal peak
+            peak = max(peak, wal.stat().st_size)
+            require(peak <= MAX_WAL and time.monotonic() - start < MAX_SECONDS)
+            require(shutil.disk_usage(db.parent).free > RESERVE)
+            require(
+                shutil.disk_usage(dest).free
+                > RESERVE + size + (pages - copied) * page_size
+            )
+
+        def progress(status, left, total):
+            nonlocal copied, busy, last
+            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                busy += 1
+            else:
+                require(total == pages and copied <= total - left <= pages)
+                copied = total - left
+            now = time.monotonic()
+            if now - last >= 15 or not left:
+                print(
+                    "backup pages",
+                    copied,
+                    pages,
+                    "busy",
+                    busy,
+                    "peak WAL bytes",
+                    peak,
+                    flush=True,
+                )
+                last = now
+            guard()
+
+        guard()
+        try:
+            with closing(sqlite3.connect(snap)) as dst:
+                src.backup(
+                    dst,
+                    pages=max(1, 1048576 // page_size),
+                    progress=progress,
+                    sleep=0.1,
+                )
+        except Exception:
+            print(
+                "backup aborted at pages",
+                copied,
+                pages,
+                "busy",
+                busy,
+                "peak WAL bytes",
+                peak,
+                flush=True,
+            )
+            raise
+        finally:
+            src.rollback()
+    require(copied == pages and snap.stat().st_size == size)
+    return dict(
+        pages=pages,
+        page_size=page_size,
+        busy=busy,
+        peak_wal=peak,
+        seconds=round(time.monotonic() - start, 3),
+    )
+
+
 def backup(db, dest):
     require(db.is_file() and not db.is_symlink())
     require(shutil.disk_usage(dest.parent).free > 4 * db.stat().st_size + 1024**3)
@@ -68,13 +160,8 @@ def backup(db, dest):
     lineage = db.with_name(db.name + ".lineage.json")
     evidence = lineage.read_bytes()
     write(dest / lineage.name, evidence)
-    started = time.monotonic()
-
-    def progress(status, left, total):
-        require(time.monotonic() - started < 1200)
-
-    with closing(source(db)) as src, closing(sqlite3.connect(snap)) as dst:
-        src.backup(dst, pages=256, progress=progress, sleep=0.1)
+    stats = copy_snapshot(db, dest, snap)
+    require(shutil.disk_usage(dest).free > snap.stat().st_size + RESERVE)
     check_copy(snap)
     shutil.copyfile(snap, restored)
     check_copy(restored)
@@ -86,6 +173,7 @@ def backup(db, dest):
         verified=int(time.time()),
         lineage=hashlib.sha256(evidence).hexdigest(),
         restored=True,
+        snapshot=stats,
         backup_run=dest.name,
         workflow_sha=os.environ["GITHUB_SHA"],
     )
