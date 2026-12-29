@@ -255,7 +255,7 @@ def check_installed(checkout, *, target_root=Path("/opt/gway-box"), uid=0, gid=0
     return {"verified_files": len(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
 
 
-RECEIVERS = {"gway-001": ("2d7ff5a8f91ac7bee3654082bad1b823bc5e07a1", 199)}
+RECEIVERS = {"gway-001": ("3e19641c3fa9a27cfc32246f56664130ce299ea9", 200)}
 RECEIVER_FILES = ("box-owner.py", "deploy-gway-box-timer.py")
 RECEIVER_PLAY = "install-box-receiver.yml"
 
