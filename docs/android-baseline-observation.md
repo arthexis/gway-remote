@@ -16,7 +16,8 @@ Preview first, then repeat with `--record` only after explicit approval.
 ```sh
 python3 -B -m gway_remote.android_rc_observation \
   --baseline "$PUBLISHED_CANDIDATE_ID" --target "$SIGNED_CANDIDATE_ID" \
-  --audit-run "$CERTIFICATE_RUN" --audit-revision "$SIGNING_SHA" --model "$USB_MODEL"
+  --executor "$MERGE_SHA" --executor-tree "$MERGE_TREE" --reviewed-head "$PR_HEAD" \
+  --ci-run "$PR_CI_RUN" --audit-run "$CERTIFICATE_RUN" --audit-revision "$SIGNING_SHA" --model "$USB_MODEL"
 ```
 
 Both paths verify the published asset, tag, production certificate, signed receipts,
@@ -24,9 +25,27 @@ owner audit log and fresh USB evidence under the device lock. The original audit
 contains no serial. The new event binds a target-specific digest of the live serial
 without printing it. A changed observation cannot overwrite an earlier one.
 
-The new table is separate from release stages. No installed event, dispatch intent,
-health claim or promotion is created. This command never changes the installer.
-The current installer still requires a historical installed receipt and matching
-signing revision. Consuming an observation requires separate delivery review,
-fresh device binding and authenticated checks. Do not substitute a newer workflow
-SHA for the signing SHA or rebuild a signed candidate to hide this mismatch.
+## Exact installer binding
+
+Approve the exact merge SHA and tree independently before recording. Only a
+two-parent merge directly onto the original signing revision is admissible.
+Its second parent must have the same tree and successful first-attempt PR CI.
+Both complete Git trees are compared. Only this six-file change is allowed.
+A rebase, squash, unrelated main movement, missing audit log, changed workflow,
+expired artifact or changed current Android main requires stopping for review.
+
+The observation is a separate event, never installation history or a signing
+grant. Recording does not start a workflow. It pins the installer allowed for
+this one signed candidate, exact published predecessor and physical device.
+No new APK, service deployment, new signer or alternate installation path is
+involved. Keep the original signing run and signed artifact ID unchanged.
+
+After separate physical authorization, use the existing owner coordinator with
+the exact target identity, private ledger and artifact directory, and
+`--revision "$MERGE_SHA" --external-install --execute`. The existing main-only
+lab workflow checks out that exact merge. It revalidates the signing run and
+artifact at the original revision, the reviewed merge, published baseline,
+USB binding, authentication and downgrade protections before incremental update.
+The new receipt adds the observation digest and both revisions. Reconciliation
+uses the same intent. Never replay an uncertain install or relax pinning to
+accommodate a changed main. Stop on lock, Play Protect or missing authorization.

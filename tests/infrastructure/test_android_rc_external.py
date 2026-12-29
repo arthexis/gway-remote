@@ -464,3 +464,88 @@ class ExternalTests(unittest.TestCase):
             later_row=(later.candidate_id,821,json.dumps(asdict(later)))
             self.assertEqual(_candidate(later_row,self.ledger)[1],
                              ["allocated","built","signed","accepted","approved","published"])
+
+            # Published external 821 has no installation event. Exercise the separate
+            # observation route without manufacturing a historical installed receipt.
+            self.exercise_observed_upgrade(later, new_built, new_signed, revision, gate,
+                                           device, inspect, run, sign, meta, kwargs, commands)
+
+    def exercise_observed_upgrade(self, base, built, signed, signer, gate, device,
+                                  inspect, run, sign, meta, kwargs, commands):
+        from gway_remote import android_rc_observation as obs
+        from gway_remote.android_rc_external import install_inputs, signing_inputs, upgrade_bridge_plan
+        from gway_remote.android_release_candidate import install_stable_candidate
+        target = RepositoryCandidate("4"*40, "5"*40, 822, "0.2.822")
+        executor = "6"*40
+        cid = target.candidate_id
+        ledger = self.ledger
+        ledger.allocate(target, published_version=821, installed_version=821)
+        build = dict(built, candidate_id=cid, run_id=91, artifact_id=92, workflow_sha=target.source_sha)
+        ledger.claim_dispatch(cid, "built", build_inputs(target))
+        ledger.bind_dispatch(cid, "built", 91)
+        ledger.record(cid, "built", build)
+        apk = self.path / (cid + ".apk")
+        apk.write_bytes(b"y"*12000)
+        apk.chmod(0o600)
+        digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+        signature = dict(signed, candidate_id=cid, run_id=93, artifact_id=94,
+                         build_run_id=91, unsigned_artifact_id=92, apk_sha256=digest)
+        ledger.claim_dispatch(cid, "signed", signing_inputs(target, build, signer))
+        ledger.bind_dispatch(cid, "signed", 93)
+        ledger.record(cid, "signed", signature)
+        with self.assertRaisesRegex(ValueError, "observation_missing"):
+            install_inputs(target, signature, executor, ledger=ledger)
+        prior = ledger.read(base.candidate_id)
+        cert = signed["certificate_sha256"]
+        before = dict(package=target.package, version_code=821, apk_sha256=signed["apk_sha256"],
+                      certificate_sha256=cert, scope="installed_apk_v2_certificate_evidence")
+        after = dict(before, version_code=822, apk_sha256=digest)
+        event = dict(kind="observed", schema=2, node="gway-001", model="lab", target=cid,
+                     device_digest=hashlib.sha256((cid+"LAB").encode()).hexdigest(),
+                     baseline=base.candidate_id, identity=before, release_id=86, audit_run=88,
+                     audit_revision=signer, executor=executor, executor_tree="7"*40,
+                     reviewed_head="8"*40, ci_run=89, sign_run=93, target_apk=digest, target_artifact=94)
+        obs.append_observation(ledger.db, event)
+        with self.assertRaisesRegex(ValueError, "observation_binding_mismatch"):
+            install_inputs(target, signature, "9"*40, ledger=ledger)
+        with self.assertRaises(ValueError):
+            install_inputs(target, dict(signature, artifact_id=95), executor, ledger=ledger)
+        with self.assertRaises(ValueError):
+            obs.check_device(event, "ANOTHER", "lab")
+        for delta in (dict(version_code=820), dict(apk_sha256="0"*64), dict(certificate_sha256="f"*64)):
+            with self.assertRaises(ValueError):
+                upgrade_bridge_plan(ledger, target, installed={**before, **delta, "device":"gway-001"},
+                                    published_version=821, executor=executor)
+        run.update(id=95, head_sha=executor,
+                   display_title="Android RC install version 822 artifact 94 from "+target.repository)
+        sign.update(id=93, head_sha=signer)
+        meta.update(id=94, name="signed-release-candidate-93")
+        meta["workflow_run"].update(id=93, head_sha=signer)
+        gate.api.side_effect = lambda p: {"actions/runs/95":run, "actions/runs/93":sign,
+            "actions/artifacts/94":meta, "branches/main":{"commit":{"sha":executor}}}[p]
+        gate.gh.return_value = json.dumps({"commit":{"sha":target.source_sha}})
+        inspect.return_value = before
+        device.status.return_value = {"model":"wrong"}
+        original = kwargs["call"]
+        def apply(argv, timeout):
+            if argv[3:5] == ["install", "-r"]:
+                self.assertEqual(argv[-1], str(apk))
+                commands.append(argv)
+                inspect.return_value = after
+                return Mock(returncode=0, stdout="Success", stderr="")
+            return original(argv, timeout)
+        kwargs.update(workflow_sha=executor, install_run_id=95, expected_digest=digest,
+                      expected_artifact_id=94, call=apply, fresh_check=Mock(return_value=True))
+        commands.clear()
+        with self.assertRaisesRegex(ValueError, "observed_device_mismatch"):
+            install_stable_candidate(ledger, target, **kwargs)
+        self.assertEqual(commands, [])
+        device.status.return_value = {"model":"lab"}
+        receipt = install_stable_candidate(ledger, target, **kwargs)
+        self.assertEqual(receipt["executor"], executor)
+        self.assertEqual(receipt["signing_revision"], signer)
+        self.assertEqual(receipt["observation_id"], obs.observation_id(event))
+        self.assertEqual(install_stable_candidate(ledger, target, **kwargs), receipt)
+        self.assertEqual(sum(x[3:5]==["install","-r"] for x in commands), 1)
+        self.assertEqual(ledger.read(base.candidate_id), prior)
+        self.assertNotIn("installed", prior)

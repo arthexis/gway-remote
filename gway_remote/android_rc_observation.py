@@ -101,6 +101,8 @@ def observe(ledger, args, device, inspect):
     cert = signing_snapshot(gate, {"RC_PRODUCTION_CERT_SHA256"})["RC_PRODUCTION_CERT_SHA256"]
     require(pending["signed"]["certificate_sha256"] == cert and
             pending["signed"]["workflow_sha"] == args.audit_revision, "target_identity_mismatch")
+    verify_executor(gate.api, args.audit_revision, args.executor, args.executor_tree,
+                    args.reviewed_head, args.ci_run)
     audit = audited_apk(args.audit_run, args.audit_revision)
     release = client.api("releases/latest")
     verify_release(history["published"], release, draft=False)
@@ -117,19 +119,116 @@ def observe(ledger, args, device, inspect):
     live = inspect(base.package, call=bound_call)
     require(device.serial() == serial, "usb_device_changed")
     identity = verify_identity(base, target, history["published"], release, cert, audit, live)
-    return dict(kind="observed", schema=1, node="gway-001", model=args.model,
+    return dict(kind="observed", schema=2, executor=args.executor, executor_tree=args.executor_tree,
+                reviewed_head=args.reviewed_head, ci_run=args.ci_run, sign_run=pending["signed"]["run_id"], node="gway-001", model=args.model,
                 device_digest=hashlib.sha256((args.target + serial).encode()).hexdigest(),
                 baseline=args.baseline, target=args.target, identity=identity,
                 release_id=release["id"], audit_run=args.audit_run, audit_revision=args.audit_revision,
                 target_apk=pending["signed"]["apk_sha256"], target_artifact=pending["signed"]["artifact_id"])
 
 
+# The owner admits one reviewed merge, not an open-ended compatibility range.
+DELIVERY_PATHS = {
+    "docs/android-baseline-observation.md",
+    "gway_remote/android_rc_external.py",
+    "gway_remote/android_rc_observation.py",
+    "gway_remote/android_release_candidate.py",
+    "tests/infrastructure/test_android_rc_observation.py",
+    "tests/infrastructure/test_android_rc_external.py",
+}
+
+
+def verify_executor(api, signer, revision, tree, head, ci):
+    """Pin the signing parent, both merge parents, final tree and PR CI."""
+    from gway_remote.android_release_candidate import SHA
+    require(all(isinstance(s, str) and SHA.fullmatch(s) for s in (signer, revision, tree, head))
+            and len({signer, revision, head}) == 3 and type(ci) is int and ci > 0,
+            "invalid_executor_pins")
+    merge = api(f"git/commits/{revision}")
+    require([p["sha"] for p in merge["parents"]] == [signer, head]
+            and merge["tree"]["sha"] == tree
+            and api(f"git/commits/{head}")["tree"]["sha"] == tree,
+            "executor_merge_mismatch")
+    run = api(f"actions/runs/{ci}")
+    gate.verify_run_identity(run, "ci.yml", ci, "pull_request", head)
+    require(run["status"] == "completed" and run["conclusion"] == "success"
+            and run["run_attempt"] == 1 and run["head_repository"]["id"] == SigningBackend.REPOSITORY_ID
+            and run["repository"]["id"] == SigningBackend.REPOSITORY_ID,
+            "executor_ci_unverified")
+
+    def files(root):
+        data = api(f"git/trees/{root}?recursive=1")
+        require(data["sha"] == root and data["truncated"] is False
+                and len({r["path"] for r in data["tree"]}) == len(data["tree"]),
+                "incomplete_executor_tree")
+        return {r["path"]: (r["mode"], r["type"], r["sha"]) for r in data["tree"]
+                if r["type"] != "tree"}
+
+    old = files(api(f"git/commits/{signer}")["tree"]["sha"])
+    new = files(tree)
+    changes = {p for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
+    require(changes == DELIVERY_PATHS and all(new.get(p, ())[:2] == ("100644", "blob")
+                                             for p in changes), "executor_scope_mismatch")
+
+
+def verified_observation(ledger, target, revision):
+    """Reconstruct both signed identities. Never synthesize an installed stage."""
+    require(ledger.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                              "AND name='android_baseline_observation'").fetchone(),
+            "observation_missing")
+    row = ledger.db.execute("SELECT audit_run,payload FROM android_baseline_observation "
+                            "WHERE target=?", (target.candidate_id,)).fetchone()
+    require(row, "observation_missing")
+    event = json.loads(row[1])
+    pending = ledger.read(target.candidate_id)
+    signed = pending["signed"]
+    intent = read_intent(ledger, target, "signed")
+    require(intent and intent[0] == signed["run_id"], "target_signature_missing")
+    validate_signed_evidence(target, pending["built"], signed, intent[1])
+    base, history = signed_candidate(ledger, event["baseline"])
+    published = history["published"]
+    validate_stage(ledger, base, "published", published)
+    target.require_newer_than(base.version_code, base.version_code)
+    identity = dict(package=base.package, version_code=base.version_code,
+                    certificate_sha256=signed["certificate_sha256"], apk_sha256=published["apk_sha256"],
+                    scope="installed_apk_v2_certificate_evidence")
+    require(event["kind"] == "observed" and event["schema"] == 2 and event["node"] == "gway-001"
+            and event["audit_run"] == row[0] and event["target"] == target.candidate_id
+            and event["audit_revision"] == signed["workflow_sha"] != revision
+            and event["executor"] == revision and event["target_artifact"] == signed["artifact_id"]
+            and event["target_apk"] == signed["apk_sha256"] and event["sign_run"] == signed["run_id"]
+            and event["release_id"] == published["release_id"] and published["destination"] == base.repository
+            and published["certificate_sha256"] == signed["certificate_sha256"]
+            and event["identity"] == identity and HEX.fullmatch(event["device_digest"]),
+            "observation_binding_mismatch")
+    return event
+
+
+def verify_current_release(ledger, event, client):
+    published = ledger.read(event["baseline"])["published"]
+    release = client.api("releases/latest")
+    verify_release(published, release, draft=False)
+    require(release["id"] == event["release_id"] and
+            client.api("commits/" + release["tag_name"])["sha"] == published["source_sha"],
+            "observed_release_changed")
+
+
+def observation_id(event):
+    return hashlib.sha256(json.dumps(event, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def check_device(event, serial, model):
+    require(hashlib.sha256((event["target"] + serial).encode()).hexdigest() == event["device_digest"]
+            and model == event["model"], "observed_device_mismatch")
+
+
 def main():
     from gway_remote.android_canary_certificate import installed_evidence
     from gway_remote.mcp_android import Device, _device_session
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("baseline", "target", "audit-revision", "model"):
+    for name in ("baseline", "target", "audit-revision", "model", "executor", "executor-tree", "reviewed-head"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--ci-run", type=int, required=True)
     parser.add_argument("--audit-run", type=int, required=True)
     parser.add_argument("--record", action="store_true")
     args = parser.parse_args()
@@ -138,7 +237,7 @@ def main():
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     require(args.audit_run > 0 and args.model.strip(), "invalid_observation_request")
     branch = gate.api("branches/main")
-    require(branch["protected"] is True and branch["commit"]["sha"] == head and
+    require(branch["protected"] is True and branch["commit"]["sha"] == head == args.executor and
             not subprocess.check_output(["git", "status", "--porcelain"]), "trusted_main_required")
     with _device_session():
         ledger = CandidateLedger(path, read_only=not args.record)

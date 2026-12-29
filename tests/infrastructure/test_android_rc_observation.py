@@ -85,3 +85,31 @@ class ObservationTests(unittest.TestCase):
                           (self.target.candidate_id,))
         with self.assertRaisesRegex(ValueError, "reconcile_existing_install"):
             obs.signed_candidate(ledger, self.target.candidate_id)
+
+    def test_executor_must_be_exact_reviewed_merge(self):
+        signer, old, revision, tree, head = (x*40 for x in "abcde")
+        repo = {"id":obs.SigningBackend.REPOSITORY_ID, "full_name":obs.SigningBackend.REPO}
+        run = dict(id=1, head_sha=head, head_repository=repo, repository=repo, status="completed",
+                   path=".github/workflows/ci.yml", run_attempt=1, event="pull_request", conclusion="success")
+        parents = [{"sha":signer}, {"sha":head}]
+        blobs = [dict(path=p, type="blob", mode="100644", sha="1"*40) for p in obs.DELIVERY_PATHS]
+        rows = {
+            "actions/runs/1":run,
+            "git/commits/"+revision:dict(parents=parents, tree=dict(sha=tree)),
+            "git/commits/"+head:dict(tree=dict(sha=tree)),
+            "git/commits/"+signer:dict(tree=dict(sha=old)),
+            "git/trees/"+old+"?recursive=1":dict(sha=old, truncated=False, tree=[]),
+            "git/trees/"+tree+"?recursive=1":dict(sha=tree, truncated=False, tree=blobs),
+        }
+        def check():
+            obs.verify_executor(rows.__getitem__, signer, revision, tree, head, 1)
+        check()
+        for obj, change in ((run, dict(conclusion="failure")), (run, dict(run_attempt=2)),
+                            (parents[0], dict(sha="9"*40)), (rows["git/commits/"+head]["tree"], dict(sha=old)),
+                            (rows["git/trees/"+tree+"?recursive=1"], dict(truncated=True))):
+            with patch.dict(obj, change), self.assertRaises(ValueError):
+                check()
+        blobs.append(dict(path=".github/workflows/android-release-candidate-sign.yml",
+                          type="blob", mode="100644", sha="2"*40))
+        with self.assertRaisesRegex(ValueError, "executor_scope_mismatch"):
+            check()

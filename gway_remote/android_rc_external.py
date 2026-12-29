@@ -574,7 +574,7 @@ def advance_install(ledger, candidate, gate, artifact_dir, *, revision, adopt=No
         tracked, outcome, local_artifact, INSTALL)
     state = ledger.read(candidate.candidate_id)
     signed = state.get("signed", {})
-    expected = install_inputs(candidate, signed, revision)
+    expected = install_inputs(candidate, signed, revision, ledger=ledger)
     floor = validate_external_install_revision(ledger, candidate, gate, revision)
     candidate.require_newer_than(floor, 0)
     require(ledger.db.execute("SELECT MAX(version) FROM candidate").fetchone()[0] == candidate.version_code,
@@ -627,7 +627,14 @@ def canonical_lab_ledger(path):
             and os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "external_lab_origin_unverified")
 
 
-def install_inputs(candidate, signed, revision):
+def install_inputs(candidate, signed, revision, *, ledger=None):
+    if ledger is not None and revision != signed.get("workflow_sha"):
+        from gway_remote.android_rc_observation import verified_observation, observation_id
+        event = verified_observation(ledger, candidate, revision)
+        require(signed == ledger.read(candidate.candidate_id)["signed"], "signature_record_mismatch")
+        original = install_inputs(candidate, signed, signed["workflow_sha"])
+        return dict(original, workflow_sha=revision, signing_revision=signed["workflow_sha"],
+                    observation_id=observation_id(event))
     from gway_remote.android_release_candidate import SHA
     require(isinstance(revision, str) and SHA.fullmatch(revision)
             and signed.get("candidate_id") == candidate.candidate_id
@@ -644,7 +651,7 @@ def install_inputs(candidate, signed, revision):
 def validate_external_install(ledger, candidate, receipt, inputs):
     state = ledger.read(candidate.candidate_id)
     signed = state.get("signed", {})
-    require(inputs == install_inputs(candidate, signed, inputs.get("workflow_sha")),
+    require(inputs == install_inputs(candidate, signed, inputs.get("workflow_sha"), ledger=ledger),
             "external_install_intent_mismatch")
     before, after = receipt.get("installed_before", {}), receipt.get("installed_after", {})
     require(receipt.get("source_repository") == candidate.repository
@@ -663,7 +670,12 @@ def validate_external_install(ledger, candidate, receipt, inputs):
             and after.get("version_code") == candidate.version_code,
             "external_install_receipt_invalid")
     baseline = upgrade_bridge_plan(ledger, candidate, installed={**before, "device": "gway-001"},
-                                   published_version=0)
+                                   published_version=0, executor=inputs["workflow_sha"])
+    if "observation_id" in inputs:
+        require(receipt.get("observation_id") == inputs["observation_id"]
+                and receipt.get("executor") == inputs["workflow_sha"]
+                and receipt.get("signing_revision") == inputs["signing_revision"],
+                "observation_receipt_mismatch")
     require(receipt.get("baseline_candidate_id") == baseline["baseline_candidate_id"],
             "external_install_baseline_mismatch")
 
@@ -673,7 +685,7 @@ def validate_external_install_revision(ledger, candidate, gate, revision):
     from gway_remote.android_rc_coordinator import read_intent
     state = ledger.read(candidate.candidate_id)
     signed = state.get("signed", {})
-    install_inputs(candidate, signed, revision)
+    install_inputs(candidate, signed, revision, ledger=ledger)
     prior = read_intent(ledger, candidate, "signed")
     require(prior is not None and prior[0] == signed.get("run_id"), "external_signing_intent_mismatch")
     validate_signed_evidence(candidate, state["built"], signed, prior[1])
@@ -681,6 +693,14 @@ def validate_external_install_revision(ledger, candidate, gate, revision):
     external = ExternalGate(gate)
     reviewed_source(external, candidate)
     require_delivery_inputs(external, candidate, gate, revision)
+    if revision != signed["workflow_sha"]:
+        from gway_remote.android_rc_observation import (
+            verified_observation, verify_executor, verify_current_release,
+        )
+        event = verified_observation(ledger, candidate, revision)
+        verify_executor(gate.api, signed["workflow_sha"], revision, event["executor_tree"],
+                        event["reviewed_head"], event["ci_run"])
+        verify_current_release(ledger, event, external)
     release = gate.api("releases/latest")
     import re
     tag = re.fullmatch(r"android-v0[.]2[.]([1-9][0-9]*)", release.get("tag_name", ""))
@@ -689,7 +709,7 @@ def validate_external_install_revision(ledger, candidate, gate, revision):
     return int(tag.group(1))
 
 
-def upgrade_bridge_plan(ledger, candidate, *, installed, published_version):
+def upgrade_bridge_plan(ledger, candidate, *, installed, published_version, executor=None):
     """Read-only preflight from a verified lab observation; never installs an APK."""
     state = ledger.read(candidate.candidate_id)
     require(state.get("allocated") == asdict(candidate), "candidate_not_allocated")
@@ -708,13 +728,20 @@ def upgrade_bridge_plan(ledger, candidate, *, installed, published_version):
     require(previous is not None, "upgrade_baseline_receipt_missing")
     previous_state = ledger.read(previous[0])
     receipt = previous_state.get("installed", {})
-    require(receipt.get("device") == "gway-001" and receipt.get("status") == "installed"
-            and receipt.get("apk_sha256") == installed["apk_sha256"]
-            and receipt.get("certificate_sha256") == installed["certificate_sha256"]
-            and receipt.get("installed_after", {}).get("version_code") == installed["version_code"]
-            and receipt.get("installed_after", {}).get("package") == candidate.package
-            and previous_state.get("signed", {}).get("apk_sha256") == installed["apk_sha256"],
-            "upgrade_baseline_receipt_mismatch")
+    if executor is not None and executor != signed["workflow_sha"]:
+        from gway_remote.android_rc_observation import verified_observation
+        event = verified_observation(ledger, candidate, executor)
+        require(previous[0] == event["baseline"] and all(installed.get(k) == event["identity"][k]
+                for k in ("package", "version_code", "apk_sha256", "certificate_sha256")),
+                "observed_baseline_mismatch")
+    else:
+        require(receipt.get("device") == "gway-001" and receipt.get("status") == "installed"
+                and receipt.get("apk_sha256") == installed["apk_sha256"]
+                and receipt.get("certificate_sha256") == installed["certificate_sha256"]
+                and receipt.get("installed_after", {}).get("version_code") == installed["version_code"]
+                and receipt.get("installed_after", {}).get("package") == candidate.package
+                and previous_state.get("signed", {}).get("apk_sha256") == installed["apk_sha256"],
+                "upgrade_baseline_receipt_mismatch")
     candidate.require_newer_than(published_version, installed["version_code"])
     return {"candidate_id": candidate.candidate_id, "source_repository": candidate.repository,
             "baseline_candidate_id": previous[0], "from_version": installed["version_code"],
