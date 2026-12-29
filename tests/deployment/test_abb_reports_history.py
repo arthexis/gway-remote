@@ -16,7 +16,9 @@ spec.loader.exec_module(app)
 
 class PrivateSnapshot(unittest.TestCase):
     def setUp(self):
-        environment = patch.dict(os.environ, GITHUB_SHA="f" * 40)
+        environment = patch.dict(
+            os.environ, GITHUB_SHA="f" * 40, BACKUP_ORIGIN="f" * 40
+        )
         environment.start()
         self.addCleanup(environment.stop)
         old = os.umask(0o077)
@@ -53,6 +55,42 @@ class PrivateSnapshot(unittest.TestCase):
         (self.dest / "warehouse.sqlite").write_bytes(b"changed")
         with self.assertRaises(ValueError):
             app.verified(self.root, "12-1", self.db, False)
+
+    def test_offline_attestation(self):
+        import json
+
+        proof = app.backup(self.db, self.dest)
+        with patch.dict(os.environ, OFFLINE="true"):
+
+            def env(action):
+                return app.import_environment(
+                    "test", action, proof, "12-1", "plan", "c" * 64
+                )
+
+            for action in ("rollback", "preview"):
+                self.assertNotIn("REPORTS_RUNNER_BACKUP", env(action))
+            with self.assertRaises(ValueError):
+                env("import")
+            proof = dict(proof, offline_delete=True)
+            self.assertEqual(env("import")["REPORTS_RUNNER_SEAL"], "c" * 64)
+            self.assertEqual(
+                env("preflight")["REPORTS_RUNNER_PREFLIGHT"],
+                env("import")["REPORTS_RUNNER_BACKUP"],
+            )
+            with (
+                patch.dict(os.environ, BACKUP_ORIGIN="e" * 40),
+                self.assertRaises(ValueError),
+            ):
+                env("import")
+            self.assertEqual(
+                json.loads(env("import")["REPORTS_RUNNER_BACKUP"]),
+                dict(run="12-1", workflow="f" * 40, preview="plan", proof=proof),
+            )
+            with patch.dict(proof, verified=0), self.assertRaises(ValueError):
+                env("import")
+        (self.dest / "restore.sqlite.lineage.json").write_text("changed")
+        with self.assertRaises(ValueError):
+            app.verified(self.root, "12-1", self.db, True)
 
     def test_interruption_never_marks_verified(self):
         with patch.object(app, "check_copy", side_effect=ValueError):
@@ -187,6 +225,28 @@ class HostedAdmission(unittest.TestCase):
                 admission.admit("123-2", "f" * 40)
 
         check(result, job)
+        import json, hashlib
+
+        old = dict(result, head_sha=admission.PREVIOUS)
+        compare = json.dumps(
+            dict(status="ahead", merge_base_commit=dict(sha=admission.PREVIOUS))
+        ).encode()
+        with patch.dict(
+            admission.MANIFEST,
+            {name: hashlib.sha256(b"file").hexdigest() for name in admission.MANIFEST},
+        ):
+            with patch.object(
+                admission.subprocess,
+                "check_output",
+                side_effect=[compare, b"file", b"file"],
+            ):
+                check(old, job)
+            for bad in ([compare, b"wrong"], [b'{"status":"diverged"}']):
+                with (
+                    patch.object(admission.subprocess, "check_output", side_effect=bad),
+                    self.assertRaises(ValueError),
+                ):
+                    check(old, job)
         for key in result:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check({**result, key: dict(login="other", full_name="other")}, job)
@@ -285,7 +345,7 @@ class OfflineWindow(unittest.TestCase):
         self.addCleanup(os.umask, previous)
         Path(str(self.path) + ".lineage.json").write_text("[]")
         dest = self.path.parent / "123-1"
-        with patch.dict(os.environ, GITHUB_SHA="a" * 40):
+        with patch.dict(os.environ, GITHUB_SHA="a" * 40, BACKUP_ORIGIN="a" * 40):
             receipt = app.backup(self.path, dest, "123-1")
             self.assertTrue(receipt["offline_delete"])
             self.assertFalse(self.down)
