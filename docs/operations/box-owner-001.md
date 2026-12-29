@@ -65,3 +65,9 @@ After normal inactive installation, preview the three retired resources through 
 ```
 
 Rerun the receiver's `--archive-check` after applying. It validates the updated selection and card metadata without mounting the card or claiming an attempt. Physical custody and capacity are evaluated separately. A successful profile preview or receiver check does not start a backup.
+
+### Source inventory for SQLite review
+
+Use the fixed receiver operation `--archive-source-check` to run source discovery with the installed Box build. It does not enter media custody. Its receipt contains the path and SHA-256 of a fresh JSON report under `/run`, including declared and discovered SQLite families, resource identifiers and stat metadata. The report is transient and does not attest to database integrity. Auditors should verify its digest and use the report as a point-in-time inventory.
+
+The receiver publishes reports atomically as root with mode 0640 and the existing installation account's primary group. It refuses publication if any other account belongs to that group. The installer can read the report without modifying it or granting another account access. No SQLite content is added to the report.
