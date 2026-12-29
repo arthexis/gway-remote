@@ -208,3 +208,88 @@ class HostedAdmission(unittest.TestCase):
             link.symlink_to(p)
             with self.assertRaises(ValueError):
                 app.private(link)
+
+
+class OfflineWindow(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "warehouse.sqlite"
+        with sqlite3.connect(self.path) as c:
+            c.executescript(
+                "create table collector_cursors(source_id,sequence); insert into collector_cursors values('a',1);create table collector_latest(i);"
+            )
+        self.calls = []
+        self.down = False
+
+        def cmd(*args, **kw):
+            self.calls.append(args)
+            if "is-active" in args:
+                return "active"
+            if args[:4] == ("sudo", "-n", app.CTL, "stop") and args[4:] == app.UNITS:
+                self.down = True
+            if args[:4] == ("sudo", "-n", app.CTL, "start"):
+                self.down = False
+                self.assertEqual(args[4:], app.UNITS)
+            return ""
+
+        def props(unit, fields):
+            if fields.startswith("ExecStart"):
+                return {"ExecStart": str(self.path)}
+            return dict(
+                ActiveState="inactive" if self.down and unit != app.CSMS else "active",
+                MainPID="123",
+            )
+
+        for guard in (
+            patch.object(app, "DB", self.path),
+            patch.object(app, "command", cmd),
+            patch.object(app, "properties", props),
+            patch.object(app.shutil, "disk_usage"),
+        ):
+            guard.start()
+            self.addCleanup(guard.stop)
+        app.shutil.disk_usage.return_value.free = 20 * 1024**3
+
+    def test_prearmed_rescue_and_restart_on_error(self):
+        with self.assertRaises(TimeoutError):
+            with app.offline(self.path, "123-1", 120):
+                self.assertTrue(self.down)
+                raise TimeoutError
+        self.assertFalse(self.down)
+        self.assertIn("/usr/bin/systemd-run", self.calls[2])
+        self.assertEqual(self.calls[4][4:], app.UNITS)
+        self.assertFalse(any(app.CSMS in cmd for cmd in self.calls))
+
+    def test_no_stop_without_rescue(self):
+        with (
+            patch.object(app, "command", side_effect=[None, None, RuntimeError]),
+            self.assertRaises(RuntimeError),
+        ):
+            with app.offline(self.path, "123-1", 120):
+                self.fail()
+        self.assertFalse(self.down)
+
+    def test_cursor_change_refused_then_catchup(self):
+        with self.assertRaises(ValueError):
+            with app.offline(self.path, "123-1", 120):
+                with sqlite3.connect(self.path) as c:
+                    c.execute("update collector_cursors set sequence=2")
+        self.assertFalse(self.down)
+        app.monotone({"a": 1}, app.cursors(self.path))
+        with self.assertRaises(ValueError):
+            app.monotone({"a": 3}, app.cursors(self.path))
+
+    def test_offline_copy_and_restore(self):
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        Path(str(self.path) + ".lineage.json").write_text("[]")
+        dest = self.path.parent / "123-1"
+        with patch.dict(os.environ, GITHUB_SHA="a" * 40):
+            receipt = app.backup(self.path, dest, "123-1")
+            self.assertTrue(receipt["offline_delete"])
+            self.assertFalse(self.down)
+            self.assertEqual(app.cursors(dest / "restore.sqlite"), {"a": 1})
+            self.assertEqual(
+                app.verified(self.path.parent, "123-1", self.path, True), receipt
+            )

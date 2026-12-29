@@ -8,6 +8,10 @@ on:
         required: true
         default: backup
         options: [backup, preview, import, rollback]
+      offline_delete:
+        description: Approved Reports-only DELETE outage for backup or import
+        type: boolean
+        default: false
       expected_reports_sha:
         description: Exact active Reports main SHA for history operations
         type: string
@@ -39,6 +43,7 @@ jobs:
         env:
           BACKUP_RUN: ${{ inputs.backup_run }}
           GH_TOKEN: ${{ github.token }}
+          OFFLINE: ${{ inputs.offline_delete }}
           OP: ${{ inputs.operation }}
           REV: ${{ inputs.expected_reports_sha }}
         run: |
@@ -46,6 +51,10 @@ jobs:
           test "$(git ls-remote https://github.com/arthexis/gway-remote.git refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           if [[ "$OP" != backup ]]; then
             python3 -I scripts/abb-reports-backup-admission.py
+          fi
+          if [[ "$OFFLINE" == true ]]; then
+            [[ "$OP" == backup || "$OP" == import ]]
+            test "$GITHUB_RUN_ATTEMPT" = 1
           fi
           case "$OP" in
             backup) test -z "$REV$BACKUP_RUN" ;;
@@ -65,6 +74,7 @@ jobs:
           persist-credentials: false
       - shell: bash
         env:
+          OFFLINE: ${{ inputs.offline_delete }}
           OP: ${{ inputs.operation }}
           REV: ${{ inputs.expected_reports_sha }}
           BACKUP_RUN: ${{ inputs.backup_run }}
