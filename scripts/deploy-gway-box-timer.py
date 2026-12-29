@@ -18,6 +18,10 @@ from urllib.request import Request, urlopen
 
 
 REPO = "arthexis/gway-box"
+SQLITE_PACKAGE_FILE = "gway-box-sqlite-3-55-0_3.55.0-1_arm64.deb"
+SQLITE_PACKAGE_URL = "https://github.com/arthexis/gway-box/releases/download/box-sqlite-3.55.0-1/" + SQLITE_PACKAGE_FILE
+SQLITE_PACKAGE_SHA256 = "251ff046e9758aa6c2648ba14c523bf4ead0a561b673306ac5343d32dc55c84e"
+SQLITE_SOURCE_ID = "2026-12-07 14:18:39 c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985"
 ORIGIN = "https://github.com/arthexis/gway-box.git"
 WORKFLOW = ".github/workflows/offline-contract.yml"
 JOBS = frozenset({"unit", "offline-integrity", "postgres-offline", "native-resolver-offline",
@@ -255,7 +259,7 @@ def check_installed(checkout, *, target_root=Path("/opt/gway-box"), uid=0, gid=0
     return {"verified_files": len(manifest), "manifest_sha256": hashlib.sha256(raw).hexdigest()}
 
 
-RECEIVERS = {"gway-001": ("bc8a7338d728545ed04828bebe7d9df4d4f16546", 204)}
+RECEIVERS = {"gway-001": ("3a7c897e2af5dfc0249f50c3e4cb16f4ab59aef4", 209)}
 RECEIVER_FILES = ("box-owner.py", "deploy-gway-box-timer.py")
 RECEIVER_PLAY = "install-box-receiver.yml"
 
@@ -287,6 +291,18 @@ def receiver_plan(node, release, revision, source, *, root=Path("/opt"), uid=0, 
     return dest, expected
 
 
+def stage_sqlite_package(bundle):
+    """Fetch the specific reviewed release package; never execute network bytes here."""
+    request = Request(SQLITE_PACKAGE_URL, headers={"Accept": "application/octet-stream"})
+    with urlopen(request, timeout=60) as response:
+        package = response.read(4 * 1024 * 1024 + 1)
+    if len(package) > 4 * 1024 * 1024 or hashlib.sha256(package).hexdigest() != SQLITE_PACKAGE_SHA256:
+        raise ValueError("reviewed Box SQLite package digest differs")
+    target = bundle / SQLITE_PACKAGE_FILE
+    with target.open("xb") as stream:
+        stream.write(package)
+
+
 def reviewed_receiver(revision, number, remote, bundle):
     source = Path(__file__).resolve().parent
     dest, expected = receiver_plan(socket.gethostname(), (revision, number), remote, source)
@@ -304,6 +320,7 @@ def reviewed_receiver(revision, number, remote, bundle):
             raise ValueError("receiver source drift")
         # Keep Ansible plugin lookup away from the runner checkout.
         (bundle / name).write_bytes(data)
+    stage_sqlite_package(bundle)
     return bundle / RECEIVER_PLAY, dest, expected
 
 
@@ -359,7 +376,9 @@ def install(revision, number):
                             str(checkout / RECOVERY_PLAYBOOK), str(play),
                             "--extra-vars", json.dumps(dict(box_timer_install=True, box_profile_tools=True,
                                                          box_001_owner_adapter=True,
-                                                       box_receiver_revision=remote))], cwd=checkout,
+                                                       box_receiver_revision=remote,
+                                                       box_sqlite_package_sha256=SQLITE_PACKAGE_SHA256,
+                                                       box_sqlite_source_id=SQLITE_SOURCE_ID))], cwd=checkout,
                            env=env, check=True, timeout=300)
             phases["ansible_seconds"] = round(time.monotonic() - phase, 3)
             phase = time.monotonic()

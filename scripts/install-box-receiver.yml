@@ -24,6 +24,73 @@
     - name: Report only the allowlisted proposal status
       ansible.builtin.debug:
         msg: "BOX_OWNER_PROPOSAL {{ (owner_proposal.stdout | from_json).status }}"
+    - name: Install the reviewed versioned Box SQLite package
+      block:
+        - name: Inspect package destination directories without following links
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            follow: false
+            get_checksum: false
+          loop:
+            - /opt
+            - /opt/gway-box-sqlite
+            - /opt/gway-box-sqlite/3.55.0
+            - /opt/gway-box-sqlite/3.55.0/bin
+            - /opt/gway-box-sqlite/3.55.0/lib
+          register: box_sqlite_dirs
+          failed_when: box_sqlite_dirs.stat.exists and
+                       (not box_sqlite_dirs.stat.isdir or box_sqlite_dirs.stat.uid != 0 or
+                        box_sqlite_dirs.stat.mode != '0755')
+        - name: Create a protected package staging directory
+          ansible.builtin.tempfile:
+            state: directory
+            path: /run
+            prefix: gway-box-sqlite-install-
+          register: box_sqlite_stage
+        - name: Copy the exact ARM64 package into protected staging
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/gway-box-sqlite-3-55-0_3.55.0-1_arm64.deb"
+            dest: "{{ box_sqlite_stage.path }}/runtime.deb"
+            owner: root
+            group: root
+            mode: '0600'
+            follow: false
+        - name: Hash the protected package before installation
+          ansible.builtin.stat:
+            path: "{{ box_sqlite_stage.path }}/runtime.deb"
+            follow: false
+            checksum_algorithm: sha256
+          register: box_sqlite_package
+        - name: Require the release package checksum
+          ansible.builtin.assert:
+            that:
+              - box_sqlite_package.stat.isreg
+              - box_sqlite_package.stat.uid == 0
+              - box_sqlite_package.stat.nlink == 1
+              - box_sqlite_package.stat.checksum == box_sqlite_package_sha256
+        - name: Install only the versioned Box package
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/dpkg
+              - --install
+              - "{{ box_sqlite_stage.path }}/runtime.deb"
+          register: box_sqlite_install
+          changed_when: "'Setting up gway-box-sqlite-3-55-0' in box_sqlite_install.stdout"
+        - name: Verify SQLite source ID and untrusted-schema default
+          ansible.builtin.command:
+            argv:
+              - /opt/gway-box-sqlite/3.55.0/bin/python
+              - -c
+              - "import sqlite3; c=sqlite3.connect(':memory:'); print(c.execute('SELECT sqlite_source_id()').fetchone()[0]); print(c.execute('PRAGMA trusted_schema').fetchone()[0])"
+          register: box_sqlite_engine
+          changed_when: false
+          failed_when: box_sqlite_engine.stdout_lines != [box_sqlite_source_id, '0']
+      always:
+        - name: Remove only the package staging directory
+          ansible.builtin.file:
+            path: "{{ box_sqlite_stage.path }}"
+            state: absent
+          when: box_sqlite_stage.path is defined
     - name: Create protected directories
       ansible.builtin.file:
         path: "{{ item }}"

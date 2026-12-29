@@ -97,7 +97,7 @@ class OwnerTests(TestCase):
                 patch.object(owner, "module", side_effect=[gate,box,gate]), \
                 patch.object(owner, "archive_once", return_value="checked") as action:
             self.assertEqual(owner.accept("--archive-check"), "checked")
-            gate.verify_release.assert_called_once_with(owner.BOX,204)
+            gate.verify_release.assert_called_once_with(owner.BOX,209)
             validate.assert_called_once_with(gate)
             action.assert_called_once_with(box,revision,"--archive-check")
             gate.api.return_value = {"commit":{"sha":"b"*40}}
@@ -167,7 +167,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 204)
+            release = (owner.BOX, 209)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())

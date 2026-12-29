@@ -293,6 +293,18 @@ class RecoveryRuntimeTests(unittest.TestCase):
                     box.check_reviewed_closure(self.checkout)
                 source.write_bytes(data)
 
+    def test_private_sqlite_package_staging_verifies_the_release_digest(self):
+        package = b"fixture package"
+        digest = box.hashlib.sha256(package).hexdigest()
+        with patch.object(box, "SQLITE_PACKAGE_SHA256", digest):
+            with patch.object(box, "urlopen", return_value=io.BytesIO(b"wrong")):
+                with self.assertRaises(ValueError):
+                    box.stage_sqlite_package(self.root)
+            self.assertFalse((self.root / box.SQLITE_PACKAGE_FILE).exists())
+            with patch.object(box, "urlopen", return_value=io.BytesIO(package)):
+                box.stage_sqlite_package(self.root)
+            self.assertEqual((self.root / box.SQLITE_PACKAGE_FILE).read_bytes(), package)
+
     def test_installer_uses_fixed_recovery_playbook_and_emits_timing_receipt(self):
         operations = []
         rev, sha, tree = box.RECEIVERS["gway-001"][0], "2"*40, "3"*40
@@ -326,7 +338,9 @@ class RecoveryRuntimeTests(unittest.TestCase):
                 self.assertEqual(play.read_bytes(), (ROOT / "scripts" / box.RECEIVER_PLAY).read_bytes())
                 self.assertEqual(args[7:-1], ["--extra-vars"])
                 self.assertEqual(json.loads(args[-1]), dict(box_timer_install=True,
-                                 box_profile_tools=True, box_001_owner_adapter=True, box_receiver_revision=rev))
+                                 box_profile_tools=True, box_001_owner_adapter=True, box_receiver_revision=rev,
+                                 box_sqlite_package_sha256=box.SQLITE_PACKAGE_SHA256,
+                                 box_sqlite_source_id=box.SQLITE_SOURCE_ID))
                 dest = self.root / "gway-box-owner" / rev
                 dest.mkdir(parents=True)
                 for name in box.RECEIVER_FILES:
@@ -342,6 +356,7 @@ class RecoveryRuntimeTests(unittest.TestCase):
         with patch.object(box.os, "geteuid", return_value=1000), \
              patch.object(box.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="arthe",pw_dir=str(self.root))), \
              patch.object(box.socket, "gethostname", return_value="gway-001"), \
+             patch.object(box, "stage_sqlite_package") as sqlite_package, \
              patch.object(box, "runtime_publication"), \
              patch.object(box, "api", side_effect=api), \
              patch.object(box, "receiver_plan", side_effect=local_plan), \
@@ -353,7 +368,8 @@ class RecoveryRuntimeTests(unittest.TestCase):
              patch.dict(box.os.environ, {"GITHUB_REPOSITORY":"arthexis/gway-remote",
                    "GITHUB_REF":"refs/heads/main","GITHUB_ACTOR":"arthexis","GITHUB_TRIGGERING_ACTOR":"arthexis","GITHUB_SHA":rev}), \
              contextlib.redirect_stdout(out):
-            box.install(rev, 204)
+            box.install(rev, 209)
+        sqlite_package.assert_called_once()
         self.assertEqual(gate.call_count, 2)
         self.assertEqual(len(operations), 2)
         result = json.loads(out.getvalue().split(" ", 1)[1])
