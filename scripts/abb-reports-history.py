@@ -303,7 +303,7 @@ def import_environment(token, action, proof, key, preview):
     if action == "import" and os.environ.get("OFFLINE") == "true":
         require(proof["offline_delete"] is True and proof["backup_run"] == key)
         require(0 <= time.time() - proof["verified"] <= 7200)
-        env["REPORTS_ABB_BACKUP"] = json.dumps(
+        env["REPORTS_RUNNER_BACKUP"] = json.dumps(
             dict(
                 run=key, workflow=os.environ["GITHUB_SHA"], proof=proof, preview=preview
             )
@@ -402,7 +402,7 @@ def history(op, rev, key, preview, run):
                         require(
                             result["action"] == "import"
                             and result["preview"] == preview
-                            and result.get("abb_backup") == proof
+                            and result.get("runner_backup") == proof
                         )
                         require(csv_totals(release, deadline) == expected)
                     except Exception:
