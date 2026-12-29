@@ -1,0 +1,82 @@
+name: ABB Reports verified snapshot and history
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        required: true
+        default: backup
+        options: [backup, preview, import, rollback]
+      expected_reports_sha:
+        description: Exact active Reports main SHA for history operations
+        type: string
+        default: ''
+      backup_run:
+        description: Successful private backup run number and attempt (id-attempt)
+        type: string
+        default: ''
+      preview_digest:
+        description: Exact reviewed preview digest for import or rollback
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ocpp-abb-1-deployment
+  cancel-in-progress: false
+jobs:
+  admission:
+    if: ${{ github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OP: ${{ inputs.operation }}
+          REV: ${{ inputs.expected_reports_sha }}
+        run: |
+          set -eu
+          test "$(git ls-remote https://github.com/arthexis/gway-remote.git refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          case "$OP" in
+            backup) test -z "$REV" ;;
+            preview|import) bash scripts/ocpp-reports-abb-admission.sh deploy "$REV" ;;
+            rollback) [[ "$REV" =~ ^[0-9a-f]{40}$ ]] ;;
+            *) exit 2 ;;
+          esac
+  maintenance:
+    needs: admission
+    runs-on: [self-hosted, Linux, X64, ocpp-abb-1]
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: bash
+        env:
+          OP: ${{ inputs.operation }}
+          REV: ${{ inputs.expected_reports_sha }}
+          BACKUP_RUN: ${{ inputs.backup_run }}
+          PREVIEW: ${{ inputs.preview_digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(hostname -s)" = ocpp-abb-1
+          test "$(id -un)" = ubuntu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          state=/home/ubuntu/.local/state
+          test -d "$state" && test ! -L "$state" || exit 2
+          test ! -L "$state/ocpp-abb-1-deploy.lock"
+          exec 9>>"$state/ocpp-abb-1-deploy.lock"
+          flock -n 9
+          systemctl is-active --quiet ocpp-csms
+          systemctl is-active --quiet ocpp-reports-collector
+          timeout 35m ionice -c3 nice -n 15 python3 -I scripts/abb-reports-history.py
+          systemctl is-active --quiet ocpp-csms
+          systemctl is-active --quiet ocpp-reports-collector
