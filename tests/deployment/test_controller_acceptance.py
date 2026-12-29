@@ -53,6 +53,7 @@ class Acceptance(unittest.TestCase):
         joint = dict(REQUESTED_MODE="deploy", WATCHTOWER_DEPLOY="true", BASELINE_JOB="success",
                      SEQUENTIAL="success", VERIFY="success")
         self.verify(True, **joint)
+        self.verify(True, **{**joint, "MODE": "true", "PARALLEL": "success", "SEQUENTIAL": "skipped"})
         for mode in ({}, joint):
             for failure in [dict(LOCAL="skipped"), dict(LOCAL="cancelled"), dict(PLAN="failure"),
                             dict(RECEIPT=""), dict(RECEIPT="a"*40+":42:1"), dict(RECEIPT="b"*40+":42:2")]:

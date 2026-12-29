@@ -370,10 +370,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          accepted=unused
           if [[ "$REQUESTED_MODE" == deploy || "$REQUESTED_MODE" == deploy-gway-001-only || "$DEPLOY" == true ]]; then
             accepted=false
             if [[ "$ADMISSION:$PLAN:$DEPLOY:$LOCAL" == success:success:true:success &&
-                  "$RECEIPT" == "$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" ]]; then
+                  "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]*$ &&
+                  "$RECEIPT" == "$GITHUB_SHA:$GITHUB_RUN_ID:${GITHUB_RUN_ATTEMPT:-}" ]]; then
               case "$REQUESTED_MODE:$WATCHTOWER_DEPLOY:$BASELINE_JOB:$MODE:$PARALLEL:$SEQUENTIAL:$VERIFY" in
                 deploy-gway-001-only:false:skipped:false:skipped:skipped:skipped|\
                 deploy:true:success:false:skipped:success:success|\
@@ -382,7 +384,6 @@ jobs:
             fi
             if [[ "$accepted" != true ]]; then
               echo "Deployment incomplete. Inspect admission, local receipt and target jobs before recovery." >> "$GITHUB_STEP_SUMMARY"
-              exit 1
             fi
           fi
           case "$MODE" in
@@ -392,9 +393,9 @@ jobs:
           esac
           {
             printf '## Deployment execution\n\n'
-            if [[ "$VERIFY" == success ]]; then
+            if [[ "$accepted" == true && "$VERIFY" == success ]]; then
               printf 'Joint verification passed for this revision.\n\n'
-            elif [[ "$LOCAL" == success && "$DEPLOY" == true && "$WATCHTOWER_DEPLOY" == false && "$PARALLEL" == skipped && "$SEQUENTIAL" == skipped && "$VERIFY" == skipped ]]; then
+            elif [[ "$accepted" == true && "$LOCAL" == success && "$DEPLOY" == true && "$WATCHTOWER_DEPLOY" == false && "$PARALLEL" == skipped && "$SEQUENTIAL" == skipped && "$VERIFY" == skipped ]]; then
               printf 'gway-001 only. Local checks passed and Watchtower baseline preserved. No joint acceptance.\n\n'
             elif [[ "$ADMISSION" == success && "$DEPLOY" == false && "$WATCHTOWER_DEPLOY" == false ]]; then
               printf 'No deployment authorized. This run provides no evidence of recovery.\n\n'
@@ -419,3 +420,4 @@ jobs:
             printf '| Watchtower sequential | %s |\n' "$SEQUENTIAL"
             printf '| Joint acceptance | %s |\n' "$VERIFY"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$accepted" == false ]]; then exit 1; fi
