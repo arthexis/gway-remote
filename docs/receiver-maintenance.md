@@ -5,6 +5,34 @@ existing Watchtower execute decision, pin, chosen installation account and
 its existing administrative permissions remain authoritative. Same-epoch
 updates continue to use [live replacement](quality-receiver-plan.md).
 
+## Source staging and admission
+
+Use the existing Watchtower node_exec authorization and the installation
+account's existing noninteractive administrative rights. The ordinary
+stage-release.yml stages CLI artifacts only. The root-owned checkout pattern
+comes from scripts/satellite-runtime-profile-root.sh. Its profile workflow
+has a different node list and must stay out of this operation.
+
+After review, use an unused root-controlled directory under /opt/gway-remote
+for the exact release. For example, with REVISION replaced by the approved
+40-character main SHA, issue the following through the existing operator
+channel. Stop if the destination exists or main has moved.
+
+    sudo -n /usr/bin/git clone --quiet --depth 1 --single-branch --branch main https://github.com/arthexis/gway-remote.git /opt/gway-remote/receiver-REVISION
+
+Verify the exact HEAD, canonical origin, clean status, root ownership,
+protected ancestors and independently reviewed file digests before launching
+the script. Keep the checkout through verification and recovery. Avoid using
+the operator-writable development checkout as privileged code. Derive TARGET
+from the canonical Git archive of gway_remote at the approved SHA.
+
+The gateway supplies authenticated execution and durable request routing.
+The supervisor needs working current pinning, eligibility, principal and
+request correlation. There is no dependency on a particular gateway commit.
+When the active revision is unavailable, record it as unknown. Prove the
+above behaviors with an existing authenticated read-only request and its
+matching terminal result. Keep historic backend recovery separate.
+
 ## Field procedure
 
 1. Verify the active gateway, execution eligibility, account, backend
@@ -56,9 +84,23 @@ unit or infer successful rollback. Preserve the original ID, boot evidence
 and .executor-update.json. If the ordinary channel is frozen, the existing
 independent owner recovery procedure is required. The archive installer's
 --recover-executor verifies the selected journal release and gate before
-thawing. It never guesses the requested pointer. Review unresolved evidence
-before any further maintenance. Failed requests deliberately block automatic
-successors.
+thawing. It never guesses the requested pointer. A retained installer
+journal or frozen admission requires that existing recovery procedure first.
+
+After recovery or a failed launch, inspect status. Once the original unit
+has been collected, use the same protected checkout and existing authority
+to reconcile the original receipt with the currently verified pointer.
+
+    sudo -n /usr/bin/python3 -IB /REVIEWED/scripts/receiver-maintenance.py reconcile REQUEST
+
+Reconciliation acquires the submission, worker and package locks. It checks
+the origin is gone, the original job has a known terminal result, admission
+is open, journals are clear and the selected package is one of the two bound
+releases. It verifies import as the configured account, retains the prior
+state and records the observed package with outcome unconfirmed. It launches
+nothing. Repeating the same ID returns the preserved record. A missing or
+unknown ledger result, pending journal, or unrelated pointer remains blocked
+for investigation. Never delete a receipt to clear that condition.
 
 For 004 the observed legacy release had no compatibility marker or gate
 helper. The candidate supplies the gate. Test this transition with an
