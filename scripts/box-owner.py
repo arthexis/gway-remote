@@ -15,7 +15,7 @@ import sys
 import time
 
 REMOTE = "arthexis/gway-remote"
-BOX = "6f3162f4d7972c94a3c83e53c01de7bcbf1b7b4a"
+BOX = "bda32a0a9ab844a43783b19709d753855f6fc4fd"
 UNIT = "gway-box-owner-once.service"
 DEST = Path("/etc/systemd/system") / UNIT
 RUNTIME = Path("/opt/gway-box")
@@ -23,7 +23,7 @@ AUTHORITY = Path("/etc/gway-box/recovery-run-authority.json")
 STATE = Path("/var/lib/gway-box-opportunities")
 REVIEW = Path("/etc/gway-box/owner-once-review.json")
 UNIT_BYTES = "[Unit]\nDescription=Box 001 single authorized manual recovery copy\nConditionHost=gway-001\nConditionPathExists=/etc/gway-box/recovery-run-authority.json\n\n[Service]\nType=oneshot\nUser=root\nGroup=root\nUMask=0077\nStateDirectory=gway-box-owner-once\nStateDirectoryMode=0700\nExecStart=/usr/bin/python3 -IB /opt/gway-box/scripts/recovery-installed.py --owner-once\nTimeoutStartSec=infinity\nRestart=no\n".encode("ascii")
-# Git blob identities from the independent, CI-verified Box #201 tree.
+# Git blob identities from the independent, CI-verified Box #202 tree.
 BLOBS = {
     "owners/components/root.py": "e569db52f1a7461ed75a5c95b2ed11e08f2ebb9c",
     "owners/components/media.py": "a8e1fa8cbb81e34f15d0bcedaf88467e104ecb5f",
@@ -56,11 +56,11 @@ BLOBS = {
     "scripts/recovery-owner-bridge.py": "bd00ba3d4c6d92bbde09c47d797d062b23385859",
     "scripts/recovery-assembly.py": "15a5fa28d7b164902f4f84c3cae8225bdb2def6e",
     "scripts/recovery-coordinator.py": "a76571570ea7637d498ebe79dd6c86cd456de7f5",
-    "scripts/recovery-installed.py": "041ff1ae513434599b235e0590ed95b71bebacf1",
+    "scripts/recovery-installed.py": "34a89c3d61d6d2ee73c2c6b4d28dbaec80ad99d5",
     "scripts/recovery-notices.py": "dbe7889c28ace387563e1e67c3585528097a7512",
     "scripts/recovery-audit.py": "0f8e38df426757f1270f7016cacab8a4d6d362a5",
     "scripts/recovery-generation.py": "f128ca9d9cb291bbbe17955805d7764fa34da064",
-    "scripts/recovery-base.py": "7722733ac8f73d9370936a935e4b6144dcf27f3a",
+    "scripts/recovery-base.py": "ffe35f6bea25194f9b45648bcb671845a3acbc98",
     "docs/recovery/policy-v1.schema.json": "80ead9f229717971cf9edcb062a1476ea24a37cc",
     "scripts/recovery-fleet.py": "b0c65c82a78cad2666598bf9bb5f901e594ff36a",
     "scripts/recovery_discovery.py": "d191980e56cb9b9586420b37456f834165e6e82b",
@@ -356,7 +356,7 @@ def accept(run_id, after_incomplete=None):
     enabled(here.parent.parent)
     gate = module(here.with_name("deploy-gway-box-timer.py"))
     require(gate.api("repos/" + REMOTE + "/branches/main")["commit"]["sha"] == revision)
-    gate.verify_release(BOX, 201)
+    gate.verify_release(BOX, 202)
     with stable_runtime(mutate=run_id == "--start-once"):
         enabled(here.parent.parent)
         runtime(gate)
