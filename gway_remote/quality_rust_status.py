@@ -1,4 +1,5 @@
 """Read-only quality pilot observation outside the appliance rollout targets."""
+import base64
 import hashlib
 import ipaddress
 import json
@@ -19,6 +20,8 @@ FILES = {
 }
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
+_PILOT_NETWORK = ipaddress.IPv4Network("10.0.0.0/8")
+_ED25519_HEADER = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
 
 
 def _read(path, maximum):
@@ -54,16 +57,38 @@ def _sample(unit):
 
 
 def _listener_ready(endpoint):
-    if (type(endpoint) is not dict or set(endpoint) != {"address", "port"}
+    if (type(endpoint) is not dict or set(endpoint) != {"address", "port", "host_key"}
             or type(endpoint["port"]) is not int or not 1024 <= endpoint["port"] <= 65535
-            or ipaddress.IPv4Address(endpoint["address"]) not in ipaddress.IPv4Network("10.0.0.0/8")):
+            or type(endpoint["address"]) is not str
+            or ipaddress.IPv4Address(endpoint["address"]) not in _PILOT_NETWORK
+            or type(endpoint["host_key"]) is not str or len(endpoint["host_key"]) != 68
+            or not re.fullmatch(r"[A-Za-z0-9+/]{68}", endpoint["host_key"])):
         return False
-    try:
-        with socket.create_connection((endpoint["address"], endpoint["port"]), timeout=0.25) as peer:
-            with peer.makefile("rb") as stream:
-                return stream.readline(256).startswith(b"SSH-2.0-")
-    except OSError:
+    key = base64.b64decode(endpoint["host_key"], validate=True)
+    if not key.startswith(_ED25519_HEADER):
         return False
+    address = endpoint["address"]
+    port = endpoint["port"]
+    fd = os.memfd_create("gway-rust-pilot-host-key", os.MFD_CLOEXEC)
+    with os.fdopen(fd, "wb") as known_hosts:
+        known_hosts.write(f"[{address}]:{port} ssh-ed25519 {endpoint['host_key']}\n".encode("ascii"))
+        known_hosts.flush()
+        peer = subprocess.run(
+            ["/usr/bin/ssh", "-F", "/dev/null", "-v", "-N", "-n",
+             "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oHostKeyAlgorithms=ssh-ed25519",
+             f"-oUserKnownHostsFile=/proc/self/fd/{fd}", "-oGlobalKnownHostsFile=/dev/null",
+             "-oUpdateHostKeys=no", "-oIdentityAgent=none", "-oIdentityFile=none",
+             "-oPreferredAuthentications=none", "-oConnectTimeout=2",
+             "-p", str(port), f"gway-rust-pilot-ssh@{address}"],
+            pass_fds=(fd,), env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=4,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+    # Require OpenSSH to reach user authentication after verifying the server
+    # signature. We intentionally offer no credentials and open no session.
+    return peer.returncode == 255 and any(
+        line.startswith(b"debug1: Authentications that can continue:")
+        for line in peer.stderr.splitlines()
+    )
 
 
 def _broker_socket_ready():
@@ -92,7 +117,10 @@ def observe():
             if (not _DIGEST.fullmatch(expected["files"][name])
                     or hashlib.sha256(_read(path, 16 * 1024 * 1024)).hexdigest() != expected["files"][name]):
                 return None, None
-        listening = _broker_socket_ready() and _listener_ready(expected["listener"])
+        try:
+            listening = bool(all(before.values())) and _broker_socket_ready() and _listener_ready(expected["listener"])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            listening = False
         after = {unit: _sample(unit) for unit in UNITS}
         if raw != _read(EVIDENCE, 8192):
             return None, None
