@@ -82,6 +82,20 @@ class ControllerScopeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     scope.check(stage, TARGET, controller)
 
+    def test_scoped_preflight_receives_operator_bus(self):
+        local = (ROOT / "scripts/deploy-backend-local.sh").read_text()
+        preflight = local.split('python3 -IB scripts/controller_scope.py before')[0]
+        setup = preflight.split('scripts/backend_publication.py controller "$GITHUB_SHA"\n')[1]
+        setup = setup.split("scoped=false")[0]
+        probe = setup + """
+id_number="$(id -u)"
+test "$XDG_RUNTIME_DIR" = "/run/user/$id_number"
+test "$DBUS_SESSION_BUS_ADDRESS" = "unix:path=/run/user/$id_number/bus"
+python3 -IB -c 'import os; assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=" + os.environ["XDG_RUNTIME_DIR"] + "/bus"'
+"""
+        for env in ({}, dict(XDG_RUNTIME_DIR="/stale", DBUS_SESSION_BUS_ADDRESS="invalid")):
+            subprocess.run(["bash", "-eu", "-c", probe], env=env, check=True)
+
     def test_local_lock_and_remote_exclusion(self):
         workflow = (ROOT / ".github/workflows/deploy-backend.yml").read_text()
         for name in ("watchtower-baseline", "deploy-watchtower-parallel", "deploy-watchtower-sequential", "verify"):

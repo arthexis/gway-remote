@@ -13,6 +13,9 @@ if [ "$(hostname -s)" = gway-001 ] || [ "${RUNNER_NAME:-}" = gway-001 ]; then
   python3 -IB gway_remote/canary_deploy.py
 fi
 python3 -IB scripts/backend_publication.py controller "$GITHUB_SHA"
+# Both preflight and activation query the operator user service.
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 scoped=false
 if [[ -n "${GITHUB_ACTIONS:-}" || -n "${REQUESTED_MODE:-}" ]]; then
   case "${REQUESTED_MODE:-}:${LOCAL_DEPLOY:-}:${WATCHTOWER_DEPLOY:-}" in
@@ -36,8 +39,6 @@ fi
 
 set -euo pipefail
 # Transactional install, restart and authenticated health
-export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 python3 - <<'PY'
 import os
 import json
