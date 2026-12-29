@@ -12,6 +12,10 @@ on:
         type: choice
         options: [deploy, deploy-gway-001-only, inspect, finish-original]
         default: deploy
+      inspection_run:
+        description: Successful same-SHA inspect run ID required only for controller maintenance
+        required: false
+        type: string
       recovery_correlation:
         description: Inspected correlation SHA-256 for finish-original only
         required: false
@@ -31,6 +35,7 @@ jobs:
     outputs:
       deploy: ${{ steps.authorize.outputs.deploy }}
       watchtower_deploy: ${{ steps.authorize.outputs.watchtower_deploy }}
+      inspected_at: ${{ steps.authorize.outputs.inspected_at }}
       admitted_sha: ${{ steps.authorize.outputs.sha }}
       admitted_attempt: ${{ steps.authorize.outputs.attempt }}
     steps:
@@ -46,6 +51,7 @@ jobs:
           TARGET_SHA: ${{ github.sha }}
           REQUESTED_SHA: ${{ inputs.revision }}
           REQUESTED_MODE: ${{ inputs.mode }}
+          INSPECTION_RUN: ${{ inputs.inspection_run }}
           REQUESTED_CORRELATION: ${{ inputs.recovery_correlation }}
         run: python3 scripts/authorize-backend-release.py
 
@@ -150,6 +156,7 @@ jobs:
         env:
           REQUESTED_MODE: ${{ inputs.mode }}
           WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}
+          INSPECTED_AT: ${{ needs.admission.outputs.inspected_at }}
           LOCAL_DEPLOY: ${{ needs.admission.outputs.deploy }}
       - name: Report optional fleet LCD release alignment
         shell: bash
@@ -266,6 +273,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Inspect recovery without starting services
+        id: inspection
         env:
           ADMITTED_SHA: ${{ needs.admission.outputs.admitted_sha }}
           ADMITTED_ATTEMPT: ${{ needs.admission.outputs.admitted_attempt }}
@@ -275,8 +283,15 @@ jobs:
           [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ && "$ADMITTED_SHA" == "$GITHUB_SHA" ]]
           [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
           [[ "$(git rev-parse HEAD)" == "$ADMITTED_SHA" ]]
-          git diff --quiet "$ADMITTED_SHA" -- scripts/stage-mcp-runtime.py
-          sudo -n /usr/bin/python3 -IB scripts/stage-mcp-runtime.py --inspect-watchtower
+          git diff --quiet "$ADMITTED_SHA" -- scripts/stage-mcp-runtime.py scripts/controller_scope.py
+          report="$(sudo -n /usr/bin/python3 -IB scripts/stage-mcp-runtime.py --inspect-watchtower)"
+          printf '%s\n' "$report"
+          if printf '%s' "$report" | python3 -IB scripts/controller_scope.py witness; then
+            echo 'verified=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verified controller pair witness
+        if: steps.inspection.outputs.verified == 'true'
+        run: echo "Runtime and clean journal verified for the reviewed gateway"
 
   finish-watchtower-original:
     needs: admission

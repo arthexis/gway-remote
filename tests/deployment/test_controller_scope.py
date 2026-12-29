@@ -1,5 +1,6 @@
 """No physical targets, credentials, SSH or service calls."""
 import importlib.util
+import runpy
 from pathlib import Path
 import subprocess
 import unittest
@@ -13,6 +14,48 @@ TARGET = "d" * 40
 
 
 class ControllerScopeTests(unittest.TestCase):
+    def test_witness(self):
+        record = dict(schema="watchtower-recovery-inspection/v1", journal="absent",
+                      active_runtime="verified", pointer=scope.GATEWAY)
+        self.assertTrue(scope.witness(record))
+        for key in record:
+            self.assertFalse(scope.witness({**record, key: None}))
+        self.assertFalse(scope.witness({**record, "pointer": scope.BASE}))
+        self.assertTrue(scope.fresh("100", 1000))
+        self.assertFalse(scope.fresh("100", 1001))
+        self.assertFalse(scope.fresh("100", 99))
+
+    def test_inspection_identity_and_age(self):
+        inspection = runpy.run_path(str(ROOT / "scripts/authorize-backend-release.py"))["inspection"]
+        owner = {"login": "arthexis"}
+        run = dict(id=123, repository={"full_name": "arthexis/gway-remote"},
+                   path=".github/workflows/deploy-backend.yml", event="workflow_dispatch",
+                   head_branch="main", head_sha=TARGET, run_attempt=1, actor=owner, triggering_actor=owner,
+                   status="completed", conclusion="success")
+        steps = [dict(name=name, conclusion="success") for name in (
+            "Inspect recovery without starting services", "Verified controller pair witness")]
+        job = dict(name="inspect-watchtower", head_sha=TARGET, run_id=123, conclusion="success",
+                   labels=["watchtower"], started_at="2026-01-01T00:00:00Z", steps=steps)
+        now = 1767225600
+
+        def validate(r=run, j=job, age=20):
+            data = {"actions/runs/123": r, "actions/runs/123/attempts/1/jobs?per_page=100":
+                    {"total_count": 1, "jobs": [j]}}
+            return inspection("123", TARGET, data.__getitem__, now + age)
+
+        self.assertEqual(validate(), str(now))
+        for change in (dict(id=124), dict(head_sha=scope.BASE), dict(run_attempt=2), dict(event="push"),
+                       dict(actor={"login": "other"}), dict(path="other"), dict(conclusion="failure")):
+            with self.assertRaises(ValueError):
+                validate(r={**run, **change})
+        for change in (dict(steps=steps[:1]), dict(labels=[]), dict(run_id=456), dict(head_sha=scope.BASE),
+                       dict(steps=[steps[0], {**steps[1], "conclusion": "skipped"}])):
+            with self.assertRaises(ValueError):
+                validate(j={**job, **change})
+        for age in (-1, 901):
+            with self.assertRaises(ValueError):
+                validate(age=age)
+
     def test_runtime_drift(self):
         self.assertTrue(scope.compatible(["docs/how.md", "tests/a", "scripts/controller_scope.py"]))
         for path in ("gway_remote/mobile.py", "ansible/new", "deploy.sh", "scripts/stage-mcp-runtime.py"):
@@ -26,7 +69,7 @@ class ControllerScopeTests(unittest.TestCase):
             with patch.object(scope.subprocess, "run") as run, patch.object(
                     scope.subprocess, "check_output", return_value=b"tests/new\0"):
                 scope.check(stage, TARGET, controller)
-                self.assertEqual(run.call_args.args[0][-2:], ["--preserve-watchtower", scope.BASE])
+                self.assertEqual(run.call_args.args[0][-2:], ["--preserve-watchtower", scope.GATEWAY])
                 self.assertEqual(run.call_args.kwargs["env"]["GITHUB_SHA"], expected)
                 self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
                 run.side_effect = subprocess.CalledProcessError(1, "git")

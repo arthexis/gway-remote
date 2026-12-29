@@ -67,8 +67,16 @@ class DeploymentWorkflowTests(unittest.TestCase):
                          "status": "completed", "conclusion": "success"}]}}
         self.assertEqual(authorize(env, sha, rows.__getitem__),
                          {"sha": sha, "attempt": "1", "deploy": "true", "watchtower_deploy": "true"})
-        self.assertEqual(authorize({**env, "REQUESTED_MODE": "deploy-gway-001-only"}, sha, rows.__getitem__),
-                         {"sha": sha, "attempt": "1", "deploy": "true", "watchtower_deploy": "false"})
+        from unittest.mock import patch
+        scoped = {**env, "REQUESTED_MODE": "deploy-gway-001-only", "INSPECTION_RUN": "123"}
+        with patch.dict(authorize.__globals__, inspection=lambda run, target, get, now: "1234"):
+            self.assertEqual(authorize(scoped, sha, rows.__getitem__),
+                             {"sha": sha, "attempt": "1", "deploy": "true",
+                              "watchtower_deploy": "false", "inspected_at": "1234"})
+        with self.assertRaises(ValueError):
+            authorize({**env, "REQUESTED_MODE": "deploy-gway-001-only"}, sha, rows.__getitem__)
+        with self.assertRaises(ValueError):
+            authorize({**env, "INSPECTION_RUN": "123"}, sha, rows.__getitem__)
         for protected in (None, False, "true"):
             branch = {"commit": {"sha": sha}, "protected": protected}
             with self.assertRaises(ValueError):
