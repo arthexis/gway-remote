@@ -282,7 +282,7 @@ def verified(root, key, db, fresh):
     folder = private(root / key, True)
     proof = json.loads(private(folder / "verified.json").read_bytes())
     require(proof["restored"] is True and proof["backup_run"] == key)
-    require(proof["workflow_sha"] == os.environ["GITHUB_SHA"])
+    require(proof["workflow_sha"] == os.environ["BACKUP_ORIGIN"])
     require(private(folder / "warehouse.sqlite").stat().st_size == proof["size"])
     require(checksum(private(folder / "restore.sqlite")) == proof["sha256"])
     require(checksum(private(folder / "warehouse.sqlite")) == proof["sha256"])
@@ -298,15 +298,21 @@ def verified(root, key, db, fresh):
     return proof
 
 
-def import_environment(token, action, proof, key, preview):
+def import_environment(token, action, proof, key, preview, seal=None):
     env = {"PATH": "/usr/bin:/bin", "REPORTS_HISTORY_TOKEN": token}
-    if action == "import" and os.environ.get("OFFLINE") == "true":
+    if action in ("preflight", "import") and os.environ.get("OFFLINE") == "true":
         require(proof["offline_delete"] is True and proof["backup_run"] == key)
         require(0 <= time.time() - proof["verified"] <= 7200)
-        env["REPORTS_RUNNER_BACKUP"] = json.dumps(
-            dict(
-                run=key, workflow=os.environ["GITHUB_SHA"], proof=proof, preview=preview
-            )
+        require(proof["workflow_sha"] == os.environ["BACKUP_ORIGIN"])
+        if action == "import":
+            require(seal and re.fullmatch("[0-9a-f]{64}", seal))
+            env["REPORTS_RUNNER_SEAL"] = seal
+        env[
+            "REPORTS_RUNNER_BACKUP"
+            if action == "import"
+            else "REPORTS_RUNNER_PREFLIGHT"
+        ] = json.dumps(
+            dict(run=key, workflow=proof["workflow_sha"], proof=proof, preview=preview)
         )
     return env
 
@@ -350,13 +356,17 @@ def history(op, rev, key, preview, run):
         sha,
     ]
 
-    def call(action, timeout=900):
+    seal = None
+
+    def call(action, timeout=900, preflight=False):
         cmd = args + ["--action", action]
         if action != "preview":
             cmd += ["--preview", preview]
         result = subprocess.run(
             cmd,
-            env=import_environment(token, action, proof, key, preview),
+            env=import_environment(
+                token, "preflight" if preflight else action, proof, key, preview, seal
+            ),
             capture_output=True,
             timeout=timeout,
         )
@@ -366,7 +376,11 @@ def history(op, rev, key, preview, run):
     if op == "rollback":
         result = call(op)
     else:
-        result = call("preview")
+        check = op == "import" and os.environ.get("OFFLINE") == "true"
+        result = call("preview", preflight=check)
+        if check:
+            seal = result.pop("runner_seal")
+            require(re.fullmatch("[0-9a-f]{64}", seal))
         require(result["valid"] and result["counts"] == request["counts"])
         require(set(result["counts"]) == {"matched", "new", "held"})
         require(result["new_energy_wh"] == request["new_energy_wh"])
