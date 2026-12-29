@@ -1,4 +1,5 @@
 name: ABB Reports verified snapshot and history
+run-name: ABB Reports history ${{ inputs.operation }}
 on:
   workflow_dispatch:
     inputs:
@@ -36,14 +37,18 @@ jobs:
           persist-credentials: false
       - shell: bash
         env:
+          BACKUP_RUN: ${{ inputs.backup_run }}
           GH_TOKEN: ${{ github.token }}
           OP: ${{ inputs.operation }}
           REV: ${{ inputs.expected_reports_sha }}
         run: |
           set -eu
           test "$(git ls-remote https://github.com/arthexis/gway-remote.git refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          if [[ "$OP" != backup ]]; then
+            python3 -I scripts/abb-reports-backup-admission.py
+          fi
           case "$OP" in
-            backup) test -z "$REV" ;;
+            backup) test -z "$REV$BACKUP_RUN" ;;
             preview|import) bash scripts/ocpp-reports-abb-admission.sh deploy "$REV" ;;
             rollback) [[ "$REV" =~ ^[0-9a-f]{40}$ ]] ;;
             *) exit 2 ;;

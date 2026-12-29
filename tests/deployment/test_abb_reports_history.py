@@ -16,6 +16,9 @@ spec.loader.exec_module(app)
 
 class PrivateSnapshot(unittest.TestCase):
     def setUp(self):
+        environment = patch.dict(os.environ, GITHUB_SHA="f" * 40)
+        environment.start()
+        self.addCleanup(environment.stop)
         old = os.umask(0o077)
         self.addCleanup(os.umask, old)
         temp = tempfile.TemporaryDirectory()
@@ -90,7 +93,10 @@ class PrivateSnapshot(unittest.TestCase):
 
         stage = self.root / "stage"
         stage.mkdir()
-        rev, sha, preview = "a" * 40, "b" * 64, "c" * 64
+        import hashlib
+
+        rev, sha, preview = "a" * 40, hashlib.sha256(b"fixture").hexdigest(), "c" * 64
+        (stage / (sha + ".sanitized.json")).write_bytes(b"fixture")
         counts = dict(matched=1, new=1, held=1)
         (stage / "request.json").write_text(
             json.dumps(dict(sha256=sha, counts=counts, new_energy_wh=1))
@@ -137,3 +143,68 @@ class PrivateSnapshot(unittest.TestCase):
                 for args in command.call_args_list
             ]
             self.assertEqual(actions, ["preview", "preview", "import", "rollback"])
+
+
+class HostedAdmission(unittest.TestCase):
+    def test_exact_attempt(self):
+        module = importlib.util.spec_from_file_location(
+            "admit", ROOT / "scripts/abb-reports-backup-admission.py"
+        )
+        admission = importlib.util.module_from_spec(module)
+        module.loader.exec_module(admission)
+        repo = dict(full_name="arthexis/gway-remote")
+        owner = dict(login="arthexis")
+        result = dict(
+            id=123,
+            run_attempt=2,
+            workflow_id=55,
+            path=".github/workflows/abb-reports-history.yml",
+            head_sha="f" * 40,
+            head_branch="main",
+            event="workflow_dispatch",
+            status="completed",
+            conclusion="success",
+            display_title="ABB Reports history backup",
+            actor=owner,
+            triggering_actor=owner,
+            repository=repo,
+            head_repository=repo,
+        )
+        job = dict(
+            name="maintenance",
+            status="completed",
+            conclusion="success",
+            labels=["ocpp-abb-1"],
+        )
+
+        def check(attempt, execution):
+            responses = {
+                "workflows/abb-reports-history.yml": {"id": 55},
+                "runs/123/attempts/2": attempt,
+                "runs/123/attempts/2/jobs": dict(jobs=[execution]),
+            }
+            with patch.object(admission, "api", side_effect=responses.__getitem__):
+                admission.admit("123-2", "f" * 40)
+
+        check(result, job)
+        for key in result:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check({**result, key: dict(login="other", full_name="other")}, job)
+        for field in ("conclusion", "labels", "name", "status"):
+            with self.assertRaises(ValueError):
+                check(result, {**job, field: "skipped"})
+        with self.assertRaises(ValueError):
+            admission.admit("../123-2", "f" * 40)
+
+    def test_private_files_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "token.sha256"
+            p.write_bytes(b"fixture")
+            p.chmod(0o644)
+            with self.assertRaises(ValueError):
+                app.private(p)
+            p.chmod(0o600)
+            link = Path(d) / "link"
+            link.symlink_to(p)
+            with self.assertRaises(ValueError):
+                app.private(link)

@@ -86,6 +86,8 @@ def backup(db, dest):
         verified=int(time.time()),
         lineage=hashlib.sha256(evidence).hexdigest(),
         restored=True,
+        backup_run=dest.name,
+        workflow_sha=os.environ["GITHUB_SHA"],
     )
     write(dest / "verified.json", json.dumps(proof).encode())
     return proof
@@ -95,7 +97,10 @@ def verified(root, key, db, fresh):
     require(re.fullmatch(r"[0-9]+-[0-9]+", key))
     folder = private(root / key, True)
     proof = json.loads(private(folder / "verified.json").read_bytes())
-    require(proof["restored"] is True)
+    require(proof["restored"] is True and proof["backup_run"] == key)
+    require(proof["workflow_sha"] == os.environ["GITHUB_SHA"])
+    require(private(folder / "warehouse.sqlite").stat().st_size == proof["size"])
+    require(checksum(private(folder / "restore.sqlite")) == proof["sha256"])
     require(checksum(private(folder / "warehouse.sqlite")) == proof["sha256"])
     require(
         checksum(private(folder / "warehouse.sqlite.lineage.json")) == proof["lineage"]
@@ -123,11 +128,13 @@ def history(op, rev, key, preview, run):
         manifest["format"] == "interface-json-sanitized"
         and manifest["attested"] is True
     )
+    require(checksum(private(stage / (sha + ".sanitized.json"))) == sha)
     token = secrets.token_hex(32)
     token_file = stage / "token.sha256"
     scratch = stage / (run + ".token")
     write(scratch, hashlib.sha256(token.encode()).hexdigest().encode())
     scratch.replace(token_file)
+    private(token_file)
     args = [
         str(release / "venv/bin/ocpp-reports"),
         "history",

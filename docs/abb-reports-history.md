@@ -33,3 +33,11 @@ checkout under /home/ubuntu/.local/state/abb-reports-history (0700, files 0600).
    again. Revert application separately through approved release controls.
    Never restore a snapshot over newer producer rows. Keep all copies and
    receipts private through acceptance and follow owner retention policy.
+
+For history operations the hosted admission job checks the exact backup
+run ID and attempt in GitHub Actions. It requires this workflow, the backup
+title, owner dispatch on the same main SHA, a successful conclusion and a
+completed successful maintenance job labelled ocpp-abb-1. The private receipt
+must independently match the attempt and revision. Keep the reviewed GWay
+revision fixed throughout the window. Recheck both snapshot and restore
+hashes before use. Never substitute a PR check for a successful backup.
