@@ -431,3 +431,33 @@ existing freeze and thaw transactions still check ownership and active
 reservations under the writer lock. Never infer permission to thaw from a
 read or clear a retained claim. Ordinary compatible updates use primary-only
 ownership checks and do not exercise this auxiliary path.
+
+## Explicit gway-001 maintenance
+
+The optional `deploy-gway-001-only` mode of `deploy-backend.yml` requires
+separate operator approval for the current protected main SHA and this
+destination. The default remains the joint release. No arbitrary runner,
+revision override, provider migration or recovery action is supported.
+
+Scope requires a healthy shared baseline. The reviewed pair in
+`scripts/controller_scope.py` preserves gateway 7e0ef906 and compares the
+admitted runtime against 0d22c978. These are comparison points only. The
+controller changes affect mobile Liturgia, Android release receipts and
+quality planning/status. MCP wire, authentication and routing modules are
+unchanged. Installer changes cover package self-drain handling and Watchtower
+supervisor inspection. No Watchtower job is scheduled. Any new runtime delta
+requires a reviewed compatibility update or the joint route.
+
+The 001 runner retains the operator lock, canary, ancestry, executor gate
+and transactional installers. Before installation and after MCP convergence,
+verify authenticated API health, controller receipt, local MCP revision,
+authenticated feed and pinned gateway services and pointer through existing
+read-only SSH. Divergent baselines stop before installation. Do not use this
+mode to repair a partial deployment.
+
+Installer failures retain executable backup, restart and health checks and
+the MCP stager's independent recovery journal. Later verification failure
+can leave a partially advanced controller. Stop, inspect local receipts and
+the journal, and obtain separate recovery approval. Do not replay or overwrite
+a pointer. A successful scoped run records only 001 acceptance. For subsequent
+convergence use the approved joint release.

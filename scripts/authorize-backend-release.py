@@ -25,7 +25,7 @@ def authorize(env, checkout, get=read):
     attempt = env.get("GITHUB_RUN_ATTEMPT", "")
     mode = env.get("REQUESTED_MODE", "deploy")
     correlation = env.get("REQUESTED_CORRELATION", "")
-    require(mode in ("deploy", "inspect", "finish-original"))
+    require(mode in ("deploy", "deploy-gway-001-only", "inspect", "finish-original"))
     require(bool(re.fullmatch("[0-9a-f]{64}", correlation)) if mode == "finish-original" else not correlation)
     require(env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_REPOSITORY") == REPO
@@ -53,6 +53,8 @@ def authorize(env, checkout, get=read):
     require(latest["head_sha"] == head and latest["event"] == "pull_request"
             and latest["status"] == "completed" and latest["conclusion"] == "success")
     enabled = "true" if mode == "deploy" else "false"
+    if mode == "deploy-gway-001-only":
+        return {"sha": target, "attempt": attempt, "deploy": "true", "watchtower_deploy": "false"}
     return {"sha": target, "attempt": attempt, "deploy": enabled, "watchtower_deploy": enabled}
 
 

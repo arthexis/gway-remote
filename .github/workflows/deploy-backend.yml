@@ -10,7 +10,7 @@ on:
       mode:
         description: Deploy the reviewed revision or inspect Watchtower recovery
         type: choice
-        options: [deploy, inspect, finish-original]
+        options: [deploy, deploy-gway-001-only, inspect, finish-original]
         default: deploy
       recovery_correlation:
         description: Inspected correlation SHA-256 for finish-original only
@@ -108,6 +108,7 @@ jobs:
       - name: Determine safe deployment order
         id: plan
         env:
+          REQUESTED_MODE: ${{ inputs.mode }}
           WATCHTOWER_BASELINE: ${{ needs.watchtower-baseline.outputs.healthy }}
           WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}
         run: python3 scripts/deploy-backend-pair.py --manual-plan
@@ -146,6 +147,10 @@ jobs:
             [[ "$observed" == "releases/$PUSH_BEFORE" || "$observed" == "releases/$GITHUB_SHA" ]]
           fi
       - run: bash scripts/deploy-backend-local.sh
+        env:
+          REQUESTED_MODE: ${{ inputs.mode }}
+          WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}
+          LOCAL_DEPLOY: ${{ needs.admission.outputs.deploy }}
       - name: Report optional fleet LCD release alignment
         shell: bash
         run: |
@@ -330,6 +335,8 @@ jobs:
             printf '## Deployment execution\n\n'
             if [[ "$VERIFY" == success ]]; then
               printf 'Joint verification passed for this revision.\n\n'
+            elif [[ "$LOCAL" == success && "$DEPLOY" == true && "$WATCHTOWER_DEPLOY" == false && "$PARALLEL" == skipped && "$SEQUENTIAL" == skipped && "$VERIFY" == skipped ]]; then
+              printf 'gway-001 only. Local checks passed and Watchtower baseline preserved. No joint acceptance.\n\n'
             elif [[ "$ADMISSION" == success && "$DEPLOY" == false && "$WATCHTOWER_DEPLOY" == false ]]; then
               printf 'No deployment authorized. This run provides no evidence of recovery.\n\n'
             elif [[ "$LOCAL $PARALLEL $SEQUENTIAL $VERIFY" =~ failure|cancelled ]]; then

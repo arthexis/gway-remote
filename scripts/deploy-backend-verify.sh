@@ -4,7 +4,12 @@ export EXPECTED_SHA="$GITHUB_SHA"
 # Independently recheck Watchtower after both installers complete.
 [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
 observed="$(ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 gelectriic.com 'systemctl is-active --quiet gway-mcp-link.service && systemctl is-active --quiet gway-mcp-gateway.service && readlink /opt/gway-mcp/current')"
-[[ "$observed" == "releases/$EXPECTED_SHA" ]]
+if [[ $# == 0 ]]; then
+  [[ "$observed" == "releases/$EXPECTED_SHA" ]]
+else
+  [[ $# == 2 && "$1" == --preserve-watchtower && "$2" =~ ^[0-9a-f]{40}$ ]]
+  [[ "$observed" == "releases/$2" ]]
+fi
 
 set -euo pipefail
 # Watchtower's private bridge terminates at this node on 127.0.0.1:8770.
