@@ -1,0 +1,85 @@
+"""Commit gateway ID ownership alongside claims from all three admission routes."""
+from .mcp_health_probe_contract import NODE as PROBE_NODE
+
+
+def ensure_probe_table(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS health_probe_requests (
+        request_id TEXT PRIMARY KEY, principal TEXT NOT NULL, host_key TEXT NOT NULL,
+        created INTEGER NOT NULL, status TEXT NOT NULL,
+        nonce_match INTEGER NOT NULL DEFAULT 0, failure_stage TEXT
+    )""")
+
+
+def migrate(db):
+    ensure_probe_table(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS gateway_request_id_ownership (
+        request_id TEXT PRIMARY KEY NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('ordinary','periodic','probe')),
+        node TEXT NOT NULL,
+        principal TEXT
+    )""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS gateway_request_owner_no_replace
+        BEFORE INSERT ON gateway_request_id_ownership
+        WHEN EXISTS (SELECT 1 FROM gateway_request_id_ownership WHERE request_id=NEW.request_id)
+        BEGIN SELECT RAISE(ABORT, 'gateway request ID already owned'); END""")
+    for operation in ("UPDATE", "DELETE"):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS gateway_request_owner_no_{operation.lower()}
+            BEFORE {operation} ON gateway_request_id_ownership
+            BEGIN SELECT RAISE(ABORT, 'gateway request ownership is permanent'); END""")
+
+    sources = """WITH sources(request_id,kind,node,principal) AS (
+        SELECT request_id,'ordinary',node,principal FROM requests
+        UNION ALL SELECT request_id,'periodic',node,NULL FROM periodic_health_receipts
+        UNION ALL SELECT request_id,'probe',?,principal FROM health_probe_requests
+    )"""
+    if db.execute(sources + """
+        SELECT 1 FROM sources JOIN gateway_request_id_ownership AS owner USING(request_id)
+        WHERE owner.kind IS NOT sources.kind OR owner.node IS NOT sources.node
+           OR owner.principal IS NOT sources.principal LIMIT 1
+    """, (PROBE_NODE,)).fetchone():
+        raise RuntimeError("gateway request ownership conflicts with history")
+    # If two historical tables claim a new ID the ownership trigger aborts
+    # this statement, and ensure_schema rolls back the entire migration.
+    db.execute(sources + """
+        INSERT INTO gateway_request_id_ownership
+        SELECT request_id,kind,node,principal FROM sources
+        WHERE request_id NOT IN (SELECT request_id FROM gateway_request_id_ownership)
+    """, (PROBE_NODE,))
+
+    for table, kind, node, principal in (
+        ("requests", "ordinary", "NEW.node", "NEW.principal"),
+        ("periodic_health_receipts", "periodic", "NEW.node", "NULL"),
+        ("health_probe_requests", "probe", f"'{PROBE_NODE}'", "NEW.principal"),
+    ):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_record_gateway_owner
+            AFTER INSERT ON {table}
+            BEGIN
+                INSERT INTO gateway_request_id_ownership VALUES (NEW.request_id,'{kind}',{node},{principal});
+            END""")
+
+    db.execute("""CREATE TRIGGER IF NOT EXISTS health_probe_admission_closed
+        BEFORE INSERT ON health_probe_requests
+        WHEN EXISTS (SELECT 1 FROM request_admission_gate)
+        BEGIN SELECT RAISE(ABORT, 'gateway health admission closed'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS periodic_history_retention_closed
+        BEFORE DELETE ON periodic_health_receipts
+        WHEN EXISTS (SELECT 1 FROM request_admission_gate)
+        BEGIN SELECT RAISE(ABORT, 'gateway health admission closed'); END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS request_cutover_fence (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), token TEXT NOT NULL
+    )""")
+    for operation in ("UPDATE", "DELETE"):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS request_cutover_hold_{operation.lower()}
+            BEFORE {operation} ON request_admission_gate
+            WHEN EXISTS (SELECT 1 FROM request_cutover_fence)
+            BEGIN SELECT RAISE(ABORT, 'verified gateway cutover required'); END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_cutover_hold_replace
+        BEFORE INSERT ON request_admission_gate
+        WHEN EXISTS (SELECT 1 FROM request_cutover_fence)
+        BEGIN SELECT RAISE(ABORT, 'verified gateway cutover required'); END""")
+
+
+def owner_kind(db, request_id):
+    row = db.execute("SELECT kind FROM gateway_request_id_ownership WHERE request_id=?",
+                     (request_id,)).fetchone()
+    return row[0] if row else None

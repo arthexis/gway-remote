@@ -6,9 +6,11 @@ execution service UID is trusted; this module is not a sandbox for that UID.
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
+import sqlite3
 import subprocess
 import time
 
+from .gateway_request_ownership import owner_kind
 from .periodic_health_contract import current_slot, request_id, RETENTION
 from .watchtower_exec_transport import pinned_transport
 
@@ -32,13 +34,15 @@ def claim(ledger, node, slot, pin):
     with ledger.connection() as db:
         _schema(db)
         db.execute('BEGIN IMMEDIATE')
+        if owner_kind(db, rid) is not None:
+            return False
+        if db.execute("SELECT 1 FROM request_admission_gate").fetchone():
+            raise sqlite3.IntegrityError("periodic admission closed")
         high = db.execute('SELECT slot FROM periodic_health_clock WHERE singleton=1').fetchone()
         if high and slot < high['slot']:
             return False
         db.execute('INSERT OR REPLACE INTO periodic_health_clock VALUES (1,?)',(slot,))
         db.execute('DELETE FROM periodic_health_receipts WHERE slot < ?',(slot-RETENTION,))
-        if db.execute('SELECT 1 FROM periodic_health_receipts WHERE node=? AND slot=?',(node,slot)).fetchone():
-            return False
         if db.execute('SELECT COUNT(*) FROM periodic_health_receipts').fetchone()[0] >= 32*(RETENTION+1):
             raise RuntimeError('periodic health receipt capacity exceeded')
         db.execute('INSERT INTO periodic_health_receipts VALUES (?,?,?,?,?,?)',(node,slot,rid,pin,'uncertain',utcnow()))
