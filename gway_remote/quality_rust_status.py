@@ -83,12 +83,9 @@ def _listener_ready(endpoint):
             pass_fds=(fd,), env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=4,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
-    # Require OpenSSH to reach user authentication after verifying the server
+    # OpenSSH handles NEWKEYS after checking the pinned server key and its
     # signature. We intentionally offer no credentials and open no session.
-    return peer.returncode == 255 and any(
-        line.startswith(b"debug1: Authentications that can continue:")
-        for line in peer.stderr.splitlines()
-    )
+    return peer.returncode == 255 and b"debug1: SSH2_MSG_NEWKEYS received" in peer.stderr.splitlines()
 
 
 def _broker_socket_ready():

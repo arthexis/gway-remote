@@ -35,7 +35,7 @@ class RustQualityStatusTests(unittest.TestCase):
             self.assertFalse(status._listener_ready(endpoint))
             diagnostic = b"Host key verification failed.\n"
             self.assertFalse(status._listener_ready(endpoint))
-            diagnostic = b"debug1: Authentications that can continue: publickey\n"
+            diagnostic = b"debug1: SSH2_MSG_NEWKEYS received\n"
             self.assertTrue(status._listener_ready(endpoint))
             self.assertFalse(status._listener_ready(endpoint | {"host_key": "bad"}))
             self.assertEqual(run.call_count, 3)
@@ -78,8 +78,17 @@ class RustQualityStatusTests(unittest.TestCase):
                     self.fail("isolated SSH server never started")
 
                 endpoint = {"address": address, "port": port, "host_key": pin}
-                with patch.object(status, "_PILOT_NETWORK", ipaddress.IPv4Network("127.0.0.0/8")):
-                    self.assertTrue(status._listener_ready(endpoint))
+                diagnostics = []
+                run = subprocess.run
+
+                def capture(*args, **kwargs):
+                    peer = run(*args, **kwargs)
+                    diagnostics.append(peer.stderr.decode("utf-8", "replace"))
+                    return peer
+
+                with (patch.object(status, "_PILOT_NETWORK", ipaddress.IPv4Network("127.0.0.0/8")),
+                      patch.object(status.subprocess, "run", side_effect=capture)):
+                    self.assertTrue(status._listener_ready(endpoint), "\n".join(diagnostics))
                     self.assertFalse(status._listener_ready(endpoint | {"host_key": foreign_pin}))
             finally:
                 server.terminate()
