@@ -37,9 +37,12 @@ def migrate(db):
           OR EXISTS (SELECT 1 FROM periodic_health_receipts WHERE request_id=OLD.request_id)
           OR EXISTS (SELECT 1 FROM request_admission_gate)
         BEGIN SELECT RAISE(ABORT, 'gateway request ownership is permanent'); END""")
-    db.execute("""CREATE TRIGGER IF NOT EXISTS periodic_record_retirement
+    db.execute(f"""CREATE TRIGGER IF NOT EXISTS periodic_record_retirement
         AFTER DELETE ON periodic_health_receipts
         BEGIN
+            SELECT CASE WHEN NOT EXISTS (
+                SELECT 1 FROM periodic_health_clock WHERE slot-OLD.slot>{RETENTION}
+            ) THEN RAISE(ABORT, 'periodic receipt inside retention') END;
             UPDATE gateway_request_id_ownership SET retired=1
             WHERE request_id=OLD.request_id AND kind='periodic' AND node=OLD.node;
             SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT, 'periodic ownership missing') END;
@@ -96,18 +99,18 @@ def migrate(db):
         db.execute("""INSERT INTO gateway_periodic_legacy_boundary
             VALUES (1,(SELECT max(0,slot-?) FROM periodic_health_clock WHERE singleton=1))""",
                    (RETENTION,))
-    for table in ("gateway_periodic_inventory", "gateway_periodic_legacy_boundary"):
-        for operation in ("UPDATE", "DELETE"):
-            db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()}
-                BEFORE {operation} ON {table}
-                BEGIN SELECT RAISE(ABORT, 'gateway periodic scope is permanent'); END""")
-        db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_no_replace
-            BEFORE INSERT ON {table}
-            WHEN EXISTS (SELECT 1 FROM {table})
-            BEGIN SELECT RAISE(ABORT, 'gateway periodic scope is permanent'); END""")
     db.execute("""CREATE TABLE IF NOT EXISTS request_cutover_fence (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), token TEXT NOT NULL
     )""")
+    for table in ("gateway_periodic_inventory", "gateway_periodic_legacy_boundary", "request_cutover_fence"):
+        for operation in ("UPDATE", "DELETE"):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()}
+                BEFORE {operation} ON {table}
+                BEGIN SELECT RAISE(ABORT, 'gateway cutover evidence is permanent'); END""")
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_no_replace
+            BEFORE INSERT ON {table}
+            WHEN EXISTS (SELECT 1 FROM {table})
+            BEGIN SELECT RAISE(ABORT, 'gateway cutover evidence is permanent'); END""")
     for operation in ("UPDATE", "DELETE"):
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS request_cutover_hold_{operation.lower()}
             BEFORE {operation} ON request_admission_gate

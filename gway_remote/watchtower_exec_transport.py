@@ -243,7 +243,11 @@ class RequestLedger:
                 raise TransitionOwnershipMismatch("gateway already frozen; explicit recovery required")
             if owner is None:
                 db.execute("INSERT INTO request_admission_gate VALUES (1,?)", (token,))
-            db.execute("INSERT OR IGNORE INTO request_cutover_fence VALUES (1,?)", (token,))
+            hold = db.execute("SELECT token FROM request_cutover_fence").fetchone()
+            if hold is None:
+                db.execute("INSERT INTO request_cutover_fence VALUES (1,?)", (token,))
+            elif hold["token"] != token:
+                raise TransitionOwnershipMismatch("gateway cutover hold belongs to another owner")
 
     def freeze_for_legacy_transition(self, token, *, profile_aware=False, memory_forward=False):
         """Atomically deny unsafe rollback before changing any pointer."""
