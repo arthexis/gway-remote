@@ -1,5 +1,5 @@
 import json
-import sqlite3
+from gway_remote.android_rc_coordinator import setup
 import unittest
 from unittest.mock import patch
 
@@ -60,10 +60,12 @@ class ObservationTests(unittest.TestCase):
             obs.audited_apk(2, "a"*40)
 
     def test_replay_preserves_history_and_conflicts_fail(self):
-        db = sqlite3.connect(":memory:")
-        self.addCleanup(db.close)
-        db.execute("CREATE TABLE evidence(stage TEXT)")
-        db.execute("INSERT INTO evidence VALUES ('published')")
+        ledger = obs.CandidateLedger(":memory:")
+        self.addCleanup(ledger.close)
+        ledger.allocate(self.target, published_version=80, installed_version=80)
+        db = ledger.db
+        history = ledger.read(self.target.candidate_id)
+        db.execute("BEGIN IMMEDIATE")
         event = dict(kind="observed", target=self.target.candidate_id, audit_run=2,
                      identity=self.identity, device_digest="d"*64)
         stamp = obs.append_observation(db, event)
@@ -71,5 +73,15 @@ class ObservationTests(unittest.TestCase):
         for change in (dict(device_digest="e"*64), dict(audit_run=3)):
             with self.assertRaisesRegex(ValueError, "observation_conflict"):
                 obs.append_observation(db, {**event, **change})
-        self.assertEqual(db.execute("SELECT * FROM evidence").fetchall(), [("published",)])
+        self.assertEqual(ledger.read(self.target.candidate_id), history)
         self.assertEqual(db.execute("SELECT count(*) FROM android_baseline_observation").fetchone()[0], 1)
+
+    def test_unresolved_outer_reservation_blocks_observation(self):
+        ledger = obs.CandidateLedger(":memory:")
+        self.addCleanup(ledger.close)
+        ledger.allocate(self.target, published_version=80, installed_version=80)
+        setup(ledger)
+        ledger.db.execute("INSERT INTO coordinator_run VALUES (?, 'install', '{}', NULL)",
+                          (self.target.candidate_id,))
+        with self.assertRaisesRegex(ValueError, "reconcile_existing_install"):
+            obs.signed_candidate(ledger, self.target.candidate_id)

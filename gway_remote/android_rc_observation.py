@@ -7,11 +7,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from gway_remote import android_release_gate as gate
-from gway_remote.android_rc_coordinator import read_intent, signing_snapshot, verified_run
+from gway_remote.android_rc_coordinator import read_intent, signing_snapshot, tracked, verified_run
 from gway_remote.android_rc_external import (
     ExternalGate, SigningBackend, canonical_ledger, validate_signed_evidence,
 )
-from gway_remote.android_rc_external_promotion import validate_stage
+from gway_remote.android_rc_external_promotion import validate_stage, verify_release
 from gway_remote.android_release_candidate import CandidateLedger, RepositoryCandidate, HEX, require
 
 AUDIT = "android-canary-certificate.yml"
@@ -39,12 +39,12 @@ def audited_apk(run_id, revision):
 def signed_candidate(ledger, cid):
     state = ledger.read(cid)
     c = RepositoryCandidate(**state["allocated"])
+    require("installed" not in state and read_intent(ledger, c, "installed") is None
+            and tracked(ledger, c, "install") is None, "reconcile_existing_install_instead")
     intent = read_intent(ledger, c, "signed")
     require(c.candidate_id == cid and intent and intent[0] == state["signed"]["run_id"],
             "observation_signing_intent_invalid")
     validate_signed_evidence(c, state["built"], state["signed"], intent[1])
-    require("installed" not in state and read_intent(ledger, c, "installed") is None,
-            "reconcile_existing_install_instead")
     return c, state
 
 
@@ -103,6 +103,7 @@ def observe(ledger, args, device, inspect):
             pending["signed"]["workflow_sha"] == args.audit_revision, "target_identity_mismatch")
     audit = audited_apk(args.audit_run, args.audit_revision)
     release = client.api("releases/latest")
+    verify_release(history["published"], release, draft=False)
     require(client.api("commits/android-v" + base.version_name)["sha"] == base.source_sha,
             "published_tag_mismatch")
     serial = device.serial()
