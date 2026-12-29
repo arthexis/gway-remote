@@ -883,9 +883,11 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
     serial = usb.authorized_usb(call)
     observation = None
     if external and workflow_sha != signed["workflow_sha"]:
-        from gway_remote.android_rc_observation import verified_observation, check_device, observation_id
+        from gway_remote.android_rc_observation import verified_observation, check_device, observation_id, bind_usb
         observation = verified_observation(ledger, candidate, workflow_sha)
         check_device(observation, serial, device.status(serial)["model"])
+        call = bind_usb(call, serial)
+        original_file = apk.stat()
     if fresh_check is not None:
         device.wake_if_needed(serial=serial)
     screen = device.screen_state(serial)
@@ -955,6 +957,13 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
         require(ledger.db.execute("SELECT MAX(version) FROM candidate").fetchone()[0] == candidate.version_code,
                 "external_candidate_superseded")
     require(usb.authorized_usb(call) == serial, "usb_identity_changed")
+    if observation:
+        require(not apk.is_symlink() and os.path.samestat(original_file, apk.stat())
+                and apk.stat().st_size == original_file.st_size and apk.stat().st_mode & 0o077 == 0
+                and apk.stat().st_uid == os.getuid() and apk.stat().st_nlink == 1
+                and hashlib.sha256(apk.read_bytes()).hexdigest() == artifact.apk_sha256,
+                "observed_artifact_changed")
+        require(device.screen_state(serial).get("locked") is False, "device_locked_or_unknown")
     result = call(["/usr/bin/adb","-s",serial,"install","-r",str(apk)],100)
     require(usb.adb_install_succeeded(result), "stable_install_unconfirmed_no_reset")
     require(usb.authorized_usb(call) == serial, "usb_identity_changed")

@@ -111,12 +111,8 @@ def observe(ledger, args, device, inspect):
     serial = device.serial()
     status = device.status(serial)
     require(status["usb"] == "authorized" and status["model"] == args.model, "wrong_usb_device")
-    def bound_call(argv, timeout):
-        from gway_remote.android_canary_install import run_command
-        if "-s" in argv:
-            require(argv[1:3] == ["-s", serial], "usb_device_changed")
-        return run_command(argv, timeout)
-    live = inspect(base.package, call=bound_call)
+    from gway_remote.android_canary_install import run_command
+    live = inspect(base.package, call=bind_usb(run_command, serial))
     require(device.serial() == serial, "usb_device_changed")
     identity = verify_identity(base, target, history["published"], release, cert, audit, live)
     return dict(kind="observed", schema=2, executor=args.executor, executor_tree=args.executor_tree,
@@ -215,6 +211,15 @@ def verify_current_release(ledger, event, client):
 
 def observation_id(event):
     return hashlib.sha256(json.dumps(event, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def bind_usb(call, serial):
+    """Permit discovery, but never redirect a selected operation to a second device."""
+    def bound(argv, timeout):
+        require(argv == ["/usr/bin/adb", "devices", "-l"] or argv[:3] == ["/usr/bin/adb", "-s", serial],
+                "usb_device_changed")
+        return call(argv, timeout)
+    return bound
 
 
 def check_device(event, serial, model):

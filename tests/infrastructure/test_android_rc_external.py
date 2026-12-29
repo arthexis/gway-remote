@@ -541,6 +541,26 @@ class ExternalTests(unittest.TestCase):
             install_stable_candidate(ledger, target, **kwargs)
         self.assertEqual(commands, [])
         device.status.return_value = {"model":"lab"}
+        def wrong_device(package, call):
+            call(["/usr/bin/adb", "-s", "OTHER", "pull", "base.apk"], 10)
+        with self.assertRaisesRegex(ValueError, "usb_device_changed"):
+            install_stable_candidate(ledger, target, **dict(kwargs, inspect=wrong_device))
+        self.assertEqual(commands, [])
+        # Late tampering must stop before install. Keep the uncertain intent
+        # in a separate fixture so a successful replay test starts clean.
+        tamper = CandidateLedger(":memory:")
+        self.addCleanup(tamper.close)
+        ledger.db.backup(tamper.db)
+        def corrupt(*args):
+            apk.write_bytes(b"z"*12000)
+            return True
+        with self.assertRaisesRegex(ValueError, "observed_artifact_changed"):
+            install_stable_candidate(tamper, target, **dict(kwargs, fresh_check=corrupt))
+        self.assertFalse(any(x[3:5] == ["install","-r"] for x in commands))
+        apk.write_bytes(b"y"*12000)
+        with self.assertRaisesRegex(ValueError, "install_uncertain"):
+            install_stable_candidate(tamper, target, **kwargs)
+        self.assertFalse(any(x[3:5] == ["install","-r"] for x in commands))
         receipt = install_stable_candidate(ledger, target, **kwargs)
         self.assertEqual(receipt["executor"], executor)
         self.assertEqual(receipt["signing_revision"], signer)
