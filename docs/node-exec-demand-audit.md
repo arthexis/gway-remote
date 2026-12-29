@@ -39,8 +39,9 @@ A single SQLite read transaction supplies all keyset pages. There is no
 public pagination cursor. The maximum is 50,000 matching rows, 128 rows per
 page, 64 KiB per command, five million SQLite VM instructions, 50 ms on
 lock contention, and a sampled monotonic deadline of 15 seconds. Exceeding
-the whole-report budget emits no partial JSON. The SQL input excludes
-out-of-window rows; invalid dates have no attributable window. Payloads
+the whole-report budget emits no partial JSON. The SQL input uses stored UTC ISO 8601 creation dates and retains the
+correct day even within a microsecond of midnight. Other timestamps have
+no attributable window in this report. Payloads
 beyond the per-command cap are counted as unavailable to the parser. The
 SQLite deadline and row checks are independent. Process scheduling must
 bound an individual parser call or blocking OS operation externally. Use a

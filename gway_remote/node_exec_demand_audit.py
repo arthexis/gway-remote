@@ -23,6 +23,8 @@ MAX_COMBINATIONS = 25
 # The historical schema uses a shared requests table. A deployment-shaped
 # command may have been submitted as ordinary shell, so report the exclusion
 # as ambiguous, rather than treating the prefix as proof of deployment.
+# Ledger creation dates are UTC ISO 8601. Compare the date portion so SQLite
+# cannot round a sub-millisecond timestamp across the midnight boundary.
 _PAGE = """
 SELECT rowid, request_id, state,
        CASE WHEN substr(command,1,11)='deployment:' THEN 'deployment_marker'
@@ -32,8 +34,9 @@ SELECT rowid, request_id, state,
                  AND substr(command,1,11)!='deployment:'
             THEN command END
 FROM requests
-WHERE rowid>=? AND julianday(created_at)>=julianday(?)
-             AND julianday(created_at)<julianday(?)
+WHERE rowid>=? AND julianday(created_at) IS NOT NULL
+              AND (substr(created_at,-6)='+00:00' OR substr(created_at,-1)='Z')
+              AND substr(created_at,1,10)>=? AND substr(created_at,1,10)<?
 ORDER BY rowid LIMIT ?
 """
 
@@ -121,7 +124,7 @@ def report(db, start, end, *, clock=time.monotonic):
             read = min(PAGE_ROWS, MAX_ROWS - counts["requests"] + 1)
             cursor = db.execute(_PAGE, (
                 MAX_COMMAND_BYTES, MAX_COMMAND_BYTES, next_row,
-                start.isoformat(), end.isoformat(), read,
+                start.date().isoformat(), end.date().isoformat(), read,
             ))
             page = cursor.fetchmany(read)
             cursor.close()

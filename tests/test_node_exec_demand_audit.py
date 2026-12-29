@@ -61,6 +61,15 @@ class DemandAuditTest(unittest.TestCase):
                         f"{1:032x}"):
             self.assertNotIn(private, json.dumps(report))
 
+    def test_window_uses_exact_utc_date_at_sub_millisecond_boundaries(self):
+        with self.ledger.connection() as db:
+            self.add(db, 1, "id", at="2026-12-26T23:59:59.999999+00:00")
+            self.add(db, 2, "git status && gh status", at="2026-12-28T23:59:59.999999+00:00")
+            self.add(db, 3, "id", at="2026-12-29T00:00:00.000000+00:00")
+        report = self.run_report()
+        self.assertEqual(report["denominators"]["requests"], 1)
+        self.assertEqual(report["sequence_syntax"], {"and_chain": 1})
+
     def test_classifier_does_not_equate_syntax_to_execution(self):
         from gway_remote._node_exec_demand_classifier import analyze
 
