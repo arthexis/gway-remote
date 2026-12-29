@@ -7,7 +7,7 @@ real node worker, and a durable claim before any dispatch. No replay on crash.
 import re
 import sqlite3
 import time
-from .gateway_request_ownership import ensure_probe_table, owner_kind
+from .gateway_request_ownership import ensure_probe_table, is_scoped_periodic_id, owner_kind
 from .mcp_health_probe_contract import NODE, validate_call
 from .watchtower_exec_transport import pinned_transport, SSHTransportFailure
 
@@ -56,7 +56,7 @@ class ProbeExecution:
                 return self._projection(old)
             if db.execute("SELECT 1 FROM request_admission_gate").fetchone():
                 raise sqlite3.IntegrityError("gateway health admission closed")
-            if owner_kind(db, rid) is not None:
+            if owner_kind(db, rid) is not None or is_scoped_periodic_id(db, rid):
                 raise PermissionError('request_id_conflict')
             if db.execute('SELECT COUNT(*) FROM health_probe_requests').fetchone()[0]>=100000:
                 raise RuntimeError('probe_ledger_full')

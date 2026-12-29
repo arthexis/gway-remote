@@ -18,7 +18,10 @@ from pathlib import Path
 import re
 import sqlite3
 from .exec_sqlite_schema import ensure_schema
-from .gateway_request_ownership import migrate as migrate_request_ownership, owner_kind
+from .gateway_request_ownership import (
+    canonical_periodic_nodes, is_scoped_periodic_id, migrate as migrate_request_ownership,
+    owner_kind, periodic_nodes, seal_periodic_inventory,
+)
 import stat
 import subprocess
 import time
@@ -162,9 +165,11 @@ def _migrate_schema(db):
 class RequestLedger:
     """Crash-safe one-time dispatch claims. Never re-dispatch uncertain jobs."""
 
-    def __init__(self, path=DEFAULT_LEDGER):
+    def __init__(self, path=DEFAULT_LEDGER, *, timer_nodes=None):
         self.path = Path(path)
         self._check_path()
+        self.timer_nodes = None if timer_nodes is None else canonical_periodic_nodes(timer_nodes)
+
 
     def _check_path(self):
         info = self.path.parent.lstat()
@@ -190,6 +195,10 @@ class RequestLedger:
         db.row_factory = sqlite3.Row
         try:
             ensure_schema(db, "gateway_requests", 7, _migrate_schema)
+            if self.timer_nodes is not None and periodic_nodes(db) != self.timer_nodes:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    seal_periodic_inventory(db, self.timer_nodes)
             with db:
                 yield db
         finally:
@@ -227,6 +236,8 @@ class RequestLedger:
         validate_request_id(token)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            if periodic_nodes(db) is None:
+                raise TransitionOwnershipMismatch("gateway periodic inventory is not sealed")
             owner = db.execute("SELECT token FROM request_admission_gate").fetchone()
             if owner is not None and owner["token"] != token:
                 raise TransitionOwnershipMismatch("gateway already frozen; explicit recovery required")
@@ -359,7 +370,7 @@ class RequestLedger:
             kind = owner_kind(db, request_id)
             if kind == "probe":
                 raise PermissionError("request_id_reserved_for_health_probe")
-            if kind == "periodic":
+            if kind == "periodic" or is_scoped_periodic_id(db, request_id):
                 raise PermissionError("request ID reserved for periodic probe")
             existing = db.execute("SELECT * FROM requests WHERE request_id=?",
                                   (request_id,)).fetchone()
@@ -410,7 +421,7 @@ class RequestLedger:
             kind = owner_kind(db, request_id)
             if kind == "probe":
                 raise PermissionError("request_id_reserved_for_health_probe")
-            if kind == "periodic":
+            if kind == "periodic" or is_scoped_periodic_id(db, request_id):
                 raise PermissionError("request ID reserved for periodic probe")
             row = db.execute("SELECT * FROM requests WHERE request_id=?", (request_id,)).fetchone()
             if row is not None:

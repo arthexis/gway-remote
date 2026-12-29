@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import time
 
-from .gateway_request_ownership import owner_kind
+from .gateway_request_ownership import owner_kind, periodic_nodes
 from .periodic_health_contract import current_slot, request_id, RETENTION
 from .watchtower_exec_transport import pinned_transport
 
@@ -38,6 +38,9 @@ def claim(ledger, node, slot, pin):
             return False
         if db.execute("SELECT 1 FROM request_admission_gate").fetchone():
             raise sqlite3.IntegrityError("periodic admission closed")
+        nodes = periodic_nodes(db)
+        if nodes is not None and node not in nodes:
+            raise PermissionError("periodic node outside sealed inventory")
         high = db.execute('SELECT slot FROM periodic_health_clock WHERE singleton=1').fetchone()
         if high and slot < high['slot']:
             return False

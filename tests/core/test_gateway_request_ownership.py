@@ -24,7 +24,7 @@ class GatewayOwnershipTest(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "requests.sqlite3"
-        self.ledger = RequestLedger(self.path)
+        self.ledger = RequestLedger(self.path, timer_nodes=(TIMER_NODE, ORDINARY_NODE))
         self.slot = current_slot()
 
     def reserve(self, rid):
@@ -81,6 +81,21 @@ class GatewayOwnershipTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM gateway_request_id_ownership")
                              .fetchone()[0], 3)
 
+    def test_unclaimed_periodic_id_is_reserved_globally_from_first_admission(self):
+        rid = request_id(TIMER_NODE, self.slot)
+        with self.assertRaisesRegex(PermissionError, "reserved for periodic"):
+            self.reserve(rid)
+        self.ledger = RequestLedger(self.path)
+        with self.assertRaisesRegex(PermissionError, "request_id_conflict"):
+            self.probe(rid)
+        with self.assertRaisesRegex(PermissionError, "outside sealed inventory"):
+            periodic.claim(self.ledger, "gway-880009", self.slot, PIN)
+        self.assertTrue(periodic.claim(self.ledger, TIMER_NODE, self.slot, PIN))
+        changed = RequestLedger(self.path, timer_nodes=(TIMER_NODE,))
+        with self.assertRaisesRegex(RuntimeError, "inventory changed"):
+            with changed.connection():
+                self.fail("different inventory admitted")
+
     def test_pruned_periodic_id_stays_owned_across_nodes_and_restart(self):
         rid = request_id(TIMER_NODE, self.slot)
         self.assertTrue(periodic.claim(self.ledger, TIMER_NODE, self.slot, PIN))
@@ -90,6 +105,9 @@ class GatewayOwnershipTest(unittest.TestCase):
         with self.ledger.read_connection() as db:
             self.assertIsNone(db.execute(
                 "SELECT 1 FROM periodic_health_receipts WHERE request_id=?", (rid,)).fetchone())
+            self.assertEqual(db.execute(
+                "SELECT retired FROM gateway_request_id_ownership WHERE request_id=?", (rid,)
+            ).fetchone()[0], 1)
         with self.assertRaisesRegex(PermissionError, "reserved for periodic"):
             self.reserve(rid)
         with self.assertRaisesRegex(PermissionError, "request_id_conflict"):
@@ -98,12 +116,13 @@ class GatewayOwnershipTest(unittest.TestCase):
         with self.ledger.connection() as db:
             db.execute("PRAGMA recursive_triggers=OFF")
             with self.assertRaisesRegex(sqlite3.IntegrityError, "already owned"):
-                db.execute("INSERT OR REPLACE INTO gateway_request_id_ownership VALUES (?,?,?,?)",
+                db.execute("INSERT OR REPLACE INTO gateway_request_id_ownership(request_id,kind,node,principal) VALUES (?,?,?,?)",
                            (rid, "ordinary", ORDINARY_NODE, PRINCIPAL))
 
     def test_migration_registers_history_and_rejects_conflicts_atomically(self):
         from gway_remote.gateway_request_ownership import ensure_probe_table
 
+        self.ledger = RequestLedger(self.path)
         with patch("gway_remote.watchtower_exec_transport.migrate_request_ownership",
                    side_effect=ensure_probe_table):
             with self.ledger.connection() as db:
