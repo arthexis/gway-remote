@@ -59,7 +59,7 @@ class OwnerTests(TestCase):
                 patch.object(owner, "module", side_effect=[gate,box,gate]), \
                 patch.object(owner, "archive_once", return_value="checked") as action:
             self.assertEqual(owner.accept("--archive-check"), "checked")
-            gate.verify_release.assert_called_once_with(owner.BOX,199)
+            gate.verify_release.assert_called_once_with(owner.BOX,200)
             validate.assert_called_once_with(gate)
             action.assert_called_once_with(box,revision,"--archive-check")
             gate.api.return_value = {"commit":{"sha":"b"*40}}
@@ -129,7 +129,7 @@ class ReceiverInstallTests(TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             base = root / "gway-box-owner"
-            release = (owner.BOX, 199)
+            release = (owner.BOX, 200)
             def plan(rev="a"*40, node="gway-001", box=release):
                 return gate.receiver_plan(node, box, rev, ROOT / "scripts",
                                           root=root, uid=os.getuid(), gid=os.getgid())
@@ -315,7 +315,9 @@ class CustodyPreflightTests(TestCase):
         box._archive_inputs.return_value = ({}, b"policy", {}, {}, {})
         box._archive_pins.return_value = dict(operational_policy_sha256="policy",
             selection_sha256="selection", erase_enrollment_sha256="media")
-        box._archive_layout.return_value = ({"plan":{"base_capture":{}}}, [], {})
+        box._archive_layout.return_value = (
+            {"plan":{"base_capture":{"native_sqlite":[]}}, "custody":{"target_projection":{}}},
+            [], {"codex_homes":["/srv/session"]})
         provider, power, held = Mock(), Mock(), Mock()
         custody = Mock(return_value=nullcontext(held))
         provider.return_value = {"hold_custody": custody}
@@ -324,8 +326,9 @@ class CustodyPreflightTests(TestCase):
         box.coordinator._initial_budget.return_value = dict(initial_budget_verified=True,
             resource_pressure_clear=True, private_staging_storage_verified=True)
         box.coordinator.assembly.base_capture.verify_source_closure.return_value = True
-        box.coordinator.assembly.base_capture.prepare_archive_source.return_value = (({
-            "socket": 4, "fifo": 1, "runtime-fifo": 5},), set())
+        box.coordinator.assembly.base_capture.prepare_archive_source.return_value = (({}, {"bytes": 16, "entries": 4}, {
+            "socket": 4, "fifo": 1, "runtime-fifo": 5}), set())
+        box.archive_base_spec.return_value = {"native_sqlite":["/db.sqlite"]}
         box.systemd.verify_legacy_inactive.return_value = True
         box._parse.return_value = {}
         box._read.return_value = b"policy"
@@ -333,7 +336,12 @@ class CustodyPreflightTests(TestCase):
              patch.object(owner, "protected"), patch.object(owner.os.path, "lexists", return_value=False), \
              patch.object(owner, "publish") as publish, patch.object(owner, "ctl") as ctl:
             self.assertEqual(owner.archive_custody_check(box, Path("/fixture")),
-                             "archive-custody-verified read_only=true activation=false sockets=4 fifos=1 runtime_fifos=5")
+                             "archive-custody-verified read_only=true activation=false sockets=4 fifos=1 runtime_fifos=5"
+                             " codex_runtime_roots_excluded=1 selected_sqlite=1 discovered_sqlite=0 retained_root_bytes=16")
+        box.archive_base_spec.assert_called_once_with({}, exclusions=[], codex_homes=["/srv/session"],
+                                                     max_bytes=2**30+16, max_inodes=65536+4)
+        self.assertEqual(provider.call_args.args[0]["custody"]["target_projection"]["root"],
+                         {"bytes": 16, "entries": 4})
         box.coordinator.assembly.base_capture.prepare_archive_source.assert_called_once()
         custody.assert_called_once()
         held.recheck.assert_called_once()
