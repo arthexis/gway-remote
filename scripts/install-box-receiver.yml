@@ -40,7 +40,7 @@
           register: box_sqlite_dirs
           failed_when: box_sqlite_dirs.stat.exists and
                        (not box_sqlite_dirs.stat.isdir or box_sqlite_dirs.stat.uid != 0 or
-                        box_sqlite_dirs.stat.mode != '0755')
+                        box_sqlite_dirs.stat.wgrp or box_sqlite_dirs.stat.woth)
         - name: Create a protected package staging directory
           ansible.builtin.tempfile:
             state: directory
