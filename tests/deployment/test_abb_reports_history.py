@@ -64,12 +64,12 @@ class PrivateSnapshot(unittest.TestCase):
                 return app.import_environment("test", action, proof, "12-1", "plan")
 
             for action in ("rollback", "preview"):
-                self.assertNotIn("REPORTS_ABB_BACKUP", env(action))
+                self.assertNotIn("REPORTS_RUNNER_BACKUP", env(action))
             with self.assertRaises(ValueError):
                 env("import")
             proof = dict(proof, offline_delete=True)
             self.assertEqual(
-                json.loads(env("import")["REPORTS_ABB_BACKUP"]),
+                json.loads(env("import")["REPORTS_RUNNER_BACKUP"]),
                 dict(run="12-1", workflow="f" * 40, preview="plan", proof=proof),
             )
             with patch.dict(proof, verified=0), self.assertRaises(ValueError):
