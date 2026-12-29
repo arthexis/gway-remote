@@ -64,6 +64,9 @@ def _revision(value):
 
 
 def installed(application):
+    if application == "gway_remote_rust":
+        from .quality_rust_status import observe
+        return observe()[0]
     name = _NAMES.get(application, application)
     if name in dict(TARGETS):
         try:
@@ -76,6 +79,12 @@ def installed(application):
 
 def observe(application, before=None):
     """Sample once under the owner lock. A moving active pointer invalidates health."""
+    if application == "gway_remote_rust":
+        from .quality_rust_status import observe as rust_observation
+        revision, health = rust_observation()
+        return {"installed_revision": revision, "health": health,
+                "observed_at": stamp(),
+                "mutated": True if before and revision and revision != before else None}
     name = _NAMES.get(application, application)
     revision = installed(name)
     health = None
