@@ -3,8 +3,12 @@ from contextlib import redirect_stdout
 import importlib.util
 import io
 import json
+import hashlib
+import os
+import stat
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -34,6 +38,40 @@ class OwnerTests(TestCase):
         trust = patch.object(owner, "protected")
         trust.start()
         self.addCleanup(trust.stop)
+
+    def test_audit_reader_requires_an_exclusive_existing_group(self):
+        account = SimpleNamespace(pw_name="arthe", pw_uid=812, pw_gid=813)
+        group = SimpleNamespace(gr_gid=813, gr_mem=[])
+        with patch.object(owner.pwd, "getpwnam", return_value=account), \
+             patch.object(owner.pwd, "getpwall", return_value=[account]), \
+             patch.object(owner.grp, "getgrgid", return_value=group):
+            self.assertEqual(owner.audit_reader_group(), 813)
+            group.gr_mem = ["unexpected-reader"]
+            with self.assertRaises(ValueError):
+                owner.audit_reader_group()
+            group.gr_mem = []
+            with patch.object(owner.pwd, "getpwall", return_value=[
+                    account, SimpleNamespace(pw_name="other", pw_gid=813)]):
+                with self.assertRaises(ValueError):
+                    owner.audit_reader_group()
+
+    def test_audit_report_permissions_and_no_symlink_follow(self):
+        path = self.root / "audit"
+        data = b"private plan metadata"
+        owner.publish(path, data, 0o640, reader_gid=os.getgid())
+        info = path.lstat()
+        self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), info.st_nlink),
+                         (os.geteuid(), os.getgid(), 0o640, 1))
+        self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), hashlib.sha256(data).digest())
+        other = self.root / "other"
+        other.symlink_to(path)
+        with self.assertRaises(FileExistsError):
+            owner.publish(other, b"modified", 0o640, reader_gid=os.getgid())
+        self.assertEqual(path.read_bytes(), data)
+        (self.root / "new.owner-pending").symlink_to(path)
+        with self.assertRaises(FileExistsError):
+            owner.publish(self.root / "new", b"modified", 0o640, reader_gid=os.getgid())
+        self.assertEqual(path.read_bytes(), data)
 
     def test_retired_inputs_never_reach_runtime(self):
         self.assertFalse((ROOT/".github/workflows/gway-box-owner.yml").exists())
@@ -345,6 +383,16 @@ class CustodyPreflightTests(TestCase):
         box.coordinator.assembly.base_capture.prepare_archive_source.assert_called_once()
         custody.assert_called_once()
         held.recheck.assert_called_once()
+        custody.reset_mock()
+        provider.reset_mock()
+        with patch.object(owner, "unit_state", return_value="inactive"), \
+             patch.object(owner, "audit_reader_group", return_value=813), \
+             patch.object(owner, "publish_source_audit", return_value="report") as report:
+            self.assertEqual(owner.archive_custody_check(box, Path("/fixture"), source_only=True), "report")
+        report.assert_called_once()
+        self.assertEqual(report.call_args.kwargs, {"reader_gid": 813})
+        provider.assert_not_called()
+        custody.assert_not_called()
         box.archive_grant.assert_not_called()
         box._archive_transfer.assert_not_called()
         publish.assert_not_called()

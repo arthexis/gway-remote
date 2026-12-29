@@ -1,6 +1,7 @@
 """Fixed Box archive operations for the existing authenticated administrator on 001."""
 import contextlib
 import fcntl
+import grp
 import hashlib
 import importlib.util
 import json
@@ -120,14 +121,16 @@ def stable_runtime(*, mutate=False):
         os.close(fd)
 
 
-def publish(path, data, mode):
+def publish(path, data, mode, *, reader_gid=None):
     protected(path.parent, directory=True)
     pending = path.with_name(path.name + ".owner-pending")
     fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     with os.fdopen(fd, "wb") as stream:
-        os.fchmod(stream.fileno(), mode)
+        if reader_gid is not None:
+            os.fchown(stream.fileno(), -1, reader_gid)
         stream.write(data)
         stream.flush()
+        os.fchmod(stream.fileno(), mode)
         os.fsync(stream.fileno())
     os.link(pending, path, follow_symlinks=False)
     pending.unlink()
@@ -274,12 +277,52 @@ def archive_once(box, revision, operation, after_incomplete=None):
     return "archive-submitted custody=pending request_id=" + request
 
 
-def archive_custody_check(box, base):
+def audit_reader_group():
+    installer = pwd.getpwnam("arthe")  # Same installer as the publication transaction.
+    group = grp.getgrgid(installer.pw_gid)
+    members = set(group.gr_mem) | {p.pw_name for p in pwd.getpwall() if p.pw_gid == group.gr_gid}
+    require(installer.pw_uid != 0 and group.gr_gid != 0 and members == {installer.pw_name})
+    return group.gr_gid
+
+
+def publish_source_audit(box, proposal, pins, review, native, *, reader_gid):
+    selection = proposal["template"]["selection"]
+    declared = {s["path"]: r["id"] for r in selection["bindings"] for s in r["selectors"]
+                if s["kind"] == "sqlite"}
+    rows = []
+    for relative in sorted(native):
+        path = box.coordinator.assembly.base_capture.path("/" + str(relative))
+        family = {}
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            try:
+                info = Path(str(path) + suffix).lstat()
+            except FileNotFoundError:
+                require(suffix != "")
+                continue
+            require(stat.S_ISREG(info.st_mode))
+            family[suffix] = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+        rows.append(dict(path=str(path), resource=declared.get(str(path)), family=family))
+    require(set(declared) <= {row["path"] for row in rows})
+    request = review["request_id"]
+    require(re.fullmatch("[a-f0-9]{32}", request))
+    artifact = Path("/run") / ("gway-box-sqlite-audit-" + request + ".json")
+    report = dict(id=request, box_revision=BOX, remote_revision=Path(__file__).parent.name,
+                  plan_sha256=proposal["plan_sha256"], selection_sha256=pins["selection_sha256"], sqlite=rows)
+    data = box.coordinator.supervisor.canonical_json(report)
+    publish(artifact, data, 0o640, reader_gid=reader_gid)
+    return ("archive-source-verified custody=pending activation=false"
+            f" audit={artifact} sha256={hashlib.sha256(data).hexdigest()}"
+            f" declared_sqlite={len(declared)} discovered_sqlite={len(rows) - len(declared)}")
+
+
+def archive_custody_check(box, base, *, source_only=False):
     """Exercise real admission until read-only custody exits."""
     require(unit_state() == "inactive")
-    protected(box.PILOT_STATE, directory=True)
+    if not source_only or os.path.lexists(box.PILOT_STATE):
+        protected(box.PILOT_STATE, directory=True)
     require(not any(os.path.lexists(box.PILOT_STATE / name)
                     for name in ("consumed.json.pending", "terminal.json.pending")))
+    reader_gid = audit_reader_group() if source_only else None
     if os.path.lexists(box.PILOT_STATE / "consumed.json"):
         terminal = box._parse(box._read(box.PILOT_STATE / "terminal.json", uid=0, private=True))
         consumed = box._parse(box._read(box.PILOT_STATE / "consumed.json", uid=0, private=True))
@@ -299,7 +342,8 @@ def archive_custody_check(box, base):
                     and box._parse(box._read(box.OWNER_PROPOSAL, uid=0, private=True)) == proposal)
             return True
         phase = "budget"
-        initial = box.coordinator._initial_budget(box._archive_budget(), box.PILOT_STATE,
+        budget_root = box.PILOT_STATE if box.PILOT_STATE.exists() else box.PILOT_STATE.parent
+        initial = box.coordinator._initial_budget(box._archive_budget(), budget_root,
                                                   deadline=deadline, window_open=guard)
         require(all(initial.get(k) is True for k in (
             "initial_budget_verified", "resource_pressure_clear", "private_staging_storage_verified")))
@@ -327,6 +371,10 @@ def archive_custody_check(box, base):
                 bundle["plan"]["base_capture"] = box.archive_base_spec(
                     proposal, exclusions=exclusions, **settings)
                 bundle["custody"]["target_projection"]["root"] = usage
+            if source_only:
+                phase = "source-audit"
+                require(guard() and audit_reader_group() == reader_gid)
+                return publish_source_audit(box, proposal, pins, review, scan[0], reader_gid=reader_gid)
             phase = "custody"
             media = authority(bundle, runtime=box.coordinator)
             with media["hold_custody"](deadline, guard) as custody:
@@ -345,7 +393,7 @@ def archive_custody_check(box, base):
 
 
 def accept(run_id, after_incomplete=None):
-    require(run_id in ("--archive-check", "--start-once", "--archive-custody-check"))
+    require(run_id in ("--archive-check", "--start-once", "--archive-custody-check", "--archive-source-check"))
     require(sys.flags.isolated and sys.dont_write_bytecode and os.getresuid() == (0, 0, 0)
             and socket.gethostname().split(".")[0] == "gway-001")
     here = Path(__file__)
@@ -361,6 +409,8 @@ def accept(run_id, after_incomplete=None):
         enabled(here.parent.parent)
         runtime(gate)
         box = module(RUNTIME / "scripts/recovery-installed.py")
+        if run_id == "--archive-source-check":
+            return archive_custody_check(box, here.parent.parent, source_only=True)
         if run_id == "--archive-custody-check":
             return archive_custody_check(box, here.parent.parent)
         if after_incomplete is not None:
