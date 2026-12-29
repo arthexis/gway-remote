@@ -289,10 +289,26 @@ def verified(root, key, db, fresh):
     require(
         checksum(private(folder / "warehouse.sqlite.lineage.json")) == proof["lineage"]
     )
+    require(
+        checksum(private(folder / "restore.sqlite.lineage.json")) == proof["lineage"]
+    )
     if fresh:
         require(0 <= time.time() - proof["verified"] <= 7200)
         require(checksum(db.with_name(db.name + ".lineage.json")) == proof["lineage"])
     return proof
+
+
+def import_environment(token, action, proof, key, preview):
+    env = {"PATH": "/usr/bin:/bin", "REPORTS_HISTORY_TOKEN": token}
+    if action == "import" and os.environ.get("OFFLINE") == "true":
+        require(proof["offline_delete"] is True and proof["backup_run"] == key)
+        require(0 <= time.time() - proof["verified"] <= 7200)
+        env["REPORTS_ABB_BACKUP"] = json.dumps(
+            dict(
+                run=key, workflow=os.environ["GITHUB_SHA"], proof=proof, preview=preview
+            )
+        )
+    return env
 
 
 def history(op, rev, key, preview, run):
@@ -340,7 +356,7 @@ def history(op, rev, key, preview, run):
             cmd += ["--preview", preview]
         result = subprocess.run(
             cmd,
-            env={"PATH": "/usr/bin:/bin", "REPORTS_HISTORY_TOKEN": token},
+            env=import_environment(token, action, proof, key, preview),
             capture_output=True,
             timeout=timeout,
         )
@@ -386,6 +402,7 @@ def history(op, rev, key, preview, run):
                         require(
                             result["action"] == "import"
                             and result["preview"] == preview
+                            and result.get("abb_backup") == proof
                         )
                         require(csv_totals(release, deadline) == expected)
                     except Exception:
