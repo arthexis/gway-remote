@@ -41,3 +41,44 @@ completed successful maintenance job labelled ocpp-abb-1. The private receipt
 must independently match the attempt and revision. Keep the reviewed GWay
 revision fixed throughout the window. Recheck both snapshot and restore
 hashes before use. Never substitute a PR check for a successful backup.
+
+## Explicit offline DELETE option
+
+For installations where concurrent writes starve online backup, use the
+existing workflow with offline_delete=true for backup and import only. These
+are separate owner-approved outages with ordinary Reports operation between
+them. Do not use journal-transition workflows or change SQLite mode. No action
+is dispatched by this change. Do not rerun a dispatch with an uncertain result.
+
+The allowlist is collector, ingest, dashboard, dashboard-admin, dashboard-audi
+and lcd-hook under ocpp-reports. The Reports reader helper follows ingest via
+its existing PartOf and Requires relationships. CSMS must keep its original
+PID. No wildcard, fixture, remote forwarder or CSMS service is stopped.
+The runner must already be authorized to issue the fixed stop/start and arm
+a transient systemd start-only rescue timer. Never grant access in the job.
+Failure to arm the rescue prevents a stop. The ordinary finally block starts
+the units and verifies them before disarming the timer. On a runner loss the
+timer requests start after 135 seconds for capture or 255 seconds for import.
+These bounds cover start requests, not service readiness or stalled kernel I/O.
+
+1. Confirm the exact allowlist, no outside writers, healthy forwarders, free
+   space and current cursors. Use backup with offline_delete=true. Capture
+   budget 120 seconds including shutdown. Services resume before full integrity
+   checks, independent restore and digest verification. Require a successful
+   receipt and normal catch-up before the existing exact Reports deployment.
+2. After deployment, run preview online with that backup key. Review only
+   aggregate counts and the private plan. Confirm a quiet handover interval.
+3. Dispatch import once with offline_delete=true, the exact active SHA, backup
+   key and reviewed digest. The import window has 240 seconds including stop
+   and a 30 second verification reserve. Offline preview must agree. The
+   installed importer takes its own fresh backup. Both linked CSV profiles
+   must match the authorized baseline, positive count, energy and empty
+   imported RFID. A known successful import with a CSV mismatch triggers a
+   batch-only reversal. An uncertain command result requires private ledger
+   reconciliation before further action.
+4. After restart verify service health, dashboard downloads, stable bindings
+   and per-source monotonic progress through the next retry interval. Expect
+   transient failures and bounded forwarder backoff up to five minutes.
+   Check live ingestion for gaps. Do not reset or manually overwrite cursors.
+   If a known batch needs undoing, use the existing explicit rollback with
+   original preview. Never replace the live database with an older snapshot.
