@@ -75,7 +75,11 @@ class QualityReceiverPlanTests(unittest.TestCase):
         app = {"application": "gway_remote", "revision": revision, "status": "declared"}
         preview = {"node": plan.NODE, **app, "status": "eligible",
                    "execution": "node-owned-operator"}
-        receiver = {"node": plan.NODE, "revision": revision, "sha256": record["receiver_sha256"]}
+        receiver = {"node": plan.NODE, "revision": revision, "sha256": record["receiver_sha256"],
+                    "verified": True, "changed": True}
+        plan.verify_receiver(record, receiver)
+        with self.assertRaises(ValueError):
+            plan.verify_receiver(record, {**receiver, "verified": False})
         observations = {"receiver": receiver,
                         "discovery": {"node": plan.NODE, "applications": [app]},
                         "preview": preview}

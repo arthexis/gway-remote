@@ -220,6 +220,7 @@ class ExecutorGate:
     def begin(self, candidate, current):
         if self.journal.exists() or self.journal.is_symlink():
             raise RuntimeError("unfinished executor package transaction; explicit recovery required")
+        refuse_self_drain()
         self.bind(candidate, current)
         if self.call("status")["frozen"]:
             raise RuntimeError("executor admission already frozen; recovery required")
@@ -320,6 +321,13 @@ class ExecutorGate:
             self._sync_root()
 
 
+def refuse_self_drain():
+    """An executor job cannot drain the unit that owns its transaction."""
+    membership = Path("/proc/self/cgroup").read_text()
+    if not membership.strip() or re.search(r"/gway-exec-[0-9a-f]{32}\.service(?:/|$)", membership, re.M):
+        raise RuntimeError("executor drain requires independent maintenance")
+
+
 def live_package_epoch(package):
     """Inspect an immutable release's literal compatibility declaration."""
     marker = package / "__init__.py"
@@ -338,10 +346,22 @@ def live_package_epoch(package):
 
 
 def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, gate=None,
-            maintenance_transition=False):
+            maintenance_transition=False, live_update=None):
     _validate_root(root, expected_uid=expected_uid)
     revision, archive = artifacts.committed_archive(source)
     digest = artifacts.sha256(archive)
+    if live_update is not None:
+        node, expected_revision, expected_digest, observed_digest = live_update
+        if (gate is None or maintenance_transition or node != os.uname().nodename
+                or not re.fullmatch(r"gway-[0-9]{3}", node)
+                or revision != expected_revision or digest != expected_digest
+                or not artifacts.DIGEST.fullmatch(observed_digest)):
+            raise ValueError("live receiver target or artifact mismatch")
+        active = root / PACKAGE
+        previous_path = f"{RELEASES}/{observed_digest}/{PACKAGE}"
+        selected_path = f"{RELEASES}/{digest}/{PACKAGE}"
+        if not active.is_symlink() or os.readlink(active) not in (previous_path, selected_path):
+            raise RuntimeError("live receiver changed since inspection")
     files = artifacts.archive_files(archive)
     metadata = artifacts.manifest_bytes(revision, files, archive_digest=digest)
     releases = root / RELEASES
@@ -432,6 +452,8 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
             if gate.call("status")["frozen"]:
                 raise RuntimeError("executor admission frozen; recovery required")
         else:
+            if live_update is not None:
+                raise RuntimeError("live receiver requires matching compatibility epochs")
             memory_adoption = (old_epoch == 1 and new_epoch == 2
                                and gate.package_capability(current.resolve()) == 3
                                and gate.package_capability(target / PACKAGE) == 4)
@@ -470,6 +492,8 @@ def install(source: Path, root: Path, *, before_activate=None, expected_uid=0, g
             gate.verify(current)
             if frozen_transition:
                 gate.thaw()
+            elif live_update is not None:
+                gate._sync_root()
         raise
     if frozen_transition:
         gate.thaw()
@@ -522,12 +546,20 @@ def main():
     parser.add_argument("--expected-executor", help="require the already selected provisioning identity")
     parser.add_argument("--maintenance-transition", action="store_true",
                         help="explicitly authorize an incompatible package transition")
+    parser.add_argument("--live-update", nargs=4, metavar=("NODE", "REVISION", "ARCHIVE", "CURRENT"),
+                        help="verify an enrolled receiver and switch compatible packages only")
     parser.add_argument("--recover-executor", metavar="EXPECTED_RELATIVE_RELEASE")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("root is required for package installation")
     if args.expected_executor is not None and not args.guard_executor:
         parser.error("--expected-executor requires --guard-executor")
+    if args.live_update is not None and (
+            args.maintenance_transition or args.recover_executor is not None
+            or args.expected_executor is None or args.source is None
+            or args.root != Path("/opt/gway-remote")
+            or args.source.resolve() != Path(__file__).resolve().parents[1]):
+        parser.error("live update requires the guarded selected account and canonical source and root")
     # Ordinary root installer and a future maintenance supervisor share the
     # same inode. No new freeze on compatible package updates.
     with package_installation_lock(args.root):
@@ -557,8 +589,13 @@ def main():
             gate = ExecutorGate(args.root) if guarded else None
             if args.expected_executor is not None and gate.user != args.expected_executor:
                 raise PermissionError("guarded executor differs from preflight selection")
-            print(json.dumps(install(args.source, args.root, gate=gate,
-                                     maintenance_transition=args.maintenance_transition), sort_keys=True))
+            result = install(args.source, args.root, gate=gate,
+                             maintenance_transition=args.maintenance_transition,
+                             live_update=args.live_update)
+            if args.live_update is not None:
+                result.update(node=args.live_update[0], revision=args.live_update[1],
+                              verified=True)
+            print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":

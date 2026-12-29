@@ -13,14 +13,17 @@ eligibility check from #1315. The caller supplies the trusted controller
 checkout and reviewed commit. Neither caller data from an MCP request nor
 operational role metadata authorizes execution.
 
-The existing deployment broker reaches enrolled nodes through that same
-transport. It needs a node-owned application declaration before preview can
-succeed. The quality declaration requires the updated receiver and a verified
-checkout. The managed broker launches the runner inside an executor unit.
-The canonical receiver installer drains executor units, so the rollout needs
-an independent maintenance context for the initial receiver activation.
-The documented satellite workflow admits 002 and 005 for maintenance.
-Appliance Deploy admits 001. Remote-only enrollment is for fresh nodes.
+The application broker resolves a local declaration before dispatch in
+`mcp_deployment_resolver.resolve_deployment`. That path can update registered
+applications. Its checkout and runner describe executable material. They
+do not determine the installation account's administrative authority.
+
+For the Remote receiver itself use the existing Watchtower node_exec channel.
+The guarded archive installer already supports same-epoch switches. The
+live-update option binds that mode to the requested node and artifact.
+An incompatible transition needs an operator outside the draining executor.
+The legacy satellite workflow targets other machines. Fresh enrollment and
+host identity repair address different lifecycle events.
 
 ## Historical backend evidence
 
@@ -37,20 +40,37 @@ Appliance Deploy admits 001. Remote-only enrollment is for fresh nodes.
   `8463712ebeb3b2ba366a5848fe2164755944c505`. Its latest supervisor failure
   details were unavailable. This records the runtime observed at inspection.
 
-## Preparation and acceptance
+## Compatible receiver update
 
-`quality_receiver_plan.prepare` binds the exact committed Python receiver
-archive and registration inputs. It emits the three preview variables for
-[quality-registration.yml](../ansible/playbooks/quality-registration.yml).
-The controller's release process supplies CI and review evidence. The plan
-has no apply flag and carries no dispatch authority.
+1. Reconcile backend health and ownership of historical requests first.
+   Confirm active Watchtower eligibility, installed account, current package
+   digest and live epoch. Confirm the field node can tolerate the operation
+   and charging is idle. Use an approved clean checkout of the reviewed
+   Remote commit, with the installer and imported helper bytes verified
+   against the reviewed source before privileged execution. Stop on missing
+   local authority, incompatible epochs, insufficient time or missing files.
+2. Compute the target archive digest with release_artifacts.committed_archive
+   over gway_remote. The 004 plan records this digest and the separate
+   application registration metadata. An installed deployment declaration
+   is optional for receiver maintenance.
+3. Preview and submit this fixed installer invocation from the verified
+   checkout through the usual execute channel. Replace fields with the
+   authenticated node, selected account, exact reviewed commit and digests.
+   Keep a single durable request ID and the ordinary execution deadline.
 
-Once the backend owner confirms current backend acceptance and an existing
-Watchtower maintenance context outside the executor drain for 004, validate
-the installed receiver using a node-bound revision and archive digest.
-Use deployment discovery with status `declared` and the public Watchtower
-preview with status `eligible`, both for `gway_remote` and the reviewed SHA.
-Then confirm field health and correlate the terminal receipt through the
-normal owner-bound workflow. Keep CSMS and Discover field gates for a later
-rollout. If the independent context is absent, escalation is to the
-Watchtower owner for architecture review under the same authority.
+       sudo -n /usr/bin/python3 -IB scripts/install-package-archive.py --source . --root /opt/gway-remote --guard-executor --expected-executor ACCOUNT --live-update NODE REVISION TARGET_ARCHIVE_SHA256 CURRENT_ARCHIVE_SHA256
+
+4. The existing package lock serializes activation. A stale pointer fails
+   unless it already selects the expected target. A compatible update keeps
+   the old immutable package for running workers. Failed import verification
+   restores and checks the previous pointer. A process loss during switching
+   requires inspection of the selected pointer, request and job cleanup.
+   Query node_result with the original ID. Never replay uncertain execution.
+5. Require a successful terminal receipt and verify the node, commit, digest
+   and verified flag with verify_receiver. Confirm the selected pointer and
+   a fresh authenticated health result independently. If a subsequent
+   rollback is needed, review the previous release and authorize a separate
+   compatible transaction using the observed active digest. Keep its receipt.
+6. After optional quality registration, verify discovery and the public
+   preview with verify_observations. This is separate application evidence.
+   Active receiver health alone cannot establish a successful field rollout.
