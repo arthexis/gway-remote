@@ -1,6 +1,6 @@
 # Box 001 archive with Remote initial node authority
 
-Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #202 (bda32a0a9ab844a43783b19709d753855f6fc4fd) accepts the fixed administrative operations below.
+Use the existing authenticated node_exec administrative path with its selected installation user and applicable OS policy. No provider enrollment, grant to a new user or per-command approval is necessary. Installation remains inactive. Only the exact 001 receiver installed with Box #204 (bc8a7338d728545ed04828bebe7d9df4d4f16546) accepts the fixed administrative operations below.
 
 * The receiver's --archive-check validates the pinned release, private input identities, power component availability, request-relative deadline and exact card metadata. It publishes nothing. Device custody and capacity remain pending.
 * --start-once repeats those checks, exclusively publishes a local one-use claim and hands the matching bounded record to the static owner unit. The receiver never accepts a caller-controlled path, node, command, profile, target or grant. A submitted result is not a completed copy.
@@ -55,3 +55,13 @@ receiver archives the previous evidence and issues a new request identity.
 The same prior identity cannot be used to repeat the operation after archival.
 
 The archive and its read-only preflight check the writer, package transaction and bound media. Unrelated systemd jobs and process names do not block admission.
+
+## Reconciling the 001 profile after the Arthexis retirement
+
+After normal inactive installation, preview the three retired resources through the installed CLI as the system administrator. Review the 18 retained resources, three retired resources and two existing omissions. The preview reports the retained count and the three changes. The two existing omissions remain in the private selection. Apply the reviewed preview using its exact proposal digest. The same command without apply remains a preview.
+
+```sh
+/usr/bin/python3 -IB /opt/gway-box/scripts/gway-box.py profile update --retire-absent arthexis-app --retire-absent arthexis-local --retire-absent arthexis-state -M -j
+```
+
+Rerun the receiver's `--archive-check` after applying. It validates the updated selection and card metadata without mounting the card or claiming an attempt. Physical custody and capacity are evaluated separately. A successful profile preview or receiver check does not start a backup.
