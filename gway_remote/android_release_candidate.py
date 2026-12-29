@@ -366,7 +366,7 @@ class CandidateLedger:
                         or (stage == "signed" and inputs == signing_inputs(c,
                             self.read(candidate_id).get("built", {}), inputs.get("workflow_sha")))
                         or (stage == "installed" and inputs == install_inputs(c,
-                            self.read(candidate_id).get("signed", {}), inputs.get("workflow_sha"))),
+                            self.read(candidate_id).get("signed", {}), inputs.get("workflow_sha"), ledger=self)),
                         "external_candidate_dispatch_not_admitted")
             require(stage != "installed" or "review_ready" not in self.read(candidate_id),
                     "owner_review_lane_conflict")
@@ -881,6 +881,13 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
     require(hashlib.sha256(apk.read_bytes()).hexdigest() == artifact.apk_sha256
             and certificate_sha256(apk) == artifact.certificate_sha256, "local_candidate_mismatch")
     serial = usb.authorized_usb(call)
+    observation = None
+    if external and workflow_sha != signed["workflow_sha"]:
+        from gway_remote.android_rc_observation import verified_observation, check_device, observation_id, bind_usb
+        observation = verified_observation(ledger, candidate, workflow_sha)
+        check_device(observation, serial, device.status(serial)["model"])
+        call = bind_usb(call, serial)
+        original_file = apk.stat()
     if fresh_check is not None:
         device.wake_if_needed(serial=serial)
     screen = device.screen_state(serial)
@@ -908,7 +915,10 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
         prior = state.get("installed")
         baseline = upgrade_bridge_plan(ledger, candidate,
             installed={**(prior["installed_before"] if prior else before), "device": "gway-001"},
-            published_version=published_floor)
+            published_version=published_floor, executor=workflow_sha)
+        if observation:
+            receipt.update(observation_id=observation_id(observation), executor=workflow_sha,
+                           signing_revision=signed["workflow_sha"])
         receipt.update(source_repository=candidate.repository, source_repository_id=candidate.repository_id,
                        signing_run_id=artifact.signing_run_id, baseline_candidate_id=baseline["baseline_candidate_id"])
     if preflight_only:
@@ -935,7 +945,7 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
     inputs = {"workflow_sha":workflow_sha,"artifact_id":artifact.artifact_id,
               "apk_sha256":artifact.apk_sha256}
     if external:
-        inputs = install_inputs(candidate, signed, workflow_sha)
+        inputs = install_inputs(candidate, signed, workflow_sha, ledger=ledger)
         require(inspect(usb.PRODUCTION, call=call) == before, "upgrade_baseline_changed")
     new, recorded_run = ledger.claim_dispatch(candidate.candidate_id,"installed",inputs)
     require(new and recorded_run is None, "install_uncertain_reconcile_before_retry")
@@ -947,6 +957,13 @@ def install_stable_candidate(ledger, candidate, *, artifact_dir, workflow_sha, i
         require(ledger.db.execute("SELECT MAX(version) FROM candidate").fetchone()[0] == candidate.version_code,
                 "external_candidate_superseded")
     require(usb.authorized_usb(call) == serial, "usb_identity_changed")
+    if observation:
+        require(not apk.is_symlink() and os.path.samestat(original_file, apk.stat())
+                and apk.stat().st_size == original_file.st_size and apk.stat().st_mode & 0o077 == 0
+                and apk.stat().st_uid == os.getuid() and apk.stat().st_nlink == 1
+                and hashlib.sha256(apk.read_bytes()).hexdigest() == artifact.apk_sha256,
+                "observed_artifact_changed")
+        require(device.screen_state(serial).get("locked") is False, "device_locked_or_unknown")
     result = call(["/usr/bin/adb","-s",serial,"install","-r",str(apk)],100)
     require(usb.adb_install_succeeded(result), "stable_install_unconfirmed_no_reset")
     require(usb.authorized_usb(call) == serial, "usb_identity_changed")
