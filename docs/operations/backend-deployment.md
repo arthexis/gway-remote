@@ -452,7 +452,9 @@ The 001 runner retains the operator lock, canary, ancestry, executor gate
 and transactional installers. Before installation and after MCP convergence,
 verify authenticated API health, controller receipt, local MCP revision,
 authenticated feed and pinned gateway services and pointer through existing
-read-only SSH. Divergent baselines stop before installation. Do not use this
+read-only SSH. This proves the gateway pointer and service states only.
+It does not attest the executable loaded in the remote process.
+Divergent baselines stop before installation. Do not use this
 mode to repair a partial deployment.
 
 Installer failures retain executable backup, restart and health checks and

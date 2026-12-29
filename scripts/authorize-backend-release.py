@@ -35,7 +35,10 @@ def authorize(env, checkout, get=read):
             and SHA.fullmatch(target) and target != "0"*40
             and target == requested == checkout
             and re.fullmatch("[1-9][0-9]*", attempt))
-    require(get("branches/main")["commit"]["sha"] == target)
+    branch = get("branches/main")
+    require(branch["commit"]["sha"] == target)
+    if mode == "deploy-gway-001-only":
+        require(branch.get("protected") is True)
     associated = get(f"commits/{target}/pulls?per_page=100")
     require(type(associated) is list and len(associated) < 100)
     matches = [pr for pr in associated if pr.get("merge_commit_sha") == target

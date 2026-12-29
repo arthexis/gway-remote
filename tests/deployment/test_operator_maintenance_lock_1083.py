@@ -210,6 +210,7 @@ with patch.object(pathlib.Path, "is_socket", return_value=True), patch.object(su
                     fake.chmod(0o700)
                 env = {**os.environ, "HOME": str(home), "PATH": str(bin_dir)+":"+os.environ["PATH"],
                        "PYTHONPATH": str(ROOT), "GITHUB_SHA": "a"*40, "FIXTURE_FAIL": failed,
+                       "REQUESTED_MODE": "deploy", "LOCAL_DEPLOY": "true", "WATCHTOWER_DEPLOY": "true",
                        "GWAY_REMOTE_SKIP_MCP": "1"}
                 result = subprocess.run(["bash", "scripts/deploy-backend-local.sh"], cwd=checkout,
                         env=env, capture_output=True, text=True, timeout=20)
