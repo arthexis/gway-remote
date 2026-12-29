@@ -23,9 +23,12 @@ class RustQualityStatusTests(unittest.TestCase):
         with (patch.object(status.socket, "gethostname", return_value="gway-004"),
               patch.object(status, "_read", side_effect=lambda path, _: data[path]),
               patch.object(status, "_sample", side_effect=invocations.get),
-              patch.object(status, "_listener_ready", return_value=True)):
+              patch.object(status, "_listener_ready", return_value=True),
+              patch.object(status, "_broker_socket_ready", return_value=True)):
             self.assertEqual(progress.installed("gway_remote_rust"), "b" * 40)
             self.assertTrue(progress.observe("gway_remote_rust", "a" * 40)["health"])
+            with patch.object(status, "_broker_socket_ready", return_value=False):
+                self.assertEqual(status.observe(), ("b" * 40, False))
             with patch.object(status, "_sample", side_effect=[
                 invocations[status.UNITS[0]], invocations[status.UNITS[1]],
                 None, invocations[status.UNITS[1]],

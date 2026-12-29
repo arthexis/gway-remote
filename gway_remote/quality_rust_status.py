@@ -10,7 +10,8 @@ import stat
 import subprocess
 
 SERVICE = "gway-remote-rust-pilot"
-EVIDENCE = Path("/usr/share") / SERVICE / "active.json"
+EVIDENCE = Path("/etc") / SERVICE / "active.json"
+BROKER_SOCKET = Path("/run") / SERVICE / "requests.sock"
 UNITS = (f"{SERVICE}.service", f"{SERVICE}-ssh.service")
 FILES = {
     f"usr/libexec/{SERVICE}": Path(f"/usr/libexec/{SERVICE}"),
@@ -65,6 +66,15 @@ def _listener_ready(endpoint):
         return False
 
 
+def _broker_socket_ready():
+    for parent in BROKER_SOCKET.parents:
+        meta = parent.lstat()
+        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != 0 or meta.st_mode & 0o022:
+            return False
+    meta = BROKER_SOCKET.lstat()
+    return stat.S_ISSOCK(meta.st_mode) and meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0o660
+
+
 def observe():
     """Installed bytes and unchanged service invocation must agree."""
     if socket.gethostname() != "gway-004":
@@ -82,7 +92,7 @@ def observe():
             if (not _DIGEST.fullmatch(expected["files"][name])
                     or hashlib.sha256(_read(path, 16 * 1024 * 1024)).hexdigest() != expected["files"][name]):
                 return None, None
-        listening = _listener_ready(expected["listener"])
+        listening = _broker_socket_ready() and _listener_ready(expected["listener"])
         after = {unit: _sample(unit) for unit in UNITS}
         if raw != _read(EVIDENCE, 8192):
             return None, None
