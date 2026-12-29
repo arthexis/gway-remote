@@ -22,12 +22,12 @@ class RustQualityStatusTests(unittest.TestCase):
         pin = base64.b64encode(blob).decode("ascii")
         endpoint = {"address": "10.254.99.7", "port": 24004, "host_key": pin}
 
-        def handshake(args, *, pass_fds, **kwargs):
+        def handshake(args, **kwargs):
             self.assertIn("-oStrictHostKeyChecking=yes", args)
             self.assertIn("-oPreferredAuthentications=none", args)
             self.assertIn("-oIdentityFile=none", args)
-            self.assertEqual(Path(f"/proc/self/fd/{pass_fds[0]}").read_text(),
-                             f"[10.254.99.7]:24004 ssh-ed25519 {pin}\n")
+            self.assertIn("-oHostKeyAlias=gway-rust-pilot", args)
+            self.assertIn(f"-oKnownHostsCommand=/usr/bin/echo gway-rust-pilot ssh-ed25519 {pin}", args)
             return subprocess.CompletedProcess(args, 255, stderr=diagnostic)
 
         with patch.object(status.subprocess, "run", side_effect=handshake) as run:

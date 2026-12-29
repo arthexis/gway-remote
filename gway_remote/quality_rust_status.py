@@ -69,20 +69,19 @@ def _listener_ready(endpoint):
         return False
     address = endpoint["address"]
     port = endpoint["port"]
-    fd = os.memfd_create("gway-rust-pilot-host-key", os.MFD_CLOEXEC)
-    with os.fdopen(fd, "wb") as known_hosts:
-        known_hosts.write(f"[{address}]:{port} ssh-ed25519 {endpoint['host_key']}\n".encode("ascii"))
-        known_hosts.flush()
-        peer = subprocess.run(
-            ["/usr/bin/ssh", "-F", "/dev/null", "-v", "-N", "-n",
-             "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oHostKeyAlgorithms=ssh-ed25519",
-             f"-oUserKnownHostsFile=/proc/self/fd/{fd}", "-oGlobalKnownHostsFile=/dev/null",
-             "-oUpdateHostKeys=no", "-oIdentityAgent=none", "-oIdentityFile=none",
-             "-oPreferredAuthentications=none", "-oConnectTimeout=2",
-             "-p", str(port), f"gway-rust-pilot-ssh@{address}"],
-            pass_fds=(fd,), env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=4,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        )
+    alias = "gway-rust-pilot"
+    pin = f"{alias} ssh-ed25519 {endpoint['host_key']}"
+    peer = subprocess.run(
+        ["/usr/bin/ssh", "-F", "/dev/null", "-v", "-N", "-n",
+         "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oHostKeyAlgorithms=ssh-ed25519",
+         f"-oHostKeyAlias={alias}", f"-oKnownHostsCommand=/usr/bin/echo {pin}",
+         "-oUserKnownHostsFile=/dev/null", "-oGlobalKnownHostsFile=/dev/null",
+         "-oUpdateHostKeys=no", "-oIdentityAgent=none", "-oIdentityFile=none",
+         "-oPreferredAuthentications=none", "-oConnectTimeout=2",
+         "-p", str(port), f"gway-rust-pilot-ssh@{address}"],
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=4,
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
     # OpenSSH handles NEWKEYS after checking the pinned server key and its
     # signature. We intentionally offer no credentials and open no session.
     return peer.returncode == 255 and b"debug1: SSH2_MSG_NEWKEYS received" in peer.stderr.splitlines()
