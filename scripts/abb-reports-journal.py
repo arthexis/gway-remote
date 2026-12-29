@@ -1,4 +1,4 @@
-"""Single bounded journal transition, no service manipulation or backup."""
+"""Require a verified DELETE backup before a bounded journal transition."""
 
 from contextlib import closing
 import grp
@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import time
+import tempfile
 
 DB = Path("/var/lib/ocpp-reports/warehouse.sqlite")
 STATE = Path("/home/ubuntu/.local/state/abb-reports-journal")
@@ -210,9 +211,187 @@ def transition(path, op):
     return round((time.monotonic() - started) * 1000, 2)
 
 
+CAPTURE_LIMIT = 12
+CHUNK = 1024**2
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def save(path, data):
+    with path.open("xb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def no_sidecars(path):
+    require(
+        not any(
+            os.path.lexists(str(path) + ext) for ext in ("-wal", "-shm", "-journal")
+        ),
+        "journal present",
+    )
+
+
+def preflight(path, folder):
+    # Private temporary write plus read of a bounded prefix. No page bytes logged.
+    n = min(path.stat().st_size, 128 * CHUNK)
+    start = time.monotonic()
+    with path.open("rb") as src, tempfile.TemporaryFile(dir=folder) as sample:
+        remaining = n
+        while remaining:
+            b = src.read(min(remaining, CHUNK))
+            require(b, "short read")
+            sample.write(b)
+            remaining -= len(b)
+        sample.flush()
+        os.fsync(sample.fileno())
+    estimate = (time.monotonic() - start) * path.stat().st_size / n
+    print("estimated capture seconds", round(estimate, 2), flush=True)
+    require(estimate < CAPTURE_LIMIT * 0.8, "estimated pause too long")
+
+
+def copy_delete(path, folder):
+    target = folder / "warehouse.sqlite"
+    lineage = path.with_name(path.name + ".lineage.json")
+    require(lineage.is_file() and not lineage.is_symlink(), "lineage")
+    no_sidecars(path)
+    # Hold the raw source fd open through rollback. Closing a second descriptor
+    # for the same inode while locked could release process-wide POSIX locks.
+    with (
+        path.open("rb") as raw,
+        target.open("xb") as dst,
+        closing(
+            sqlite3.connect(
+                path.as_uri() + "?mode=rw", uri=True, isolation_level=None, timeout=0.25
+            )
+        ) as db,
+    ):
+        started = time.monotonic()
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            require(
+                db.execute("pragma journal_mode").fetchone() == ("delete",),
+                "expected DELETE",
+            )
+            no_sidecars(path)
+            meta = lineage.read_bytes()
+            require(isinstance(json.loads(meta), list), "invalid lineage")
+            before = state(db)
+            info = os.fstat(raw.fileno())
+            require(os.path.samestat(path.stat(), info), "identity changed")
+            require(
+                info.st_size
+                == db.execute("pragma page_size").fetchone()[0]
+                * db.execute("pragma page_count").fetchone()[0],
+                "size mismatch",
+            )
+            while chunk := raw.read(CHUNK):
+                require(
+                    time.monotonic() - started < CAPTURE_LIMIT,
+                    "capture budget exceeded",
+                )
+                dst.write(chunk)
+            dst.flush()
+            require(
+                dst.tell() == info.st_size
+                and path.stat().st_mtime_ns == info.st_mtime_ns,
+                "capture changed",
+            )
+            require(
+                meta == lineage.read_bytes() and before == state(db), "evidence changed"
+            )
+            no_sidecars(path)
+            require(
+                time.monotonic() - started < CAPTURE_LIMIT, "capture budget exceeded"
+            )
+        finally:
+            db.rollback()
+            elapsed = time.monotonic() - started
+            print("write gate seconds", round(elapsed, 3), flush=True)
+        # Only the captured private bytes are used from this point onwards.
+        os.fsync(dst.fileno())
+    save(folder / "warehouse.sqlite.lineage.json", meta)
+    return elapsed
+
+
+def integrity(path):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        require(
+            db.execute("pragma journal_mode").fetchone() == ("delete",), "copy mode"
+        )
+        require(
+            db.execute("pragma integrity_check").fetchall() == [("ok",)], "integrity"
+        )
+        db.execute("select 1 from collector_latest limit 1").fetchone()
+        return state(db)
+
+
+def protect(path, folder, proof):
+    folder.mkdir(mode=0o700)
+    preflight(path, folder)
+    started = time.monotonic()
+    pause = copy_delete(path, folder)
+    backup = folder / "warehouse.sqlite"
+    restored = folder / "restore.sqlite"
+    sidecar = folder / "warehouse.sqlite.lineage.json"
+    original = integrity(backup)
+    with backup.open("rb") as src, restored.open("xb") as dst:
+        shutil.copyfileobj(src, dst, CHUNK)
+        dst.flush()
+        os.fsync(dst.fileno())
+    save(folder / "restore.sqlite.lineage.json", sidecar.read_bytes())
+    require(integrity(restored) == original, "restore cursors")
+    sha = digest(backup)
+    require(
+        digest(restored) == sha
+        and digest(sidecar) == digest(folder / "restore.sqlite.lineage.json"),
+        "restore mismatch",
+    )
+    receipt = dict(
+        proof=proof,
+        sha256=sha,
+        lineage=digest(sidecar),
+        pause=pause,
+        size=backup.stat().st_size,
+        verified=time.time(),
+    )
+    save(folder / "verified.json", json.dumps(receipt).encode())
+    print(
+        "DELETE restore verified", sha, "seconds", round(time.monotonic() - started, 2)
+    )
+
+
+def check_backup(path, folder, proof):
+    receipt = json.loads((folder / "verified.json").read_bytes())
+    require(
+        receipt["proof"] == proof and 0 <= time.time() - receipt["verified"] < 3600,
+        "stale DELETE backup",
+    )
+    for name in ("warehouse.sqlite", "restore.sqlite"):
+        require(digest(folder / name) == receipt["sha256"], "backup hash")
+        require(
+            digest(folder / (name + ".lineage.json")) == receipt["lineage"],
+            "lineage hash",
+        )
+    require(
+        digest(path.with_name(path.name + ".lineage.json")) == receipt["lineage"],
+        "lineage changed",
+    )
+    cursors = integrity(folder / "restore.sqlite")
+    mode, current = observe(path)
+    require(
+        mode == "delete" and all(current.get(k, -1) >= v for k, v in cursors.items()),
+        "cursor mismatch",
+    )
+
+
 def main():
     op = os.environ["OP"]
-    require(op in ("inspect", *MODES), "operation")
+    require(op in ("inspect", "backup-delete", *MODES), "operation")
     STATE.mkdir(mode=0o700, exist_ok=True)
     st = STATE.lstat()
     require(
@@ -258,6 +437,20 @@ def main():
     )
     with (STATE / (key + ".claimed")).open("xb") as f:
         f.write(os.environ["GITHUB_RUN_ID"].encode())
+    if op == "backup-delete":
+        require(mode == "delete", "wrong journal mode")
+        protect(DB, STATE / os.environ["GITHUB_RUN_ID"], proof)
+        require(
+            services(updated) == units and storage() == identity, "postflight changed"
+        )
+        return
+    if op == "enable-wal":
+        previous = os.environ["DELETE_RUN"]
+        require(re.fullmatch("[1-9][0-9]{0,18}", previous), "backup id")
+        check_backup(DB, STATE / previous, proof)
+        require(
+            services(updated) == units and storage() == identity, "preflight changed"
+        )
     # The warehouse directory is setgid. SQLite derives the sidecar mode from the DB.
     os.umask(0o007)
     elapsed = transition(DB, op)

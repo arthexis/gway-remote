@@ -7,17 +7,22 @@ on:
         type: choice
         required: true
         default: inspect
-        options: [inspect, enable-wal, revert-delete]
+        options: [inspect, backup-delete, enable-wal, revert-delete]
       expected_reports_sha:
         required: true
         type: string
         description: Exact currently installed Reports SHA
+      delete_run:
+        type: string
+        description: Exact successful backup-delete run ID required before enabling WAL
+        default: ''
       inspection:
         type: string
         description: Digest from a recent read-only inspection for this revision
         default: ''
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ocpp-abb-1-deployment
   cancel-in-progress: false
@@ -25,13 +30,31 @@ jobs:
   journal:
     if: ${{ github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
     runs-on: [self-hosted, Linux, X64, ocpp-abb-1]
-    timeout-minutes: 3
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Require the exact successful pre-WAL restore
+        if: inputs.operation == 'enable-wal'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.delete_run }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[1-9][0-9]{0,18}$ ]]
+          gh api "repos/arthexis/gway-remote/actions/runs/$RUN/attempts/1" |
+            jq -e --arg sha "$GITHUB_SHA" --arg run "$RUN" '
+              (.id|tostring)==$run and .run_attempt==1 and
+              .path==".github/workflows/abb-reports-journal.yml" and
+              .head_sha==$sha and .head_branch=="main" and
+              .actor.login=="arthexis" and .triggering_actor.login=="arthexis" and
+              .event=="workflow_dispatch" and .status=="completed" and
+              .conclusion=="success" and .display_title=="ABB Reports journal backup-delete"'
       - shell: bash
         env:
+          DELETE_RUN: ${{ inputs.delete_run }}
           OP: ${{ inputs.operation }}
           REV: ${{ inputs.expected_reports_sha }}
           INSPECTION: ${{ inputs.inspection }}

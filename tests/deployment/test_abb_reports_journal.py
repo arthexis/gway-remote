@@ -25,6 +25,10 @@ class Transition(unittest.TestCase):
                 "CREATE TABLE collector_cursors(source_id,sequence); INSERT INTO collector_cursors VALUES('a',1);"
             )
         self.path.chmod(0o660)
+        self.side = Path(str(self.path) + ".lineage.json")
+        self.side.write_text("[]")
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("create table collector_latest(i)")
 
     def test_roundtrip_keeps_commits(self):
         app.transition(self.path, "enable-wal")
@@ -85,6 +89,16 @@ class Transition(unittest.TestCase):
                 self.assertRaises(ValueError),
             ):
                 app.main()
+            os.environ.update(OP="backup-delete")
+            app.main()
+            os.environ.update(OP="inspect")
+            app.main()
+            key = next(
+                p.name for p in private.iterdir() if len(p.name) == 64 and p.name != key
+            )
+            os.environ.update(
+                OP="enable-wal", DELETE_RUN="1", GITHUB_RUN_ID="2", INSPECTION=key
+            )
             app.main()
             self.assertTrue((private / (key + ".claimed")).exists())
             with self.assertRaises(ValueError):
@@ -109,3 +123,47 @@ class Transition(unittest.TestCase):
             "upload-artifact",
         ):
             self.assertNotIn(token, y)
+
+    def test_capture_blocks_writer_only_until_copy(self):
+        folder = self.path.parent / "backup"
+        original = app.state
+        calls = []
+
+        def probe(db):
+            if db.in_transaction:
+                with closing(sqlite3.connect(self.path, timeout=0)) as conn:
+                    with self.assertRaises(sqlite3.OperationalError):
+                        conn.execute("begin immediate")
+                    calls.append(1)
+            return original(db)
+
+        with patch.object(app, "state", probe):
+            app.protect(self.path, folder, {})
+        self.assertTrue(calls)
+        with closing(sqlite3.connect(self.path, timeout=0)) as conn:
+            conn.execute("update collector_cursors set sequence=2")
+            conn.commit()
+        app.check_backup(self.path, folder, {})
+        self.assertEqual(app.observe(self.path), ("delete", {"a": 2}))
+        self.assertEqual(app.observe(folder / "restore.sqlite"), ("delete", {"a": 1}))
+        self.side.write_text("[{}]")
+        with self.assertRaises(ValueError):
+            app.check_backup(self.path, folder, {})
+        self.side.write_text("[]")
+        (folder / "restore.sqlite").write_bytes(b"invalid")
+        with self.assertRaises(ValueError):
+            app.check_backup(self.path, folder, {})
+
+    def test_capture_timeout_releases_lock(self):
+        folder = self.path.parent / "aborted"
+        with (
+            patch.object(app, "CAPTURE_LIMIT", 0),
+            patch.object(app, "preflight"),
+            self.assertRaises(ValueError),
+        ):
+            app.protect(self.path, folder, {})
+        self.assertFalse((folder / "verified.json").exists())
+        with closing(sqlite3.connect(self.path, timeout=0)) as conn:
+            conn.execute("begin immediate")
+            conn.rollback()
+        self.assertEqual(app.observe(self.path)[0], "delete")

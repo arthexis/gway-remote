@@ -2,7 +2,7 @@
 
 Use the owner-only abb-reports-journal workflow on reviewed main. It runs
 locally as ubuntu, under the same deployment concurrency group and flock.
-It never stops services, dispatches a backup, changes permissions, edits
+It never stops services, deploys software, changes permissions, edits
 cursors, removes sidecars, installs packages or accesses a charger.
 
 ## Admission
@@ -20,14 +20,27 @@ cursors, removes sidecars, installs packages or accesses a charger.
    and mode. On Ubuntu Noble only accept the backport with LP 2171337 or a
    verified patched upstream version. If it fails, stop for separate review.
    Do not update packages or restart services during this operation.
-3. Review the result. Within ten minutes run enable-wal once with the same
-   release and inspection digest. Each attempt claims one receipt. The
-   SQLite busy wait is 250 ms per lock attempt. No service outage is planned.
-   If busy, stop and inspect. The one-second pre-change budget is not a
-   hard bound on kernel I/O. Never kill a running SQLite change to meet it.
-   For a necessary pause, arrange a separately reviewed Reports-only step,
-   target under 15 seconds and restore prior services by 30 seconds. This
-   workflow will not pause them. CSMS and chargers must stay online.
+3. Within ten minutes dispatch backup-delete with that inspection. A private
+   temporary 128 MiB prefix copy with fsync estimates throughput. The sample
+   is discarded and never used for recovery. Abort before any writer pause
+   if projected duration is at least 9.6 seconds. Hot caches can bias this.
+   BEGIN IMMEDIATE gates all SQLite writers without stopping services.
+   Readers continue. Writes can wait or fail transiently and require retries.
+   Capture only under a clean DELETE journal with stable inode, size, lineage
+   and cursors. Release the transaction on every exit. The cooperative budget
+   is 12 seconds including acquisition, checked at 1 MiB boundaries. Kernel
+   stalls are not interruptible by this check. Do not extend the budget.
+4. After capture, release writers before private fsync, full integrity check,
+   independent restore, second integrity check, cursor comparison and SHA-256
+   checks of both databases and both lineage files. Require a successful run.
+   If any step fails leave DELETE unchanged and retain private diagnostics.
+5. Inspect again and review. Dispatch enable-wal once with the fresh inspection
+   and exact successful backup-delete run ID. It must match the current main,
+   installation, services, lineage, actor and private proof within one hour.
+   Both hashes and the restored database are checked again. Newer cursor
+   progress is valid. Never overwrite it. Do not proceed on a busy transition,
+   changed identities or health failure. SQLite waits up to 250 ms per lock.
+   CSMS and chargers must remain online.
 
 ## Verification and reversal
 
