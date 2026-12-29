@@ -74,3 +74,22 @@ host identity repair address different lifecycle events.
 6. After optional quality registration, verify discovery and the public
    preview with verify_observations. This is separate application evidence.
    Active receiver health alone cannot establish a successful field rollout.
+
+## Separate Rust pilot declaration
+
+The quality broker recognizes `gway_remote_rust` and the existing
+`quality-registration.yml` playbook selects its own checkout. The existing
+owner, target, exact revision, runner preview and SHA-256 checks apply.
+Continue to send the deployment request to the Python receiver on its
+existing SSH route. A separate enrolled listener carries only Rust
+pilot execution.
+
+Registration requires a reviewed `quality-deploy` runner in the pinned
+Rust checkout. Its preview must produce the exact schema 1 declaration.
+Before publishing with `quality_apply`, the approved runner must verify
+the exact merged ARM64 archive and checksum, activate only the pilot
+units and preserve the previous release and Rust ledger during
+rollback. The owner must also have a way to verify the installed
+revision and health independently of the runner's exit status. This
+catalog change supplies no privileged package installation entry point
+and does not publish a declaration on a node.
