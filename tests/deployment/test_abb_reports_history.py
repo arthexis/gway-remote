@@ -54,6 +54,30 @@ class PrivateSnapshot(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.verified(self.root, "12-1", self.db, False)
 
+    def test_offline_attestation(self):
+        import json
+
+        proof = app.backup(self.db, self.dest)
+        with patch.dict(os.environ, OFFLINE="true"):
+
+            def env(action):
+                return app.import_environment("test", action, proof, "12-1", "plan")
+
+            for action in ("rollback", "preview"):
+                self.assertNotIn("REPORTS_ABB_BACKUP", env(action))
+            with self.assertRaises(ValueError):
+                env("import")
+            proof = dict(proof, offline_delete=True)
+            self.assertEqual(
+                json.loads(env("import")["REPORTS_ABB_BACKUP"]),
+                dict(run="12-1", workflow="f" * 40, preview="plan", proof=proof),
+            )
+            with patch.dict(proof, verified=0), self.assertRaises(ValueError):
+                env("import")
+        (self.dest / "restore.sqlite.lineage.json").write_text("changed")
+        with self.assertRaises(ValueError):
+            app.verified(self.root, "12-1", self.db, True)
+
     def test_interruption_never_marks_verified(self):
         with patch.object(app, "check_copy", side_effect=ValueError):
             with self.assertRaises(ValueError):
