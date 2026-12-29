@@ -32,6 +32,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   admission:
+    outputs:
+      origin: ${{ steps.attempt.outputs.origin }}
     if: ${{ github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -39,7 +41,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - shell: bash
+      - id: attempt
+        shell: bash
         env:
           BACKUP_RUN: ${{ inputs.backup_run }}
           GH_TOKEN: ${{ github.token }}
@@ -78,6 +81,7 @@ jobs:
           OP: ${{ inputs.operation }}
           REV: ${{ inputs.expected_reports_sha }}
           BACKUP_RUN: ${{ inputs.backup_run }}
+          BACKUP_ORIGIN: ${{ needs.admission.outputs.origin }}
           PREVIEW: ${{ inputs.preview_digest }}
         run: |
           set -euo pipefail
