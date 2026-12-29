@@ -42,11 +42,6 @@ permissions:
   contents: read
   issues: write
 
-concurrency:
-  group: gway-001-deployment
-  cancel-in-progress: false
-  queue: max
-
 jobs:
   admission:
     name: Verify requested node and repository
@@ -93,6 +88,10 @@ jobs:
     name: Deploy ocpp-csms
     needs: admission
     if: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'ocpp-csms') }}
+    concurrency:
+      group: appliance-ocpp-csms
+      cancel-in-progress: false
+      queue: max
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 46
     steps:
@@ -111,6 +110,10 @@ jobs:
     name: Deploy ocpp-reports
     needs: [admission, ocpp_csms]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'ocpp-reports') }}
+    concurrency:
+      group: appliance-ocpp-reports
+      cancel-in-progress: false
+      queue: max
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 46
     steps:
@@ -129,6 +132,10 @@ jobs:
     name: Deploy gway-lcd-sound
     needs: admission
     if: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'gway-lcd-sound') }}
+    concurrency:
+      group: appliance-gway-lcd-sound
+      cancel-in-progress: false
+      queue: max
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 46
     steps:
@@ -147,6 +154,10 @@ jobs:
     name: Deploy gway-agent-ops
     needs: [admission, gway_lcd_sound]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'gway-agent-ops') }}
+    concurrency:
+      group: appliance-gway-agent-ops
+      cancel-in-progress: false
+      queue: max
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 46
     steps:
@@ -170,6 +181,10 @@ jobs:
     name: Deploy gway-ap-kiosk
     needs: [admission, gway_agent_ops]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'gway-ap-kiosk') }}
+    concurrency:
+      group: appliance-gway-ap-kiosk
+      cancel-in-progress: false
+      queue: max
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 46
     steps:
@@ -188,6 +203,10 @@ jobs:
     name: Deploy gway-rfid
     needs: [admission, gway_ap_kiosk]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'gway-rfid') }}
+    concurrency:
+      group: appliance-gway-rfid
+      cancel-in-progress: false
+      queue: max
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 46
     steps:
@@ -206,6 +225,10 @@ jobs:
     name: Deploy gway-bastion (stage-only)
     needs: [admission, gway_rfid]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'gway-bastion') }}
+    concurrency:
+      group: appliance-gway-bastion
+      cancel-in-progress: false
+      queue: max
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 46
     steps:
@@ -225,6 +248,10 @@ jobs:
     name: Deploy aeon-mud
     needs: admission
     if: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && inputs.node == 'gway-001' && (inputs.repository == 'all' || inputs.repository == 'aeon-mud') }}
+    concurrency:
+      group: appliance-aeon-mud
+      cancel-in-progress: false
+      queue: max
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 46
     steps:
@@ -286,8 +313,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m gway_remote report-bundle --output "$RUNNER_TEMP/gway-remote-report"
-          cat "$RUNNER_TEMP/gway-remote-report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 -m gway_remote report-bundle --output "$RUNNER_TEMP/gway-remote-report-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cat "$RUNNER_TEMP/gway-remote-report-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Open or refresh deployment failure issues
         if: ${{ always() }}
         env:
@@ -296,13 +323,13 @@ jobs:
           JOB_RESULTS: ${{ toJSON(needs) }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ -f "$RUNNER_TEMP/gway-remote-report/summary.json" ]; then
+          if [ -f "$RUNNER_TEMP/gway-remote-report-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/summary.json" ]; then
             python3 -m gway_remote.deploy_failure_issues \
               --repo "$GITHUB_REPOSITORY" \
               --run-url "$RUN_URL" \
               --selected "$SELECTED_REPOSITORY" \
               --job-results "$JOB_RESULTS" \
-              --report-dir "$RUNNER_TEMP/gway-remote-report"
+              --report-dir "$RUNNER_TEMP/gway-remote-report-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           else
             echo "::warning::Report bundle missing; unable to publish failure issue"
           fi
@@ -311,6 +338,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gway-001-deploy-report-${{ github.run_id }}
-          path: ${{ runner.temp }}/gway-remote-report/
+          path: ${{ runner.temp }}/gway-remote-report-${{ github.run_id }}-${{ github.run_attempt }}/
           retention-days: 14
           if-no-files-found: error

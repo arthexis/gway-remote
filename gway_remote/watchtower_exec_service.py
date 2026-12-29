@@ -33,7 +33,8 @@ class CheckedNodeTransport:
                               known_hosts=Path(entry["known_hosts"]),
                               identity_file=Path(entry["identity_file"]),
                               host_key_sha256=entry["host_key_sha256"],
-                              remote_user=entry["remote_user"])
+                              remote_user=entry["remote_user"],
+                              windows_providers=entry.get("windows_providers", False))
             if node.ssh_host_alias != node.node:
                 raise ValueError("invalid node binding")
             return node
@@ -43,16 +44,7 @@ class CheckedNodeTransport:
     def invoke(self, payload, *, deadline=None):
         node = self.node
         try:
-            inventory = node_registry_inventory.load()
-            matches = [row for row in inventory["nodes"]
-                       if row["node"] == node.node
-                       and row["registered"] is True
-                       and row["identity_verified"] is True
-                       and row["address"] == node.wireguard_address
-                       and row["execute_eligible"] is True
-                       and row["reachable"] == "reachable"]
-            if len(matches) != 1:
-                raise ValueError("ineligible node")
+            node_registry_inventory.require_execution(node.node, node)
         except (OSError, ValueError, TypeError, KeyError):
             raise NodeUnavailable("node unavailable") from None
         return SSHTransport(node).invoke(payload, **(
@@ -79,7 +71,9 @@ def configured_transports(path=CONFIG):
         raise ValueError("invalid pinned node count")
     transports = {}
     for entry in entries:
-        if type(entry) is not dict or set(entry) != fields:
+        if type(entry) is not dict or not (
+                set(entry) == fields or
+                set(entry) == fields | {"windows_providers"} and entry["windows_providers"] is True):
             raise ValueError("invalid pinned node entry")
         name = entry["node"]
         if type(name) is not str or name in transports:

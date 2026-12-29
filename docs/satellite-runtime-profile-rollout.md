@@ -59,17 +59,18 @@ Do not use this binding for any other purpose.
    operation repeats the preflight, invokes the canonical guarded package
    installer, verifies the actual immutable installed receiver and
    unchanged charging/Reports process and relay/identity fingerprints.
-   Only then atomically add `standard` to the existing local policy and
-   verify the actual selected executor advertises v3, 300 s, 512 MiB,
-   two slots and spare ordinary capacity.
-3. Verify the ordinary Watchtower backend deployment for the same main
-   revision. Dispatch `gateway-apply` for that node. The dedicated
-   Watchtower runner invokes the fixed local operator action; Watchtower
-   is not a shell target. The operation checks the active immutable
-   gateway runtime and uses its actual service identity and the existing
-   pinned, eligible node protocol to query runtime_profiles. A valid
-   correlated v3 capability is mandatory before publishing the central
-   policy. Verify the effective policy as the gateway service user.
+   Before the receiver job starts, an automatic Watchtower preflight requires
+   the exact active revision, current execution eligibility, and the existing
+   standard profile. Have the ordinary backend deployment in place first.
+   The receiver reads its own existing limits before and after package
+   maintenance. Neither job writes a profile. Missing, revoked or conflicting
+   standard settings stop the rollout. A successful plan alone grants nothing.
+3. The same apply run automatically checks the gateway after receiver success.
+   The actual gateway service account queries the pinned receiver, verifies
+   correlated v3 capability, 300 s, 512 MiB, two slots and ordinary headroom,
+   then rechecks eligibility and policy. There is no second enable dispatch.
+   The legacy gateway-apply input is verification only for console deployments
+   or rechecking an interrupted verification. It cannot repair a missing grant.
 4. Separately make a real MCP standard-profile request, poll that same
    receipt to terminal state and verify negotiated 300 s/512 MiB,
    cgroup memory, ordinary execution and the next periodic probe. An
@@ -115,14 +116,24 @@ An unchanged package or prior policy is not operational acceptance.
 If the local profile is ready but gateway verification fails, do not
 claim end-to-end enablement.
 
-The profile policy file is root-owned, trusted and atomically replaced
-under a root-owned writer lock; existing policy entries and file mode
-are preserved. Do not concurrently hand-edit the policy while using the
-operator action. No restart is needed for policy reads.
+### Migration and rollback
+
+Keep the existing root-owned policy files on both sides byte-for-byte.
+There is no policy conversion or automatic enrollment. Repeated verification
+is read-only with respect to policy. If only one endpoint admits standard,
+stop and reconcile the source of the discrepancy outside this workflow.
+Never copy a positive entry over a local denial. Runtime negotiation and
+resource enforcement remain mandatory on every request.
+
+For rollback, suspend new dispatches, reconcile the current install receipt,
+and follow the guarded package recovery procedure above if needed. Revert
+the workflow and scripts together by reviewed source change. No profile
+restore is needed. Do not rerun older mutating phases or overwrite a newer
+revocation. A failed final check does not imply the package rolled back.
 
 ### P1.3 acceptance and recovery (#1124, #775)
 
-Run the existing node plan before opting in. The selected user's systemd
+Run the existing node plan before application. The selected user's systemd
 manager must have the unified memory controller and delegated subtree control.
 The receiver withholds experimental profiles if either check fails. A worker
 checks its own bound unit's memory.max before spawning the payload. Missing,

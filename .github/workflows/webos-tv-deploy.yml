@@ -4,7 +4,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: gway-001-deployment
+  group: webos-tv-deploy
   cancel-in-progress: false
   queue: max
 jobs:
@@ -18,10 +18,8 @@ jobs:
           persist-credentials: false
       - name: Deploy verified main and update TV when online
         shell: bash
-        shell: bash
         run: |
           set -euo pipefail
-          source scripts/operator-deploy-lock.sh
-          operator_deploy_lock_acquire
+          test "$HOME" = "$(/usr/bin/python3 -I -c 'import os,pwd; print(pwd.getpwuid(os.geteuid()).pw_dir)')"
           python3 -IB gway_remote/canary_deploy.py
           bash scripts/deploy-webos-tv.sh

@@ -46,6 +46,149 @@ class MCPRuntimeStageTests(unittest.TestCase):
         self.assertNotIn("Restart=", unit)
         self.assertNotIn("OnCalendar=", unit)
 
+    def test_inspection_reads_journal_without_touching_recovery_or_leaking_token(self):
+        import hashlib
+        self.prefix.mkdir()
+        previous, target, token = "a" * 40, "b" * 40, "c" * 32
+        lock = self.root / "deployment.lock"
+        lock.touch(mode=0o600)
+        (self.prefix / STAGE.LOCK).touch(mode=0o600)
+        (self.prefix / "current").symlink_to("releases/" + previous)
+        (self.prefix / STAGE.JOURNAL).touch(mode=0o600)
+        before = sorted(self.prefix.iterdir())
+        for phase in ("prepared", "compatible", "frozen", "verified"):
+            with self.subTest(phase=phase):
+                record = {"supervised": True, "phase": phase, "token": token,
+                          "previous": previous, "target": target, "selected": previous,
+                          "digests": {previous: "d" * 64, target: "e" * 64},
+                          "units": dict.fromkeys(STAGE.UNIT_MODULES, "private fixture"),
+                          "auxiliary": ["coordination"]}
+                STAGE.write_journal(self.prefix, record)
+                journal = self.prefix / STAGE.JOURNAL
+                raw = journal.read_bytes()
+                with (patch.object(STAGE, "configured_deployment_lock", return_value=(lock, os.geteuid())),
+                      patch.object(STAGE, "recovery_invocation", return_value={"result": "exit-code"}),
+                      patch.object(STAGE, "validate_runtime_manifests"),
+                      patch.object(STAGE, "verify_processes"),
+                      patch.object(STAGE, "verify_watchtower_http", side_effect=RuntimeError("private fixture")),
+                      patch.object(STAGE, "inspect_fence", side_effect=["owned", "foreign"]),
+                      patch.object(STAGE.pwd, "getpwnam", return_value=Mock(pw_uid=1001)),
+                      patch.object(STAGE, "snapshot_units", return_value=record["units"]),
+                      patch.object(STAGE, "transition_locked") as transition):
+                    report = STAGE.inspect_watchtower(self.prefix, self.root, self.root / "config")
+                    transition.assert_not_called()
+                self.assertEqual(report["correlation_sha256"], hashlib.sha256(token.encode()).hexdigest())
+                self.assertEqual(report["phase"], phase)
+                self.assertEqual(report["pointer"], previous)
+                self.assertEqual(report["loopback_health"], "failed")
+                self.assertEqual(report["fences"], {"primary": "owned", "coordination": "foreign"})
+                self.assertNotIn(token, json.dumps(report))
+                self.assertNotIn("private fixture", json.dumps(report))
+                self.assertEqual(journal.read_bytes(), raw)
+                self.assertEqual(sorted(self.prefix.iterdir()), before)
+        with (patch.object(STAGE, "configured_deployment_lock", return_value=(lock, os.geteuid())),
+              patch.object(STAGE, "recovery_invocation", return_value={}),
+              STAGE.existing_deployment_lock(lock, os.geteuid())):
+            report = STAGE.inspect_watchtower(self.prefix, self.root, self.root / "config")
+            self.assertEqual(report["blocked"], "deployment_lock_busy")
+
+    def test_inspection_invocation_filters_errors_and_has_journal_fallback(self):
+        invocation = "a" * 32
+        output = [
+            "InvocationID=\nResult=exit-code\nExecMainStatus=1\n",
+            json.dumps({"_SYSTEMD_INVOCATION_ID": invocation}) + "\n",
+            "watchtower_recovery_phase frozen\n"
+            "RuntimeError: runtime manifest changed\n"
+            "PermissionError: secret fixture contents\n"
+            "watchtower_recovery_phase frozen private fixture\n",
+        ]
+        with patch.object(STAGE.subprocess, "run", side_effect=[
+                Mock(stdout=text) for text in output]) as run:
+            result = STAGE.recovery_invocation()
+        self.assertEqual(result, {"result": "exit-code", "exit_status": 1,
+                                 "invocation": invocation, "phase": "frozen",
+                                 "failure": "manifest_mismatch"})
+        self.assertIn("_SYSTEMD_INVOCATION_ID=" + invocation, run.call_args.args[0])
+
+    def test_inspection_projects_supervisor_failures_without_raw_results(self):
+        attempt, invocation = "a" * 32, "b" * 32
+        raw = [
+            f"gway_mcp_transaction {attempt} configuration",
+            f"gway_mcp_transaction {attempt} ansible",
+            "TASK [Journal exact releases and guard incompatible transitions] ****",
+            'fatal: [localhost]: FAILED! => {"censored":"private fixture"}',
+            "TASK [Report only validated gateway admission diagnostics] ****",
+            'fatal: [localhost]: FAILED! => {"msg":"watchtower_gate freeze ledger_busy","cmd":"private fixture"}',
+            "TASK [secret dynamic fixture] ****",
+            'fatal: [localhost]: FAILED! => {"msg":"secret diagnostic fixture"}',
+        ]
+        row = json.dumps({"MESSAGE": raw[1], "_SYSTEMD_INVOCATION_ID": invocation})
+        with patch.object(STAGE.subprocess, "run", side_effect=[
+                Mock(stdout=row), Mock(stdout="\n".join(raw))]) as query:
+            result = STAGE.inspect_supervisor()
+        self.assertEqual(result, {"attempt": attempt, "phase": "ansible", "failures": [
+            {"task": "Journal exact releases and guard incompatible transitions", "code": "task_failed"},
+            {"task": "Report only validated gateway admission diagnostics", "code": "gate_freeze_ledger_busy"},
+            {"task": None, "code": "task_failed"},
+        ]})
+        self.assertNotIn("fixture", json.dumps(result))
+        self.assertIn("_SYSTEMD_INVOCATION_ID=" + invocation, query.call_args.args[0])
+        with self.assertRaisesRegex(ValueError, "mixed"):
+            STAGE.supervisor_evidence(raw + ["gway_mcp_transaction " + "c" * 32 + " complete"],
+                                      attempt, set())
+
+    def test_supervisor_uses_unit_index_without_invocation_and_rejects_truncation(self):
+        attempt = "1" * 32
+        origin = f"gway_mcp_transaction {attempt} configuration"
+        marker = f"gway_mcp_transaction {attempt} ansible"
+        scripts = [
+            (origin + "\n" + marker, {"attempt": attempt, "phase": "ansible", "failures": []}),
+            (marker, {"status": "attempt_start_unavailable", "attempt": attempt, "phase": "ansible"}),
+        ]
+        for raw, expected in scripts:
+            with self.subTest(raw=raw), patch.object(STAGE.subprocess, "run", side_effect=[
+                    Mock(stdout=json.dumps({"MESSAGE": marker})), Mock(stdout=raw)]) as query:
+                self.assertEqual(STAGE.inspect_supervisor(), expected)
+                self.assertIn("--unit=gway-mcp-transaction.service", query.call_args.args[0])
+
+    def test_inspection_checks_active_runtime_after_journal_archived(self):
+        self.prefix.mkdir()
+        revision = "d" * 40
+        (self.prefix / "current").symlink_to("releases/" + revision)
+        (self.prefix / STAGE.LOCK).touch(mode=0o600)
+        lock = self.root / "deploy.lock"
+        lock.touch(mode=0o600)
+        with (patch.object(STAGE, "configured_deployment_lock", return_value=(lock, os.geteuid())),
+              patch.object(STAGE, "recovery_invocation", return_value={}),
+              patch.object(STAGE, "inspect_supervisor", return_value={"phase": "ansible"}),
+              patch.object(STAGE, "verify_watchtower_http"),
+              patch.object(STAGE, "verify_processes") as processes,
+              patch.object(STAGE, "watchtower_release_digest", side_effect=["digest", "digest", "digest", "changed"])):
+            report = STAGE.inspect_watchtower(self.prefix, self.root, self.root / "policy")
+            self.assertEqual(report["journal"], "absent")
+            self.assertEqual(report["pointer"], revision)
+            self.assertEqual(report["active_runtime"], "verified")
+            self.assertEqual(processes.call_count, 2)
+            report = STAGE.inspect_watchtower(self.prefix, self.root, self.root / "policy")
+            self.assertEqual(report["blocked"], "active_runtime_unverified")
+            self.assertNotIn("active_runtime", report)
+
+    def test_inspection_connection_preserves_ledger_bytes(self):
+        import sqlite3
+        parent = self.root / "protected"
+        parent.mkdir(mode=0o700)
+        path = parent / "fixture.db"
+        token = "a" * 32
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE request_admission_gate (token TEXT)")
+            db.execute("INSERT INTO request_admission_gate VALUES (?)", (token,))
+        path.chmod(0o600)
+        before = path.read_bytes()
+        self.assertEqual(STAGE.inspect_fence(path, "request_admission_gate", token, os.geteuid()), "owned")
+        self.assertEqual(STAGE.inspect_fence(path, "request_admission_gate", "b" * 32, os.geteuid()), "foreign")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(parent.iterdir()), [path])
+
     def test_supervised_handoff_releases_controller_lock(self):
         wrapper = (ROOT / "deploy.sh").read_text()
         self.assertIn('watchtower_mcp_transaction "$ROOT" "$revision"', wrapper)
@@ -67,14 +210,24 @@ class MCPRuntimeStageTests(unittest.TestCase):
                       "digests": {previous: "digest", target: "digest"},
                       "units": dict.fromkeys(STAGE.UNIT_MODULES, "original")}
             calls = Mock()
+            STAGE.write_journal(self.prefix, record)
+            raw = (self.prefix / STAGE.JOURNAL).read_bytes()
             with patch.object(STAGE, "read_journal", return_value=record), \
                     patch.object(STAGE, "verify_release", return_value="digest"), \
                     patch.object(STAGE, "transition_locked", calls.transition_locked), \
                     patch.object(STAGE.subprocess, "run", calls.run), \
                     patch.object(STAGE, "recovery_receipt", calls.receipt):
                 self.assertTrue(STAGE.reconcile_watchtower(self.prefix, self.root))
+            import hashlib
+            archive = self.prefix / ".runtime-recovery-receipts" / (hashlib.sha256(raw).hexdigest() + ".json")
+            self.assertEqual(archive.read_bytes(), raw)
             self.assertEqual([c[0] for c in calls.mock_calls],
-                             ["transition_locked", "run", "run", "run", "transition_locked", "receipt"])
+                             ["transition_locked", "run", "run", "run", "run", "transition_locked", "receipt"])
+            commands = [call.args[0] for call in calls.run.call_args_list]
+            self.assertEqual(commands[0][1], "daemon-reload")
+            self.assertEqual(commands[1][2:], ["/usr/local/libexec/gway-mcp-writer-policy",
+                                              "--restore", "gateway", "link"])
+            self.assertEqual([cmd[1] for cmd in commands[2:]], ["restart", "restart"])
             self.assertEqual(calls.transition_locked.call_args_list[0].args[:4],
                              (self.prefix, "rollback", previous, record["token"]))
             self.assertEqual(calls.transition_locked.call_args_list[1].args[:4],
@@ -646,6 +799,36 @@ class MCPRuntimeStageTests(unittest.TestCase):
             STAGE.transition(self.prefix, "finish", original.name, record["token"],
                              verified=True, unit_root=units)
             output.assert_not_called()
+
+    def test_compatible_recovery_archives_proven_original_without_restart(self):
+        units, record, original, _ = self.supervised_pair("compatible")
+        journal = self.prefix / STAGE.JOURNAL
+        raw = journal.read_bytes()
+        import hashlib
+        correlation = hashlib.sha256(record["token"].encode()).hexdigest()
+        owner = {"frozen": False, "auxiliary": []}
+        with (patch.object(STAGE, "compatible_transition", return_value=True),
+              patch.object(STAGE, "verify_processes"),
+              patch.object(STAGE, "verify_watchtower_http", side_effect=[RuntimeError("unhealthy"), None]),
+              patch.object(STAGE, "gate_call", return_value=owner) as gate,
+              patch.object(STAGE, "switch_pointer") as switch,
+              patch.object(STAGE.subprocess, "run") as systemd):
+            with self.assertRaisesRegex(RuntimeError, "no longer matches"):
+                STAGE.reconcile_watchtower(self.prefix, units, original_correlation="f" * 64)
+            self.assertEqual(journal.read_bytes(), raw)
+            with self.assertRaisesRegex(RuntimeError, "unhealthy"):
+                STAGE.reconcile_watchtower(self.prefix, units, original_correlation=correlation)
+            self.assertEqual(journal.read_bytes(), raw)
+            self.assertTrue(STAGE.reconcile_watchtower(self.prefix, units, original_correlation=correlation))
+            self.assertFalse(STAGE.reconcile_watchtower(self.prefix, units, original_correlation=correlation))
+            switch.assert_not_called()
+            systemd.assert_not_called()
+            self.assertEqual({call.args[2] for call in gate.call_args_list}, {"owner"})
+        self.assertEqual(STAGE.current_revision(self.prefix), original.name)
+        before, = (self.prefix / ".runtime-recovery-receipts").glob("*.json")
+        self.assertEqual(before.read_bytes(), raw)
+        after, = (self.prefix / ".runtime-transition-receipts").glob("*.json")
+        self.assertEqual(json.loads(after.read_text())["selected"], original.name)
 
     def test_compatible_finish_rejects_pointer_change_without_fencing(self):
         units, record, original, candidate = self.supervised_pair("compatible")

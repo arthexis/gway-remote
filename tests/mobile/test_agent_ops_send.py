@@ -1,4 +1,5 @@
 """Agent Ops explicit issue submission boundaries."""
+import json
 import subprocess
 import unittest
 from unittest.mock import Mock, patch
@@ -12,6 +13,40 @@ class AgentIssueSendTests(unittest.TestCase):
         spec = next(row for row in commands() if row["name"] == "agent-issue")
         self.assertFalse(spec["read_only"])
         self.assertEqual(set(spec["arguments"]), {"ref", "at", "execution_mode"})
+
+    @patch.object(agent_ops_adapter, "_agent_path", return_value="/usr/bin/agent")
+    def test_lost_reply_after_acceptance_never_turns_poll_into_submit(self, _path):
+        args = dict(ref="arthexis/gway-agent-ops#16", at="2026-10-13T15:00:00Z",
+                    execution_mode="automatic")
+        accepted = []
+
+        def provider(argv, **options):
+            command = argv[1]
+            if command == "submit":
+                accepted.append(f"2026-10-14T15:00:0{len(accepted)}.000000Z")
+                if len(accepted) == 1:
+                    raise subprocess.TimeoutExpired(argv, options["timeout"])
+                data = dict(issue=args["ref"], at=accepted[-1], state="requested")
+            else:
+                self.assertEqual(command, "observe")
+                at = argv[argv.index("--at") + 1]
+                data = dict(issue=args["ref"], at=at, state="finished" if at in accepted else "unknown")
+            return Mock(returncode=0, stdout=json.dumps(dict(
+                schema_version=1, command=command, status="ok", data=data, error=None)))
+
+        with patch.object(agent_ops_adapter.subprocess, "run", side_effect=provider):
+            with self.assertRaisesRegex(RuntimeError, "agent_result_unconfirmed"):
+                execute("agent-issue", args)
+            for _ in range(2):
+                result = execute("agent-observe", dict(ref=args["ref"], at=args["at"]))
+                self.assertEqual(result["data"]["state"], "unknown")
+            self.assertEqual(len(accepted), 1)
+            # A second deliberate send has its own provider identity.
+            reply = execute("agent-issue", args)["data"]
+            result = execute("agent-observe", dict(ref=reply["issue"], at=reply["at"]))
+            self.assertEqual(result["data"]["state"], "finished")
+            self.assertEqual(len(accepted), 2)
+            self.assertEqual(result["data"]["at"], accepted[1])
 
     @patch.object(agent_ops_adapter, "_agent_path", return_value="/usr/bin/agent")
     @patch.object(agent_ops_adapter.subprocess, "run")

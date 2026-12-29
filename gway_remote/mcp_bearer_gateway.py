@@ -16,9 +16,16 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .mcp_bearer import BearerVerifier
 from . import mcp_catalog_diagnostics as catalog_diagnostics
 from . import snapshot_doctor
-from .mcp_tool_scope import required_scope
-from .activity_feed_mcp import FEED_TOOLS, FEED_NAMES, call_feed
-from .artifact_mcp import ARTIFACT_TOOLS, ARTIFACT_NAMES, EXEC_NAMES as ARTIFACT_EXEC_NAMES, INTERNAL_SOURCE, call_artifact
+# Keep existing import paths for catalog consumers.
+from .mcp_gateway_catalog import (
+    ALLOWED_TOOLS, EXEC_SECURITY as EXEC_SECURITY, EXEC_TOOL_NAMES, EXEC_TOOLS as EXEC_TOOLS, NODE_TOOLS as NODE_TOOLS,
+    READ_SECURITY as READ_SECURITY, SOURCE_TOOL_NAME, effective_catalog, federated_source_status,
+    inspect_federated_catalog as inspect_federated_catalog,
+    scoped_tool as scoped_tool, trusted_source_tool,
+    _discover_catalog as _discover_catalog, _project_catalog as _project_catalog,
+)
+from .activity_feed_mcp import FEED_NAMES, call_feed
+from .artifact_mcp import ARTIFACT_NAMES, EXEC_NAMES as ARTIFACT_EXEC_NAMES, INTERNAL_SOURCE, call_artifact
 
 MAX_BODY = 65536
 MAX_RESPONSE = 262144
@@ -28,19 +35,20 @@ UPSTREAM_TIMEOUT = 30
 DISCOVERY_TIMEOUT = 3
 FAILURE_CODES = frozenset({"upstream_unavailable", "federation_unavailable", "bridge_unavailable", "gateway_internal_error"})
 ALLOWED_METHODS = frozenset({"server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call"})
-ALLOWED_TOOLS = frozenset({"mcp_source_status",
-    "node_list", "node_capabilities", "node_file_download", "node_exec_preview",
-    "node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status",
-    "node_deploy_preview", "node_deploy_discovery", "workspace_inspect", "mcp_catalog_inspect", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
-
-EXEC_TOOL_NAMES = frozenset({"node_exec", "node_result", "node_cancel", "node_deploy", "node_deploy_status", "node_exec_diagnostic", "node_metadata_set", "node_inspect"})
 from .watchtower_exec_failure_receipts import FailureReceipts, ExecutionStageError, REQUEST_ID
-EXEC_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:execute"]}]}
-READ_SECURITY = {"securitySchemes": [{"type": "oauth2", "scopes": ["gway:read"]}]}
+from .node_metadata_mcp import call_owner_metadata
 
-from .node_metadata_mcp import METADATA_TOOL, call_owner_metadata
+from .mcp_node_inspect import inspect_nodes
 
-from .mcp_node_inspect import MAX_NODES, SECTIONS, inspect_nodes
+
+_REQUEST_ID_TOOLS = frozenset({
+    "node_exec", "node_result", "node_cancel", "node_exec_diagnostic",
+    "node_deploy", "node_deploy_status", "node_file_upload",
+})
+
+
+class _InvalidRequestID(ValueError):
+    """The gateway rejected the caller's ID before any operation dispatch."""
 
 
 def _visible_guidance(result):
@@ -51,104 +59,6 @@ def _visible_guidance(result):
             result["content"].append({"type": "text", "text": json.dumps(
                 {key: meta[key]}, separators=(",", ":"))})
 
-
-EXEC_TOOLS = (
-    {"name": "node_inspect", "_meta": EXEC_SECURITY,
-     "description": "Run bounded diagnostics on up to three eligible nodes. Select sections or omit for all. Pending requests can be read with node_result.",
-     "inputSchema": {"type": "object", "properties": {
-         "doctor": snapshot_doctor.OPTION,
-         "nodes": {"type": "array", "minItems": 1, "maxItems": MAX_NODES,
-                   "uniqueItems": True, "items": {"type": "string"}},
-         "sections": {"type": "array", "minItems": 1, "maxItems": len(SECTIONS),
-                      "uniqueItems": True, "items": {"type": "string", "enum": list(SECTIONS)}}},
-         "required": ["nodes"], "additionalProperties": False}},
-    METADATA_TOOL,
-    {"name": "node_exec_diagnostic", "_meta": EXEC_SECURITY,
-     "description": "Read owned ledger state and bounded failure evidence; never executes.",
-     "annotations": {"readOnlyHint": True},
-     "inputSchema": {"type": "object", "properties": {
-         "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
-         "required": ["request_id"], "additionalProperties": False}},
-    {"name": "node_deploy", "_meta": EXEC_SECURITY,
-     "description": "Start an allowlisted Ansible deployment on an attested node using a fixed root-owned service. Follow with node_deploy_status using the same request_id. No arbitrary shell, path, or options.",
-     "inputSchema": {"type": "object", "properties": {
-         "node": {"type": "string"},
-         "application": {"type": "string"},
-         "revision": {"type": "string", "enum": ["main"]},
-         "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
-         "required": ["node", "application", "request_id"], "additionalProperties": False}},
-    {"name": "node_deploy_status", "_meta": EXEC_SECURITY,
-     "description": "Read the same deployment request_id. Inspect progress.outcome for verified revision and health. Never resubmit an uncertain start.",
-     "inputSchema": {"type": "object", "properties": {
-         "node": {"type": "string"},
-         "application": {"type": "string"},
-         "revision": {"type": "string", "enum": ["main"]},
-         "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
-         "required": ["node", "application", "request_id"], "additionalProperties": False}},
-    {"name":"node_exec", "_meta": EXEC_SECURITY, "description":"Run a command on an eligible node; return short job results inline, or a request_id for longer jobs.",
-     "inputSchema":{"type":"object","properties":{
-         "node":{"type":"string"},"command":{"type":"string","maxLength":4096},
-         "request_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
-         "wait_seconds":{"type":"integer","minimum":0,"maximum":10,"description":"Use 0 for a handle immediately after dispatch. Inline polling stops early when the response budget is low."},
-         "profile":{"type":"string","enum":["standard","extended","auto"],
-                    "description":"Asynchronous. Auto requires both minima and selects the smallest allowed profile. Omit for ordinary execution."},
-         "min_runtime_seconds":{"type":"integer","minimum":1,"maximum":900,"description":"Auto only."},
-         "min_memory_mib":{"type":"integer","minimum":1,"maximum":1024,"description":"Auto only."}},
-         "required":["node","command","request_id"],"additionalProperties":False}},
-    {"name":"node_result", "_meta": EXEC_SECURITY, "description":"Read output using the original request_id. For active jobs, pass progress.resume_cursor as the next integer byte offset. For completed pages, use cursor until null.",
-     "inputSchema":{"type":"object","properties":{
-         "request_id":{"type":"string"},"cursor":{"type":"integer","minimum":0}},
-         "required":["request_id"],"additionalProperties":False}},
-    {"name":"node_cancel", "_meta": EXEC_SECURITY, "description":"Cancel the requester's remote job.",
-     "inputSchema":{"type":"object","properties":{"request_id":{"type":"string"}},
-         "required":["request_id"],"additionalProperties":False}},
-)
-
-NODE_TOOLS = (
-    {"name": "node_deploy_discovery", "_meta": READ_SECURITY,
-     "description": "Inspect live node-owned deployment declarations; no execution or paths.",
-     "inputSchema": {"type": "object", "properties": {"node": {"type": "string"}},
-                     "required": ["node"], "additionalProperties": False},
-     "annotations": {"readOnlyHint": True}},
-    {"name": "node_file_download", "_meta": READ_SECURITY,
-     "description": "Read one 8 KiB Base64 chunk of a file up to 1 MiB from the operator-provisioned node export directory. Reassemble chunks using next_offset and verify sha256.",
-     "inputSchema": {"type": "object", "properties": {
-         "node": {"type": "string"},
-         "filename": {"type": "string", "minLength": 1, "maxLength": 255},
-         "offset": {"type": "integer", "minimum": 0, "maximum": 1048576}},
-         "required": ["node", "filename", "offset"], "additionalProperties": False},
-     "annotations": {"readOnlyHint": True}},
-    {"name": "mcp_catalog_inspect", "_meta": READ_SECURITY,
-     "description": "Inspect the live Watchtower federated MCP catalog, origin and required OAuth scope; optionally compare client names and fingerprint schemas.",
-     "inputSchema": catalog_diagnostics.INSPECT_INPUT,
-     "annotations": {"readOnlyHint": True}},
-    {"name": "workspace_inspect", "_meta": READ_SECURITY,
-     "description": "Inspect an allowlisted repository on the authenticated node; unknown evidence is explicit.",
-     "inputSchema": {"type": "object", "properties": {
-         "node": {"type": "string"}, "repository": {"type": "string"}},
-         "required": ["node", "repository"], "additionalProperties": False},
-     "annotations": {"readOnlyHint": True}},
-    {"name": "node_deploy_preview", "_meta": READ_SECURITY,
-     "description": "Check a fixed Ansible deployment recipe and current node eligibility without executing.",
-     "inputSchema": {"type": "object", "properties": {
-         "node": {"type": "string"},
-         "application": {"type": "string"},
-         "revision": {"type": "string", "enum": ["main"]}},
-         "required": ["node", "application"], "additionalProperties": False},
-     "annotations": {"readOnlyHint": True}},
-    {"name": "node_list", "_meta": READ_SECURITY, "description": "List active enrolled nodes and owner-declared operational metadata (read-only; unclassified is not a lab assignment).",
-     "inputSchema": {"type": "object", "properties": {"doctor": snapshot_doctor.OPTION}, "additionalProperties": False},
-     "annotations": {"readOnlyHint": True}},
-    {"name": "node_capabilities", "_meta": READ_SECURITY, "description": "Inspect registration capability and owner-declared operational metadata for one enrolled node; no command execution.",
-     "inputSchema": {"type": "object", "properties": {"doctor": snapshot_doctor.OPTION, "node": {"type": "string"}},
-                     "required": ["node"], "additionalProperties": False},
-     "annotations": {"readOnlyHint": True}},
-    {"name": "node_exec_preview", "_meta": READ_SECURITY, "description": "Preview a shell command for an attested node; never executes.",
-     "inputSchema": {"type": "object",
-                     "properties": {"node": {"type": "string"}, "command": {"type": "string", "maxLength": 4096}},
-                     "required": ["node", "command"], "additionalProperties": False},
-     "annotations": {"readOnlyHint": True}},
-)
 
 AUTH_CHALLENGE = (
     'Bearer resource_metadata="https://remote.arthexis.com/.well-known/oauth-protected-resource/mcp", '
@@ -165,13 +75,6 @@ def admitted_federated_scope(federation, name, arguments, routes, *, has_read, h
         if callable(eligible) and eligible(federation, name, arguments, routes):
             return "read"
     return "execute" if has_exec else "read"
-
-
-def scoped_tool(tool, scheme):
-    """Mirror the standard securitySchemes top-level and in _meta for compatibility."""
-    security = scheme["securitySchemes"]
-    return {**tool, "securitySchemes": security,
-            "_meta": {**tool.get("_meta", {}), "securitySchemes": security}}
 
 
 def local_node_result(method, arguments, *, execution=None):
@@ -229,136 +132,8 @@ def payload_is_exec(raw):
             and type(payload.get("params")) is dict
             and payload["params"].get("name") in EXEC_TOOL_NAMES)
 
-SOURCE_TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}__[a-z][a-z0-9_]{0,63}$")
-
-
-def _discover_catalog(federation, **kwargs):
-    # Separately scoped to read-only catalog views; dispatch uses strict discovery.
-    return getattr(federation, "discover_catalog", federation.discover)(**kwargs)
-
-
-def federated_source_status(federation, *, artifact_api=None):
-    """Summarize the exact node-federated routes, without exposing transport details."""
-    declarations, routes = _discover_catalog(federation)
-    schemas = {tool["name"]: tool.get("inputSchema") for tool in declarations}
-    revisions = getattr(routes, "registration_revisions", {})
-    sources = {}
-    contracts = {}
-    aliases = 0
-    for name in sorted(routes):
-        route = routes[name]
-        if len(route) > 6 and route[6] == "alias":
-            aliases += 1
-            continue
-        candidates = route[5].values() if len(route) > 5 else (route,)
-        for candidate in candidates:
-            node, source, operation, scope = candidate[:4]
-            if source == INTERNAL_SOURCE or (artifact_api is not None and source == "desktop" and operation == "capture"):
-                continue
-            item = sources.setdefault((node, source), {
-                "source": source, "node": node, "enabled": True,
-                "status": "available", "tools": [],
-                "withheld_execute_count": 0})
-            contracts.setdefault((node, source), {})[name] = [scope, schemas.get(name)]
-            if scope == "read":
-                item["tools"].append(name)
-            else:
-                item["withheld_execute_count"] += 1
-    for key, item in sources.items():
-        item["registration_revision"] = revisions.get(key)
-        item["contract_sha256"] = catalog_diagnostics.contract_fingerprint(contracts[key])
-    result = {"sources": list(sources.values()), "legacy_alias_count": aliases,
-              "registered_count": len(sources), "discovery": "node_federation"}
-    if hasattr(routes, "health"):
-        result["node_discovery"] = routes.health
-        conflicts = getattr(routes, "withheld_conflicts", 0)
-        result["withheld_contract_count"] = conflicts
-        result["partial"] = bool(conflicts) or any(
-            h["state"] not in ("available", "excluded")
-            or (h["state"] == "available" and h.get("provider_count") !=
-                h.get("declared_provider_count", h.get("provider_count")))
-            for h in routes.health.values())
-    return result
-
-
-def _project_catalog(catalog, routes):
-    """One classification/projection for actual tools/list and inspect output."""
-    rows = []
-    for tool in catalog:
-        name = tool["name"]
-        route = routes.get(name)
-        # Watchtower-local execute tools keep their fixed OAuth requirement,
-        # including the read-like diagnostic. Dynamic providers are classified
-        # using the *authenticated* route, never a caller-provided scope.
-        scope = route[3] if route else ("execute" if name in EXEC_TOOL_NAMES or name == "feed__publish" else
-                required_scope(tool) if trusted_source_tool(tool) else "read")
-        row = {"name": name, "origin": "federated" if route else "builtin",
-                     "node": route[0] if route else None,
-                     "source": route[1] if route else None,
-                     "classification": scope,
-                     "required_scope": "gway:execute" if scope == "execute" else "gway:read"}
-        if route and len(route) > 5:
-            row["nodes"] = sorted(route[5])
-            row["node"] = row["nodes"][0] if len(row["nodes"]) == 1 else None
-            row["legacy_alias"] = len(route) > 6 and route[6] == "alias"
-        rows.append(row)
-    return {"schema": 1, "discovery": "node_federation", "tools": rows,
-            "count": len(rows)}
-
-
-def inspect_federated_catalog(federation, *, builtins=()):
-    """Backward-compatible pure projection of an independently discovered catalog."""
-    return _project_catalog(*_discover_catalog(federation, builtins=builtins))
-
-
-def effective_catalog(upstream_tools, *, federation=None, execution=None, activity_feed=None, artifact_api=None):
-    """Construct the *same* effective list for tools/list and mcp_catalog_inspect.
-
-    No additional tool registrations, approvals, transports or lookups. The
-    node's authenticated federation owns each dynamic tool and its scope.
-    """
-    if type(upstream_tools) is not list:
-        raise ValueError("invalid backend catalog")
-    local_names = {tool["name"] for tool in NODE_TOOLS + EXEC_TOOLS} | FEED_NAMES
-    if artifact_api is not None:
-        local_names |= ARTIFACT_NAMES
-    if any(type(tool) is not dict or type(tool.get("name")) is not str
-           or tool["name"] in local_names for tool in upstream_tools):
-        raise ValueError("invalid or shadowed backend tool")
-    names = [tool["name"] for tool in upstream_tools]
-    if len(names) != len(set(names)):
-        raise ValueError("duplicate backend tools")
-    private_tools = [tool for tool in upstream_tools if tool["name"] in ALLOWED_TOOLS]
-    if federation is not None:
-        selected, routes = _discover_catalog(
-            federation, builtins=private_tools + list(NODE_TOOLS) + list(EXEC_TOOLS) + list(FEED_TOOLS))
-        # These local declarations are appended in their original order below.
-        routes = {name: route for name, route in routes.items()
-                  if route[1] != INTERNAL_SOURCE and not (artifact_api is not None and route[1] == 'desktop' and route[2] == 'capture')}
-        tools = [tool for tool in selected if tool["name"] not in local_names
-                 and (tool["name"] in routes or tool in private_tools)]
-    else:
-        tools, routes = private_tools, {}
-    tools = tools + list(NODE_TOOLS) + (list(EXEC_TOOLS) if execution is not None else [])
-    if activity_feed is not None:
-        tools += list(FEED_TOOLS)
-    if artifact_api is not None:
-        tools += list(ARTIFACT_TOOLS)
-    projection = _project_catalog(tools, routes)
-    scoped = [scoped_tool(tool, EXEC_SECURITY if row["required_scope"] == "gway:execute"
-                          else READ_SECURITY)
-              for tool, row in zip(tools, projection["tools"])]
-    return scoped, projection
-
-
-def trusted_source_tool(tool):
-    """Backend admits the provider; annotations declare the tool scope."""
-    return (type(tool) is dict and type(tool.get('name')) is str
-            and SOURCE_TOOL_NAME.fullmatch(tool['name']) is not None
-            and type(tool.get('inputSchema')) is dict)
-
-
-def inspect_rpc(raw, approved_sources=()):
+def inspect_rpc(raw):
+    """Check wire syntax only. The dispatcher resolves and authorizes each route."""
     try:
         data = json.loads(raw)
     except (ValueError, UnicodeError):
@@ -789,7 +564,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if body:self.wfile.write(body)
             return
-        if not inspect_rpc(raw, self.server.approved_sources):
+        if not inspect_rpc(raw):
             return self.reject(403, reason="rpc_policy")
         # Only a valid read credential reaches here. Missing execute scope
         # triggers the MCP tool-level OAuth UI without dispatching anything.
@@ -831,16 +606,27 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-        if payload["method"] == "tools/call" and payload.get("params", {}).get("name") in FEED_NAMES:
-            api = getattr(self.server, "activity_feed", None)
-            if api is None:
-                return self.reject(403, reason="feed_unavailable")
-            name = payload["params"]["name"]
-            if name == "feed__publish" and not has_exec:
-                return self.reject(401, scope="gway:execute")
-            if "id" not in payload or set(payload["params"]) - {"name", "arguments", "_meta"}:
-                return self.reject(400)
-            result = call_feed(api, name, payload["params"].get("arguments", {}), token)
+        if payload["method"] == "tools/call" and payload["params"]["name"] in FEED_NAMES | {"watchtower_status"}:
+            if payload["params"]["name"] == "watchtower_status":
+                if not has_read:
+                    return self.reject(401, scope="gway:read")
+                if ("id" not in payload or set(payload["params"]) - {"name", "arguments", "_meta"}
+                        or payload["params"].get("arguments", {}) != {}):
+                    return self.reject(400)
+                from .watchtower_status import snapshot
+                report = snapshot()
+                result = {"content": [{"type": "text", "text": json.dumps(report)}],
+                          "isError": report["state"] == "unavailable"}
+            else:
+                api = getattr(self.server, "activity_feed", None)
+                if api is None:
+                    return self.reject(403, reason="feed_unavailable")
+                name = payload["params"]["name"]
+                if name == "feed__publish" and not has_exec:
+                    return self.reject(401, scope="gway:execute")
+                if "id" not in payload or set(payload["params"]) - {"name", "arguments", "_meta"}:
+                    return self.reject(400)
+                result = call_feed(api, name, payload["params"].get("arguments", {}), token)
             if version == "2026-07-28":
                 result = {"resultType": "complete", **result}
             body = json.dumps({"jsonrpc": "2.0", "id": payload["id"], "result": result},
@@ -976,6 +762,10 @@ class Handler(BaseHTTPRequestHandler):
             failures = FailureReceipts(getattr(self.server.execution, "ledger", None))
             try:
                 principal = self.server.registry.execution_principal(token)
+                if name in _REQUEST_ID_TOOLS:
+                    request_id = args.get("request_id")
+                    if type(request_id) is not str or not REQUEST_ID.fullmatch(request_id):
+                        raise _InvalidRequestID
                 self._audit_execution(name, args, "received")
                 if name == "node_inspect":
                     def execute_inspection(arguments):
@@ -1039,6 +829,15 @@ class Handler(BaseHTTPRequestHandler):
                     result["_meta"] = {"gway/reconciliation": progress}
                 elif reason:
                     result["_meta"] = {"gway/recovery": guidance(reason)}
+            except _InvalidRequestID:
+                result = {"content": [{"type": "text", "text": json.dumps({
+                    "code": "invalid_request_id",
+                    "status": "rejected",
+                    "dispatched": False,
+                    "message": "request_id must be exactly 32 lowercase hexadecimal characters. "
+                               "For a new operation generate it with secrets.token_hex(16). "
+                               "For follow-up calls use the original ID from the receipt.",
+                })}], "isError": True}
             except (PermissionError, ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
                 if principal is not None:
                     self._audit_execution(name, args, "rejected")
@@ -1579,7 +1378,6 @@ def make_server(address, registry, upstream, backend_token, *, execution=None, b
     server.lcd_sound_ingress_enabled = lcd_sound_ingress_enabled
     server.lcd_sound_dispatch = lcd_sound_dispatch
     server.lcd_sound_grants_loader = lcd_sound_grants_loader
-    server.approved_sources = approved_sources
     server.federation = federation
     server.registry = registry
     server.execution = execution

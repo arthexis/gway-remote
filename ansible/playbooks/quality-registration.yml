@@ -1,0 +1,161 @@
+---
+- name: Register a single reviewed manual quality deployment
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    quality_repos:
+      gway_remote: gway-remote
+      gway_remote_rust: gway-remote-rust
+      ocpp: ocpp-csms
+      ocpp_reports: ocpp-reports
+    quality_repo: "{{ quality_repos[quality_application] }}"
+    quality_root: "/home/arthe/.local/share/{{ quality_repo }}/checkouts/{{ quality_revision }}"
+    quality_runner: "{{ quality_root }}/quality-deploy"
+    quality_registry: /etc/gway-mcp-providers
+  tasks:
+    - name: Require local quality owner and immutable inputs
+      ansible.builtin.assert:
+        that:
+          - lookup('ansible.builtin.pipe', 'hostname') == 'gway-004'
+          - lookup('ansible.builtin.pipe', 'id -un') == 'arthe'
+          - ansible_connection == 'local'
+          - quality_application in quality_repos
+          - quality_revision is match('^[0-9a-f]{40}$')
+          - quality_runner_sha256 is match('^[0-9a-f]{64}$')
+    - name: Inspect fixed owner recipe
+      ansible.builtin.stat:
+        path: "{{ quality_runner }}"
+        checksum_algorithm: sha256
+        follow: false
+      register: quality_recipe
+    - name: Inspect existing administrative registry
+      ansible.builtin.stat:
+        path: "{{ quality_registry }}"
+        follow: false
+      register: quality_directory
+    - name: Verify independent runner digest and trusted registry
+      ansible.builtin.assert:
+        that:
+          - quality_directory.stat.isdir
+          - quality_directory.stat.uid == 0
+          - quality_directory.stat.mode in ['0755', '0750']
+          - quality_recipe.stat.isreg
+          - quality_recipe.stat.executable
+          - quality_recipe.stat.checksum == quality_runner_sha256
+          - quality_recipe.stat.pw_name == 'arthe'
+          - quality_recipe.stat.mode in ['0755', '0750', '0700']
+    - name: Validate checkout origin revision and cleanliness without activation
+      ansible.builtin.command:
+        argv: ["{{ quality_runner }}", --preview]
+        chdir: "{{ quality_root }}"
+      register: quality_preview
+      changed_when: false
+      check_mode: false
+    - name: Require exact declaration
+      ansible.builtin.assert:
+        that:
+          - (quality_preview.stdout | from_json) == expected_pin
+      vars:
+        expected_pin:
+          schema: 1
+          checkout: "{{ quality_root }}"
+          runner: "{{ quality_runner }}"
+          revision: "{{ quality_revision }}"
+    - name: Stage the selected Rust pilot package through the quality owner
+      when:
+        - quality_application == 'gway_remote_rust'
+        - quality_apply | default(false) | bool
+      block:
+        - name: Require the independently reviewed Rust artifact checksum
+          ansible.builtin.assert:
+            that:
+              - quality_artifact is match('^/[^\n]+$')
+              - quality_artifact_sha256 is match('^[0-9a-f]{64}$')
+        - name: Check the regular owner-staged archive
+          ansible.builtin.stat:
+            path: "{{ quality_artifact }}"
+            checksum_algorithm: sha256
+            follow: false
+          register: quality_archive
+        - name: Require the exact package before invoking existing privilege escalation
+          ansible.builtin.assert:
+            that:
+              - quality_archive.stat.isreg
+              - quality_archive.stat.uid in [0, quality_recipe.stat.uid]
+              - quality_archive.stat.mode in ['0600', '0640', '0644']
+              - quality_archive.stat.size <= 16777216
+              - quality_archive.stat.checksum == quality_artifact_sha256
+        - name: Stage protected runner and exact package
+          become: true
+          block:
+            - name: Create the private installer directory
+              ansible.builtin.file:
+                path: /var/lib/gway-remote-rust-pilot-quality
+                state: directory
+                owner: root
+                group: root
+                mode: '0700'
+            - name: Check for an existing activation transaction
+              ansible.builtin.stat:
+                path: /var/lib/gway-remote-rust-pilot-quality/transaction.json
+                follow: false
+              register: rust_pilot_transaction
+            - name: Require a fresh or already rolled-back isolated pilot
+              ansible.builtin.assert:
+                that: not rust_pilot_transaction.stat.exists
+            - name: Stage the reviewed runner in the private preparation directory
+              ansible.builtin.copy:
+                src: "{{ quality_runner }}"
+                dest: /var/lib/gway-remote-rust-pilot-quality/runner
+                owner: root
+                group: root
+                mode: '0600'
+                follow: false
+            - name: Verify the privileged runner after copying from the owner checkout
+              ansible.builtin.stat:
+                path: /var/lib/gway-remote-rust-pilot-quality/runner
+                checksum_algorithm: sha256
+                follow: false
+              register: staged_rust_runner
+            - name: Refuse an altered runner before making it executable
+              ansible.builtin.assert:
+                that:
+                  - staged_rust_runner.stat.isreg
+                  - staged_rust_runner.stat.uid == 0
+                  - staged_rust_runner.stat.checksum == quality_runner_sha256
+            - name: Publish the verified fixed privileged runner
+              ansible.builtin.copy:
+                src: /var/lib/gway-remote-rust-pilot-quality/runner
+                remote_src: true
+                dest: /usr/libexec/gway-remote-rust-pilot-quality
+                owner: root
+                group: root
+                mode: '0755'
+                follow: false
+            - name: Stage the reviewed artifact without unpacking or executing it
+              ansible.builtin.copy:
+                src: "{{ quality_artifact }}"
+                dest: /var/lib/gway-remote-rust-pilot-quality/package.tar.gz
+                owner: root
+                group: root
+                mode: '0600'
+                follow: false
+            - name: Pin the archive digest and commit for the installer
+              ansible.builtin.copy:
+                dest: /var/lib/gway-remote-rust-pilot-quality/plan.json
+                content: "{{ {'revision': quality_revision, 'sha256': quality_artifact_sha256} | to_json }}"
+                owner: root
+                group: root
+                mode: '0600'
+                follow: false
+    - name: Publish only the selected deployment when explicitly requested
+      ansible.builtin.copy:
+        dest: "{{ quality_registry }}/{{ quality_application }}.deployment"
+        content: "{{ {'deployment': quality_preview.stdout | from_json, 'sha256': quality_runner_sha256} | to_json }}"
+        owner: root
+        group: root
+        mode: '0644'
+        follow: false
+      become: true
+      when: quality_apply | default(false) | bool

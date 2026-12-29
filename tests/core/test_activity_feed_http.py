@@ -130,6 +130,46 @@ class ActivityFeedHTTPTests(unittest.TestCase):
         return self.request("POST", "/mcp", token=token, value={"jsonrpc": "2.0", "id": 1,
             "method": "tools/call", "params": {"name": name, "arguments": arguments}})
 
+    def test_watchtower_status_is_local_read_only(self):
+        from unittest.mock import patch
+        from gway_remote.mcp_gateway_catalog import effective_catalog
+        tools, projection = effective_catalog([])
+        row = next(item for item in projection["tools"] if item["name"] == "watchtower_status")
+        self.assertEqual(row["required_scope"], "gway:read")
+        with patch("gway_remote.watchtower_status.snapshot", return_value={"state": "ok"}) as read:
+            self.assertEqual(self.rpc("watchtower_status", {}, None)[0], 401)
+            for args in ({"node": "gway-001"}, {"command": "id"}, {"path": "/"}, {"unit": "x"}):
+                self.assertEqual(self.rpc("watchtower_status", args, self.reader)[0], 400)
+            read.assert_not_called()
+            code, response = self.rpc("watchtower_status", {}, self.reader)
+            self.assertEqual(code, 200)
+            self.assertFalse(response["result"]["isError"])
+            read.assert_called_once_with()
+
+    def test_notification_only_mcp_grant(self):
+        value = dict(event(), source="/intercal", type="notification.requested")
+        value["data"].pop("node")
+        value["data"]["category"] = "notification"
+
+        def publish(payload, token=self.writer):
+            status, reply = self.rpc("feed__publish", {"event": payload}, token)
+            self.assertEqual(status, 200)
+            return json.loads(reply["result"]["content"][0]["text"])
+
+        self.assertEqual(publish(value), {"error": "forbidden"})
+        self.grants[self.key] = dict(enabled=True, source="/intercal", nodes=[None],
+                                     repositories=[None], types=["notification.requested"])
+        self.assertEqual(publish(value, self.other), {"error": "forbidden"})
+        for bad in (dict(value, source="/other"), dict(value, type="deployment.completed"),
+                    *(dict(value, data={**value["data"], **fields}) for fields in
+                      (dict(node="gway-001"), dict(repository="arthexis/demo"), dict(category="fleet")))):
+            self.assertEqual(publish(bad), {"error": "forbidden"})
+        self.assertTrue(publish(value)["inserted"])
+        self.assertFalse(publish(value)["inserted"])
+        self.grants.clear()
+        self.assertEqual(publish(value), {"error": "forbidden"})
+        self.assertEqual(len(self.store.list_recent()["items"]), 1)
+
     def test_feed_mcp_and_json_export(self):
         status, denied = self.rpc("feed__publish", {"event": event()}, self.reader)
         self.assertEqual(status, 200)

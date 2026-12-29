@@ -87,6 +87,7 @@
         group: root
         mode: '0644'
       loop:
+        - {src: verify-mcp-writer.py, dest: gway-mcp-writer-policy}
         - {src: stage-mcp-runtime.py, dest: gway-mcp-recovery-stager}
         - {src: mcp-deployment-receipt.py, dest: gway-mcp-recovery-receipt}
     - name: Install journal-conditioned recovery unit

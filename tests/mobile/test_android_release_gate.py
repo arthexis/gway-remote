@@ -15,6 +15,19 @@ class AndroidReleaseGateTests(unittest.TestCase):
     def replace(self, obj, name, value):
         self.enterContext(patch.object(obj, name, value))
 
+    def test_legacy_classification_is_manual_only(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/android-acceptance.yml").read_text()
+        triggers = workflow.split("\non:\n", 1)[1].split("\nconcurrency:", 1)[0]
+        self.assertEqual([line for line in triggers.splitlines() if line.startswith("  ") and
+                          not line.startswith("   ")], ["  workflow_dispatch:"])
+        classifier, manual = workflow.split("\n  accept:\n")
+        for guard in ("github.actor == 'arthexis'", "github.triggering_actor == 'arthexis'",
+                      "inputs.mode == 'classify'", "github.ref == 'refs/heads/main'",
+                      'test "$BASE" = "$GITHUB_SHA"', "persist-credentials: false"):
+            self.assertIn(guard, classifier)
+        self.assertNotIn("github.event.pull_request", classifier)
+        self.assertIn("inputs.mode == 'accept'", manual)
+
     def test_conditional_paths_and_rename(self):
         assert gate.android_changed(["android/app/src/Test.kt"])
         assert gate.android_changed([".github/workflows/android-compose-ui.yml"])

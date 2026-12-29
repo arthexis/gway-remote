@@ -14,6 +14,20 @@ spec.loader.exec_module(cutover)
 
 
 class CutoverTests(unittest.TestCase):
+    def test_gateway_evidence_is_bound_to_checked_invocation(self):
+        first = (b"a" * 32, b"42")
+        second = (b"b" * 32, b"43")
+        with patch.object(cutover, "task_process", side_effect=[first, first, first, second, None]), \
+             patch.object(cutover, "admin", return_value=b"receipt") as admin:
+            self.assertEqual(cutover.gateway_receipts(lambda: None), b"receipt")
+            self.assertIn("_SYSTEMD_INVOCATION_ID=" + "a" * 32, admin.call_args.args)
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                cutover.gateway_receipts(lambda: None)
+            with self.assertRaisesRegex(RuntimeError, "not active"):
+                cutover.gateway_receipts(lambda: None)
+            self.assertEqual(admin.call_count, 2)
+
+
     def test_typed_routes_are_fixed_and_independently_reversible(self):
         for name in ("recurring-get", "task-cancel", "github-commit-checks", "github-workflow-runs", "github-branch-rules"):
             _, flag, _, _, path, content = cutover.next_route_spec("node", name)
@@ -56,6 +70,26 @@ class CutoverTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cutover.require_schedule_runtime("watchtower", "a" * 40)
             verify.assert_not_called()
+
+    def test_unconfirmed_gateway_change_never_authorizes_compensation(self):
+        for outcome in (BlockingIOError(), TimeoutError(), b"invalid receipt"):
+            with (patch.object(cutover, "schedule_preflight"),
+                  patch.object(cutover, "schedule_apply") as apply,
+                  patch.object(cutover, "remote", side_effect=[outcome]) as remote):
+                with self.assertRaises((OSError, RuntimeError)):
+                    cutover.schedule_phase("enable-scheduled-get", cutover.SCHEDULE_RUNTIME)
+                apply.assert_not_called()
+                self.assertEqual(remote.call_count, 1)
+            with (patch.object(cutover, "verify_runtime"),
+                  patch.object(cutover, "require_task_provider"),
+                  patch.object(cutover, "next_route_preflight"),
+                  patch.object(cutover, "next_route_apply") as apply,
+                  patch.object(cutover, "remote", side_effect=[
+                      b"typed_route_preflight=task-cancel", outcome]) as remote):
+                with self.assertRaises((OSError, RuntimeError)):
+                    cutover.next_route_phase("enable-task-cancel", "a" * 40)
+                apply.assert_not_called()
+                self.assertEqual(remote.call_count, 2)
 
     def test_scheduled_pilot_rolls_back_watchtower_on_node_error(self):
         with (patch.object(cutover, "schedule_preflight"),

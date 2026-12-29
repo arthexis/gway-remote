@@ -8,8 +8,6 @@ from __future__ import annotations
 import re
 import subprocess
 
-from .manual_deploy_policy import validate_deployment
-
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 REPOSITORY_URLS = {
     "arthexis/ocpp-reports": "https://github.com/arthexis/ocpp-reports.git",

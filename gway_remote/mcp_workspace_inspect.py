@@ -12,11 +12,10 @@ import re
 import stat
 import subprocess
 import time
-from datetime import datetime, timezone
 
 from .mcp_installed_providers import discover_installed_providers
 from .mcp_deployment_contract import validate_deployment
-from .workspace_inspect import SCHEMA, inspect_workspace
+from .workspace_inspect import git_environment, inspect_workspace, unavailable_workspace
 
 REGISTRY = Path("/etc/gway-mcp-providers")
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -89,9 +88,7 @@ def _safe_checkout(path):
 
 def _git_origin(path, repository, *, deadline):
     """Reject a Git root outside the declared checkout before reading metadata."""
-    env = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_COUNT": "0",
-           "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    env = git_environment()
     prefix = ["git", "-C", str(path), "-c", "core.fsmonitor=false"]
     for argv, expected_root in (
         (["rev-parse", "--show-toplevel"], True),
@@ -118,19 +115,6 @@ def _git_origin(path, repository, *, deadline):
             match = _ORIGIN.fullmatch(value)
             return match is not None and match.group(1).lower() == repository.lower()
     return False
-
-
-def _unknown(repository, node, reason):
-    """Keep the v1 response shape without inventing checkout or installed SHA."""
-    missing = {"state": "unknown", "reason": reason, "value": None}
-    return {
-        "schema": SCHEMA, "checked_at": datetime.now(timezone.utc).isoformat(),
-        "repository": repository, "node": node,
-        "git": {"head": dict(missing), "branch": dict(missing),
-                "clean_tracked": dict(missing)},
-        "ci": {"state": "unknown", "reason": "GitHub evidence not supplied"},
-        "deployment": {"state": "unknown", "reason": "deployment evidence not supplied"},
-    }
 
 
 def inspect_authorized(arguments: dict, *, trusted_node: str,
@@ -166,7 +150,7 @@ def inspect_authorized(arguments: dict, *, trusted_node: str,
         deadline = time.monotonic() + 6.0
         for path in candidates:
             if time.monotonic() >= deadline:
-                return _unknown(repository, node, "workspace_inspection_budget_exceeded")
+                return unavailable_workspace(repository, node, "workspace_inspection_budget_exceeded")
             if path in checked:
                 continue
             checked.add(path)
@@ -176,10 +160,10 @@ def inspect_authorized(arguments: dict, *, trusted_node: str,
             reason = ("ambiguous_registered_checkout" if matches else
                       "registered_workspace_unavailable" if candidate is not None
                       else "repository_not_registered")
-            return _unknown(repository, node, reason)
+            return unavailable_workspace(repository, node, reason)
         return inspect_workspace(repository, {repository: str(matches[0])},
                                  node=node, deployment_receipt=deployment_receipt)
     except WorkspaceUnavailable as exc:
-        return _unknown(repository, node, exc.code)
+        return unavailable_workspace(repository, node, exc.code)
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
-        return _unknown(repository, node, "workspace_registry_unavailable")
+        return unavailable_workspace(repository, node, "workspace_registry_unavailable")

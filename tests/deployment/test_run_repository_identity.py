@@ -1,5 +1,4 @@
 """Exercise the real local entrypoint and hosted workload admission."""
-import argparse
 import contextlib
 import io
 import json
@@ -10,8 +9,8 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from gway_remote.__main__ import run
-from gway_remote.cli.local import dispatch
+from gway_remote.__main__ import main
+from gway_remote.deployment_policy import INVENTORY
 
 SHA = "a" * 40
 CASES = {
@@ -28,27 +27,40 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class RepositoryIdentityTests(unittest.TestCase):
     def cli(self, task, repository, *, sha=SHA, allowed=None, node="gway-001"):
-        args = argparse.Namespace(command="run", task=task, repository=repository, sha=sha)
+        argv = ["gway-remote", "run", task, "--repository", repository, "--sha", sha]
         fixture = subprocess.CompletedProcess([], 0, json.dumps({
             "remote_managed_repositories": list(CASES.values()) if allowed is None else allowed
         }), "")
-        with patch("gway_remote.deployment_policy.socket.gethostname", return_value=node), \
-             patch("gway_remote.deployment_policy.subprocess.run", return_value=fixture), \
-             patch("gway_remote.best_effort.manual_execute", return_value={"decision": "completed"}) as install, \
-             patch("gway_remote.github_state.GitHub"), contextlib.redirect_stdout(io.StringIO()), \
-             contextlib.redirect_stderr(io.StringIO()):
+        # Exercise manual_execute itself, including its protected inventory
+        # check. Stub external reads and the actual publication boundary.
+        with (
+            patch("sys.argv", argv),
+            patch("socket.gethostname", return_value=node),
+            patch("subprocess.run", return_value=fixture) as inventory,
+            patch("gway_remote.best_effort.read_attempt") as prior,
+            patch("gway_remote.best_effort.main_head", return_value=SHA) as head,
+            patch("gway_remote.github_state.ci_for_head", return_value="success") as ci,
+            patch("gway_remote.best_effort.component_publication") as publication,
+            patch("gway_remote.best_effort._check_publication"),
+            patch("gway_remote.best_effort._run_locked_attempt",
+                  return_value={"decision": "completed"}) as install,
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             try:
-                dispatch(args, argparse.ArgumentParser(), run_task=run)
+                main()
             except SystemExit as exc:
                 self.assertEqual(exc.code, 1)
-                install.assert_not_called()
+                for operation in (prior, head, ci, publication, install):
+                    operation.assert_not_called()
+                if allowed is None or node != "gway-001":
+                    inventory.assert_not_called()
                 return None
-            except RuntimeError:
-                # The existing entrypoint's outer inventory denial remains
-                # outside the workload error handler.
-                install.assert_not_called()
-                return None
-            return install.call_args.args[1:3] if install.called else ()
+            inventory.assert_called_once_with(
+                ["ansible-inventory", "-i", str(INVENTORY), "--host", "gway-001"],
+                check=True, capture_output=True, text=True, timeout=15)
+            install.assert_called_once()
+            return install.call_args.args[:2]
 
     def test_both_exact_names_route_to_same_target(self):
         for task, target in CASES.items():
@@ -65,6 +77,8 @@ class RepositoryIdentityTests(unittest.TestCase):
             ("gway-lcd-sound", {"allowed": []}),
             ("gway-lcd-sound", {"node": "gway-003"}),
             ("gway-lcd-sound", {"sha": "main"}),
+            ("gway-lcd-sound", {"sha": "z" * 40}),
+            ("unknown", {}),
             ("arthexis/gway-lcd-sound/", {}),
         ):
             with self.subTest(repo=repo, opts=opts):

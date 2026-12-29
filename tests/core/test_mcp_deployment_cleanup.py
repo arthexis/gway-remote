@@ -2,7 +2,7 @@
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import tempfile
 import time
@@ -79,19 +79,75 @@ class DeploymentCleanupTests(unittest.TestCase):
             blocked = execute(second, deployment, invoke)
             assert blocked["state"] == "failed"
             assert len(calls) == 1
-            assert (state / broker.PENDING).exists()
+            assert (broker._pending_path(state, "sample")).exists()
             assert accept(rid, deployment)["cleanup_pending"]
         with patch.object(broker, "_cleanup_evidence", return_value=True) as proof:
             final = observed(rid, deployment)
             assert final["state"] == "succeeded" and final["cleanup_verified"]
             proof.assert_called_once_with(broker._cleanup_id(rid),
                                           {"cgroup": "/fixture", "boot": "boot", "namespace": "ns"})
-            assert not (state / broker.PENDING).exists()
+            assert not (broker._pending_path(state, "sample")).exists()
             assert observed(rid, deployment) == final
             assert accept(rid, deployment) == final
             assert broker.status("sample", **opts) == final
         assert len(calls) == 1
 
+
+    def test_unsettled_checkout_blocks_alias_but_not_independent_application(self):
+        declaration, opts = self.deployment
+        state = opts["state_dir"]
+        first, second, alias = ("1"*32, "2"*32, "3"*32)
+        with tempfile.TemporaryDirectory(dir=state.parent) as other:
+            second_decl, _ = fixture(Path(other))
+            def resolve(app):
+                return second_decl if app == "second" else declaration
+            for name, rid in (("sample", first), ("second", second), ("alias", alias)):
+                broker.accept(name, rid, expected_revision=declaration["revision"],
+                              spawn=lambda *a, **kw: None, state_dir=state, resolve=resolve)
+            from threading import Event
+            entered, release = Event(), Event()
+            def invoke(argv, **options):
+                if options["cwd"] == declaration["checkout"]:
+                    entered.set()
+                    assert release.wait(10)
+                return subprocess.CompletedProcess(argv, 0)
+            runner = Mock(side_effect=invoke)
+            real = broker.run
+            def execute_app(name, rid):
+                return broker.worker(name, rid, state_dir=state, resolve=resolve)
+            with patch.object(broker, "_capture_cgroup", return_value=("/fixture", "boot", "ns")), \
+                 patch.object(broker, "_cleanup_evidence", return_value=False), \
+                 patch.object(broker, "run", side_effect=lambda *a, **kw: real(*a, **kw, invoke=runner)), \
+                 ThreadPoolExecutor(1) as pool:
+                active = pool.submit(execute_app, "sample", first)
+                try:
+                    assert entered.wait(5)
+                    assert execute_app("second", second)["cleanup_pending"]
+                    assert execute_app("alias", alias)["state"] == "failed"
+                    assert runner.call_count == 2
+                finally:
+                    release.set()
+                assert active.result(timeout=5)["cleanup_pending"]
+            with patch.object(broker, "_cleanup_evidence", return_value=True):
+                assert broker.request_status("second", second, state_dir=state, resolve=resolve)["cleanup_verified"]
+                assert broker._pending_path(state, "sample").exists()
+                assert broker.deployments_drained(state)
+
+    def test_other_observer_finishes_during_pending_read(self):
+        rid = "5"*32
+        accept(rid, self.deployment)
+        execute(rid, self.deployment, lambda *a, **k: subprocess.CompletedProcess([], 0))
+        real = broker._trusted
+        pending = broker._pending_path(self.tmp_path, "sample")
+        def retire(path, **kw):
+            if path == pending:
+                with patch.object(broker, "_trusted", side_effect=real), \
+                     patch.object(broker, "_cleanup_evidence", return_value=True):
+                    assert observed(rid, self.deployment)["cleanup_verified"]
+            return real(path, **kw)
+        with patch.object(broker, "_trusted", side_effect=retire):
+            result = broker.request_status("sample", rid, worker_claim=True, **self.deployment[1])
+        assert result["state"] == "succeeded" and result["cleanup_verified"]
 
     def test_timeout_retains_fence_until_independent_proof(self):
         deployment = self.deployment
@@ -210,7 +266,7 @@ class DeploymentCleanupTests(unittest.TestCase):
         with patch.object(broker, "_capture_cgroup", side_effect=RuntimeError("missing binding")), \
              patch.object(broker.subprocess, "run", side_effect=AssertionError("runner invoked")):
             assert broker.worker("sample", rid, **deployment[1])["state"] == "failed"
-        assert not (deployment[1]["state_dir"] / broker.PENDING).exists()
+        assert not (broker._pending_path(deployment[1]["state_dir"], "sample")).exists()
 
 
     def test_kernel_populated_and_namespace_evidence_controls_fence(self):
@@ -261,7 +317,7 @@ class DeploymentCleanupTests(unittest.TestCase):
         with patch.object(broker, "_cleanup_evidence", return_value=True):
             assert observed(rid, deployment)["state"] == "succeeded"
             assert path.read_bytes() == before
-            assert not (opts["state_dir"] / broker.PENDING).exists()
+            assert not (broker._pending_path(opts["state_dir"], "sample")).exists()
 
     def test_frozen_executor_blocks_new_typed_claim_and_runner(self):
         ledger = broker.Jobs()
@@ -277,7 +333,7 @@ class DeploymentCleanupTests(unittest.TestCase):
         self.assertEqual(accept(rid, self.deployment)["state"], "accepted")
         result = execute(rid, self.deployment, lambda *a, **k: self.fail("ran during freeze"))
         self.assertEqual(result["state"], "failed")
-        self.assertFalse((opts["state_dir"]/broker.PENDING).exists())
+        self.assertFalse((broker._pending_path(opts["state_dir"], "sample")).exists())
         self.assertTrue(broker.deployments_drained(opts["state_dir"]))
         ledger.thaw_admission(token)
         self.assertEqual(accept(next_id, self.deployment)["state"], "accepted")
@@ -318,7 +374,7 @@ class DeploymentCleanupTests(unittest.TestCase):
             result = execute(rid, self.deployment,
                              lambda *a, **k: self.fail("stale package runner"))
         self.assertEqual(result["state"], "failed")
-        self.assertFalse((self.tmp_path/broker.PENDING).exists())
+        self.assertFalse((broker._pending_path(self.tmp_path, "sample")).exists())
 
     def test_package_drain_keeps_pending_cleanup_and_worker_lock(self):
         import fcntl, os

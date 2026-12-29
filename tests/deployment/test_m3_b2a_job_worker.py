@@ -21,6 +21,10 @@ class JobTests(unittest.TestCase):
         self.identity = patch.object(worker, "require_account", return_value=None)
         self.identity.start()
         self.addCleanup(self.identity.stop)
+        # The injected launcher consumes a user environment without a real bus.
+        self.manager = {"XDG_RUNTIME_DIR": self.temp.name,
+                        "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + self.temp.name + "/bus"}
+        self.enterContext(patch.object(worker, "user_manager_env", return_value=self.manager))
 
     def submit(self, command="uptime", runner=None):
         if runner is None:
@@ -51,7 +55,16 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.store.row(job_id)["command"], cmd)
         self.assertEqual(self.store.row(job_id)["status"], "queued")
         self.assertEqual(kwargs["timeout"], 10)
+        self.assertEqual(kwargs["env"], self.manager)
         self.assertEqual(self.store.result(job_id)["status"], "queued")
+
+    def test_missing_user_manager_never_launches(self):
+        with patch.object(worker, "user_manager_env",
+                          side_effect=RuntimeError("executor user manager unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "user manager unavailable"):
+                self.submit(runner=lambda *a, **kw: self.fail("unexpected launch"))
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT status FROM jobs").fetchone()[0], "failed")
 
     def test_submit_fails_closed_if_systemd_cannot_launch(self):
         def failed(*args, **kwargs):

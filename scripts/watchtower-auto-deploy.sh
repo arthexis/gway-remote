@@ -83,6 +83,10 @@ if [ "${GWAY_DEPLOY_PARALLEL:-false}" = true ]; then
 fi
 [ -z "$(git -C "$tmp/source" status --porcelain)" ] || exit 3
 
+# Reject stale attempts before changing even the installed supervisor.
+# Its child repeats the check after the descriptor handoff.
+/usr/bin/python3 -IB "$tmp/source/scripts/backend_publication.py" watchtower "$sha"
+
 # Opt in only when the private source route is provisioned.
 if [ -f "$HOME/.config/gway-lcd-sound/server-source.json" ] &&
    [ -f "$HOME/.config/gway-lcd-sound/server-source.token" ] &&

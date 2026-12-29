@@ -7,19 +7,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 from gway_remote import mcp_deployment_broker as broker
+from tests.support.deployment_broker import isolated_broker
 
 
 class AsyncDeploymentTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        ledger = broker.Jobs(Path(tmp.name) / "jobs.sqlite3")
-        gate = patch.object(broker, "Jobs", return_value=ledger)
-        gate.start()
-        self.addCleanup(gate.stop)
-        active = patch.object(broker, "_require_current_package")
-        active.start()
-        self.addCleanup(active.stop)
+        self.enterContext(isolated_broker(broker))
 
     def test_worker_imports_exact_package_without_pythonpath_or_checkout_cwd(self):
         argv = broker._worker_argv("sample", "a" * 32)

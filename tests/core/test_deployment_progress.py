@@ -121,7 +121,7 @@ class ProgressTests(unittest.TestCase):
 
     def test_capacity_and_busy_gate_no_runner(self):
         self.service.deployment(**ARGS)
-        with patch.object(broker.canary_deploy, "transaction",
+        with patch.object(broker.canary_deploy, "publication_checks",
                           side_effect=RuntimeError("deployment deferred: SD saturated")), \
                 patch.object(broker, "run") as runner:
             broker.worker(APP, RID, jobs=self.jobs, **self.opts)

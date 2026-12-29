@@ -41,7 +41,7 @@
   },
   "watchtower --help": {
     "code": 0,
-    "stdout_sha256": "48d67573505a801fca001fedcc5d83f1c52e16366b98e7e4cfc264f607e2493a",
+    "stdout_sha256": "43b7bc01900397ba4b43fa8a52a0c06d4032f7848ae37cdd3b41a63f1e07ee47",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "bearer issue --help": {
@@ -61,13 +61,14 @@
   },
   "watchtower adopt --help": {
     "code": 0,
-    "stdout_sha256": "48d67573505a801fca001fedcc5d83f1c52e16366b98e7e4cfc264f607e2493a",
+    "stdout_sha256": "43b7bc01900397ba4b43fa8a52a0c06d4032f7848ae37cdd3b41a63f1e07ee47",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "wireguard wrong": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "2148aadde86f84d41e6bf2052890c04e979916b58764bbd29bc928941e2d63ad"
+    "stderr_sha256": "2148aadde86f84d41e6bf2052890c04e979916b58764bbd29bc928941e2d63ad",
+    "stderr_sha256_312": "559d0cd49fd386050144d2aa1264e8700badbf35b6b9906009ea7eaa9ee51429"
   },
   "inspection-host-pin": {
     "code": 2,
@@ -77,7 +78,8 @@
   "watchtower invalid": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "ef9e9bd80ce5315069b5db3af9dfd2a9a91cfb088369176474a1f74607877d03"
+    "stderr_sha256": "28eea1e650899177c9601c6d6e406d5f3eef745ce0fe9c079fddc17ff7981e7d",
+    "stderr_sha256_312": "94f7cef945783e368de137d33045a75ccb46e26b73d11f7ece1d45480ed66e93"
   },
   "register": {
     "code": 2,

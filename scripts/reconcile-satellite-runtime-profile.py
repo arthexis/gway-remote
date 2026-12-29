@@ -152,7 +152,7 @@ def live_package():
 
 def node_reconcile(node, revision, *, apply):
     from gway_remote.node_exec_identity import selected_user
-    from gway_remote.node_exec_profile_policy import allowed_profiles, enable_standard
+    from gway_remote.node_exec_profile_policy import allowed_profiles
     from gway_remote.node_exec_worker import configured_max_active, profile_memory_capacity, memory_delegated
     require_node(node, socket.gethostname().split(".", 1)[0])
     previous = live_package()
@@ -174,6 +174,7 @@ def node_reconcile(node, revision, *, apply):
                "selected_user": user, "standard_already_enabled": "standard" in profiles}
     if not apply:
         return {"phase": "node-plan", **summary}
+    require_standard(profiles)
     installer = SOURCE / "scripts/install-package-archive.py"
     installed = json.loads(run(
         ["/usr/bin/python3", "-I", "-B", str(installer), "--source", str(SOURCE),
@@ -185,7 +186,7 @@ def node_reconcile(node, revision, *, apply):
         raise RuntimeError("charging services or relay/identity changed during maintenance")
     run(["/usr/bin/python3", "-I", "-B", str(SOURCE / "scripts/verify-exec-relay-policy.py"),
          "--user", user])
-    changed = enable_standard(node)
+    require_standard(allowed_profiles(node))
     request = request_for(node)
     reply = run_as(user, actual,
                    "from gway_remote.node_exec_protocol import serve_one;"
@@ -193,15 +194,19 @@ def node_reconcile(node, revision, *, apply):
                    request)
     capability = verify_capability(reply, request)
     if fingerprint() != before:
-        raise RuntimeError("charging services or relay/identity changed during policy opt-in")
+        raise RuntimeError("charging services or relay/identity changed during capability verification")
     return {"phase": "node-applied", **summary, "package": actual.name,
-            "package_changed": installed["changed"], "policy_changed": changed,
+            "package_changed": installed["changed"], "policy_changed": False,
             "local_capability": capability, "gateway_verified": False}
 
 
-def gateway_reconcile(node, revision):
+def require_standard(profiles):
+    if type(profiles) is not dict or profiles.get("standard") != 300:
+        raise PermissionError("existing standard profile required")
+
+
+def gateway_reconcile(node, revision, *, preflight=False):
     from gway_remote.managed_satellite import _gateway_probe_source
-    from gway_remote.node_exec_profile_policy import enable_standard
     if node not in NODES or re.fullmatch(r"gway-[0-9]+", socket.gethostname().split(".", 1)[0]):
         raise PermissionError("gateway-local owner operation required")
     run(["systemctl", "is-active", "--quiet", "gway-mcp-gateway.service"])
@@ -211,6 +216,22 @@ def gateway_reconcile(node, revision):
     active = _gateway_probe_source()
     if active.name != revision:
         raise RuntimeError("gateway has not activated the reviewed revision")
+    def check_current():
+        effective = run_as(user, active,
+                           "from gway_remote.watchtower_exec_service import configured_transports;"
+                           "from gway_remote.node_registry_inventory import require_execution;"
+                           "from gway_remote.node_exec_profile_policy import allowed_profiles;"
+                           "node=json.load(sys.stdin);"
+                           "require_execution(node, configured_transports()[node].node);"
+                           "print(json.dumps(allowed_profiles(node)))", node)
+        if _gateway_probe_source() != active:
+            raise RuntimeError("gateway runtime changed during policy verification")
+        require_standard(effective)
+
+    check_current()
+    if preflight:
+        return {"phase": "gateway-plan", "node": node, "revision": revision,
+                "policy_changed": False, "gateway_verified": False}
     request = request_for(node)
     reply = run_as(user, active,
                    "from gway_remote.watchtower_exec_service import configured_transports;"
@@ -222,27 +243,22 @@ def gateway_reconcile(node, revision):
     capability = verify_capability(reply, request)
     if _gateway_probe_source() != active:
         raise RuntimeError("gateway runtime changed during capability probe")
-    changed = enable_standard(node)
-    effective = run_as(user, active,
-                       "from gway_remote.node_exec_profile_policy import allowed_profiles;"
-                       "print(json.dumps(allowed_profiles(json.load(sys.stdin))))", node)
-    if effective.get("standard") != 300:
-        raise RuntimeError("effective gateway policy did not admit standard")
+    check_current()
     return {"phase": "gateway-applied", "node": node, "revision": revision,
-            "gateway_runtime": active.name, "policy_changed": changed,
+            "gateway_runtime": active.name, "policy_changed": False,
             "remote_capability": capability, "terminal_execution_verified": False}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("node-plan", "node-apply", "gateway-apply"))
+    parser.add_argument("phase", choices=("node-plan", "node-apply", "gateway-plan", "gateway-apply"))
     parser.add_argument("node", choices=NODES)
     parser.add_argument("revision")
     args = parser.parse_args()
     try:
         verify_source(args.revision)
-        if args.phase == "gateway-apply":
-            summary = gateway_reconcile(args.node, args.revision)
+        if args.phase in ("gateway-plan", "gateway-apply"):
+            summary = gateway_reconcile(args.node, args.revision, preflight=args.phase == "gateway-plan")
         else:
             summary = node_reconcile(args.node, args.revision, apply=args.phase == "node-apply")
         print(json.dumps(summary, sort_keys=True))

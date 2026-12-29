@@ -1,4 +1,4 @@
-"""Bounded installer output under the appliance lock."""
+"""Bounded installer output in a dedicated component publishing process."""
 from contextlib import contextmanager
 import fcntl
 import os

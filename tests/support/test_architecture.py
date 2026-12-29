@@ -40,19 +40,6 @@ class TestArchitecture(unittest.TestCase):
                 self.assertFalse((ROOT / "gway_remote" / name).exists())
         self.assertNotIn("simulator", GROUPS)
 
-    def test_android_simulator_components_are_absent(self):
-        android = ROOT / "android/app/src"
-        retired = (
-            "main/java/com/arthexis/gwayremote/SimulatorControls.kt",
-            "main/java/com/arthexis/gwayremote/SimulatorActivitySummary.kt",
-            "main/java/com/arthexis/gwayremote/panels/SimulatorUnifiedPanel.kt",
-            "test/java/com/arthexis/gwayremote/SimulatorPanelMigrationTest.kt",
-            "test/java/com/arthexis/gwayremote/SimulatorPeerSelectionTest.kt",
-        )
-        for path in retired:
-            with self.subTest(path=path):
-                self.assertFalse((android / path).exists())
-
     def test_each_subsystem_has_discovered_tests(self):
         loader = unittest.TestLoader()
         for group in GROUPS:

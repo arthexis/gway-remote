@@ -93,6 +93,9 @@ def health():
 
 
 def systemctl(argv, **options):
+    if argv[0] == "/usr/bin/python3":
+        assert argv[2:] == ["/usr/local/libexec/gway-mcp-writer-policy", "--restore", "gateway", "link"]
+        return
     assert argv[0] == "/usr/bin/systemctl" and argv[1] in ("daemon-reload", "restart")
     assert stage.current_revision(prefix) == previous
     if argv[1] == "restart":
@@ -123,7 +126,8 @@ with stage.existing_deployment_lock(root / "deploy.lock", os.geteuid()):
                 directory = ".runtime-preparation-receipts" if record["phase"] == "prepared" else ".runtime-transition-receipts"
                 assert (prefix / directory / (hashlib.sha256(raw).hexdigest() + ".json")).read_bytes() == raw
             else:
-                assert calls.call_count == 3
+                assert calls.call_count == 4
+                assert calls.call_args_list[1].args[0][3] == "--restore"
                 receipt.assert_called_once_with(record["token"], "rollback_healthy")
             assert not journal.exists()
             assert not stage.reconcile_watchtower(prefix, units)
@@ -146,6 +150,7 @@ if mode == "recover":
     (root / "recovered").touch()
 PY
 stager="$PWD/scripts/stage-mcp-runtime.py"
+python3 -IB scripts/test-ansible-descendants.py
 # Run the real checkout and local Ansible handoff with a synthetic repository.
 # Any attempt to run a mutable checkout or the newer revision fails.
 source_root="$root/repo"
@@ -153,6 +158,9 @@ git init -q "$source_root"
 mkdir -p "$source_root/ansible/playbooks" "$source_root/scripts" \
     "$source_root/gway_remote" "$source_root/deploy/mcp-bearer"
 cp "$stager" "$source_root/scripts/stage-mcp-runtime.py"
+cp "$PWD/scripts/ansible_transaction.py" "$source_root/scripts/"
+# Exercise the same ancestry check against this isolated target's pointer.
+sed "s|/opt/gway-mcp/current|$root/active-backend|g" "$PWD/scripts/backend_publication.py" > "$source_root/scripts/backend_publication.py"
 cp "$PWD/gway_remote/release_artifacts.py" "$source_root/gway_remote/"
 touch "$source_root/gway_remote/__init__.py"
 cp "$PWD/gway_remote/node_exec_contract.py" "$source_root/gway_remote/"
@@ -210,6 +218,7 @@ YML
 git -C "$source_root" add .
 git -C "$source_root" -c user.name=Fixture -c user.email=test@example.invalid commit -qm reviewed
 revision=$(git -C "$source_root" rev-parse HEAD)
+ln -s "releases/$revision" "$root/active-backend"
 echo 'invalid playbook' > "$play"
 git -C "$source_root" -c user.name=Fixture -c user.email=test@example.invalid commit -qam subsequent
 cat > "$root/handoff.py" <<'PY'

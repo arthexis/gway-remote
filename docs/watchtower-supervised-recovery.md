@@ -39,7 +39,7 @@ remain available through the explicit operator recovery procedures.
 | Journal phase | Permitted recovery |
 | --- | --- |
 | Prepared | Prove the original pointer, releases, units, processes and loopback health. Compensate only same-token fences with exact membership. |
-| Compatible | Verify compatibility and absence of a primary fence. Restore the original runtime without freezing or thawing admission. |
+| Compatible | Verify compatibility and absence of a primary fence. If the original pointer and unit bytes are already selected, verify both live services and archive without restarting. Otherwise restore the original runtime without freezing or thawing admission. |
 | Frozen | Require the owned gate and drain evidence. Restore the previous pointer and unit bytes, restart both services and verify health before thaw. |
 | Verified | Recheck the selected revision and service evidence. Complete a pending owned thaw or confirm release without restarting or reacquiring a fence. |
 
@@ -49,6 +49,54 @@ The local stager archives exact journal bytes under their SHA-256 in
 contain ownership material and must remain private. Existing deployment
 diagnostics and request history are preserved. A failed verification leaves
 the journal for review or a later authorized reconciliation.
+
+## Pending journal during reviewed deployment
+
+The normal installer stages the reviewed recovery helper under the existing
+deployment lock. On a pending journal it releases that descriptor and starts
+the existing journal-conditioned unit synchronously. The unit takes the
+deployment and runtime locks and applies the phase-specific checks above.
+For a rollback it also retains the exact pre-rollback journal under its digest
+in the private .runtime-recovery-receipts directory. The existing completion
+and preparation archives still record the disposition.
+
+The installer resumes only after successful recovery, reacquiring the same
+lock inode, observing a clear journal and rechecking the reviewed publication.
+In the parallel lane, a changed runtime selection requires a new plan.
+Failure reports fixed checkpoints for the recovery invocation when available.
+Inspect the private recovery service log and retained journal through the
+authorized operator console. Do not retry an interrupted deployment.
+
+## Inspect a retained Watchtower transition
+
+Dispatch Deploy GWay Remote backend with mode inspect and the exact reviewed
+current main SHA. Hosted admission verifies the same PR and CI evidence as a
+deployment and disables both deployment lanes. The inspection runs only on
+the dedicated Watchtower runner. It acquires existing locks without creating
+them and never starts the recovery unit or opens a transition.
+
+Read the fixed JSON fields from the inspection step. The journal correlation
+is the SHA-256 of the private token. Stage results include the active pointer,
+journal selection, manifests, units, service processes, loopback health and
+matching fence ownership. This is observational evidence. An unavailable
+fence or blocked lock cannot establish a clear gate. The last invocation's
+fixed error vocabulary omits raw journal messages and tokens.
+
+Inspection also projects failed task labels from the last supervised
+deployment invocation. Labels must match static names in the reviewed
+Watchtower playbook tree. Dynamic or unfamiliar labels are omitted. The
+report preserves failure order, including failures before Ansible rescue took
+over, with bounded error codes. When the journal is absent, inspection can
+independently attest the active revision from the selected immutable files,
+both running processes and loopback health.
+
+If the inspected compatible journal still selects the healthy original
+runtime, mode finish-original takes its recovery_correlation from the
+inspection report. It runs only on Watchtower and uses the same exact
+revision and CI authorization. Under the existing locks, the stager checks
+the correlation, previous pointer, unit bytes, manifests, processes, health
+and absence of a fence. Any disagreement blocks the action. This mode never
+restarts services, switches the release or deploys to either host.
 
 ## Validation boundary
 

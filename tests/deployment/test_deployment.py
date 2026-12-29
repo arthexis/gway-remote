@@ -3,6 +3,8 @@ import io
 import json
 import pathlib
 import socket
+import stat
+from types import SimpleNamespace
 import tempfile
 import unittest
 import urllib.error
@@ -19,9 +21,26 @@ class DeploymentTests(unittest.TestCase):
         self.executable = self.root / "gway-remote"
         self.executable.write_text("old")
         self.executable.chmod(0o750)
-        self.sock = socket.socket(socket.AF_UNIX)
-        self.addCleanup(self.sock.close)
-        self.sock.bind(str(self.root / "bus"))
+        # This suite observes bus metadata only. Keep the native socket
+        # wherever available, including CI. Never open a service connection.
+        bus = self.root / "bus"
+        try:
+            sock = socket.socket(socket.AF_UNIX)
+        except PermissionError:
+            bus.touch()
+            original = pathlib.Path.stat
+
+            def metadata(path, *args, **kwargs):
+                info = original(path, *args, **kwargs)
+                if path == bus and info.st_ino == inode:
+                    return SimpleNamespace(st_mode=stat.S_IFSOCK | 0o600)
+                return info
+
+            inode = bus.stat().st_ino
+            self.enterContext(patch.object(pathlib.Path, "stat", metadata))
+        else:
+            self.addCleanup(sock.close)
+            sock.bind(str(bus))
         self.commands = []
         self.calls = []
         self.events = []
@@ -263,6 +282,14 @@ class DeploymentTests(unittest.TestCase):
     def test_missing_bus_fails_before_install(self):
         (self.root / "bus").unlink()
         with self.assertRaises(RuntimeError):
+            self.run_deploy()
+        self.assertEqual(self.calls, [])
+
+    def test_regular_file_is_not_a_bus(self):
+        fake = self.root / "regular"
+        fake.touch()
+        fake.replace(self.root / "bus")
+        with self.assertRaisesRegex(RuntimeError, "Systemd user bus unavailable"):
             self.run_deploy()
         self.assertEqual(self.calls, [])
 

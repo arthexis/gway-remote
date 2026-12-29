@@ -1,4 +1,4 @@
-"""Static Nginx and Android contracts for GitHub Health forwarding."""
+"""Static Nginx contracts for GitHub Health forwarding."""
 from pathlib import Path
 import unittest
 
@@ -13,10 +13,6 @@ class GitHubHealthProxyTests(unittest.TestCase):
             self.assertIn("limit_except GET", block)
             self.assertIn("proxy_pass http://10.90.0.2:8765/api/v1/github-health;", block)
             self.assertIn("proxy_set_header Authorization $http_authorization;", block)
-
-    def test_android_uses_the_proxied_api_route(self):
-        client = (ROOT / "android/app/src/main/java/com/arthexis/gwayremote/features/githubhealth/GitHubActivityAlerts.kt").read_text()
-        self.assertIn('request("/api/v1/github-health")', client)
 
 
 if __name__ == "__main__":

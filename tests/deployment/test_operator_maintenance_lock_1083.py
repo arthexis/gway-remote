@@ -226,7 +226,9 @@ with patch.object(pathlib.Path, "is_socket", return_value=True), patch.object(su
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("receipt", events)
-                    self.assertIn("mcp-converge", events)
+                    self.assertEqual(events.count("mcp-converge"), 1)
+                    self.assertLess(events.index("health"), events.index("cli-health"))
+                    self.assertLess(events.index("cli-health"), events.index("mcp-converge"))
                     self.assertNotIn("rollback", events)
                 with (home/".local/state/gway-remote/deploy.lock").open("r+") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

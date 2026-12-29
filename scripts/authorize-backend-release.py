@@ -23,6 +23,10 @@ def read(path):
 def authorize(env, checkout, get=read):
     target, requested = env.get("TARGET_SHA", ""), env.get("REQUESTED_SHA", "")
     attempt = env.get("GITHUB_RUN_ATTEMPT", "")
+    mode = env.get("REQUESTED_MODE", "deploy")
+    correlation = env.get("REQUESTED_CORRELATION", "")
+    require(mode in ("deploy", "inspect", "finish-original"))
+    require(bool(re.fullmatch("[0-9a-f]{64}", correlation)) if mode == "finish-original" else not correlation)
     require(env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_REPOSITORY") == REPO
             and env.get("GITHUB_ACTOR") == "arthexis"
@@ -48,7 +52,8 @@ def authorize(env, checkout, get=read):
     latest = max(rows, key=lambda item: (item["run_number"], item["run_attempt"]))
     require(latest["head_sha"] == head and latest["event"] == "pull_request"
             and latest["status"] == "completed" and latest["conclusion"] == "success")
-    return {"sha": target, "attempt": attempt, "deploy": "true", "watchtower_deploy": "true"}
+    enabled = "true" if mode == "deploy" else "false"
+    return {"sha": target, "attempt": attempt, "deploy": enabled, "watchtower_deploy": enabled}
 
 
 def main():

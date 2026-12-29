@@ -69,8 +69,9 @@ def register(subparsers, names):
         register_parser.add_argument("--json", action="store_true", help="machine-readable registration metadata")
         register_parser.add_argument("--all", action="store_true", help="include historical bootstrap sessions")
         register_parser.add_argument("--minutes", type=int, default=15)
-        register_parser.add_argument("--profile", choices=("ocpp-satellite", "ocpp-satellite-collector", "remote-only"),
+        register_parser.add_argument("--profile", choices=("ocpp-satellite", "ocpp-satellite-collector", "remote-only", "windows"),
                                      help="full satellite, Collector continuation, or managed remote-only bootstrap")
+        register_parser.add_argument("--windows-public-key", help="approved WireGuard public key for the Windows profile")
         register_parser.add_argument("--collector-config-stdin", action="store_true",
                                      help="import existing authorized forwarder TOML privately from stdin")
         register_parser.add_argument("--replace", action="store_true", help="issue a server-authorized replacement URL")
@@ -79,7 +80,8 @@ def register(subparsers, names):
         register_parser.add_argument("--settings", type=Path, default=Path("/etc/gway-remote/watchtower.json"))
     if "watchtower" in names:
         watchtower_parser = subparsers.add_parser("watchtower", help="Root-only Watchtower enrollment administration")
-        watchtower_parser.add_argument("action", choices=("serve", "invite", "register", "revoke", "revoke-bootstrap", "bootstrap-status", "status", "snapshot", "recover", "revoke-host", "rotate-host", "adopt", "attest", "relay-public-key"))
+        watchtower_parser.add_argument("action", choices=("resources", "serve", "invite", "register", "revoke", "revoke-bootstrap", "bootstrap-status", "status", "snapshot", "recover", "revoke-host", "rotate-host", "adopt", "attest", "relay-public-key"))
+        watchtower_parser.add_argument("--json", action="store_true", dest="resources_json")
         watchtower_parser.add_argument("node", nargs="?", help="node ID for adopt or attest")
         watchtower_parser.add_argument("--settings", type=Path, default=Path("/etc/gway-remote/watchtower.json"), help="root-owned Watchtower settings for adopt")
         watchtower_parser.add_argument("--ledger", help="root-owned SQLite enrollment ledger")
@@ -163,6 +165,8 @@ def dispatch(args, parser):
         try:
             if os.geteuid() != 0:
                 raise PermissionError("Watchtower registration requires root")
+            if getattr(args, "windows_public_key", None) and args.profile != "windows":
+                parser.error("--windows-public-key requires --profile windows")
             path = args.settings
             if path.is_symlink() or not path.is_file():
                 raise ValueError("Watchtower operator settings missing or unsafe")
@@ -244,6 +248,13 @@ def dispatch(args, parser):
                             ensure_staged_config(ledger, args.target)
                         except CollectorLookupUnavailable:
                             parser.exit(1, "gway-remote: Collector credential lookup unavailable\n")
+                if args.profile == "windows":
+                    from ..native_package import PROFILE
+                    if not sys.stdout.isatty() or not args.windows_public_key:
+                        parser.error("Windows registration requires a private console and --windows-public-key")
+                    print(ledger.register(args.target, minutes=args.minutes, public_url=settings["public_url"],
+                                          profile=PROFILE, windows_public_key=args.windows_public_key)["url"])
+                    return True
                 if args.profile == "ocpp-satellite-collector":
                     url = ledger.register_collector_continuation(
                         args.target, minutes=args.minutes, public_url=settings["public_url"],
@@ -341,6 +352,8 @@ def dispatch(args, parser):
             parser.exit(1, "gway-remote: local bearer administration unavailable: " + type(exc).__name__ + "\\n")
         return True
     if args.command == "watchtower":
+        if getattr(args, "resources_json", False) and args.action != "resources":
+            parser.error("--json requires resources")
         from ..watchtower_enrollment import Ledger, Provisioner, SubprocessWireGuard, serve
         from ..wireguard_enrollment_contract import DEVICE
         try:
@@ -355,6 +368,13 @@ def dispatch(args, parser):
                 return True
             if os.geteuid() != 0:
                 parser.exit(1, "gway-remote: Watchtower administration requires root or sudo\n")
+            if args.action == "resources":
+                if args.node is not None:
+                    parser.error("resources accepts no node")
+                from ..watchtower_status import snapshot, display
+                report = snapshot()
+                print(json.dumps(report) if args.resources_json else display(report))
+                return True
             if args.action == "relay-public-key":
                 if not args.node:
                     parser.error("watchtower relay-public-key requires a configured node")

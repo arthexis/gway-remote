@@ -13,6 +13,21 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(argv[-1], SHA)
         self.assertEqual(argv[0], "/usr/local/libexec/gway-deploy-ocpp-reports-gway-001")
 
+    def test_pilot_policy_and_executable_bindings(self):
+        from gway_remote.manual_deploy_policy import validate_deployment
+        repo = "arthexis/ocpp-reports"
+        for node in ("gway-001", "ocpp-abb-1"):
+            self.assertEqual(validate_deployment(repo, node, SHA),
+                             {"repository": repo, "node": node, "revision": SHA})
+            self.assertEqual(recipe_argv(repo, node, SHA),
+                             ["/usr/local/libexec/gway-deploy-ocpp-reports-" + node, SHA])
+            with self.assertRaises(ValueError):
+                recipe_argv(repo, node, "main")
+        for pair in ((repo, "gway-004"), ("arthexis/gway-remote", "gway-001")):
+            for check in (validate_deployment, recipe_argv):
+                with self.subTest(pair=pair, check=check), self.assertRaises(PermissionError):
+                    check(*pair, SHA)
+
     def test_no_arbitrary_shell_or_revision(self):
         for repo, node, sha in (
             ("arthexis/ocpp-csms", "gway-001", SHA),

@@ -3,7 +3,6 @@
 This is a transport-independent core. It MUST NOT be exposed over public
 HTTP without an authenticated MCP transport and operator authorization.
 """
-from .mcp_catalog import compose_catalog
 from .mcp_source_registry import compose_source_catalog
 from .mcp_source_stdio import call_source_tool, list_source_tools
 from .mcp_source_policy import classify_source_catalog
@@ -40,22 +39,18 @@ def configure_sources(registrations, approved_catalogs):
     _SOURCE_APPROVED = approved_catalogs
 
 
-def _live_source_catalogs():
-    """Discover current read-only tools from each already registered source.
+def _live_tools(registration):
+    """Revalidate one enabled source without caching declarations or scopes."""
+    try:
+        classified = classify_source_catalog(registration, list_source_tools(registration))
+    except (OSError, ValueError, RuntimeError, TimeoutError):
+        return []
+    return classified["read"] + classified["execute_required"]
 
-    Source registration (not tool enumeration) is the authorization boundary.
-    A failing source contributes no tools, without hiding built-in operations.
-    """
-    catalogs = {}
-    for registration in _SOURCE_REGISTRATIONS:
-        if not registration.enabled:
-            continue
-        try:
-            classified = classify_source_catalog(registration, list_source_tools(registration))
-            catalogs[registration.source_id] = classified["read"] + classified["execute_required"]
-        except (OSError, ValueError, RuntimeError, TimeoutError):
-            catalogs[registration.source_id] = []
-    return catalogs
+
+def _live_source_catalogs():
+    """List all enabled sources, isolating individual discovery failures."""
+    return {r.source_id: _live_tools(r) for r in _SOURCE_REGISTRATIONS if r.enabled}
 
 
 def source_status():
@@ -93,9 +88,9 @@ def call_tool(name, arguments, *, authorized_scope="read"):
             prefix = registration.source_id + "__"
             if registration.enabled and name.startswith(prefix):
                 short_name = name[len(prefix):]
-                approved = _live_source_catalogs().get(registration.source_id, ())
-                if any(tool.get("name") == short_name for tool in approved):
-                    declared = next(tool for tool in approved if tool["name"] == short_name)
+                declared = next((tool for tool in _live_tools(registration)
+                                 if tool["name"] == short_name), None)
+                if declared is not None:
                     if required_scope(declared) == "execute" and authorized_scope != "execute":
                         raise ValueError("mcp_execute_scope_required")
                     return call_source_tool(registration, short_name, arguments, declared,

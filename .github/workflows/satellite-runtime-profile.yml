@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       phase:
-        description: Read-only node plan, apply reviewed receiver upgrade, or independent gateway opt-in
+        description: Plan, apply with automatic gateway checks, or verify existing gateway policy only
         type: choice
         options: [node-plan, node-apply, gateway-apply]
         required: true
@@ -27,13 +27,13 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: gway-001-deployment
+  group: ${{ inputs.phase == 'node-plan' && format('observation-{0}', github.run_id) || inputs.phase == 'node-apply' && format('receiver-{0}', inputs.node) || format('profile-{0}', github.run_id) }}
   queue: max
   cancel-in-progress: false
 
 jobs:
   admission:
-    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.ref == 'refs/heads/main'
+    if: github.repository == 'arthexis/gway-remote' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -69,9 +69,36 @@ jobs:
           else
             test -z "$PLAN_RUN_ID"
           fi
-  satellite:
+  preflight:
     needs: admission
-    if: needs.admission.result == 'success' && inputs.node != 'gway-003' && (inputs.phase == 'node-plan' || inputs.phase == 'node-apply')
+    if: needs.admission.result == 'success' && inputs.phase == 'node-apply'
+    runs-on: [self-hosted, Linux, watchtower]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require current eligibility and existing gateway standard policy
+        shell: bash
+        env:
+          NODE: ${{ inputs.node }}
+          REVISION: ${{ inputs.reviewed_revision }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$REVISION" ]]
+          [[ "$(gh api repos/arthexis/gway-remote/branches/main --jq .commit.sha)" == "$REVISION" ]]
+          case "$NODE" in gway-002|gway-005) ;; *) exit 2 ;; esac
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          env -u GH_TOKEN sudo -n /bin/bash scripts/satellite-runtime-profile-root.sh gateway-plan "$NODE" "$REVISION"
+
+  satellite:
+    needs: [admission, preflight]
+    if: >-
+      !cancelled() && needs.admission.result == 'success' && inputs.node != 'gway-003' &&
+      ((inputs.phase == 'node-plan' && needs.preflight.result == 'skipped') ||
+       (inputs.phase == 'node-apply' && needs.preflight.result == 'success'))
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 25
     steps:
@@ -108,8 +135,11 @@ jobs:
           }
           env -u GH_TOKEN ssh "${ssh_args[@]}" "gway-receiver-profile $PHASE $NODE $REVISION" </dev/null
   gateway:
-    needs: admission
-    if: needs.admission.result == 'success' && inputs.phase == 'gateway-apply'
+    needs: [admission, satellite]
+    if: >-
+      !cancelled() && needs.admission.result == 'success' &&
+      ((inputs.phase == 'node-apply' && needs.satellite.result == 'success') ||
+       (inputs.phase == 'gateway-apply' && needs.satellite.result == 'skipped'))
     runs-on: [self-hosted, Linux, watchtower]
     timeout-minutes: 5
     steps:
@@ -117,7 +147,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify actual node profile via pinned protocol then enable only standard
+      - name: Verify existing standard profile via pinned protocol
         shell: bash
         env:
           NODE: ${{ inputs.node }}

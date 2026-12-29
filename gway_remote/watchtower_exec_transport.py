@@ -579,9 +579,19 @@ class PinnedNode:
     identity_file: Path
     host_key_sha256: str
     remote_user: str
+    windows_providers: bool = False
 
     def __post_init__(self):
-        validate_command(self.node, "true")
+        if type(self.windows_providers) is not bool:
+            raise ValueError("invalid Windows transport policy")
+        if self.windows_providers:
+            from .wireguard_enrollment_contract import DEVICE
+            if (type(self.node) is not str or not DEVICE.fullmatch(self.node)
+                    or len(self.node) > 15 or self.node == RELAY_ONLY_NODE
+                    or re.fullmatch(r"gway-[0-9]+", self.node)):
+                raise ValueError("invalid Windows provider node")
+        else:
+            validate_command(self.node, "true")
         try:
             address = ipaddress.ip_address(self.wireguard_address)
             if address.version != 4 or address not in ipaddress.ip_network("10.0.0.0/8"):
@@ -606,6 +616,14 @@ class PinnedNode:
                    and line.split()[0] == self.ssh_host_alias]
         if len(matches) != 1 or len(matches[0]) < 3:
             raise ValueError("missing or ambiguous pinned SSH host key")
+        if self.windows_providers:
+            # OpenSSH also accepts wildcard and hashed host entries. Keep
+            # Windows pins in single-key files so only the verified key fits.
+            entries = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
+            if (len(entries) != 1 or matches[0][1] != "ssh-ed25519"
+                    or self.ssh_host_alias != self.node
+                    or not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(self.known_hosts))):
+                raise ValueError("dedicated Windows SSH host pin required")
         algorithm, encoded = matches[0][1:3]
         if algorithm not in {"ssh-ed25519","ecdsa-sha2-nistp256","rsa-sha2-512","ssh-rsa"}:
             raise ValueError("unsupported SSH host key")
@@ -615,6 +633,10 @@ class PinnedNode:
             raise ValueError("invalid known_hosts key") from None
         if fingerprint != self.host_key_sha256:
             raise ValueError("host key fingerprint mismatch")
+
+
+class WindowsDeliveryUncertain(OSError):
+    """A Windows execute request was attempted without a verified reply."""
 
 
 class SSHTransportFailure(OSError):
@@ -631,8 +653,12 @@ class SSHTransport:
         self._run = run
 
     def invoke(self, payload, *, deadline=None):
-        from .agentops_coordination import OPS as COORDINATION_OPS
-        if type(payload) is not dict or payload.get("operation") not in {"power_summary","periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
+        windows = getattr(self.node, "windows_providers", False) is True
+        if windows:
+            from .native_receiver import validate_route
+            validate_route(payload, self.node.node)
+        from .node_exec_internal_wire import COORDINATION_OPS
+        if type(payload) is not dict or payload.get("operation") not in {"power_summary","periodic_health_submit","periodic_health_result","submit","result","runtime_profiles","submit_profile","result_profile","cancel_profile","health_probe_submit","health_probe_result","cancel","limits","lcd_sound_event","provider_list","provider_select","provider_select_tool","provider_call","provider_read","provider_owner_read","provider_owner_execute","file_read","file_upload","deployment_discovery","deployment_preview","deployment_status","deployment_run","workspace_inspect","feed_provision_status","feed_provision_install","probe_provision_status","probe_renewal_status","probe_provision_install","probe_provision_replace","observer_provision_status","observer_provision_install"} | set(COORDINATION_OPS):
             raise ValueError("invalid node operation")
         fields = {"power_summary":{"operation","node","request_id"},
                   "periodic_health_submit":{"operation","node","request_id"},
@@ -660,6 +686,7 @@ class SSHTransport:
                   "provider_select_tool":{"operation","node","request_id","providers","tool"},
                   "provider_call":{"operation","node","request_id","provider","tool","arguments"},
                   "provider_read":{"operation","node","request_id","provider","tool","arguments"},
+                  "file_upload":{"operation","node","request_id","key","upload"},
                   "file_read":{"operation","node","request_id","filename","offset"},
                   "workspace_inspect":{"operation","node","request_id","repository"},
                   "deployment_discovery":{"operation","node","request_id"},
@@ -692,7 +719,7 @@ class SSHTransport:
             from .periodic_health_contract import validate_probe
             validate_probe(self.node.node, payload["request_id"], submit=payload["operation"] == "periodic_health_submit")
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(raw) > (65536 if payload["operation"] in ("provider_call", "provider_read", "provider_owner_read", "provider_owner_execute") else 8192):
+        if len(raw) > (65536 if payload["operation"] in ("file_upload", "provider_call", "provider_read", "provider_owner_read", "provider_owner_execute") else 8192):
             raise ValueError("transport request too large")
         # Forced-command key on node must ignore all SSH_ORIGINAL_COMMAND values.
         argv = ["ssh","-F","/dev/null","-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
@@ -704,26 +731,18 @@ class SSHTransport:
                 "-i",str(self.node.identity_file),
                 "-l",self.node.remote_user,
                 self.node.wireguard_address, "gway-exec-protocol-v1"]
+        if windows:
+            argv[1:1] = ["-o", "GlobalKnownHostsFile=none", "-o", "UpdateHostKeys=no",
+                         "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ForwardAgent=no",
+                         "-o", "PreferredAuthentications=publickey"]
+        windows_write = windows and payload["operation"] == "provider_call"
         timeout = PROFILE_RPC_SECONDS if payload["operation"] in (
             "runtime_profiles", "submit_profile", "result_profile", "cancel_profile") else 15
         if payload["operation"] in ("provider_read", "provider_call"):
-            from .mcp_provider_deadlines import ssh_read_deadline
-
-            policy = ssh_read_deadline(payload.get("provider"), payload.get("tool"))
-            if policy is not None:
-                timeout = policy.ssh_seconds
+            from .mcp_provider_deadlines import ssh_timeout
+            timeout = ssh_timeout(payload["operation"], payload.get("provider"), payload.get("tool"))
         if payload['operation'] == 'observer_provision_install':
             timeout = 70
-        # The node's 30s PDF stdio budget includes initialization; allow
-        # additional declaration discovery and SSH transport margin.
-        if (payload["operation"] in ("provider_call", "provider_read")
-                and payload.get("provider") == "odoo"
-                and payload.get("tool") == "quotation_pdf"):
-            timeout = 45
-        if (payload["operation"] == "provider_call" and payload.get("provider") == "android"
-                and payload.get("tool") == "scenario_run"):
-            from .android_execution_contract import SSH_SECONDS
-            timeout = SSH_SECONDS
         from .mcp_provider_delivery import (
             MAX_REPLY_BYTES, NodeReplyTooLarge, ProviderSSHExit, gateway_receipt,
             reply_limit, reply_state, reviewed_operation, ssh_hint,
@@ -748,6 +767,8 @@ class SSHTransport:
             else:
                 completed = run_ssh(self.node, payload["operation"], argv, self._run, **options)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if windows_write:
+                raise WindowsDeliveryUncertain("outcome_unknown") from None
             if reviewed_operation(payload) is not None:
                 if isinstance(exc, subprocess.CalledProcessError):
                     failure = ProviderSSHExit(self.node.node, payload["request_id"],
@@ -777,7 +798,19 @@ class SSHTransport:
             limit = reply_limit(payload)
             if size > limit:
                 raise NodeReplyTooLarge(size, limit)
-            result = json.loads(completed.stdout)
+            if windows:
+                from .mcp_provider_delivery import _unique_object
+                result = json.loads(completed.stdout, object_pairs_hook=_unique_object)
+                if (type(result) is not dict or set(result) != {"node", "request_id", "result"}
+                        or type(result["result"]) is not dict):
+                    raise ValueError("invalid Windows reply")
+                if payload["operation"] in ("provider_read", "provider_call"):
+                    observed = result["result"]
+                    if (type(observed.get("content")) is not list or not observed["content"]
+                            or type(observed.get("isError", False)) is not bool):
+                        raise ValueError("missing Windows provider result")
+            else:
+                result = json.loads(completed.stdout)
             if (type(result) is not dict or result.get("request_id") != payload["request_id"]
                     or result.get("node") != self.node.node):
                 raise ValueError("incorrect node response identity")
@@ -787,8 +820,10 @@ class SSHTransport:
                 if set(result) != {"node", "request_id", "result"}:
                     raise NodeReplyTooLarge(size, MAX_REPLY_BYTES)
                 validate_capture_image(result["result"])
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             gateway_receipt(payload, "ssh_reply_invalid", delivery_started)
+            if windows_write:
+                raise WindowsDeliveryUncertain("outcome_unknown") from None
             raise
         gateway_receipt(payload, "ssh_reply_verified", delivery_started)
         return result

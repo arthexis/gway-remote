@@ -68,3 +68,29 @@ forwarding (including the backend call). It excludes node labels, caller,
 tool, RPC ID, and arguments, and a skipped phase is null, not zero. Neither
 metric measures raw SSH RTT or implies a latency improvement. Compare
 against the same end-to-end test with concurrency 1/2/4/8.
+
+### Diagnose a manual preflight before handoff
+
+Use the existing request ID, target, reviewed revision, timestamps, exit
+status and both output streams. Inspect them privately. Record only the
+request ID, revision and fixed stage and result labels in the report.
+Do not reproduce command lines, tokens, environment values or raw logs.
+
+| Stage | Evidence to check | Result to record |
+| --- | --- | --- |
+| Target | Recorded host and execution identity match the approved request | match, mismatch or unknown |
+| Health | Existing service or job query exit status and output | idle, busy or unreadable |
+| Handoff | Wrapper completion and the operator lock acquisition message | reached, stopped or unknown |
+| Revision | Manual main and CI checks for the exact revision | verified, rejected or unknown |
+| Attempt | Appliance journal entry and installer receipt for that revision | started, failed, succeeded or unknown |
+
+An empty query result establishes idle only when the query succeeded and
+covered the intended scope. A missing marker does not establish success.
+Do not infer the failing stage from nearby service events or unrelated
+process names. This checklist adds no reservation or execution gate.
+
+The operator lock message precedes manual revision checks. A started attempt
+is written before installer invocation. Compare the attempt with the active
+revision and staging evidence. Preserve failed and partial records. If the
+last stage or its effects remain unclear, record unknown and reconcile before
+any further dispatch. This diagnostic procedure never initiates a deployment.

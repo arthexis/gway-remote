@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-from gway_remote.android_release_candidate import RepositoryCandidate
+from gway_remote.android_release_candidate import CandidateLedger, RepositoryCandidate
 from gway_remote import android_rc_external_promotion as p
 
 
@@ -33,6 +33,8 @@ class ExternalPromotionTests(unittest.TestCase):
         self.ledger = Mock()
         self.ledger.read.side_effect = lambda _: dict(self.state)
         self.ledger.record.side_effect = lambda _,stage,ev: self.state.update({stage:ev})
+        self.ledger.db.execute.return_value.fetchall.return_value = []
+        self.ledger.encode.side_effect = CandidateLedger.encode
         self.gate = Mock(OWNER="arthexis")
         self.writes = []
 
@@ -121,6 +123,70 @@ class ExternalPromotionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"publication_intent_uncertain"):
                 self.publish()
             self.assertEqual(self.writes.count("create"),1)
+
+    def test_resume_requires_exact_pre_send_checkpoint(self):
+        store = CandidateLedger(self.root/"ledger.sqlite")
+        self.addCleanup(store.close)
+        store.allocate(self.c, published_version=819, installed_version=819)
+        state = dict(approved=self.approved, accepted=self.approved)
+        self.assertFalse(p.may_resume_before_draft(store,state,self.approved))
+        p.record_draft_intent(store,self.approved,p.DRAFT_READY)
+        self.assertTrue(p.may_resume_before_draft(store,state,self.approved))
+        self.assertFalse(p.may_resume_before_draft(store,dict(state, published={}),self.approved))
+        changed = dict(self.approved, approval_run=62)
+        with self.assertRaisesRegex(ValueError,"external_draft_checkpoint_conflict"):
+            p.may_resume_before_draft(store,dict(approved=changed,accepted=changed),changed)
+        p.record_draft_intent(store,self.approved,p.DRAFT_SEND)
+        self.assertFalse(p.may_resume_before_draft(store,state,self.approved))
+        self.assertFalse(p.may_resume_before_draft(store,dict(state, accepted={}),self.approved))
+
+    def test_audited_831_does_not_admit_different_evidence_or_a_replayed_send(self):
+        plan = dict(p.OBSERVED_NO_SEND_831)
+        state = dict(approved=plan, accepted=plan)
+        self.assertTrue(p.may_resume_before_draft(self.ledger,state,plan))
+        for key, value in (("apk_sha256","0"*64),("approval_run",1),("source_tree","0"*40),
+                           ("destination",p.LEGACY),("publication_revision","0"*40)):
+            changed = dict(plan, **{key:value})
+            with self.subTest(key=key):
+                self.assertFalse(p.may_resume_before_draft(
+                    self.ledger,dict(approved=changed,accepted=changed),changed))
+        self.ledger.db.execute.return_value.fetchall.return_value = [(CandidateLedger.encode(plan),None)]
+        self.assertFalse(p.may_resume_before_draft(self.ledger,state,plan))
+
+    def test_draft_send_stays_fenced_after_uncertain_create(self):
+        store = CandidateLedger(self.root/"ledger.sqlite")
+        self.addCleanup(store.close)
+        store.allocate(self.c,published_version=819,installed_version=819)
+        self.ledger.db = store.db
+        def gh(*args):
+            if "matching-refs" in args[1]:
+                return "[]"
+            if args[:2] == ("release","create"):
+                self.writes.append("create")
+                raise OSError("connection lost after send")
+            raise AssertionError(args)
+        self.gate.gh.side_effect = gh
+        # Main can move after approval and before the first network mutation.
+        with patch.object(p,"verify_approval"), patch.object(p,"preflight",side_effect=[
+                (self.plan,None),ValueError("external_promotion_main_moved")]):
+            with self.assertRaisesRegex(ValueError,"external_promotion_main_moved"):
+                self.publish()
+        self.assertEqual(self.writes,[])
+        self.assertTrue(p.may_resume_before_draft(self.ledger,self.state,self.approved))
+        with patch.object(p,"verify_approval"), patch.object(p,"preflight",side_effect=lambda *a:(dict(self.plan),None)):
+            with self.assertRaisesRegex(OSError,"connection lost"):
+                self.publish()
+            with self.assertRaisesRegex(ValueError,"publication_intent_uncertain"):
+                self.publish()
+        self.assertEqual(self.writes,["create"])
+
+    def test_existing_tag_in_either_repository_blocks_create(self):
+        for collision in (p.LEGACY,p.EXTRACTED):
+            with self.subTest(repository=collision):
+                self.gate.gh.side_effect = lambda _, path: json.dumps(
+                    [{"ref":"refs/tags/"+self.tag}] if path.startswith(f"repos/{collision}/") else [])
+                with self.assertRaisesRegex(ValueError,"external_draft_tag_already_present"):
+                    p.verify_no_draft_tag(self.gate,self.approved)
 
     def test_release_metadata_and_digest_are_exact(self):
         row=self.release()
@@ -219,6 +285,21 @@ class ExternalPromotionTests(unittest.TestCase):
             channel.return_value = None
             with self.assertRaisesRegex(ValueError,"publication_repair_requires_existing_release"):
                 preflight()
+            def draft_checkpoint(sql, args=()):
+                if "MAX(version)" in sql:
+                    return Mock(fetchone=Mock(return_value=(820,)))
+                self.assertIn("dispatch_intent",sql)
+                rows = [(CandidateLedger.encode(self.approved),None)] if args[1] == p.DRAFT_READY else []
+                return Mock(fetchall=Mock(return_value=rows))
+            def refs(*args):
+                if "matching-refs" in args[1]:
+                    return "[]"
+                return json.dumps({"full_name":p.LEGACY,"id":p.SigningBackend.REPOSITORY_ID})
+            with patch.object(self.ledger.db.execute,"side_effect",draft_checkpoint), \
+                    patch.object(self.gate.gh,"side_effect",refs):
+                approved_plan, missing_release = preflight()
+                self.assertEqual(approved_plan,self.plan)
+                self.assertIsNone(missing_release)
             channel.return_value = dict(self.release(),body="wrong approval")
             with self.assertRaisesRegex(ValueError,"external_release_notes_mismatch"):
                 preflight()
@@ -328,7 +409,7 @@ class ExternalPromotionTests(unittest.TestCase):
             self.assertEqual(self.state["published"], result)
             self.assertEqual(self.writes, ["draft-download", "publish", "public-download", "public-download"])
             binding.assert_called_with(self.ledger,self.c,repo,self.plan["publication_revision"])
-            approval.assert_called_with(self.approved,self.gate,61)
+            approval.assert_called_with(self.plan,self.gate,61)
             self.assertEqual(self.publish(revision=revision), result)
             self.assertEqual(self.writes.count("publish"), 1)
             self.rows.clear()

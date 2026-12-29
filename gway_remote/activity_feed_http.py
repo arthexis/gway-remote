@@ -119,7 +119,9 @@ class ActivityFeedAPI:
                 or grant["enabled"] is not True or event["source"] != grant["source"]
                 or not _allowed(event["data"].get("node"), grant["nodes"])
                 or not _allowed(event["data"].get("repository"), grant["repositories"])
-                or not _allowed(event["type"], grant["types"])):
+                or not _allowed(event["type"], grant["types"])
+                or (event["type"] == "notification.requested"
+                    and event["data"]["category"] != "notification")):
             raise PermissionError("producer not authorized")
         record, inserted = self.store.append(event, producer=principal, allowed_source=grant["source"])
         return (201 if inserted else 200), _public(record)

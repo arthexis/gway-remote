@@ -41,15 +41,7 @@ class AuthorizedExecution:
     def _current_eligibility(self, node):
         """Fail closed against the root-published current enrollment projection."""
         pinned = pinned_transport(self.relay.transport, node).node
-        inventory = node_registry_inventory.load()
-        rows = [r for r in inventory["nodes"] if r["node"] == node]
-        if (len(rows) != 1 or node != pinned.node or
-                rows[0]["registered"] is not True or
-                rows[0]["identity_verified"] is not True or
-                rows[0]["execute_eligible"] is not True or
-                rows[0]["reachable"] != "reachable" or
-                rows[0]["address"] != pinned.wireguard_address):
-            raise PermissionError("current enrolled execution eligibility denied")
+        node_registry_inventory.require_execution(node, pinned)
 
     def _check_start_eligibility(self, node, request_id, principal):
         try:

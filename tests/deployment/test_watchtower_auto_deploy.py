@@ -174,14 +174,25 @@ timeout() {
     shift
     "$@"
 }
+systemctl() {
+    [ "$*" = "show -p InvocationID --value gway-mcp-boot-reconciliation.service" ] || exit 93
+    printf '%032d\n' 1
+}
 sudo() {
     [ "$1" = -n ] || exit 82
     if [ "$2" = /usr/bin/journalctl ]; then
+        if [ "$MODE" = recovery-failed ]; then
+            case "$*" in *"_SYSTEMD_INVOCATION_ID=00000000000000000000000000000001"*) ;; *) exit 94;; esac
+            echo 'watchtower_recovery_phase frozen'
+            echo 'watchtower_recovery_phase frozen sensitive fixture'
+            echo 'private fixture output'
+            return 0
+        fi
         if [ "$MODE" = compatible ]; then
             printf '    "msg": "gway_mcp_compatible %s %s"\n' "$attempt" "$SHA"
             return 0
         fi
-        if [ "$MODE" = success ]; then
+        if [ "$MODE" = success ] || [ "$MODE" = recovered ]; then
             printf '    "msg": "gway_mcp_compatible %s %s"\n' "$attempt" "wrong" "stale" "$SHA"
             echo "private fixture output"
             return 0
@@ -194,6 +205,20 @@ sudo() {
             "private fixture output"
         return 0
     fi
+    if [ "$2" = /usr/bin/systemctl ]; then
+        [ "$*" = "-n /usr/bin/systemctl start gway-mcp-boot-reconciliation.service" ] || exit 90
+        flock -n "$lock" true || exit 91
+        echo recovery
+        case "$MODE" in
+            recovery-failed) return 1 ;;
+            recovery-retained) return 0 ;;
+            recovery-replaced) mv "$lock" "$lock.old"; (umask 077; : > "$lock") ;;
+            recovered) ;;
+            *) exit 92 ;;
+        esac
+        rm "$HOME/runtime/.runtime-transition.json"
+        return 0
+    fi
     [ "$2" = /usr/bin/systemd-run ] || exit 82
     case "$*" in
         *"--supervised-deploy --source $HOME/source --revision $SHA") ;;
@@ -204,7 +229,7 @@ sudo() {
     if [ "$MODE" = failed ]; then return 42; fi
     if [ "$MODE" = interrupted ]; then touch "$HOME/runtime/.runtime-transition.json"; fi
     if [ "$MODE" = replaced ]; then mv "$lock" "$lock.old"; (umask 077; : > "$lock"); fi
-    if [ "$MODE" != wrong ]; then ln -s "releases/$SHA" "$HOME/runtime/current"; fi
+    if [ "$MODE" != wrong ]; then ln -sfn "releases/$SHA" "$HOME/runtime/current"; fi
 }
 lock="$HOME/.local/state/gway-remote/deploy.lock"
 (umask 077; : > "$lock")
@@ -216,7 +241,12 @@ check_locked
 echo continued
 """
         for mode, code, output in [
-            ("pending", 3, []),
+            ("recovery-failed", 3, ["prepare", "recovery"]),
+            ("recovery-retained", 3, ["prepare", "recovery"]),
+            ("recovery-replaced", 3, ["prepare", "recovery"]),
+            ("recovered", 0, ["prepare", "recovery", "publication",
+                              "Watchtower recovery verified; continuing reviewed deployment",
+                              "transaction", "watchtower_compatible_archived=unobserved", "continued"]),
             ("failed", 42, ["prepare", "transaction"]),
             ("wrong", 3, ["prepare", "transaction"]),
             ("interrupted", 3, ["prepare", "transaction"]),
@@ -228,8 +258,11 @@ echo continued
                 root = Path(tmp)
                 (root / ".local/state/gway-remote").mkdir(parents=True)
                 (root / "runtime").mkdir()
-                if mode == "pending":
-                    (root / "runtime/.runtime-transition.json").touch()
+                if mode.startswith("recovery-") or mode == "recovered":
+                    (root / "runtime/.runtime-transition.json").write_text("private fixture")
+                    (root / "runtime/current").symlink_to("releases/previous")
+                    (root / "source/scripts").mkdir(parents=True)
+                    (root / "source/scripts/backend_publication.py").write_text("print('publication')")
                 play = root / "ansible-playbook"
                 play.write_text("""#!/bin/sh
 set -eu
@@ -243,6 +276,10 @@ echo prepare
                                         "MODE": mode, "PATH": tmp + ":/usr/bin:/bin"})
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), output)
+                if mode == "recovery-failed":
+                    self.assertIn("watchtower_recovery_phase frozen\n", result.stderr)
+                    self.assertNotIn("fixture", result.stderr)
+                    self.assertEqual((root / "runtime/.runtime-transition.json").read_text(), "private fixture")
                 if mode == "failed":
                     self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} ansible")
                     self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} cleanup")

@@ -4,8 +4,9 @@ This module does not launch processes, load configuration, or change live tool
 discovery. Only an operator-provisioned, release-pinned registry may use it.
 """
 from dataclasses import dataclass
+import os
 import re
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 
 from .mcp_catalog import ToolCatalogError, compose_catalog
 
@@ -29,11 +30,17 @@ class SourceRegistration:
             raise ValueError("invalid source id")
         if not isinstance(self.revision, str) or not _SHA.fullmatch(self.revision):
             raise ValueError("source revision must be pinned to a full SHA")
-        if not isinstance(self.executable, str) or not self.executable.startswith("/"):
-            raise ValueError("source executable must be absolute")
-        path = PurePosixPath(self.executable)
-        if ".." in self.executable.split("/") or str(path) != self.executable or self.executable == "/":
-            raise ValueError("unsafe executable path")
+        if os.name == "nt" and self.source_id == "tabletop":
+            path = PureWindowsPath(self.executable)
+            if (not path.is_absolute() or len(path.drive) != 2 or ".." in path.parts
+                    or path.suffix.lower() != ".exe" or str(path) != self.executable):
+                raise ValueError("unsafe executable path")
+        else:
+            if not isinstance(self.executable, str) or not self.executable.startswith("/"):
+                raise ValueError("source executable must be absolute")
+            path = PurePosixPath(self.executable)
+            if ".." in self.executable.split("/") or str(path) != self.executable or self.executable == "/":
+                raise ValueError("unsafe executable path")
         if type(self.argv) is not tuple or not self.argv or any(
             type(arg) is not str or not arg or "\x00" in arg for arg in self.argv
         ) or self.argv[0] != self.executable:

@@ -40,8 +40,12 @@ def register(subparsers, names, tasks):
 
 def dispatch(args, parser, *, run_task):
     if args.command == "run":
-        from ..deployment_policy import require_local_deployment
-        require_local_deployment(args.repository)
+        # Deployments validate the task/repository pair in run(), then
+        # manual_execute checks the protected inventory before any lookup.
+        # Health has no manual_execute step. Preserve its separate gate.
+        if args.task == "system-health":
+            from ..deployment_policy import require_local_deployment
+            require_local_deployment(args.repository)
         try:
             run_task(args.task, args.repository, args.sha)
         except (ValueError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:

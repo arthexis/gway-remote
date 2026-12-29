@@ -48,9 +48,16 @@ class BearerTests(unittest.TestCase):
             self.reg.issue(lifetime=1)
 
     def test_secure_mode(self):
-        self.reg.issue()
-        self.assertEqual(self.db.stat().st_mode & 0o777, 0o640)
-        self.assertEqual(self.db.parent.stat().st_mode & 0o777, 0o750)
+        for mask, mode in ((0o022, 0o750), (0o077, 0o700)):
+            with self.subTest(mask=mask):
+                path = Path(self.temp.name) / str(mask) / "creds.sqlite3"
+                previous = os.umask(mask)
+                try:
+                    BearerRegistry(path).issue()
+                finally:
+                    os.umask(previous)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+                self.assertEqual(path.parent.stat().st_mode & 0o777, mode)
 
 if __name__ == "__main__":
     unittest.main()

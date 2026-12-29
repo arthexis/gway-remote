@@ -35,6 +35,13 @@ def log_filename(name, sha):
     return f"{stamp}-{name}-{sha[:12].lower()}.log"
 
 
+def matches_attempt(filename, component, sha):
+    return (isinstance(filename, str) and component in NAMES and isinstance(sha, str)
+            and re.fullmatch(r"[a-f0-9]{40}", sha) is not None
+            and re.fullmatch(r"[0-9]{8}T[0-9]{12}Z-" + re.escape(component)
+                             + "-" + sha[:12] + r"\.log", filename) is not None)
+
+
 def artifact(folder, filename):
     """Resolve new bounded evidence or the original private file."""
     folder = Path(folder)
@@ -74,9 +81,7 @@ def _receipts(directory, name=None):
             continue
         filename = row.get("log")
         sha = row["sha"]
-        if (isinstance(filename, str) and re.fullmatch(r"[a-f0-9]{40}", sha)
-                and re.fullmatch(r"[0-9]{8}T[0-9]{12}Z-" + re.escape(component)
-                                 + "-" + sha[:12] + r"\.log", filename)):
+        if matches_attempt(filename, component, sha):
             state = row.get("status", "unknown")
             error = sanitize(str(row.get("error", "")))[:500]
             receipts[filename] = f"{component} {sha} {state} {error}".rstrip()
@@ -121,3 +126,4 @@ def export_log(source, destination):
     if truncated:
         text += "\n[TRUNCATED: log exceeded 2 MiB]\n"
     Path(destination).write_text(text, encoding="utf-8")
+    return text
