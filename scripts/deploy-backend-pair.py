@@ -60,7 +60,8 @@ def manual_plan():
     """Multiple queued merges have no trustworthy push baseline; use sequential."""
     head = os.environ["GITHUB_SHA"]
     if (not SHA.fullmatch(head) or head == "0" * 40
-            or os.environ["WATCHTOWER_DEPLOY"] != "true"
+            or (os.environ.get("REQUESTED_MODE", "deploy"), os.environ["WATCHTOWER_DEPLOY"])
+            not in (("deploy", "true"), ("deploy-gway-001-only", "false"))
             or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != head):
         raise SystemExit("invalid deployment identity")
     if first_activation():

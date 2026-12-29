@@ -13,6 +13,18 @@ if [ "$(hostname -s)" = gway-001 ] || [ "${RUNNER_NAME:-}" = gway-001 ]; then
   python3 -IB gway_remote/canary_deploy.py
 fi
 python3 -IB scripts/backend_publication.py controller "$GITHUB_SHA"
+scoped=false
+if [[ -n "${GITHUB_ACTIONS:-}" || -n "${REQUESTED_MODE:-}" ]]; then
+  case "${REQUESTED_MODE:-}:${LOCAL_DEPLOY:-}:${WATCHTOWER_DEPLOY:-}" in
+    deploy:true:true) ;;
+    deploy-gway-001-only:true:false)
+      scoped=true
+      [[ "$(hostname -s)" == gway-001 && "$(id -un)" == arthe ]]
+      python3 -IB scripts/controller_scope.py before
+      ;;
+    *) echo "Deployment scope mismatch" >&2; exit 2 ;;
+  esac
+fi
 # Watchtower has its own supervised lock handoff, not the retained 001 path.
 if [ "${GWAY_REMOTE_SKIP_MCP:-0}" != "1" ] &&
    [ -f /etc/gway-mcp-gateway/link.env ] &&
@@ -63,3 +75,6 @@ if json.loads(status.stdout).get("schema") != "gway-remote/status/v1":
 run("ansible-playbook", "ansible/playbooks/gway001-mcp-runtime.yml", "-i", "localhost,", "-c", "local",
     "-e", "mcp_target_sha=" + os.environ["GITHUB_SHA"])
 PY
+if [[ "$scoped" == true ]]; then
+  python3 -IB scripts/controller_scope.py after
+fi

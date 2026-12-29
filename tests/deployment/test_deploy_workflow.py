@@ -56,7 +56,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
                "GITHUB_REPOSITORY": "arthexis/gway-remote", "GITHUB_ACTOR": "arthexis",
                "GITHUB_TRIGGERING_ACTOR": "arthexis"}
-        rows = {"branches/main": {"commit": {"sha": sha}},
+        rows = {"branches/main": {"protected": True, "commit": {"sha": sha}},
                 f"commits/{sha}/pulls?per_page=100": [
                     {"merge_commit_sha": sha, "merged_at": "yes", "base": {"ref": "main"}, "head": {"sha": head}}],
                 f"git/commits/{sha}": {"tree": {"sha": "c"*40}},
@@ -67,6 +67,26 @@ class DeploymentWorkflowTests(unittest.TestCase):
                          "status": "completed", "conclusion": "success"}]}}
         self.assertEqual(authorize(env, sha, rows.__getitem__),
                          {"sha": sha, "attempt": "1", "deploy": "true", "watchtower_deploy": "true"})
+        from unittest.mock import patch
+        scoped = {**env, "REQUESTED_MODE": "deploy-gway-001-only", "INSPECTION_RUN": "123"}
+        with patch.dict(authorize.__globals__, inspection=lambda run, target, get, now: "1234"):
+            self.assertEqual(authorize(scoped, sha, rows.__getitem__),
+                             {"sha": sha, "attempt": "1", "deploy": "true",
+                              "watchtower_deploy": "false", "inspected_at": "1234"})
+        with self.assertRaises(ValueError):
+            authorize({**env, "REQUESTED_MODE": "deploy-gway-001-only"}, sha, rows.__getitem__)
+        with self.assertRaises(ValueError):
+            authorize({**env, "INSPECTION_RUN": "123"}, sha, rows.__getitem__)
+        for protected in (None, False, "true"):
+            branch = {"commit": {"sha": sha}, "protected": protected}
+            with self.assertRaises(ValueError):
+                authorize({**env, "REQUESTED_MODE": "deploy-gway-001-only"}, sha,
+                          {**rows, "branches/main": branch}.__getitem__)
+        for invalid in ({"REQUESTED_MODE": "deploy-gway-004-only"}, {"GITHUB_ACTOR": "other"},
+                        {"GITHUB_TRIGGERING_ACTOR": "other"}, {"REQUESTED_SHA": head},
+                        {"GITHUB_RUN_ATTEMPT": "0"}, {"REQUESTED_CORRELATION": "d" * 64}):
+            with self.assertRaises(ValueError):
+                authorize({**env, "REQUESTED_MODE": "deploy-gway-001-only", **invalid}, sha, rows.__getitem__)
         self.assertEqual(authorize({**env, "REQUESTED_MODE": "inspect"}, sha, rows.__getitem__),
                          {"sha": sha, "attempt": "1", "deploy": "false", "watchtower_deploy": "false"})
         self.assertEqual(authorize({**env, "REQUESTED_MODE": "finish-original",

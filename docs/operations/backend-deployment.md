@@ -431,3 +431,64 @@ existing freeze and thaw transactions still check ownership and active
 reservations under the writer lock. Never infer permission to thaw from a
 read or clear a retained claim. Ordinary compatible updates use primary-only
 ownership checks and do not exercise this auxiliary path.
+
+## Explicit gway-001 maintenance
+
+The optional `deploy-gway-001-only` mode of `deploy-backend.yml` requires
+separate operator approval for the current protected main SHA and this
+destination. The default remains the joint release. No arbitrary runner,
+revision override, provider migration or recovery action is supported.
+
+### Reviewed transition
+
+| Component | Before | After |
+| --- | --- | --- |
+| Watchtower | `8463712ebeb3b2ba366a5848fe2164755944c505` | same |
+| 001 | `7e0ef9061aa9aca37d0c7a3177ee8d05d96fd8f3` | admitted main with runtime matching `0d22c978100e36ef3deaf554f2912932a2fc16f1` |
+
+These are comparison points only. The failed sequential deployment in
+run 52369529657 left divergent releases. Inspection 52373709896 is historical
+evidence only. Relative to the **installed controller**, the new runtime
+changes mobile Liturgia, Android release receipts and quality planning/status.
+MCP wire, authentication and routing modules on 001 are unchanged from its
+installed baseline. Gateway code differs between these releases. Installing
+001 alone does not make new gateway capabilities available. Changes outside
+the reviewed orchestration files, docs and tests require compatibility review.
+
+### Evidence required before installation
+
+With separate inspection authorization, use the existing `inspect` mode at
+the exact intended main SHA. The read-only inspector checks both running
+processes, HTTP and release digest stability. A successful inspection with a
+different pointer, an unverified runtime or a pending journal does not earn
+the witness step. A normal recovery inspection remains usable in those cases.
+
+For separately authorized 001 maintenance, supply that Actions run ID as
+`inspection_run`. Hosted admission checks the owner, workflow, first attempt,
+branch, SHA, runner labels, job and successful witness step. The 15-minute
+window starts at job start and is checked again under the local lock after
+preflight. If expired, stop and request fresh inspection. No Watchtower job
+runs in the maintenance dispatch. Read-only SSH rechecks gateway services
+and pointer before and after local convergence. These checks cannot prove
+the same remote process stayed loaded between observations.
+
+The existing operator queue, canary, ancestry, executor gate and transactional
+installers remain mandatory. Local checks include authenticated API health,
+controller receipt, local MCP revision and authenticated feed. Installer
+failures retain executable backup, restart and health checks and the MCP
+stager's independent recovery journal. Late verification failure can leave a
+partially advanced controller. Stop, inspect receipts and journal and obtain
+separate recovery approval. Do not replay or overwrite a pointer. Scoped
+success records only 001 acceptance.
+
+### Offline reproduction
+
+Use clean sibling checkouts named `old1350` (gateway SHA above) and
+`pairmel` (Melquisedec `ed105b488ee6646a307368ad770091f4cc6b921a`).
+Run `python3 -IB tests/deployment/controller_pair_lab.py` in the candidate.
+It passes old gateway discovery and serialized requests into the new receiver,
+with simulated SSH and provider registration. Six legacy routes use stub
+results. Hours use the pinned provider in memory with database and network
+reads forbidden. The lab checks scope mismatch, correlation, mobile parity,
+Vespers I/II, unavailable dates and disabled content. It does not exercise
+physical services or grant permission for a provider migration.

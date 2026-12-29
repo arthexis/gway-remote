@@ -1,4 +1,6 @@
 """Hosted-only authorization of a requested immutable, CI-reviewed main revision."""
+from datetime import datetime
+import time
 import json
 import os
 from pathlib import Path
@@ -20,12 +22,39 @@ def read(path):
     return json.loads(data)
 
 
+def inspection(run_id, target, get, now):
+    require(re.fullmatch("[1-9][0-9]{0,18}", run_id))
+    path = f"actions/runs/{run_id}"
+    run = get(path)
+    require(run["id"] == int(run_id) and run["repository"]["full_name"] == REPO
+            and run["path"] == ".github/workflows/deploy-backend.yml"
+            and run["event"] == "workflow_dispatch" and run["head_branch"] == "main"
+            and run["head_sha"] == target and run["run_attempt"] == 1
+            and run["actor"]["login"] == run["triggering_actor"]["login"] == "arthexis"
+            and run["status"] == "completed" and run["conclusion"] == "success")
+    page = get(path + "/attempts/1/jobs?per_page=100")
+    require(page["total_count"] == len(page["jobs"]) < 100)
+    jobs = [j for j in page["jobs"] if j["name"] == "inspect-watchtower"]
+    require(len(jobs) == 1)
+    job = jobs[0]
+    require(job["run_id"] == run["id"] and job["head_sha"] == target
+            and job["conclusion"] == "success" and "watchtower" in job["labels"])
+    for name in ("Inspect recovery without starting services", "Verified controller pair witness"):
+        require([s["conclusion"] for s in job["steps"] if s["name"] == name] == ["success"])
+    stamp = int(datetime.strptime(job["started_at"], "%Y-%m-%dT%H:%M:%S%z").timestamp())
+    require(0 <= now - stamp <= 900)
+    return str(stamp)
+
+
 def authorize(env, checkout, get=read):
     target, requested = env.get("TARGET_SHA", ""), env.get("REQUESTED_SHA", "")
     attempt = env.get("GITHUB_RUN_ATTEMPT", "")
     mode = env.get("REQUESTED_MODE", "deploy")
+    evidence = env.get("INSPECTION_RUN", "")
+    if mode != "deploy-gway-001-only":
+        require(not evidence)
     correlation = env.get("REQUESTED_CORRELATION", "")
-    require(mode in ("deploy", "inspect", "finish-original"))
+    require(mode in ("deploy", "deploy-gway-001-only", "inspect", "finish-original"))
     require(bool(re.fullmatch("[0-9a-f]{64}", correlation)) if mode == "finish-original" else not correlation)
     require(env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_REPOSITORY") == REPO
@@ -35,7 +64,10 @@ def authorize(env, checkout, get=read):
             and SHA.fullmatch(target) and target != "0"*40
             and target == requested == checkout
             and re.fullmatch("[1-9][0-9]*", attempt))
-    require(get("branches/main")["commit"]["sha"] == target)
+    branch = get("branches/main")
+    require(branch["commit"]["sha"] == target)
+    if mode == "deploy-gway-001-only":
+        require(branch.get("protected") is True)
     associated = get(f"commits/{target}/pulls?per_page=100")
     require(type(associated) is list and len(associated) < 100)
     matches = [pr for pr in associated if pr.get("merge_commit_sha") == target
@@ -53,6 +85,10 @@ def authorize(env, checkout, get=read):
     require(latest["head_sha"] == head and latest["event"] == "pull_request"
             and latest["status"] == "completed" and latest["conclusion"] == "success")
     enabled = "true" if mode == "deploy" else "false"
+    if mode == "deploy-gway-001-only":
+        stamp = inspection(evidence, target, get, time.time())
+        return {"sha": target, "attempt": attempt, "deploy": "true",
+                "watchtower_deploy": "false", "inspected_at": stamp}
     return {"sha": target, "attempt": attempt, "deploy": enabled, "watchtower_deploy": enabled}
 
 
