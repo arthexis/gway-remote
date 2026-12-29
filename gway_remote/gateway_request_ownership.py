@@ -102,7 +102,17 @@ def migrate(db):
     db.execute("""CREATE TABLE IF NOT EXISTS request_cutover_fence (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), token TEXT NOT NULL
     )""")
-    for table in ("gateway_periodic_inventory", "gateway_periodic_legacy_boundary", "request_cutover_fence"):
+    db.execute("""CREATE TABLE IF NOT EXISTS request_cutover_target (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        writer_id TEXT NOT NULL CHECK(length(writer_id)=32),
+        pilot TEXT NOT NULL CHECK(length(pilot) BETWEEN 1 AND 63)
+    )""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS request_cutover_target_requires_hold
+        BEFORE INSERT ON request_cutover_target
+        WHEN NOT EXISTS (SELECT 1 FROM request_cutover_fence)
+        BEGIN SELECT RAISE(ABORT, 'gateway cutover hold required'); END""")
+    for table in ("gateway_periodic_inventory", "gateway_periodic_legacy_boundary",
+                  "request_cutover_fence", "request_cutover_target"):
         for operation in ("UPDATE", "DELETE"):
             db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()}
                 BEFORE {operation} ON {table}
