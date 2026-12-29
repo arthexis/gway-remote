@@ -15,6 +15,7 @@ REVISION_RE = re.compile(r"(?:[0-9a-f]{40}|main)\Z")
 # Node-local broker only. Never route these through the legacy recipe broker.
 QUALITY_APPLICATIONS = {
     "gway_remote": "arthexis/gway-remote",
+    "gway_remote_rust": "arthexis/gway-remote-rust",
     "ocpp": "arthexis/ocpp-csms",
     "ocpp_reports": "arthexis/ocpp-reports",
 }

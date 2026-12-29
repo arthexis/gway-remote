@@ -6,6 +6,7 @@
   vars:
     quality_repos:
       gway_remote: gway-remote
+      gway_remote_rust: gway-remote-rust
       ocpp: ocpp-csms
       ocpp_reports: ocpp-reports
     quality_repo: "{{ quality_repos[quality_application] }}"
