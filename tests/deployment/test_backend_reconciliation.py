@@ -308,7 +308,10 @@ class ReconciliationTests(unittest.TestCase):
                        GITHUB_RUN_ID="123", GITHUB_SHA="b" * 40, GITHUB_STEP_SUMMARY=str(out))
             if attempt is not None:
                 env["GITHUB_RUN_ATTEMPT"] = attempt
-            subprocess.run(["bash", "-c", script], check=True, env=env)
+            env.update(REQUESTED_MODE="deploy" if deploy == "true" else "inspect",
+                       BASELINE_JOB="success", RECEIPT=f"{env['GITHUB_SHA']}:123:{attempt}")
+            proc = subprocess.run(["bash", "-c", script], env=env)
+            self.assertEqual(proc.returncode, 0 if deploy == "false" or verify == "success" else 1)
             return out.read_text()
 
     def test_summary_pins_interrupted_attempt(self):

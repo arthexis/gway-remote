@@ -501,7 +501,7 @@ class PushImpactTests(unittest.TestCase):
         self.assertIn("python3 scripts/authorize-backend-release.py", workflow)
         self.assertIn("needs: admission", workflow)
         self.assertIn("WATCHTOWER_DEPLOY: ", workflow)
-        self.assertEqual(workflow.count("needs.admission.outputs.deploy == 'true'"), 1)
+        self.assertEqual(workflow.count("needs.admission.outputs.deploy == 'true'"), 2)
         admission, execution = workflow.split("\n  watchtower-baseline:\n", 1)
         self.assertNotIn("self-hosted", admission)
         self.assertIn("needs.admission.outputs.deploy == 'true'", execution)

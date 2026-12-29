@@ -120,10 +120,20 @@ jobs:
         run: python3 scripts/deploy-backend-pair.py --manual-plan
 
   deploy-local:
-    needs: [admission, plan]
-    if: github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main'
+    needs: [admission, plan, watchtower-baseline]
+    # Override implicit success() only for the intentionally skipped gateway baseline.
+    if: >-
+      always() && !cancelled() && needs.admission.result == 'success' &&
+      needs.admission.outputs.deploy == 'true' && needs.plan.result == 'success' &&
+      ((inputs.mode == 'deploy-gway-001-only' && needs.admission.outputs.watchtower_deploy == 'false' &&
+        needs.watchtower-baseline.result == 'skipped' && needs.plan.outputs.parallel == 'false') ||
+       (inputs.mode == 'deploy' && needs.admission.outputs.watchtower_deploy == 'true' &&
+        needs.watchtower-baseline.result == 'success')) &&
+      github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, ARM64, gway-001]
     timeout-minutes: 56
+    outputs:
+      receipt: ${{ steps.receipt.outputs.controller }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -158,6 +168,22 @@ jobs:
           WATCHTOWER_DEPLOY: ${{ needs.admission.outputs.watchtower_deploy }}
           INSPECTED_AT: ${{ needs.admission.outputs.inspected_at }}
           LOCAL_DEPLOY: ${{ needs.admission.outputs.deploy }}
+      - name: Verify controller acceptance receipt
+        id: receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from gway_remote.controller_release import verified_noop
+          sha = os.environ["GITHUB_SHA"]
+          if not verified_noop(Path.cwd(), sha):
+              raise SystemExit("Missing verified controller receipt or package mismatch")
+          if os.readlink("/opt/gway-mcp/current") != "releases/" + sha:
+              raise SystemExit("Local MCP revision mismatch")
+          PYTHON
+          printf 'controller=%s:%s:%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Report optional fleet LCD release alignment
         shell: bash
         run: |
@@ -333,6 +359,9 @@ jobs:
           ADMISSION: ${{ needs.admission.result }}
           PLAN: ${{ needs.plan.result }}
           LOCAL: ${{ needs.deploy-local.result }}
+          RECEIPT: ${{ needs.deploy-local.outputs.receipt }}
+          REQUESTED_MODE: ${{ inputs.mode }}
+          BASELINE_JOB: ${{ needs.watchtower-baseline.result }}
           PARALLEL: ${{ needs.deploy-watchtower-parallel.result }}
           SEQUENTIAL: ${{ needs.deploy-watchtower-sequential.result }}
           VERIFY: ${{ needs.verify.result }}
@@ -341,6 +370,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          accepted=unused
+          if [[ "$REQUESTED_MODE" == deploy || "$REQUESTED_MODE" == deploy-gway-001-only || "$DEPLOY" == true ]]; then
+            accepted=false
+            if [[ "$ADMISSION:$PLAN:$DEPLOY:$LOCAL" == success:success:true:success &&
+                  "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]*$ &&
+                  "$RECEIPT" == "$GITHUB_SHA:$GITHUB_RUN_ID:${GITHUB_RUN_ATTEMPT:-}" ]]; then
+              case "$REQUESTED_MODE:$WATCHTOWER_DEPLOY:$BASELINE_JOB:$MODE:$PARALLEL:$SEQUENTIAL:$VERIFY" in
+                deploy-gway-001-only:false:skipped:false:skipped:skipped:skipped|\
+                deploy:true:success:false:skipped:success:success|\
+                deploy:true:success:true:success:skipped:success) accepted=true ;;
+              esac
+            fi
+            if [[ "$accepted" != true ]]; then
+              echo "Deployment incomplete. Inspect admission, local receipt and target jobs before recovery." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
           case "$MODE" in
             true) mode=parallel ;;
             false) mode=sequential ;;
@@ -348,9 +393,9 @@ jobs:
           esac
           {
             printf '## Deployment execution\n\n'
-            if [[ "$VERIFY" == success ]]; then
+            if [[ "$accepted" == true && "$VERIFY" == success ]]; then
               printf 'Joint verification passed for this revision.\n\n'
-            elif [[ "$LOCAL" == success && "$DEPLOY" == true && "$WATCHTOWER_DEPLOY" == false && "$PARALLEL" == skipped && "$SEQUENTIAL" == skipped && "$VERIFY" == skipped ]]; then
+            elif [[ "$accepted" == true && "$LOCAL" == success && "$DEPLOY" == true && "$WATCHTOWER_DEPLOY" == false && "$PARALLEL" == skipped && "$SEQUENTIAL" == skipped && "$VERIFY" == skipped ]]; then
               printf 'gway-001 only. Local checks passed and Watchtower baseline preserved. No joint acceptance.\n\n'
             elif [[ "$ADMISSION" == success && "$DEPLOY" == false && "$WATCHTOWER_DEPLOY" == false ]]; then
               printf 'No deployment authorized. This run provides no evidence of recovery.\n\n'
@@ -375,3 +420,4 @@ jobs:
             printf '| Watchtower sequential | %s |\n' "$SEQUENTIAL"
             printf '| Joint acceptance | %s |\n' "$VERIFY"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$accepted" == false ]]; then exit 1; fi
