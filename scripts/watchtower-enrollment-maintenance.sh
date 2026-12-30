@@ -53,6 +53,14 @@ state="$(preflight check)"
 case "$state" in legacy|legacy-pre-windows|current) ;; *) exit 2 ;; esac
 
 [ -z "$prefix" ] || [ "$state" = legacy-pre-windows ] || exit 2
+recovery_receipt() {
+  [ "$prefix" = quarantine- ] || return 0
+  sudo -n /usr/bin/python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+from enrollment_console import record
+record(*sys.argv[1:])' "$source_dir/scripts" "$revision" "${GITHUB_RUN_ID:?}" "$inventory" "$1"
+}
 fence_armed=false
 stop_requested=false
 migration_attempted=false
@@ -85,7 +93,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 # Persist the boot-time fence before stopping the owner or writing the ledger.
 # Existing fences are never overwritten or adopted.
-[ "$(preflight arm-fence)" = verified ]
+if [ "$prefix" = quarantine- ]; then
+  recovery_receipt admitted
+else
+  [ "$(preflight arm-fence)" = verified ]
+fi
 fence_armed=true
 sudo -n systemctl daemon-reload
 sudo -n systemctl cat "$service" | grep -Fq 'ConditionPathExists=!/etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf'
@@ -94,15 +106,18 @@ sudo -n systemctl cat "$service" | grep -Fq 'ConditionPathExists=!/etc/systemd/s
 [ "$(preflight verify-fence)" = verified ]
 # Set before ordering stop, so TERM during systemctl is covered.
 [ "$(preflight "${prefix}inventory")" = "$inventory" ]
+recovery_receipt verify
 stop_requested=true
 sudo -n systemctl stop "$service"
 [ "$(systemctl is-active "$service" || :)" = inactive ]
 # Never start the old owner if a second check detects a concurrent schema change.
 [ "$(preflight check)" = "$state" ]
 # From here on, an interrupted exchange must leave the boot fence in place.
+recovery_receipt verify
 refresh_attempted=true
 [ "$(preflight "${prefix}exchange" "$inventory")" = verified ]
 if [ "$state" != current ]; then
+  recovery_receipt verify
   migration_attempted=true
   ansible-playbook -i watchtower, -c local \
     "$source_dir/ansible/playbooks/watchtower-enrollment-release-migration.yml" \
@@ -119,10 +134,15 @@ ansible-playbook -i localhost, -c local \
 [ "$(preflight verify-fence)" = verified ]
 [ "$(preflight verify-installed)" = verified ]
 # Only the fully verified schema/package may start at reboot from this point.
-[ "$(preflight release-fence)" = verified ]
+if [ "$prefix" = quarantine- ]; then
+  recovery_receipt starting
+else
+  [ "$(preflight release-fence)" = verified ]
+fi
 fence_armed=false
 sudo -n systemctl daemon-reload
 sudo -n systemctl start "$service"
 systemctl is-active --quiet "$service"
+recovery_receipt complete
 stop_requested=false
 echo "Both enrollment migrations and reviewed owner activation verified: $revision"
