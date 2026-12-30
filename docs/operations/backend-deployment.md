@@ -492,3 +492,54 @@ results. Hours use the pinned provider in memory with database and network
 reads forbidden. The lab checks scope mismatch, correlation, mobile parity,
 Vespers I/II, unavailable dates and disabled content. It does not exercise
 physical services or grant permission for a provider migration.
+
+## Selected Watchtower deployment events
+
+The optional Watchtower policy file
+`/etc/systemd/journald@gway-mcp-deploy.conf.d/60-retention.conf` opts the
+transaction into the named journal. Verify the effective settings and the
+namespace probe before authorizing a run. Keep this policy off SD nodes.
+The intended root-managed drop-in contains
+
+```ini
+[Journal]
+Storage=persistent
+MaxLevelStore=info
+SystemMaxUse=32M
+SystemMaxFileSize=4M
+SystemKeepFree=4G
+RuntimeMaxUse=8M
+MaxFileSec=1day
+MaxRetentionSec=7day
+ForwardToSyslog=no
+ForwardToWall=no
+```
+
+The transaction wants and orders itself after the namespace socket. It
+sends bounded, nonblocking native datagrams to
+`/run/systemd/journal.gway-mcp-deploy/socket`. The service discards its
+ordinary stdout and stderr in this mode. Avoid setting `LogNamespace=` on
+the transaction. That would give child processes a separate mount namespace
+and route their own journal traffic to this store. The recovery service
+continues to use the default journal. There is no global level change.
+
+Only phase markers, the exact compatible finish witness, reviewed task
+labels with fixed failure categories, and a caught failure's attempt,
+revision, phase and error category or exit status are sent. A failed task
+may have been rescued. Check the final transaction outcome separately.
+The inspection path checks the unit, invocation where available, and
+attempt. A dropped packet, abrupt death or missing callback can leave
+incomplete evidence. Journal data never authorizes recovery or deployment.
+
+A named journal runs another journald process on demand. Budget for its
+resident memory and active file in addition to the disk target. Journal
+readers include root and users with journal privileges. Restrict those
+memberships. The journal also adds process metadata. Keep credentials
+out of command arguments. Review only the filtered inspection output.
+
+Seven days is the configured retention target. Vacuuming removes archived
+files. Daily rotation reduces the age of active records but neither age
+nor size is an instantaneous hard bound, especially on an idle or powered
+off host. Verify actual retention and disk use independently. A strict
+seven-day deletion deadline requires separately reviewed scheduled rotation
+and vacuum with margin. Do not vacuum the global journal for this purpose.

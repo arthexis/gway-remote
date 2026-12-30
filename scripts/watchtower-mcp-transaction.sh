@@ -52,8 +52,16 @@ watchtower_mcp_transaction() {
   # The supervisor owns the same lock. Never hold our descriptor while
   # waiting for it; the local transaction rechecks the journal after locking.
   attempt=$(/usr/bin/python3 -I -c 'import uuid; print(uuid.uuid4().hex)')
+  # Send only reviewed fields to the named journal socket. LogNamespace=
+  # would also redirect raw subprocess output and change mount isolation.
+  deploy_namespace=
+  deploy_options=
+  if [ -f /etc/systemd/journald@gway-mcp-deploy.conf.d/60-retention.conf ]; then
+    deploy_namespace=--namespace=gway-mcp-deploy
+    deploy_options="--property=Wants=systemd-journald@gway-mcp-deploy.socket --property=After=systemd-journald@gway-mcp-deploy.socket --setenv=GWAY_MCP_DEPLOY_EVENTS=1 --property=StandardOutput=null --property=StandardError=null"
+  fi
   exec 9>&-
-  if sudo -n /usr/bin/systemd-run --unit=gway-mcp-transaction --wait --collect \
+  if sudo -n /usr/bin/systemd-run --unit=gway-mcp-transaction --wait --collect $deploy_options \
     --setenv="GWAY_MCP_TRANSACTION_ATTEMPT=$attempt" \
     --uid="$operator" --working-directory=/ \
     --property=Type=exec --property=RuntimeMaxSec=900s \
@@ -67,8 +75,10 @@ watchtower_mcp_transaction() {
     transaction_rc=$?
     # The child journal can contain private Ansible diagnostics. Export only
     # exact phase markers for this attempt, never raw text or exceptions.
-    pattern="^gway_mcp_transaction $attempt (configuration|admission|checkout|ansible|cleanup|postcheck|complete)$"
-    sudo -n /usr/bin/journalctl --unit=gway-mcp-transaction.service --no-pager \
+    marker="gway_mcp_transaction $attempt (configuration|admission|checkout|ansible|cleanup|postcheck|complete)"
+    receipt="gway_mcp_failure_v1 $attempt [0-9a-f]{40} (configuration|admission|checkout|publication|ansible|cleanup|postcheck|complete) (permission|missing|os_error|runtime|invalid|other|exit_-?[0-9]{1,3})"
+    pattern="^($marker|$receipt)$"
+    sudo -n /usr/bin/journalctl --unit=gway-mcp-transaction.service $deploy_namespace --no-pager \
       --since '20 min ago' --output=cat --grep="$pattern" -n 8 2>/dev/null | \
       grep -E "$pattern" >&2 || :
     echo "Watchtower supervised transaction failed (exit $transaction_rc); reconcile before retry" >&2
@@ -90,7 +100,7 @@ watchtower_mcp_transaction() {
   # Ansible's default callback quotes the fixed message. Never copy raw
   # journal output to Actions, even if journald ignores the filter.
   pattern="^[[:space:]]*\"msg\": \"gway_mcp_compatible $attempt $2\"[[:space:]]*$"
-  if timeout 5s sudo -n /usr/bin/journalctl --unit=gway-mcp-transaction.service --no-pager \
+  if timeout 5s sudo -n /usr/bin/journalctl --unit=gway-mcp-transaction.service $deploy_namespace --no-pager \
       --since '20 min ago' --output=cat --grep="$pattern" -n 2 2>/dev/null | \
       grep -Eq "$pattern"; then
     printf 'watchtower_compatible_archived=%s\n' "$2"

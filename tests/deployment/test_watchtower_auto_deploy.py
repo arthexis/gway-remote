@@ -154,11 +154,13 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         # are replaced in this disposable shell, including passwd lookup.
         handoff = (ROOT / "scripts/watchtower-mcp-transaction.sh").read_text()
         handoff = handoff.replace("/opt/gway-mcp/", "$HOME/runtime/")
+        handoff = handoff.replace("/etc/systemd/journald@gway-mcp-deploy.conf.d/60-retention.conf", "$HOME/policy")
         helper = (ROOT / "scripts/operator-deploy-lock.sh").read_text()
         helper = helper.replace("operator_home=$(/usr/bin/python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')", "operator_home=$HOME")
         shell = r"""
 set -eu
 fixture_home() { echo "$HOME"; }
+if [ "$MODE" = failed ] || [ "$MODE" = compatible ]; then touch "$HOME/policy"; fi
 git() {
     case "$3" in
         rev-parse) echo "$SHA" ;;
@@ -188,6 +190,9 @@ sudo() {
             echo 'private fixture output'
             return 0
         fi
+        if [ -f "$HOME/policy" ]; then
+            case "$*" in *"--namespace=gway-mcp-deploy"*) ;; *) exit 98;; esac
+        fi
         if [ "$MODE" = compatible ]; then
             printf '    "msg": "gway_mcp_compatible %s %s"\n' "$attempt" "$SHA"
             return 0
@@ -199,6 +204,8 @@ sudo() {
         fi
         [ "$MODE" = failed ] || exit 82
         printf '%s\n' "gway_mcp_transaction $attempt ansible" \
+            "gway_mcp_failure_v1 $attempt $SHA ansible exit_2" \
+            "gway_mcp_failure_v1 $attempt $SHA ansible exit_2 private fixture" \
             "gway_mcp_transaction $attempt cleanup" \
             "gway_mcp_transaction $attempt cleanup private fixture" \
             "gway_mcp_transaction 00000000000000000000000000000000 complete" \
@@ -225,6 +232,9 @@ sudo() {
         *) exit 83 ;;
     esac
     flock -n "$lock" true || exit 84
+    if [ -f "$HOME/policy" ]; then
+        case "$*" in *"--setenv=GWAY_MCP_DEPLOY_EVENTS=1 --property=StandardOutput=null --property=StandardError=null"*) ;; *) exit 99;; esac
+    fi
     echo transaction
     if [ "$MODE" = failed ]; then return 42; fi
     if [ "$MODE" = interrupted ]; then touch "$HOME/runtime/.runtime-transition.json"; fi
@@ -283,6 +293,7 @@ echo prepare
                 if mode == "failed":
                     self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} ansible")
                     self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} cleanup")
+                    self.assertRegex(result.stderr, r"gway_mcp_failure_v1 [0-9a-f]{32} a{40} ansible exit_2")
                     self.assertIn("failed (exit 42)", result.stderr)
                     self.assertNotIn("private fixture", result.stderr)
                     self.assertNotIn("00000000000000000000000000000000", result.stderr)
