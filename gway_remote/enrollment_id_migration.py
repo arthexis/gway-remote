@@ -130,6 +130,28 @@ def _statements(text):
         raise RuntimeError('incomplete migration SQL')
 
 
+def apply_in_transaction(db, sql):
+    """Apply 001 inside a caller-held write transaction with foreign keys disabled."""
+    if not db.in_transaction or db.execute('PRAGMA foreign_keys').fetchone() != (0,):
+        raise RuntimeError('001 requires a caller-held reconstruction transaction')
+    if _schema_state(db) != 'legacy':
+        raise RuntimeError('enrollment schema changed before migration')
+    if db.execute("SELECT 1 FROM provisioning_resets WHERE state='pending' LIMIT 1").fetchone() or db.execute("SELECT 1 FROM operations WHERE state IN ('reserved','config_written','runtime_applied') LIMIT 1").fetchone():
+        raise RuntimeError('pending lifecycle operation; defer migration')
+    has_eligibility = bool(_columns(db, 'execution_eligibility'))
+    names = ['devices', 'host_identities'] + (['execution_eligibility'] if has_eligibility else [])
+    before = {name:_projection(db, name) for name in names}
+    for statement in _statements(sql):
+        db.execute(statement)
+    if not has_eligibility:
+        db.execute('DROP TABLE execution_eligibility')
+    if _schema_state(db) != 'current':
+        raise RuntimeError('target enrollment schema mismatch')
+    if any(_projection(db, name) != before[name] for name in names):
+        raise RuntimeError('enrollment data preservation check failed')
+    _check_integrity(db)
+
+
 def migrate(path: Path, backup_dir: Path):
     """Caller has quiesced existing writers. Return status only, never ledger values."""
     if path.is_symlink() or not path.is_file():
@@ -154,22 +176,7 @@ def migrate(path: Path, backup_dir: Path):
         try:
             if db.execute('PRAGMA data_version').fetchone()[0] != before_version:
                 raise RuntimeError('enrollment changed during backup; stop and review')
-            if _schema_state(db) != 'legacy':
-                raise RuntimeError('enrollment schema changed before migration')
-            if db.execute("SELECT 1 FROM provisioning_resets WHERE state='pending' LIMIT 1").fetchone() or db.execute("SELECT 1 FROM operations WHERE state IN ('reserved','config_written','runtime_applied') LIMIT 1").fetchone():
-                raise RuntimeError('pending lifecycle operation; defer migration')
-            has_eligibility = bool(_columns(db, 'execution_eligibility'))
-            names = ['devices', 'host_identities'] + (['execution_eligibility'] if has_eligibility else [])
-            before = {name:_projection(db, name) for name in names}
-            for statement in _statements(sql):
-                db.execute(statement)
-            if not has_eligibility:
-                db.execute('DROP TABLE execution_eligibility')
-            if _schema_state(db) != 'current':
-                raise RuntimeError('target enrollment schema mismatch')
-            if any(_projection(db, name) != before[name] for name in names):
-                raise RuntimeError('enrollment data preservation check failed')
-            _check_integrity(db)
+            apply_in_transaction(db, sql)
             db.execute('COMMIT')
         except BaseException:
             db.execute('ROLLBACK')
