@@ -17,6 +17,9 @@ jobs:
         group: [codex, core, deployment, infrastructure, mobile]
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Rehearse enrollment maintenance with the actual archived owner.
+          fetch-depth: ${{ matrix.group == 'deployment' && '0' || '1' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

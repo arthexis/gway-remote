@@ -1,0 +1,128 @@
+"""Watchtower maintenance package transition on isolated files only."""
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from gway_remote import enrollment_maintenance_preflight as maintenance
+from gway_remote import enrollment_package as package
+
+ROOT = Path(__file__).resolve().parents[2]
+OLD = "8463712ebeb3b2ba366a5848fe2164755944c505"
+
+
+class EnrollmentPackageTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.source = self.root / "source"
+        self.source.mkdir()
+        (self.source / "module.py").write_bytes(b"reviewed")
+        self.live = self.root / "gway_remote"
+        shutil.copytree(self.source, self.live)
+        self.owner = self.root.stat().st_uid
+        self.extra = self.live / "retired.py"
+        self.extra.write_bytes(b"obsolete")
+        self.sha = hashlib.sha256(b"obsolete").hexdigest()
+        known = patch.dict(package.RETIRED, {"retired.py": self.sha})
+        known.start()
+        self.addCleanup(known.stop)
+
+    def test_inspection_only_discloses_exact_reviewed_matches(self):
+        (self.live / "private-key").write_bytes(b"private-value")
+        before = self.live.stat().st_mtime_ns
+        _, _, report = package.snapshot(self.source, self.live, self.owner)
+        self.assertEqual(report["installed_retired_sha256"], {"retired.py": self.sha})
+        self.assertEqual(report["installed_unknown_extra_count"], 1)
+        self.assertFalse(report["installed_inventory_ready"])
+        self.assertNotIn("private", json.dumps(report))
+        self.assertEqual(before, self.live.stat().st_mtime_ns)
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+        self.extra.write_bytes(b"modified")
+        report = package.snapshot(self.source, self.live, self.owner)[2]
+        self.assertEqual(report["installed_unknown_extra_count"], 2)
+        self.assertNotIn("retired.py", json.dumps(report))
+
+    def test_preserves_original_and_rejects_drift(self):
+        token = package.ticket(self.source, self.live, self.owner)
+        self.extra.unlink()
+        with self.assertRaises(RuntimeError):
+            package.exchange(self.source, self.live, token, self.owner)
+        self.extra.write_bytes(b"obsolete")
+        original = self.live.stat().st_ino
+        saved = package.exchange(self.source, self.live, token, self.owner)
+        self.assertEqual(saved.stat().st_ino, original)
+        self.assertEqual(saved.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((saved / "retired.py").read_bytes(), b"obsolete")
+        self.assertFalse(self.extra.exists())
+        maintenance.verify_installed(self.source, self.live, self.owner)
+        self.assertEqual(package.ticket(self.source, saved, self.owner), token)
+
+    def test_links_writable_and_changed_core_rejected(self):
+        self.extra.chmod(0o666)
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+        self.extra.unlink()
+        self.extra.symlink_to(self.source / "module.py")
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+        self.extra.unlink()
+        os.link(self.live / "module.py", self.extra)
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+        self.extra.unlink()
+        (self.live / "module.py").write_bytes(b"drift")
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+
+    def test_historical_owner_and_release(self):
+        if subprocess.run(["git", "cat-file", "-e", OLD], cwd=ROOT, capture_output=True).returncode:
+            self.skipTest("requires historical commit in local clone")
+        home = self.root / "historical"
+        home.mkdir()
+        archive = subprocess.check_output(["git", "archive", OLD, "gway_remote"], cwd=ROOT)
+        subprocess.run(["tar", "-xf", "-"], cwd=home, input=archive, check=True)
+        subprocess.run([sys.executable, "-B", "-c", """
+from pathlib import Path
+import sqlite3
+from gway_remote.watchtower_enrollment_ledger import Ledger
+from gway_remote.watchtower_exec_eligibility import DDL
+Ledger(Path("ledger"), network="10.0.0.0/24", gateway="10.0.0.1")
+sqlite3.connect("ledger").executescript(DDL)
+"""], cwd=home, check=True)
+        old = home / "gway_remote"
+        source = ROOT / "gway_remote"
+        initial = package.snapshot(source, old, self.owner)[2]
+        self.assertEqual(initial["installed_extra_file_count"], 4)
+        self.assertTrue(initial["installed_inventory_ready"])
+        for revision, name in (("b3860cc4", "android_rc_precreate"),
+                               ("1309d10d", "github_read_mcp"),
+                               ("98b391df", "github_workflows_mcp"),
+                               ("597f5c1f", "simulator_exit_monitor"),
+                               ("597f5c1f", "simulator_network"),
+                               ("597f5c1f", "simulator_runner"),
+                               ("7954f791", "agent_issue_repositories")):
+            blob = subprocess.check_output(["git", "show", f"{revision}^:gway_remote/{name}.py"], cwd=ROOT)
+            (old / f"{name}.py").write_bytes(blob)
+        token = package.ticket(source, old, self.owner)
+        saved = package.exchange(source, old, token, self.owner)
+        self.assertEqual(package.snapshot(source, saved, self.owner)[2]["installed_extra_file_count"], 11)
+        maintenance.verify_installed(source, old, self.owner)
+        ledger = home / "ledger"
+        with closing(sqlite3.connect(ledger)) as db:
+            self.assertEqual(maintenance.disposition(db), "legacy-pre-windows")
+        self.assertEqual(maintenance.migrate_release(ledger, home), "migrated")
+        with closing(sqlite3.connect(ledger)) as db:
+            self.assertEqual(maintenance.disposition(db), "current")
+        with closing(sqlite3.connect(next(home.glob("enrollment-pre-*.sqlite3")))) as db:
+            self.assertEqual(maintenance.disposition(db), "legacy-pre-windows")

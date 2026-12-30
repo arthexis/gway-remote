@@ -13,6 +13,7 @@ import tempfile
 
 from . import bootstrap_profile_migration as profiles
 from . import enrollment_id_migration as identity
+from . import enrollment_package as package
 from .bootstrap_profiles import IMPLEMENTED
 
 LEDGER = Path("/var/lib/gway-remote/watchtower/ledger.sqlite3")
@@ -186,36 +187,12 @@ def migrate_release(path, backup_dir):
 
 def verify_installed(source, installed, owner=0):
     """Compare exact reviewed package contents before starting the stopped owner."""
-    def inventory(root, installed_tree=False):
-        if root.resolve(strict=True) != root or not root.is_dir():
-            raise RuntimeError("unexpected enrollment package root")
-        def protected(path):
-            info = path.stat()
-            if info.st_uid != owner or info.st_mode & 0o022:
-                raise RuntimeError("unprotected installed enrollment package entry")
-        if installed_tree:
-            protected(root)
-        files = {}
-        for path in root.rglob("*"):
-            relative = path.relative_to(root)
-            if "__pycache__" in relative.parts or path.suffix == ".pyc":
-                continue
-            if path.is_symlink():
-                raise RuntimeError("unexpected enrollment package symlink")
-            if installed_tree:
-                protected(path)
-            if path.is_file():
-                files[relative] = path
-            elif not path.is_dir():
-                raise RuntimeError("unexpected enrollment package entry")
-        return files
-    expected, actual = inventory(source), inventory(installed, installed_tree=True)
+    expected = package.inventory(source)
+    actual = package.inventory(installed, owner, expected.keys())
     if not expected or expected.keys() != actual.keys():
         raise RuntimeError("installed enrollment package inventory differs from reviewed checkout")
-    for relative, target in actual.items():
-        info = target.stat()
-        if info.st_uid != owner or info.st_mode & 0o022 or target.read_bytes() != expected[relative].read_bytes():
-            raise RuntimeError("installed enrollment package differs from reviewed checkout")
+    if actual != expected:
+        raise RuntimeError("installed enrollment package differs from reviewed checkout")
 
 
 def _fence_parent(path, owner):
@@ -316,43 +293,54 @@ def inspect_schema():
     status = service.stdout.strip()
     report["owner_status"] = status if status in {"active", "inactive", "failed", "activating", "deactivating"} else "unknown"
     report["maintenance_fence_present"] = os.path.lexists(FENCE)
-    # Predict the exact-inventory guard after Ansible's additive copy without
-    # reading other installed file contents or disclosing names.
-    def paths(root):
-        if not root.is_dir() or root.resolve(strict=True) != root:
-            raise RuntimeError("unexpected enrollment package root")
-        return {p.relative_to(root) for p in root.rglob("*")
-                if "__pycache__" not in p.relative_to(root).parts and p.suffix != ".pyc"
-                and (p.is_symlink() or not p.is_dir())}
-    report["installed_extra_file_count"] = len(paths(INSTALLED) - paths(SOURCE))
+    try:
+        _, actual, evidence = package.snapshot(SOURCE, INSTALLED)
+        report.update(evidence)
+    except (OSError, RuntimeError):
+        # Never log paths from filesystem errors, even on unreadable trees.
+        report["installed_inventory_ready"] = False
+        report["installed_extra_file_count"] = None
     try:
         _fence_parent(FENCE, 0)
         report["maintenance_fence_directory_ready"] = True
     except (RuntimeError, OSError):
         report["maintenance_fence_directory_ready"] = False
-    module = INSTALLED / "watchtower_enrollment_ledger.py"
-    info = module.lstat()
-    if stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022:
-        report["installed_ledger_module_sha256"] = hashlib.sha256(module.read_bytes()).hexdigest()
+    if report["installed_extra_file_count"] is not None:
+        report["installed_ledger_module_sha256"] = actual.get("watchtower_enrollment_ledger.py")
     print(json.dumps(report, sort_keys=True))
+
+
+def verify_launcher():
+    launcher = Path("/usr/local/sbin/gway-remote-watchtower")
+    expected = ("#!/bin/sh\nexport PYTHONPATH='/opt/gway-remote-watchtower'\n"
+                'exec /usr/bin/python3 -m gway_remote "$@"\n')
+    info = launcher.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+            or launcher.read_text() != expected):
+        raise RuntimeError("unexpected enrollment owner launcher")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("check", "disposition", "apply", "verify-installed", "arm-fence", "verify-fence", "release-fence", "inspect-schema"), nargs="?", default="check")
-    mode = parser.parse_args().mode
+    parser.add_argument("mode", choices=(
+        "check", "disposition", "apply", "verify-installed", "arm-fence",
+        "verify-fence", "release-fence", "inspect-schema", "inventory", "exchange",
+    ), nargs="?", default="check")
+    parser.add_argument("ticket", nargs="?")
+    args = parser.parse_args()
+    mode = args.mode
+    if (mode == "exchange") != (args.ticket is not None):
+        parser.error("only exchange requires an inventory ticket")
+    if mode == "inventory":
+        verify_launcher()
+        print(package.ticket(SOURCE, INSTALLED))
+        return
     if mode == "inspect-schema":
         inspect_schema()
         return
     if mode == "verify-installed":
         verify_installed(SOURCE, INSTALLED)
-        launcher = Path("/usr/local/sbin/gway-remote-watchtower")
-        expected = ("#!/bin/sh\nexport PYTHONPATH='/opt/gway-remote-watchtower'\n"
-                    'exec /usr/bin/python3 -m gway_remote "$@"\n')
-        info = launcher.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
-                or launcher.read_text() != expected):
-            raise RuntimeError("unexpected enrollment owner launcher")
+        verify_launcher()
         print("verified")
         return
     if mode in ("arm-fence", "verify-fence", "release-fence"):
@@ -360,13 +348,19 @@ def main():
         print("verified")
         return
     protected_storage()
-    if mode == "apply":
+    if mode in ("apply", "exchange"):
         verify_fence()
         import subprocess
         service = subprocess.run(["systemctl", "is-active", "gway-remote-watchtower-enroll.service"],
                                  capture_output=True, text=True, check=False)
         if service.stdout.strip() != "inactive":
             raise RuntimeError("enrollment owner must be inactive")
+        verify_launcher()
+        if mode == "exchange":
+            package.exchange(SOURCE, INSTALLED, args.ticket)
+            print("verified")
+            return
+        verify_installed(SOURCE, INSTALLED)
         print(migrate_release(LEDGER, BACKUPS))
         return
     with closing(sqlite3.connect(LEDGER.as_uri() + "?mode=ro", uri=True)) as db:

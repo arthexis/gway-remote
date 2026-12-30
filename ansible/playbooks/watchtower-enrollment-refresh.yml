@@ -94,11 +94,13 @@
         group: root
         mode: preserve
       register: enrollment_code
+      when: not (enrollment_maintenance_activation | bool)
 
     - name: Check installed named-host validator
       ansible.builtin.command:
         argv:
           - /usr/bin/python3
+          - -B
           - -I
           - -c
           - "import importlib.util; p='{{ enrollment_root }}/gway_remote/wireguard_satellite.py'; s=importlib.util.spec_from_file_location('satellite',p); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); assert m.DEVICE_RE.fullmatch('ocpp-abb-1')"

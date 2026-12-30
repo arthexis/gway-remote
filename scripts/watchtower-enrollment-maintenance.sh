@@ -40,6 +40,10 @@ systemctl cat "$service" | grep -Fq -- '--port 8788'
 preflight() {
   sudo -n /usr/bin/python3 -B -m gway_remote.enrollment_maintenance_preflight "$@"
 }
+# Include ignored files in the checkout guard before root stages reviewed code.
+[ -z "$(git ls-files --others -- gway_remote/)" ] || exit 2
+inventory="$(preflight inventory)"
+[ "${#inventory}" -eq 64 ] || exit 2
 state="$(preflight check)"
 case "$state" in legacy|legacy-pre-windows|current) ;; *) exit 2 ;; esac
 
@@ -51,7 +55,9 @@ cleanup() {
   rc=$?
   trap - EXIT HUP INT TERM
   if [ "$rc" -ne 0 ] && [ "$fence_armed" = true ]; then
-    if [ "$migration_attempted" = false ] && [ "$refresh_attempted" = false ] && [ "$(preflight disposition || :)" = "$state" ] && [ "$state" != current ]; then
+    if [ "$migration_attempted" = false ] && [ "$refresh_attempted" = false ] &&
+       [ "$(preflight disposition || :)" = "$state" ] && [ "$state" != current ] &&
+       [ "$(preflight inventory || :)" = "$inventory" ]; then
       # Only restart before a migration or copy can have started.
       if [ "$(preflight release-fence || :)" = verified ] && sudo -n systemctl daemon-reload; then
         if [ "$stop_requested" = true ]; then
@@ -81,11 +87,15 @@ sudo -n systemctl cat "$service" | grep -Fq 'ConditionPathExists=!/etc/systemd/s
 [ "$(sudo -n systemctl show --property=DropInPaths --value "$service" | awk '{print $NF}')" = /etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf ]
 [ "$(preflight verify-fence)" = verified ]
 # Set before ordering stop, so TERM during systemctl is covered.
+[ "$(preflight inventory)" = "$inventory" ]
 stop_requested=true
 sudo -n systemctl stop "$service"
 [ "$(systemctl is-active "$service" || :)" = inactive ]
 # Never start the old owner if a second check detects a concurrent schema change.
 [ "$(preflight check)" = "$state" ]
+# From here on, an interrupted exchange must leave the boot fence in place.
+refresh_attempted=true
+[ "$(preflight exchange "$inventory")" = verified ]
 if [ "$state" != current ]; then
   migration_attempted=true
   ansible-playbook -i watchtower, -c local \
@@ -93,7 +103,6 @@ if [ "$state" != current ]; then
     -e '{"enrollment_migration_apply":true,"enrollment_writers_quiesced":true}'
 fi
 [ "$(preflight check)" = current ]
-refresh_attempted=true
 # An already-current schema is not proof that the running code is current.
 ansible-playbook -i localhost, -c local \
   "$source_dir/ansible/playbooks/watchtower-enrollment-refresh.yml" \
@@ -101,6 +110,8 @@ ansible-playbook -i localhost, -c local \
 [ "$(preflight verify-installed)" = verified ]
 [ "$(preflight check)" = current ]
 [ "$(systemctl is-active "$service" || :)" = inactive ]
+[ "$(preflight verify-fence)" = verified ]
+[ "$(preflight verify-installed)" = verified ]
 # Only the fully verified schema/package may start at reboot from this point.
 [ "$(preflight release-fence)" = verified ]
 fence_armed=false

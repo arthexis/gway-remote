@@ -330,7 +330,14 @@ elif command == "sudo":
             (root/"service").write_text("active")
     elif args[1] == "/usr/bin/python3":
         mode = args[-1]
-        if mode == "arm-fence":
+        if mode == "inventory":
+            if scenario == "unknown": sys.exit(1)
+            print("a"*64)
+        elif args[-2] == "exchange":
+            assert fence.exists() and state() == "inactive" and mode == "a"*64
+            if scenario == "changed": sys.exit(1)
+            print("verified")
+        elif mode == "arm-fence":
             fence.touch(exist_ok=False)
             emit("arm-fence")
             print("verified")
@@ -372,10 +379,19 @@ elif command == "ansible-playbook":
             capture_output=True, text=True, timeout=15)
         return result, (root / "events").read_text().splitlines(), (root / "service").read_text()
 
+    def test_unknown_before_stop_and_change_after_stop(self):
+        result, events, state = self.run_shell("unknown")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((events, state), ([], "active"))
+        result, events, state = self.run_shell("changed")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((events, state), (["arm-fence", "stop"], "inactive"))
+        self.assertTrue((Path(self.temp.name) / "changed" / "fence").exists())
+
     def test_shell_current_still_verifies_reviewed_owner(self):
         result, events, state = self.run_shell("current")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(events, ["arm-fence", "stop", "refresh", "verify-installed", "release-fence", "start-current"])
+        self.assertEqual(events, ["arm-fence", "stop", "refresh", "verify-installed", "verify-installed", "release-fence", "start-current"])
         self.assertEqual(state, "active")
 
     def test_shell_never_restarts_old_owner_against_current_schema(self):
