@@ -571,3 +571,22 @@ target before enabling it. Fail closed on unsupported flags. Never retry
 without the namespace qualifier. The one-day margin covers normal scheduling
 jitter. An offline host cannot enforce wall-clock deletion. This change
 installs no timer and performs no vacuum.
+
+## Gateway writer extensions
+
+An optional gateway write permission is declared once in its reviewed
+`deploy/mcp-bearer/gway-mcp-gateway.service.d/NN-name.conf` file. Use
+one literal `ReadWritePaths=` entry per line in the service section, rooted
+under `/var/lib/`. The activation playbook installs those exact bytes only
+on explicit opt-in. Packaging a fragment alone grants no write access.
+
+The writer guard checks the selected immutable release and its manifest,
+the installed unit and loaded fragment bytes, their protected hierarchy,
+and the complete effective write set. A different drop-in cannot grant an
+additional path. Unrelated non-writing drop-ins need no registry. For
+restoration of 8463712 only, the same checks use its original flat package
+layout. The OAuth link and monitor keep their independent writer policies.
+
+Dedicated supervisor inspection reads a bounded set of native events
+and validates the attempt before publishing reviewed task names. A task
+failure during rescue is distinct from the final transaction exit.

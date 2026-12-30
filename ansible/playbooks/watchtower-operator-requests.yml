@@ -39,6 +39,7 @@
           proxy_cache off;
           access_log off;
       }
+    request_artifact: "{{ request_src }}/deploy/mcp-bearer/{{ request_dropin | relpath('/etc/systemd/system') }}"
   tasks:
     - name: Require explicit activation and exact reviewed installed revision
       ansible.builtin.assert:
@@ -109,7 +110,7 @@
     - name: Refuse replacing unrelated configuration
       ansible.builtin.assert:
         that:
-          - not request_files.results[0].stat.exists or (request_files.results[0].stat.isreg | default(false) and request_files.results[0].stat.uid == 0 and request_files.results[0].stat.checksum == (lookup('file', request_src + '/deploy/mcp-bearer/75-operator-requests.conf', rstrip=False) | hash('sha256')))
+          - not request_files.results[0].stat.exists or (request_files.results[0].stat.isreg | default(false) and request_files.results[0].stat.uid == 0 and request_files.results[0].stat.checksum == (lookup('file', request_artifact, rstrip=False) | hash('sha256')))
           - request_files.results[1].stat.isreg | default(false)
           - request_files.results[1].stat.uid == 0
           - not request_files.results[1].stat.wgrp
@@ -133,7 +134,7 @@
       block:
         - name: Install isolated gateway activation
           ansible.builtin.copy:
-            src: "{{ request_src }}/deploy/mcp-bearer/75-operator-requests.conf"
+            src: "{{ request_artifact }}"
             dest: "{{ request_dropin }}"
             owner: root
             group: root
