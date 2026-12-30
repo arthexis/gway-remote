@@ -317,15 +317,20 @@ def main():
     parser.add_argument("mode", choices=(
         "check", "disposition", "apply", "verify-installed", "arm-fence",
         "verify-fence", "release-fence", "inspect-schema", "inventory", "exchange",
+        "quarantine-inventory", "quarantine-exchange",
     ), nargs="?", default="check")
     parser.add_argument("ticket", nargs="?")
     args = parser.parse_args()
     mode = args.mode
+    handler = package
+    if mode in ("quarantine-inventory", "quarantine-exchange"):
+        from . import enrollment_quarantine as handler
+        mode = mode.removeprefix("quarantine-")
     if (mode == "exchange") != (args.ticket is not None):
         parser.error("only exchange requires an inventory ticket")
     if mode == "inventory":
         verify_launcher()
-        print(package.ticket(SOURCE, INSTALLED))
+        print(handler.ticket(SOURCE, INSTALLED))
         return
     if mode == "inspect-schema":
         inspect_schema()
@@ -349,7 +354,7 @@ def main():
             raise RuntimeError("enrollment owner must be inactive")
         verify_launcher()
         if mode == "exchange":
-            package.exchange(SOURCE, INSTALLED, args.ticket)
+            handler.exchange(SOURCE, INSTALLED, args.ticket)
             print("verified")
             return
         verify_installed(SOURCE, INSTALLED)

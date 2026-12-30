@@ -12,6 +12,11 @@ on:
         required: true
         type: boolean
         default: false
+      quarantine_legacy:
+        description: Preserve the observed untrusted legacy package and seven rejected files privately before replacement (apply only)
+        required: false
+        type: boolean
+        default: false
       inspect_schema:
         description: Read-only enrollment schema report (mutually exclusive with apply)
         required: false
@@ -63,6 +68,7 @@ jobs:
           persist-credentials: false
       - name: Verify admission and run the dedicated enrollment maintenance
         env:
+          ENROLLMENT_QUARANTINE: ${{ inputs.quarantine_legacy }}
           ADMITTED_SHA: ${{ needs.admission.outputs.sha }}
           ADMITTED_ATTEMPT: ${{ needs.admission.outputs.attempt }}
         shell: bash
