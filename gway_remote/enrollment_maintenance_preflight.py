@@ -293,20 +293,12 @@ def inspect_schema():
     status = service.stdout.strip()
     report["owner_status"] = status if status in {"active", "inactive", "failed", "activating", "deactivating"} else "unknown"
     report["maintenance_fence_present"] = os.path.lexists(FENCE)
-    try:
-        _, actual, evidence = package.snapshot(SOURCE, INSTALLED)
-        report.update(evidence)
-    except (OSError, RuntimeError):
-        # Never log paths from filesystem errors, even on unreadable trees.
-        report["installed_inventory_ready"] = False
-        report["installed_extra_file_count"] = None
+    report.update(package.inspect_inventory(SOURCE, INSTALLED))
     try:
         _fence_parent(FENCE, 0)
         report["maintenance_fence_directory_ready"] = True
     except (RuntimeError, OSError):
         report["maintenance_fence_directory_ready"] = False
-    if report["installed_extra_file_count"] is not None:
-        report["installed_ledger_module_sha256"] = actual.get("watchtower_enrollment_ledger.py")
     print(json.dumps(report, sort_keys=True))
 
 

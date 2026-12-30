@@ -37,6 +37,62 @@ class EnrollmentPackageTests(unittest.TestCase):
         known.start()
         self.addCleanup(known.stop)
 
+    def test_inspection_reports_only_safe_siblings_and_fixed_error_counts(self):
+        for name in ("private-one", "private-two"):
+            (self.live / name).symlink_to(self.source)
+        (self.live / "private-fifo").touch()
+        (self.live / "private-fifo").chmod(0o664)
+        os.mkfifo(self.live / "private-pipe")
+        os.link(self.source / "module.py", self.root / "outside")
+        # Checkout failure cannot be mistaken for a clean installation.
+        report = package.inspect_inventory(self.source, self.live, self.owner)
+        self.assertEqual(report["installed_inventory_errors"], {"checkout.hardlink": 1})
+        self.assertIsNone(report["installed_extra_file_count"])
+        (self.root / "outside").unlink()
+        report = package.inspect_inventory(self.source, self.live, self.owner)
+        self.assertEqual(report["installed_inventory_errors"], {
+            "other.symlink": 2, "other.file_group_writable": 1, "other.special_file": 1})
+        self.assertFalse(report["installed_inventory_complete"])
+        self.assertFalse(report["installed_inventory_ready"])
+        self.assertIsNone(report["installed_extra_file_count"])
+        self.assertNotIn("installed_retired_sha256", report)
+        self.assertEqual(report["observed_retired_sha256"], {"retired.py": self.sha})
+        self.assertEqual(report["observed_extra_file_count"], 1)
+        self.assertNotIn("private", json.dumps(report))
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+
+    def test_inventory_diagnoses_parent_root_cache_and_read_failure(self):
+        def inspect():
+            return package.inspect_inventory(self.source, self.live, self.owner)
+
+        self.assertTrue(inspect()["installed_inventory_ready"])
+        self.assertTrue(inspect()["installed_inventory_complete"])
+        self.root.chmod(0o770)
+        self.assertEqual(inspect()["installed_inventory_errors"], {"parent.directory_group_writable": 1})
+        self.root.chmod(0o700)
+        alias = self.root / "private-alias"
+        alias.symlink_to(self.live)
+        result = package.inspect_inventory(self.source, alias, self.owner)
+        self.assertEqual(result["installed_inventory_errors"], {"installed_root.root_alias": 1})
+        cache = self.live / "__pycache__"
+        cache.mkdir()
+        cache.chmod(0o777)
+        original = Path.read_bytes
+        def read(path):
+            if path == self.extra:
+                raise PermissionError("private-error-text")
+            return original(path)
+
+        with patch.object(Path, "read_bytes", read):
+            report = inspect()
+            self.assertEqual(report["installed_inventory_errors"],
+                             {"cache.directory_world_writable": 1, "retired.access_denied": 1})
+            self.assertNotIn("private", json.dumps(report))
+            self.assertNotIn("observed_retired_sha256", report)
+            with self.assertRaises((OSError, RuntimeError)):
+                package.ticket(self.source, self.live, self.owner)
+
     def test_inspection_only_discloses_exact_reviewed_matches(self):
         (self.live / "private-key").write_bytes(b"private-value")
         before = self.live.stat().st_mtime_ns
