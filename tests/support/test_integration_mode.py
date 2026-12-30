@@ -1,6 +1,7 @@
 """The local test selection must never silently exclude CI coverage."""
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from tests.support.integration_mode import ci_integration, full_integration_enabled
 
@@ -27,3 +28,7 @@ class IntegrationModeTests(unittest.TestCase):
                 self.assertTrue(case.__gway_ci_integration__)
                 self.assertFalse(getattr(case, "__unittest_skip__", False))
                 self.assertEqual(case(), "ran")
+
+    def test_dedicated_openssh_fixture_keeps_full_mode_across_sudo(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+        self.assertIn('sudo -n env GWAY_FULL_TESTS=1 GWAY_TEST_PILOT_OPENSSH=1 ', workflow)
