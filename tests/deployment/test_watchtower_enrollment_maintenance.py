@@ -337,7 +337,10 @@ elif command == "sudo":
             (root/"service").write_text("active")
     elif args[1] == "/usr/bin/python3":
         mode = args[-1]
-        if mode == "quarantine-inventory":
+        if mode in ("admitted", "starting", "complete"):
+            assert args[-3] == "123" and args[-2] == "a"*64
+            emit(mode)
+        elif mode == "quarantine-inventory":
             print("a"*64)
         elif mode == "inventory":
             if scenario == "empty-directory":
@@ -390,7 +393,7 @@ elif command == "ansible-playbook":
         result = subprocess.run(["sh", str(scripts / "watchtower-enrollment-maintenance.sh"), "a"*40],
             env={**os.environ, "PATH": str(bin_dir) + ":" + os.environ["PATH"],
                  "ENROLLMENT_QUARANTINE": "true" if scenario.startswith("quarantine-") else "false",
-                 "FIXTURE_REPO": str(ROOT), "FIXTURE_ROOT": str(root), "GITHUB_ACTIONS": "true",
+                 "GITHUB_RUN_ID": "123", "FIXTURE_REPO": str(ROOT), "FIXTURE_ROOT": str(root), "GITHUB_ACTIONS": "true",
                  "GITHUB_REPOSITORY": "arthexis/gway-remote", "GITHUB_EVENT_NAME": "workflow_dispatch",
                  "GITHUB_ACTOR": "arthexis", "GITHUB_TRIGGERING_ACTOR": "arthexis",
                  "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "a"*40,
@@ -419,14 +422,14 @@ elif command == "ansible-playbook":
     def test_quarantine_precedes_sql_and_activation(self):
         result, events, state = self.run_shell("quarantine-ok")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(events, ["arm-fence", "stop", "quarantine", "migration", "refresh",
-                                  "verify-installed", "verify-installed", "release-fence", "start-current"])
+        self.assertEqual(events, ["admitted", "arm-fence", "stop", "quarantine", "migration", "refresh",
+                                  "verify-installed", "verify-installed", "starting", "release-fence", "start-current", "complete"])
         self.assertEqual(state, "active")
 
     def test_quarantine_never_restarts_legacy_owner(self):
         result, events, state = self.run_shell("quarantine-term")
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((events, state), (["arm-fence", "stop"], "inactive"))
+        self.assertEqual((events, state), (["admitted", "arm-fence", "stop"], "inactive"))
         self.assertTrue((Path(self.temp.name) / "quarantine-term" / "fence").exists())
 
     def test_shell_current_still_verifies_reviewed_owner(self):

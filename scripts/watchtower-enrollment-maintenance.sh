@@ -53,6 +53,14 @@ state="$(preflight check)"
 case "$state" in legacy|legacy-pre-windows|current) ;; *) exit 2 ;; esac
 
 [ -z "$prefix" ] || [ "$state" = legacy-pre-windows ] || exit 2
+recovery_receipt() {
+  [ "$prefix" = quarantine- ] || return 0
+  sudo -n /usr/bin/python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+from enrollment_console import record
+record(*sys.argv[1:])' "$source_dir/scripts" "$revision" "${GITHUB_RUN_ID:?}" "$inventory" "$1"
+}
 fence_armed=false
 stop_requested=false
 migration_attempted=false
@@ -85,6 +93,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 # Persist the boot-time fence before stopping the owner or writing the ledger.
 # Existing fences are never overwritten or adopted.
+recovery_receipt admitted
 [ "$(preflight arm-fence)" = verified ]
 fence_armed=true
 sudo -n systemctl daemon-reload
@@ -118,11 +127,13 @@ ansible-playbook -i localhost, -c local \
 [ "$(systemctl is-active "$service" || :)" = inactive ]
 [ "$(preflight verify-fence)" = verified ]
 [ "$(preflight verify-installed)" = verified ]
+recovery_receipt starting
 # Only the fully verified schema/package may start at reboot from this point.
 [ "$(preflight release-fence)" = verified ]
 fence_armed=false
 sudo -n systemctl daemon-reload
 sudo -n systemctl start "$service"
 systemctl is-active --quiet "$service"
+recovery_receipt complete
 stop_requested=false
 echo "Both enrollment migrations and reviewed owner activation verified: $revision"
