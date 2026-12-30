@@ -11,6 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.support.ledger_rows import host_row
+from gway_remote.watchtower_enrollment_ledger import SCHEMA
 from gway_remote import node_metadata_mcp as metadata, node_registry_inventory as inventory
 from gway_remote.mcp_bearer import BearerRegistry, BearerVerifier, COMBINED_SCOPE
 from gway_remote.mcp_bearer_gateway import make_server
@@ -24,16 +26,12 @@ class OwnerMetadataHTTPTests(unittest.TestCase):
         root = Path(temp.name)
         self.ledger = root / "ledger.sqlite"
         with sqlite3.connect(self.ledger) as db:
-            db.executescript("""
-                CREATE TABLE devices (device TEXT PRIMARY KEY, public_key TEXT, address TEXT, state TEXT);
-                CREATE TABLE host_identities (device TEXT, wireguard_identity TEXT, host_public_key TEXT,
-                   enrollment_binding TEXT, state TEXT, created_at TEXT, valid_until TEXT);
-                CREATE TABLE host_identity_rotations (device TEXT, previous_host_public_key TEXT,
-                   next_host_public_key TEXT, created_at TEXT, state TEXT);
-            """)
+            db.execute("PRAGMA foreign_keys=ON")
+            db.executescript(SCHEMA)
             now = datetime.now(timezone.utc)
-            db.execute("INSERT INTO devices VALUES (?,?,?,?)", ("gway-005","wg","10.90.0.5/32","active"))
-            db.execute("INSERT INTO host_identities VALUES (?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO devices(device,public_key,address,state,operation_id) "
+                           "VALUES (?,?,?,?,'synthetic-' || ?1)", ("gway-005","wg","10.90.0.5/32","active"))
+            host_row(db,
                        ("gway-005","wg","host-key","binding","active",now.isoformat(),
                         (now + timedelta(days=1)).isoformat()))
         self.registry = BearerRegistry(root / "auth.sqlite")

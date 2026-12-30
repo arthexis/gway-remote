@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests.support.ledger_rows import hold_row
 from gway_remote import managed_satellite as satellite
 from gway_remote import node_registry_inventory as inventory
 from gway_remote import watchtower_exec_eligibility as eligibility
@@ -66,8 +67,7 @@ class LedgerCompatibility(unittest.TestCase):
         with self.ledger._connect() as db:
             self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='execution_eligibility'").fetchone())
             db.execute(eligibility.DDL)
-            db.execute("INSERT INTO execution_eligibility VALUES (?,?,0,?,?)",
-                       (A, HOST, "2020-01-01", "fixture"))
+            hold_row(db, A, HOST, "2020-01-01", "fixture")
         with patch.object(eligibility.os, "geteuid", return_value=0):
             with self.assertRaisesRegex(PermissionError, "verified active"):
                 eligibility.set_eligibility(B, True, ledger=self.path)
@@ -151,8 +151,7 @@ class LedgerCompatibility(unittest.TestCase):
         with self.ledger._connect() as db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute(eligibility.DDL)
-            db.execute("INSERT INTO execution_eligibility VALUES (?,?,0,?,?)",
-                       (B, "unbound", "2020-01-01", "fixture"))
+            hold_row(db, B, "unbound", "2020-01-01", "fixture")
             for name in (A, B):
                 with self.subTest(name=name), self.assertRaises(sqlite3.IntegrityError):
                     db.execute("DELETE FROM devices WHERE device=?", (name,))
@@ -198,3 +197,21 @@ class LedgerCompatibility(unittest.TestCase):
         status = self.ledger.registration_status(A)[0]
         self.assertEqual((status["enrollment"], status["host_attestation"]), ("active", "active"))
         self.assertEqual(self.ledger.reset_plan(B), other)
+
+
+class LegacyFixture(unittest.TestCase):
+    def test_frozen_source_with_and_without_policy(self):
+        from tests.support.ledger_migration_1359 import legacy_fixture, projection
+
+        for policy in (False, True):
+            with self.subTest(policy=policy), sqlite3.connect(":memory:") as db:
+                legacy_fixture(db, policy=policy)
+                before = projection(db)
+                self.assertNotIn("id", before["devices"][0])
+                self.assertEqual("execution_eligibility" in before, policy)
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                self.assertEqual(db.execute("SELECT count(*) FROM devices").fetchone()[0], 3)
+                self.assertEqual(db.execute("SELECT count(*) FROM host_identities").fetchone()[0], 2)
+                if policy:
+                    self.assertEqual(db.execute("SELECT device,enabled FROM execution_eligibility").fetchall(),
+                                     [("gway-902", 0)])

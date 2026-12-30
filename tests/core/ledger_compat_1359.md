@@ -64,3 +64,20 @@ rollback, schema marker, integrity and release gating, and restore a verified
 backup. Repeat after success and compare all rows including new IDs. The
 baseline backup test only demonstrates the fixture recovery procedure.
 Re-audit dynamic statements and independently review the exact PR and CI.
+
+## Fixture separation
+
+The legacy SQL snapshot in tests/support is pinned to the baseline. It must
+stay independent of SCHEMA. The two source variants contain different peer,
+host and policy populations and deliberately unrelated history. For each,
+capture projection(db), close the writer, run the actual maintenance entry
+point, then call assert_migrated(case, db, before) and compare its returned
+mapping on retry. That checker requires the proposed new primary keys,
+unique non-null labels, intact projections and exact ID-to-label associations.
+It is prepared for the implementation PR and has not validated a migration.
+
+Current consumer fixtures use the production SCHEMA. The test-only row
+builders accept exactly the two known primary-key pairs to run the same
+assertions on both revisions. Neither the frozen fixture nor the migration
+checker uses that selection logic. The WAL test now executes its intended
+database and WAL comparisons, formerly inside a comment with literal escapes.
