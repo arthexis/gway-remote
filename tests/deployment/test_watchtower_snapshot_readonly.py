@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from gway_remote.watchtower_enrollment_ledger import SCHEMA
 from gway_remote.node_inspection import snapshot_from_path
 from gway_remote.watchtower_inspection_command import main
 
@@ -17,9 +18,10 @@ class ReadOnlySnapshotTests(unittest.TestCase):
             writer = sqlite3.connect(path)
             try:
                 writer.execute("PRAGMA journal_mode=WAL")
-                writer.execute("CREATE TABLE devices (device TEXT, address TEXT, state TEXT)")
+                writer.executescript(SCHEMA)
                 writer.commit()
-                writer.execute("INSERT INTO devices VALUES ('gway-004','10.10.0.4/32','active')")
+                writer.execute("INSERT INTO devices(device,address,state,public_key,operation_id) "
+                               "VALUES ('gway-004','10.10.0.4/32','active','wg','synthetic')")
                 writer.commit()
                 before = {p.name: (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns)
                           for p in Path(folder).iterdir()}
@@ -29,7 +31,10 @@ class ReadOnlySnapshotTests(unittest.TestCase):
                 self.assertEqual(result["nodes"][0]["node"], "gway-004")
                 after = {p.name: (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns)
                          for p in Path(folder).iterdir()}
-                # SQLite readers can update the shared-memory WAL index (-shm).\n                # The authoritative database and WAL must remain unchanged.\n                for name in (path.name, path.name + "-wal"):\n                    self.assertEqual(before[name], after[name])
+                # SQLite readers can update the shared-memory WAL index (-shm).
+                # The authoritative database and WAL must remain unchanged.
+                for name in (path.name, path.name + "-wal"):
+                    self.assertEqual(before[name], after[name])
             finally:
                 writer.close()
 
