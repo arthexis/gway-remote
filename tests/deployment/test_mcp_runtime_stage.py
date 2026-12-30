@@ -587,13 +587,17 @@ class MCPRuntimeStageTests(unittest.TestCase):
         rows = [f"gway_mcp_transaction {attempt} configuration", marker,
                 f"gway_mcp_task_v1 {attempt} task_failed {task}", line.replace("publication", "ansible")]
         with (patch.object(STAGE, "DEPLOY_POLICY", Path(__file__)),
-              patch.object(STAGE.subprocess, "run", side_effect=[
-                  Mock(stdout=json.dumps({"MESSAGE": marker})), Mock(stdout="\n".join(rows))]) as query):
+              patch.object(STAGE.subprocess, "run", return_value=Mock(
+                  stdout="\n".join(json.dumps({"MESSAGE": line}) for line in rows))) as query):
             self.assertEqual(STAGE.inspect_supervisor()["failures"],
                              [{"task": task, "code": "task_failed"},
                               {"revision": self.sha, "phase": "ansible", "code": "exit_1"}])
             for call in query.call_args_list:
                 self.assertIn("--namespace=gway-mcp-deploy", call.args[0])
+                self.assertFalse(any(arg.startswith("--grep") for arg in call.args[0]))
+        mixed = [json.dumps({"MESSAGE": line, "_SYSTEMD_INVOCATION_ID": str(i) * 32})
+                 for i, line in enumerate(rows)]
+        self.assertNotIn("failures", STAGE.selected_supervisor(mixed))
         with self.assertRaises(ValueError):
             STAGE.supervisor_evidence(rows, "c" * 32, set())
 

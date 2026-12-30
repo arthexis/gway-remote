@@ -7,6 +7,7 @@
   vars:
     feed_src: "{{ playbook_dir }}/../.."
     feed_dropin: /etc/systemd/system/gway-mcp-gateway.service.d/70-activity-feed.conf
+    feed_artifact: "{{ feed_src }}/deploy/mcp-bearer/{{ feed_dropin | relpath('/etc/systemd/system') }}"
   tasks:
     - name: Allocate only fixed private Feed backing file (never a physical device)
       ansible.builtin.command:
@@ -95,13 +96,13 @@
     - name: Refuse replacing unrelated activation settings
       ansible.builtin.assert:
         that:
-          - not feed_prior.stat.exists or (feed_prior.stat.isreg | default(false) and feed_prior.stat.uid == 0 and feed_prior.stat.checksum == (lookup('file', feed_src + '/deploy/mcp-bearer/70-activity-feed.conf', rstrip=False) | hash('sha256')))
+          - not feed_prior.stat.exists or (feed_prior.stat.isreg | default(false) and feed_prior.stat.uid == 0 and feed_prior.stat.checksum == (lookup('file', feed_artifact, rstrip=False) | hash('sha256')))
 
     - name: Activate receiver with rollback
       block:
         - name: Install dedicated feed environment and writable path
           ansible.builtin.copy:
-            src: "{{ feed_src }}/deploy/mcp-bearer/70-activity-feed.conf"
+            src: "{{ feed_artifact }}"
             dest: "{{ feed_dropin }}"
             owner: root
             group: root

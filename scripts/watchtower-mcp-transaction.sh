@@ -108,6 +108,17 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
       --since '20 min ago' --output=cat --grep="$pattern" -n 8 2>/dev/null | \
       grep -E "$pattern" >&2 || :
     if [ -n "$deploy_namespace" ]; then
+      # Reuse the inspector's static label allowlist without elevating checkout code.
+      timeout 5s sudo -n /usr/bin/journalctl --unit=gway-mcp-transaction.service "$deploy_namespace" \
+        --no-pager --output=json --output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID -n 250 \
+        SYSLOG_IDENTIFIER=gway-mcp-deploy 2>/dev/null | /usr/bin/python3 -IB -c '
+import json, runpy, sys
+report = runpy.run_path(sys.argv[1])["selected_supervisor"](sys.stdin)
+if report.get("attempt") == sys.argv[2]:
+    for failure in report["failures"]:
+        if "task" in failure:
+            print(json.dumps(failure, sort_keys=True))
+' "$1/scripts/stage-mcp-runtime.py" "$attempt" >&2 2>/dev/null || :
       fallback="^(gway_mcp_fallback_v1 $attempt [0-9a-f]{40} (configuration|admission|checkout|publication|ansible|cleanup|postcheck|complete) (permission|missing|os_error|runtime|invalid|other|exit_-?[0-9]{1,3})|gway_mcp_transport_v1 $attempt (configuration|admission|checkout|ansible|cleanup|postcheck|complete|task|witness))$"
       timeout 5s sudo -n /usr/bin/journalctl --unit=gway-mcp-transaction.service --no-pager \
         --since '20 min ago' --output=cat --grep="$fallback" -n 8 2>/dev/null | grep -E "$fallback" >&2 || :

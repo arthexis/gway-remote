@@ -189,6 +189,13 @@ sudo() {
                 [ "$MODE" != no-receipt ] || return 1
                 echo "gway_mcp_probe_v1 $probe_id"
                 return 0 ;;
+            *"SYSLOG_IDENTIFIER=gway-mcp-deploy"*)
+                printf '{"MESSAGE":"gway_mcp_transaction %s configuration"}\n' "$attempt"
+                printf '{"MESSAGE":"gway_mcp_transaction %s ansible"}\n' "$attempt"
+                printf '{"MESSAGE":"gway_mcp_task_v1 %s task_failed Reject unsafe local unit overrides before either service restarts"}\n' "$attempt"
+                printf '{"MESSAGE":"gway_mcp_task_v1 %s task_failed private fixture"}\n' "$attempt"
+                printf '{"MESSAGE":"gway_mcp_failure_v1 %s %s ansible exit_2"}\n' "$attempt" "$SHA"
+                return 0 ;;
             *"gway_mcp_fallback_v1"*)
                 case "$*" in *"--namespace="*) exit 88;; esac
                 echo "gway_mcp_fallback_v1 $attempt $SHA ansible exit_2"
@@ -292,6 +299,8 @@ echo continued
                 root = Path(tmp)
                 (root / ".local/state/gway-remote").mkdir(parents=True)
                 (root / "runtime").mkdir()
+                if mode == "failed":
+                    (root / "source").symlink_to(ROOT)
                 if mode.startswith("recovery-") or mode == "recovered":
                     (root / "runtime/.runtime-transition.json").write_text("private fixture")
                     (root / "runtime/current").symlink_to("releases/previous")
@@ -319,6 +328,7 @@ echo prepare
                     self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} cleanup")
                     self.assertRegex(result.stderr, r"gway_mcp_failure_v1 [0-9a-f]{32} a{40} ansible exit_2")
                     self.assertRegex(result.stderr, r"gway_mcp_fallback_v1 [0-9a-f]{32} a{40} ansible exit_2")
+                    self.assertIn("Reject unsafe local unit overrides before either service restarts", result.stderr)
                     self.assertIn("failed (exit 42)", result.stderr)
                     self.assertNotIn("private fixture", result.stderr)
                     self.assertNotIn("00000000000000000000000000000000", result.stderr)

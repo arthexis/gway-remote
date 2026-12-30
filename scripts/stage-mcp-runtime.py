@@ -869,6 +869,36 @@ def supervisor_evidence(lines, attempt, task_names):
     return {"attempt": attempt, "phase": phase, "failures": failures[-8:]}
 
 
+def selected_supervisor(rows):
+    """Project one bounded attempt without relying on journalctl -n 1 --grep."""
+    lines = []
+    invocations = set()
+    attempt = None
+    for raw in rows:
+        row = json.loads(raw)
+        message = row.get("MESSAGE") if isinstance(row, dict) else None
+        if not isinstance(message, str) or len(message) > 256:
+            continue
+        marker = re.fullmatch(SUPERVISOR_MARKER, message)
+        event = marker or re.fullmatch(TASK_EVENT, message) or re.fullmatch(FAILURE_RECEIPT, message)
+        if not event:
+            continue
+        if marker and marker[2] == "configuration":
+            lines.clear()
+            invocations.clear()
+            attempt = marker[1]
+        if attempt is None:
+            continue  # The bounded window may start halfway through an older run.
+        if attempt != event[1]:
+            return {"status": "mixed_or_truncated"}
+        if row.get("_SYSTEMD_INVOCATION_ID"):
+            invocations.add(row["_SYSTEMD_INVOCATION_ID"])
+        lines.append(message)
+    if not lines or len(invocations) > 1:
+        return {"status": "marker_unavailable"}
+    return supervisor_evidence(lines, attempt, reviewed_watchtower_task_names())
+
+
 def inspect_supervisor():
     """Read only the last transaction invocation, without copying its log."""
     def query(argv):
@@ -877,7 +907,10 @@ def inspect_supervisor():
 
     journal = ["/usr/bin/journalctl", "--no-pager", "--unit=" + SUPERVISOR_UNIT]
     if DEPLOY_POLICY.is_file():
-        journal.append("--namespace=gway-mcp-deploy")
+        rows = query([*journal, "--namespace=gway-mcp-deploy", "--output=json",
+                      "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID", "-n", "250",
+                      "SYSLOG_IDENTIFIER=gway-mcp-deploy"])
+        return selected_supervisor(rows.splitlines())
     found = query([*journal, "--output=json", "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID",
                    "-n", "1", "--grep=^" + SUPERVISOR_MARKER + "$"])
     if not found:
