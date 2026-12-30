@@ -1,0 +1,31 @@
+---
+# Explicit atomic maintenance for 001 and 002 on the SAME enrollment ledger.
+# The individual SQL migrations and playbooks remain independently usable.
+- name: Apply the reviewed enrollment release atomically
+  hosts: watchtower
+  become: true
+  gather_facts: false
+  vars:
+    enrollment_source: "{{ playbook_dir }}/../.."
+    enrollment_migration_apply: false
+    enrollment_writers_quiesced: false
+  tasks:
+    - name: Require explicitly approved maintenance and quiesced writers
+      ansible.builtin.assert:
+        that:
+          - enrollment_migration_apply | bool
+          - enrollment_writers_quiesced | bool
+    - name: Apply both reviewed SQL migrations in one transaction with verified backup
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -B
+          - -m
+          - gway_remote.enrollment_maintenance_preflight
+          - apply
+        chdir: "{{ enrollment_source }}"
+      register: enrollment_release_result
+      changed_when: enrollment_release_result.stdout | trim == 'migrated'
+      failed_when: >-
+        enrollment_release_result.rc != 0 or
+        enrollment_release_result.stdout | trim not in ['migrated', 'already_current']

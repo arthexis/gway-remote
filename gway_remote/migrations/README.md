@@ -43,11 +43,14 @@ separate `watchtower-enrollment-migrate.yml` manual workflow requires the
 exact protected and CI-reviewed main SHA and an explicit `apply_migrations`
 input. The Watchtower runner holds the existing deployment lock, checks
 protected storage and readiness before stopping only the enrollment owner,
-then rechecks readiness before executing the existing 001 and 002 Ansible
-playbooks in order. Neither active bootstrap sessions nor pending lifecycle
-operations are cancelled. Both verified SQL backups are retained, and
-the enrollment owner is refreshed from the same reviewed revision only
-after both schemas are current. A failure after a migration attempt must
-be inspected using the retained backups; never replay or start incompatible
-old code. Verify the actual migration job and service status before the
+then rechecks readiness. The individual 001 and 002 SQL files and migration
+playbooks remain separate; the narrow release maintenance executes their
+existing transactional steps in a single SQLite write transaction on the same
+ledger, with one verified pre-release backup. This closes the inter-migration
+writer window, and a failure rolls back both. Active bootstrap sessions and
+pending lifecycle operations are never cancelled. The owner is refreshed and
+started only after both schemas are current and the installed package matches
+the reviewed revision. Recovery starts the previous owner exclusively when
+the original schema is proven intact and neither migration nor refresh has been attempted. Otherwise stop
+and review the retained backup; never replay or start incompatible old code. Verify the actual migration job and service status before the
 separate ordinary backend rollout; the workflow is not an automatic deploy.

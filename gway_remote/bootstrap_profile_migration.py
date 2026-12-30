@@ -36,6 +36,27 @@ def _historical_rows(db):
     return db.execute('SELECT '+','.join(OLD)+' FROM bootstrap_sessions ORDER BY id').fetchall()
 
 
+def apply_in_transaction(db):
+    """Apply 002 within an existing write transaction without committing it."""
+    if not db.in_transaction or schema_state(db) != 'legacy':
+        raise RuntimeError('002 requires a caller-held legacy catalog transaction')
+    now = datetime.now(timezone.utc).isoformat()
+    if db.execute('SELECT 1 FROM bootstrap_sessions WHERE consumed_at IS NULL AND revoked_at IS NULL AND expires_at>? LIMIT 1',(now,)).fetchone():
+        raise RuntimeError('live bootstrap sessions; defer migration')
+    if db.execute("SELECT 1 FROM provisioning_resets WHERE state='pending' LIMIT 1").fetchone() or db.execute("SELECT 1 FROM operations WHERE state NOT IN ('committed','rolled_back') LIMIT 1").fetchone():
+        raise RuntimeError('pending enrollment lifecycle; defer migration')
+    before = _historical_rows(db)
+    for statement in _statements(catalog_sql()):
+        # Catalog SQL includes the transaction for virgin ledgers;
+        # this runner holds its own guard and integrity transaction.
+        if statement.strip().upper() in ('COMMIT;', 'BEGIN IMMEDIATE;') or statement.rstrip().endswith('BEGIN IMMEDIATE;'):
+            continue
+        db.execute(statement)
+    if schema_state(db) != 'current' or _historical_rows(db) != before:
+        raise RuntimeError('bootstrap history preservation check failed')
+    _check_integrity(db)
+
+
 def migrate(path: Path, backup_dir: Path):
     if path.is_symlink() or not path.is_file() or backup_dir.is_symlink() or not backup_dir.is_dir():
         raise RuntimeError('unsafe or missing enrollment storage')
@@ -55,21 +76,7 @@ def migrate(path: Path, backup_dir: Path):
         try:
             if version != db.execute('PRAGMA data_version').fetchone()[0] or schema_state(db) != 'legacy':
                 raise RuntimeError('enrollment changed during backup')
-            now = datetime.now(timezone.utc).isoformat()
-            if db.execute('SELECT 1 FROM bootstrap_sessions WHERE consumed_at IS NULL AND revoked_at IS NULL AND expires_at>? LIMIT 1',(now,)).fetchone():
-                raise RuntimeError('live bootstrap sessions; defer migration')
-            if db.execute("SELECT 1 FROM provisioning_resets WHERE state='pending' LIMIT 1").fetchone() or db.execute("SELECT 1 FROM operations WHERE state NOT IN ('committed','rolled_back') LIMIT 1").fetchone():
-                raise RuntimeError('pending enrollment lifecycle; defer migration')
-            before = _historical_rows(db)
-            for statement in _statements(catalog_sql()):
-                # Catalog SQL includes the transaction for virgin ledgers;
-                # this runner holds its own guard and integrity transaction.
-                if statement.strip().upper() in ('COMMIT;', 'BEGIN IMMEDIATE;') or statement.rstrip().endswith('BEGIN IMMEDIATE;'):
-                    continue
-                db.execute(statement)
-            if schema_state(db) != 'current' or _historical_rows(db) != before:
-                raise RuntimeError('bootstrap history preservation check failed')
-            _check_integrity(db)
+            apply_in_transaction(db)
             db.execute('COMMIT')
         except BaseException:
             db.execute('ROLLBACK')

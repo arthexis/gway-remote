@@ -2,14 +2,18 @@
 from contextlib import closing
 from pathlib import Path
 import runpy
+import os
+import sys
 import sqlite3
 import subprocess
 import tempfile
+import shutil
+from unittest.mock import patch
 import unittest
 
 from gway_remote import bootstrap_profile_migration, enrollment_id_migration
-from gway_remote.enrollment_maintenance_preflight import ready
-from tests.support.ledger_migration_1359 import legacy_fixture
+from gway_remote.enrollment_maintenance_preflight import disposition, migrate_release, ready, verify_installed
+from tests.support.ledger_migration_1359 import assert_migrated, legacy_fixture, projection
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = "2026-01-01T00:00:00+00:00"
@@ -61,22 +65,189 @@ class EnrollmentMaintenanceTests(unittest.TestCase):
             self.preflight()
         self.assertEqual(list(self.backups.iterdir()), [])
 
+    def test_atomic_release_retains_data_and_idempotence(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            before = projection(db)
+        self.assertEqual(migrate_release(self.path, self.backups), "migrated")
+        with closing(sqlite3.connect(self.path)) as db:
+            ids = assert_migrated(self, db, before)
+        self.assertEqual(migrate_release(self.path, self.backups), "already_current")
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(assert_migrated(self, db, before), ids)
+        backups = list(self.backups.iterdir())
+        self.assertEqual(len(backups), 1)
+        with closing(sqlite3.connect(backups[0])) as saved:
+            self.assertEqual(projection(saved), before)
+            self.assertEqual(disposition(saved), "legacy")
+
+    def test_second_migration_failure_rolls_back_first(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            before = projection(db)
+        def fail(db):
+            self.assertEqual(enrollment_id_migration._schema_state(db), "current")
+            # Simulate a failure after 002 wrote to the same transaction.
+            original(db)
+            raise RuntimeError("synthetic second migration failure")
+        original = bootstrap_profile_migration.apply_in_transaction
+        with patch.object(bootstrap_profile_migration, "apply_in_transaction", fail):
+            with self.assertRaisesRegex(RuntimeError, "synthetic second"):
+                migrate_release(self.path, self.backups)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(disposition(db), "legacy")
+            self.assertEqual(projection(db), before)
+
+    def test_concurrent_writer_between_migrations_cannot_commit(self):
+        original = bootstrap_profile_migration.apply_in_transaction
+        def try_writer(db):
+            with closing(sqlite3.connect(self.path, timeout=0)) as other:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    other.execute("UPDATE operations SET state='reserved' WHERE id='2'")
+            original(db)
+        with patch.object(bootstrap_profile_migration, "apply_in_transaction", try_writer):
+            self.assertEqual(migrate_release(self.path, self.backups), "migrated")
+
+    def test_empty_catalog_is_not_current(self):
+        migrate_release(self.path, self.backups)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("DELETE FROM bootstrap_profiles")
+            db.commit()
+            with self.assertRaisesRegex(RuntimeError, "missing or incorrect"):
+                disposition(db)
+
+    def test_exact_installed_package_verification(self):
+        source = Path(self.temp.name) / "source"
+        dest = Path(self.temp.name) / "install"
+        source.mkdir()
+        (source / "example.py").write_text("VALUE = 1\n")
+        shutil.copytree(source, dest)
+        owner = dest.stat().st_uid
+        verify_installed(source, dest, owner)
+        (dest / "example.py").write_text("VALUE = 2\n")
+        with self.assertRaisesRegex(RuntimeError, "differs"):
+            verify_installed(source, dest, owner)
+        shutil.copyfile(source / "example.py", dest / "example.py")
+        (dest / "extra.py").write_text("VALUE = 3\n")
+        with self.assertRaisesRegex(RuntimeError, "inventory differs"):
+            verify_installed(source, dest, owner)
+
     def test_script_order_and_explicit_workflow_guard(self):
         script = ROOT / "scripts/watchtower-enrollment-maintenance.sh"
         workflow = (ROOT / ".github/workflows/watchtower-enrollment-migrate.yml").read_text()
         subprocess.run(["sh", "-n", str(script)], check=True)
         body = script.read_text()
-        self.assertLess(body.index("operator_deploy_lock_acquire"), body.index('state="$(preflight)"'))
-        self.assertLess(body.index('state="$(preflight)"'), body.index('sudo -n systemctl stop'))
-        self.assertLess(body.index('[ "$(preflight)" = legacy ]'), body.index("attempted=true"))
-        self.assertLess(body.index("watchtower-enrollment-id-migration.yml"), body.index("watchtower-bootstrap-profile-migration.yml"))
-        self.assertLess(body.index('[ "$(preflight)" = current ]'), body.index("watchtower-enrollment-refresh.yml"))
-        self.assertIn('[ "$attempted" = false ]', body)
+        self.assertLess(body.index("operator_deploy_lock_acquire"), body.index('state="$(preflight check)"'))
+        self.assertLess(body.index('state="$(preflight check)"'), body.index('sudo -n systemctl stop'))
+        self.assertLess(body.index("stop_requested=true"), body.index("sudo -n systemctl stop"))
+        self.assertLess(body.index('[ "$(preflight check)" = "$state" ]'), body.index("watchtower-enrollment-release-migration.yml"))
+        self.assertLess(body.index('[ "$(preflight check)" = current ]'), body.index("watchtower-enrollment-refresh.yml"))
+        self.assertIn('[ "$(preflight disposition || :)" = legacy ]', body)
+        self.assertIn('enrollment_maintenance_activation', body)
+        self.assertIn('[ "$(preflight verify-installed)" = verified ]', body)
         self.assertIn("inputs.apply_migrations == true", workflow)
         self.assertIn("needs.admission.outputs.enrollment_migrate == 'true'", workflow)
         self.assertIn("runs-on: [self-hosted, Linux, watchtower]", workflow)
         self.assertNotIn("  push:", workflow)
         self.assertNotIn("gway-001", workflow)
+
+    def run_shell(self, scenario):
+        root = Path(self.temp.name) / scenario
+        scripts = root / "scripts"
+        bin_dir = root / "bin"
+        scripts.mkdir(parents=True)
+        bin_dir.mkdir()
+        shutil.copyfile(ROOT / "scripts/watchtower-enrollment-maintenance.sh", scripts / "watchtower-enrollment-maintenance.sh")
+        (scripts / "operator-deploy-lock.sh").write_text("operator_deploy_lock_acquire() { :; }\n")
+        (root / "service").write_text("active")
+        (root / "schema").write_text("current" if scenario == "current" else "legacy")
+        (root / "events").touch()
+        fake = bin_dir / "fake"
+        fake.write_text("#!" + sys.executable + "\n" + """import os, sys, signal
+from pathlib import Path
+root = Path(os.environ["FIXTURE_ROOT"])
+scenario = root.name
+command = Path(sys.argv[0]).name
+args = sys.argv[1:]
+def emit(event):
+    with (root/"events").open("a") as log:
+        print(event, file=log)
+def schema(): return (root/"schema").read_text()
+def state(): return (root/"service").read_text()
+if command == "id":
+    print("ubuntu" if args == ["-un"] else "1000")
+elif command == "git":
+    if args[0] == "rev-parse": print("a"*40)
+    elif args[0] == "remote": print("https://github.com/arthexis/gway-remote.git")
+elif command == "systemctl":
+    if args[0] == "cat":
+        print("/usr/local/sbin/gway-remote-watchtower watchtower serve --host 127.0.0.1 --port 8788")
+    elif args[0] == "is-active":
+        if "--quiet" not in args: print(state())
+        sys.exit(0 if state() == "active" else 3)
+elif command == "sudo":
+    if args[1] == "systemctl":
+        if args[2] == "stop":
+            (root/"service").write_text("inactive")
+            emit("stop")
+            if scenario == "term":
+                os.kill(os.getppid(), signal.SIGTERM)
+            if scenario == "current-after-stop":
+                (root/"schema").write_text("current")
+        elif args[2] == "start":
+            emit("start-old")
+            (root/"service").write_text("active")
+    elif args[1] == "/usr/bin/python3":
+        mode = args[-1]
+        if mode == "verify-installed":
+            emit("verify-installed")
+            print("verified")
+        else:
+            print(schema())
+elif command == "ansible-playbook":
+    if any("release-migration" in x for x in args):
+        emit("migration")
+        if scenario == "failure":
+            sys.exit(1)
+        (root/"schema").write_text("current")
+    else:
+        emit("refresh")
+        (root/"service").write_text("active")
+""")
+        fake.chmod(0o755)
+        for name in ("git", "id", "systemctl", "sudo", "ansible-playbook"):
+            (bin_dir / name).symlink_to(fake)
+        result = subprocess.run(["sh", str(scripts / "watchtower-enrollment-maintenance.sh"), "a"*40],
+            env={**os.environ, "PATH": str(bin_dir) + ":" + os.environ["PATH"],
+                 "FIXTURE_ROOT": str(root), "GITHUB_ACTIONS": "true",
+                 "GITHUB_REPOSITORY": "arthexis/gway-remote", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                 "GITHUB_ACTOR": "arthexis", "GITHUB_TRIGGERING_ACTOR": "arthexis",
+                 "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "a"*40,
+                 "GITHUB_WORKFLOW_REF": "arthexis/gway-remote/.github/workflows/watchtower-enrollment-migrate.yml@refs/heads/main"},
+            capture_output=True, text=True, timeout=15)
+        return result, (root / "events").read_text().splitlines(), (root / "service").read_text()
+
+    def test_shell_current_still_verifies_reviewed_owner(self):
+        result, events, state = self.run_shell("current")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(events, ["stop", "refresh", "verify-installed"])
+        self.assertEqual(state, "active")
+
+    def test_shell_never_restarts_old_owner_against_current_schema(self):
+        result, events, state = self.run_shell("current-after-stop")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events, ["stop"])
+        self.assertEqual(state, "inactive")
+
+    def test_shell_recovers_legacy_when_term_during_stop(self):
+        result, events, state = self.run_shell("term")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events, ["stop", "start-old"])
+        self.assertEqual(state, "active")
+
+    def test_shell_fails_closed_if_migration_outcome_is_uncertain(self):
+        result, events, state = self.run_shell("failure")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events, ["stop", "migration"])
+        self.assertEqual(state, "inactive")
 
     def test_admission_only_protected_reviewed_main_and_explicit_input(self):
         authorize = runpy.run_path(str(ROOT / "scripts/authorize-backend-release.py"))["authorize"]

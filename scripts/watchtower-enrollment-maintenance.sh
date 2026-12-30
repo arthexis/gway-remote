@@ -38,26 +38,23 @@ systemctl cat "$service" | grep -Fq -- '--host 127.0.0.1'
 systemctl cat "$service" | grep -Fq -- '--port 8788'
 
 preflight() {
-  sudo -n /usr/bin/python3 -B -m gway_remote.enrollment_maintenance_preflight
+  sudo -n /usr/bin/python3 -B -m gway_remote.enrollment_maintenance_preflight "$@"
 }
-state="$(preflight)"
-case "$state" in
-  current) echo "Both enrollment migrations already current; no maintenance performed."; exit 0 ;;
-  legacy) ;;
-  *) exit 2 ;;
-esac
+state="$(preflight check)"
+case "$state" in legacy|current) ;; *) exit 2 ;; esac
 
-stopped=false
-attempted=false
+stop_requested=false
+migration_attempted=false
+refresh_attempted=false
 cleanup() {
   rc=$?
   trap - EXIT HUP INT TERM
-  if [ "$rc" -ne 0 ] && [ "$stopped" = true ]; then
-    if [ "$attempted" = false ]; then
-      # No migration or code copy has been attempted; old owner remains valid.
+  if [ "$rc" -ne 0 ] && [ "$stop_requested" = true ]; then
+    if [ "$migration_attempted" = false ] && [ "$refresh_attempted" = false ] && [ "$(preflight disposition || :)" = legacy ]; then
+      # Only restart before a migration or copy can have started.
       sudo -n systemctl start "$service" || echo "Original enrollment owner needs operator attention." >&2
     else
-      # A partial/uncertain migration must not start incompatible old code.
+      # Do not start earlier code against a committed/unknown schema or after a copy.
       echo "Migration or refresh incomplete; preserve backups, inspect schema and owner before any recovery. Do not replay." >&2
     fi
   fi
@@ -67,23 +64,25 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Set before ordering stop, so TERM during systemctl is covered.
+stop_requested=true
 sudo -n systemctl stop "$service"
-stopped=true
 [ "$(systemctl is-active "$service" || :)" = inactive ]
-[ "$(preflight)" = legacy ]
-# The reviewed playbooks each independently verify protected backups,
-# quiescence, source schema, integrity and data preservation.
-attempted=true
-ansible-playbook -i watchtower, -c local \
-  "$source_dir/ansible/playbooks/watchtower-enrollment-id-migration.yml" \
-  -e '{"enrollment_migration_apply":true,"enrollment_writers_quiesced":true}'
-ansible-playbook -i watchtower, -c local \
-  "$source_dir/ansible/playbooks/watchtower-bootstrap-profile-migration.yml" \
-  -e '{"enrollment_migration_apply":true,"enrollment_writers_quiesced":true}'
-[ "$(preflight)" = current ]
-# Only now allow the same reviewed revision to replace the enrollment owner.
+# Never start the old owner if a second check detects a concurrent schema change.
+[ "$(preflight check)" = "$state" ]
+if [ "$state" = legacy ]; then
+  migration_attempted=true
+  ansible-playbook -i watchtower, -c local \
+    "$source_dir/ansible/playbooks/watchtower-enrollment-release-migration.yml" \
+    -e '{"enrollment_migration_apply":true,"enrollment_writers_quiesced":true}'
+fi
+[ "$(preflight check)" = current ]
+refresh_attempted=true
+# An already-current schema is not proof that the running code is current.
 ansible-playbook -i localhost, -c local \
-  "$source_dir/ansible/playbooks/watchtower-enrollment-refresh.yml"
+  "$source_dir/ansible/playbooks/watchtower-enrollment-refresh.yml" \
+  -e '{"enrollment_maintenance_activation":true}'
+[ "$(preflight verify-installed)" = verified ]
 systemctl is-active --quiet "$service"
-stopped=false
-echo "Both enrollment migrations and reviewed owner activation verified."
+stop_requested=false
+echo "Both enrollment migrations and reviewed owner activation verified: $revision"
