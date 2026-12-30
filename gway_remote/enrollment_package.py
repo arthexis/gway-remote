@@ -42,38 +42,84 @@ def directories(names):
             if parent != Path(".")}
 
 
-def inventory(root, owner=None, allowed=None):
+class InventoryError(RuntimeError):
+    """Only fixed codes, never filesystem paths or exception text."""
+
+
+def _reason(exc):
+    if isinstance(exc, InventoryError):
+        return exc.args[0]
+    if isinstance(exc, PermissionError):
+        return "access_denied"
+    if isinstance(exc, FileNotFoundError):
+        return "missing"
+    if isinstance(exc, NotADirectoryError):
+        return "not_directory"
+    if isinstance(exc, RecursionError):
+        return "depth_limit"
+    return "io_error" if isinstance(exc, OSError) else "resolution_error"
+
+
+def _protect(info, owner):
+    if info.st_uid != owner:
+        raise InventoryError("directory_owner" if stat.S_ISDIR(info.st_mode) else "file_owner")
+    if info.st_mode & 0o002:
+        raise InventoryError("directory_world_writable" if stat.S_ISDIR(info.st_mode) else "file_world_writable")
+    if info.st_mode & 0o020:
+        raise InventoryError("directory_group_writable" if stat.S_ISDIR(info.st_mode) else "file_group_writable")
+
+
+def inventory(root, owner=None, allowed=None, *, on_error=None):
     """Fail on traversal errors, special files, links and writable installed paths."""
     files = {}
     if root.resolve(strict=True) != root:
-        raise RuntimeError("unexpected package root")
+        raise InventoryError("root_alias")
 
     def visit(path):
         info = path.lstat()
-        if owner is not None and (info.st_uid != owner or info.st_mode & 0o022):
-            raise RuntimeError("unprotected package entry")
+        if stat.S_ISLNK(info.st_mode):
+            raise InventoryError("symlink")
+        if owner is not None:
+            _protect(info, owner)
         key = str(path.relative_to(root))
         if stat.S_ISDIR(info.st_mode):
             children = list(path.iterdir())
             if path != root:
                 files[key + "/"] = None
+            failed = False
             before = len(files)
             for child in children:
-                visit(child)
+                try:
+                    visit(child)
+                except (OSError, RuntimeError) as exc:
+                    if on_error is None:
+                        raise
+                    # Only read-only inspection may continue with safe siblings.
+                    failed = True
+                    relative = child.relative_to(root)
+                    scope = ("cache" if "__pycache__" in relative.parts else
+                             "retired" if str(relative) in RETIRED else
+                             "reviewed" if str(relative) in allowed or str(relative) + "/" in allowed
+                             else "other")
+                    on_error(scope, exc)
             # Exclude only nonempty caches whose every entry passed the checks
             # below. An empty directory alone is never proof of a derived cache.
             if (path != root and path.name == "__pycache__" and children
-                    and len(files) == before and all(child.is_file() for child in children)):
+                    and not failed and len(files) == before and all(child.is_file() for child in children)):
                 del files[key + "/"]
-        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path == root:
-            raise RuntimeError("unsafe package entry")
+        elif path == root:
+            raise InventoryError("not_directory")
+        elif not stat.S_ISREG(info.st_mode):
+            raise InventoryError("special_file")
+        elif info.st_nlink != 1:
+            raise InventoryError("hardlink")
         elif path.parent.name == "__pycache__" and re.fullmatch(
                 r"[\w]+\.cpython-\d+(?:\.opt-\d+)?\.pyc", path.name):
             sibling = path.parent.parent / (path.name.split(".")[0] + ".py")
             if (not sibling.is_file() or
                     (allowed is not None and str(sibling.relative_to(root)) not in allowed)):
                 if allowed is None:
-                    raise RuntimeError("unrecognized checkout cache")
+                    raise InventoryError("checkout_cache")
                 files[key] = None
             # Derived caches stay inside the saved directory. Never install them.
             return
@@ -86,7 +132,7 @@ def inventory(root, owner=None, allowed=None):
     if allowed is None:
         paths = {key for key in files if not key.endswith("/")}
         if files.keys() - paths != directories(paths):
-            raise RuntimeError("unexpected package directory")
+            raise InventoryError("unexpected_directory")
     return files
 
 
@@ -108,15 +154,53 @@ def classify(expected, actual):
             and (retained == expected or digest(retained) == BASELINE)}
 
 
+def _check_parent(parent, owner):
+    if parent.resolve(strict=True) != parent:
+        raise InventoryError("parent_alias")
+    _protect(parent.lstat(), owner)
+
+
 def snapshot(source, installed, owner=0):
-    parent = installed.parent
-    info = parent.lstat()
-    if parent.resolve(strict=True) != parent or info.st_uid != owner or info.st_mode & 0o022:
-        raise RuntimeError("unprotected installation root")
+    _check_parent(installed.parent, owner)
     expected = inventory(source)
     actual = inventory(installed, owner, expected.keys() | RETIRED.keys())
     report = classify(expected, actual)
     return expected, actual, report
+
+
+def inspect_inventory(source, installed, owner=0):
+    """Report bounded evidence. Partial observations never authorize a ticket."""
+    errors = {}
+
+    def record(scope, exc):
+        key = scope + "." + _reason(exc)
+        errors[key] = errors.get(key, 0) + 1
+
+    result = {"installed_inventory_ready": False, "installed_inventory_complete": False,
+              "installed_extra_file_count": None, "installed_inventory_errors": errors}
+    stage = "parent"
+    try:
+        _check_parent(installed.parent, owner)
+        stage = "checkout"
+        expected = inventory(source)
+        stage = "installed_root"
+        actual = inventory(installed, owner, expected.keys() | RETIRED.keys(), on_error=record)
+        evidence = classify(expected, actual)
+    except (OSError, RuntimeError) as exc:
+        record(stage, exc)
+        return result
+
+    result["installed_ledger_module_sha256"] = actual.get("watchtower_enrollment_ledger.py")
+    if errors:
+        # No totals or empty match list on an incomplete traversal.
+        result["observed_extra_file_count"] = evidence["installed_extra_file_count"]
+        result["observed_unknown_extra_count"] = evidence["installed_unknown_extra_count"]
+        if evidence["installed_retired_sha256"]:
+            result["observed_retired_sha256"] = evidence["installed_retired_sha256"]
+    else:
+        result.update(evidence)
+        result["installed_inventory_complete"] = True
+    return result
 
 
 def ticket(source, installed, owner=0):

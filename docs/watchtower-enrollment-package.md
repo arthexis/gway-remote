@@ -6,7 +6,15 @@ no staging, package imports from the install, service changes or file writes.
 Require schema ready, active owner, absent fence, ready drop-in directory,
 installed_inventory_ready=true and installed_unknown_extra_count=0. Reconcile
 installed_retired_sha256 with the reviewed release before separately authorizing
-apply. A null extra count means inspection failed. Never infer identity from counts.
+apply. Require installed_inventory_complete=true as well. A null extra count means
+the traversal failed. installed_inventory_errors contains only fixed scope and
+reason codes with counts. Parent, checkout and installed_root failures prevent
+safe traversal. For individual entries, reviewed, retired, cache and other
+identify the affected class. Unsafe directories are never traversed. The
+observed_* fields describe only successfully inspected siblings, not totals.
+Missing matches are inconclusive. Never infer identity from counts or change
+ownership or permissions based on a diagnostic alone. Apply always uses strict
+inventory and stops at the first error.
 
 At 8463712ebeb3b2ba366a5848fe2164755944c505 the package had 333 files.
 Four were retired by 4c3fb5b5. Seven earlier removals might survive cumulative
