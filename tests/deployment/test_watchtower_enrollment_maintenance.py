@@ -14,7 +14,7 @@ import unittest
 from gway_remote import bootstrap_profile_migration, enrollment_id_migration
 from gway_remote.enrollment_maintenance_preflight import (
     FENCE_CONTENT, arm_fence, disposition, migrate_release, ready, release_fence,
-    verify_fence, verify_installed,
+    verify_fence, verify_installed, schema_report,
 )
 from tests.support.ledger_migration_1359 import assert_migrated, legacy_fixture, projection
 
@@ -117,6 +117,79 @@ class EnrollmentMaintenanceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "missing or incorrect"):
                 disposition(db)
 
+    def test_pre_windows_variant_preserves_old_rows_and_backup(self):
+        # The exact nullable column was not present in the 8463712 source.
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("ALTER TABLE bootstrap_sessions DROP COLUMN windows_public_key")
+            db.execute("INSERT INTO invitations(id,device,token_hash,expires_at) VALUES "
+                       "('inv','gway-901','synthetic','2001-01-01T00:00:00+00:00')")
+            db.execute("INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at) "
+                       "VALUES ('session','synthetic','inv','gway-901','2001-01-01T00:00:00+00:00')")
+            db.commit()
+            before=projection(db)
+            self.assertEqual(disposition(db), "legacy-pre-windows")
+            report=schema_report(db)
+            self.assertEqual(report["schema"], "legacy-pre-windows")
+            self.assertNotIn("windows_public_key", report["bootstrap_known_columns"])
+            self.assertNotIn("synthetic", str(report))
+        self.assertEqual(migrate_release(self.path, self.backups), "migrated")
+        with closing(sqlite3.connect(self.path)) as db:
+            assert_migrated(self, db, before)
+            self.assertEqual(db.execute("SELECT windows_public_key FROM bootstrap_sessions").fetchall(), [(None,)])
+        with closing(sqlite3.connect(next(self.backups.iterdir()))) as backup:
+            self.assertEqual(projection(backup), before)
+            self.assertEqual(disposition(backup), "legacy-pre-windows")
+        self.assertEqual(migrate_release(self.path, self.backups), "already_current")
+
+    def test_pre_windows_000_rolls_back_if_later_step_fails(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("ALTER TABLE bootstrap_sessions DROP COLUMN windows_public_key")
+            db.commit()
+            before = projection(db)
+        with patch.object(bootstrap_profile_migration, "apply_in_transaction",
+                          side_effect=RuntimeError("synthetic 002 refusal")):
+            with self.assertRaisesRegex(RuntimeError, "synthetic 002 refusal"):
+                migrate_release(self.path, self.backups)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(disposition(db), "legacy-pre-windows")
+            self.assertEqual(projection(db), before)
+
+    def test_unexpected_shape_does_not_mutate_or_print_histories(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("ALTER TABLE bootstrap_sessions DROP COLUMN windows_public_key")
+            db.execute("ALTER TABLE bootstrap_sessions ADD COLUMN unknown_private_name TEXT")
+            db.commit()
+            report=schema_report(db)
+            self.assertEqual(report["schema"], "unrecognized")
+            self.assertEqual(report["bootstrap_unknown_column_count"], 1)
+            self.assertNotIn("unknown_private_name", str(report))
+        before=self.path.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, "unexpected bootstrap"):
+            migrate_release(self.path, self.backups)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(list(self.backups.iterdir()), [])
+
+    def test_extra_trigger_and_generated_column_are_unrecognized(self):
+        for variant in ("pre-windows-trigger", "full-generated"):
+            with self.subTest(variant=variant):
+                path = Path(self.temp.name) / (variant + ".sqlite3")
+                shutil.copy(self.path, path)
+                with closing(sqlite3.connect(path)) as db:
+                    if variant == "pre-windows-trigger":
+                        db.execute("ALTER TABLE bootstrap_sessions DROP COLUMN windows_public_key")
+                        db.execute("CREATE TRIGGER local_bootstrap AFTER INSERT ON bootstrap_sessions BEGIN SELECT 1; END")
+                    else:
+                        db.execute("ALTER TABLE bootstrap_sessions ADD COLUMN generated_local TEXT GENERATED ALWAYS AS (device) VIRTUAL")
+                    db.commit()
+                    report = schema_report(db)
+                    self.assertEqual(report["schema"], "unrecognized")
+                    self.assertFalse(report["ready"])
+                before = path.read_bytes()
+                with self.assertRaisesRegex(RuntimeError, "unexpected bootstrap"):
+                    migrate_release(path, self.backups)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(list(self.backups.iterdir()), [])
+
     def test_current_schema_still_checks_all_pending_work(self):
         migrate_release(self.path, self.backups)
         with closing(sqlite3.connect(self.path)) as db:
@@ -186,7 +259,7 @@ class EnrollmentMaintenanceTests(unittest.TestCase):
         self.assertLess(body.index('preflight verify-installed'), body.rindex('preflight release-fence'))
         self.assertLess(body.index('[ "$(preflight check)" = "$state" ]'), body.index("watchtower-enrollment-release-migration.yml"))
         self.assertLess(body.index('[ "$(preflight check)" = current ]'), body.index("watchtower-enrollment-refresh.yml"))
-        self.assertIn('[ "$(preflight disposition || :)" = legacy ]', body)
+        self.assertIn('[ "$(preflight disposition || :)" = "$state" ]', body)
         self.assertIn('enrollment_maintenance_activation', body)
         self.assertIn('[ "$(preflight verify-installed)" = verified ]', body)
         self.assertIn("inputs.apply_migrations == true", workflow)
@@ -355,6 +428,15 @@ elif command == "ansible-playbook":
         self.assertEqual(authorize(env, sha, rows.__getitem__), {
             "sha": sha, "attempt": "1", "deploy": "false",
             "watchtower_deploy": "false", "enrollment_migrate": "true"})
+        inspect_env = {**env, "REQUESTED_MODE": "inspect-enrollment",
+                       "REQUESTED_MIGRATIONS": "false", "REQUESTED_INSPECTION": "true"}
+        self.assertEqual(authorize(inspect_env, sha, rows.__getitem__), {
+            "sha": sha, "attempt": "1", "deploy": "false",
+            "watchtower_deploy": "false", "enrollment_inspect": "true"})
+        for contradictory in ({**inspect_env, "REQUESTED_MIGRATIONS": "true"},
+                              {**env, "REQUESTED_INSPECTION": "true"}):
+            with self.assertRaises(ValueError):
+                authorize(contradictory, sha, rows.__getitem__)
         for key, bad in (("REQUESTED_MIGRATIONS", "false"), ("GITHUB_WORKFLOW_REF", "wrong"),
                          ("REQUESTED_SHA", head), ("GITHUB_ACTOR", "other")):
             with self.subTest(key=key), self.assertRaises(ValueError):
