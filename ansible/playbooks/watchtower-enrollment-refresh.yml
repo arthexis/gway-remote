@@ -57,6 +57,7 @@
       ansible.builtin.command:
         argv:
           - /usr/bin/python3
+          - -B
           - -m
           - gway_remote.enrollment_id_migration
           - --ledger
@@ -73,6 +74,7 @@
       ansible.builtin.command:
         argv:
           - /usr/bin/python3
+          - -B
           - -m
           - gway_remote.bootstrap_profile_migration
           - --ledger
