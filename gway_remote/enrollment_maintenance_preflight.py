@@ -42,15 +42,47 @@ def _catalog_check(db):
         raise RuntimeError("unexpected enabled bootstrap catalog entry")
 
 
-def _pre_windows_shape(db):
-    # Known schema emitted by 8463712. The additive step only supports
-    # precisely these nullable/text/PK definitions, with its original FK
-    # and the original uniqueness constraints; no unknown columns.
+def _bootstrap_session_shape(db, names):
+    # Match exactly the reviewed columns, PK, FK and UNIQUE objects.
+    # table_xinfo includes generated/hidden columns; table_info does not.
     rows = db.execute("PRAGMA table_xinfo(bootstrap_sessions)").fetchall()
     required = {"session_hash", "invitation_id", "device", "expires_at"}
-    expected = {(name, "TEXT", int(name in required), None, int(name == "id"), 0)
-                for name in PRE_WINDOWS}
+    expected = {(name, "INTEGER" if name == "install_enrollment_id" else "TEXT",
+                 int(name in required), None, int(name == "id"), 0)
+                for name in names}
     if {tuple(row[1:]) for row in rows} != expected:
+        return False
+    if db.execute("SELECT 1 FROM sqlite_master WHERE tbl_name='bootstrap_sessions' "
+                  "AND type='trigger' LIMIT 1").fetchone():
+        return False
+    ddl = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='bootstrap_sessions'").fetchone()
+    if not ddl or not ddl[0]:
+        return False
+    tokens = identity._ddl_tokens(ddl[0])
+    if tokens[:4] != ["create", "table", "bootstrap_sessions", "("] or tokens[-1:] != [")"]:
+        return False
+    definitions, clause, depth = [], [], 0
+    for token in tokens[4:-1]:
+        if token == "," and depth == 0:
+            definitions.append(tuple(clause))
+            clause = []
+        else:
+            clause.append(token)
+            depth += int(token == "(") - int(token == ")")
+    definitions.append(tuple(clause))
+    clauses = set()
+    for name in names:
+        definition = [name, "integer" if name == "install_enrollment_id" else "text"]
+        if name == "id":
+            definition += ["primary", "key"]
+        if name in required:
+            definition += ["not", "null"]
+        if name == "session_hash":
+            definition += ["unique"]
+        if name == "invitation_id":
+            definition += ["references", "invitations", "(", "id", ")"]
+        clauses.add(tuple(definition))
+    if depth or len(definitions) != len(clauses) or set(definitions) != clauses:
         return False
     if [tuple(row[2:8]) for row in db.execute("PRAGMA foreign_key_list(bootstrap_sessions)")] != [
             ("invitations", "invitation_id", "id", "NO ACTION", "NO ACTION", "NONE")]:
@@ -69,15 +101,17 @@ def disposition(db):
     identity._check_integrity(db)
     if identity._schema_state(db) == "current":
         if profiles.schema_state(db) == "current":
+            if not _bootstrap_session_shape(db, profiles.OLD + profiles.ADDED):
+                raise RuntimeError("unexpected bootstrap catalog schema; operator review required")
             _catalog_check(db)
             return "current"
         raise RuntimeError("partial migration; operator review required")
-    columns = {row[1] for row in db.execute("PRAGMA table_info(bootstrap_sessions)")}
+    columns = {row[1] for row in db.execute("PRAGMA table_xinfo(bootstrap_sessions)")}
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='bootstrap_profiles' LIMIT 1").fetchone():
         raise RuntimeError("unexpected bootstrap catalog schema; operator review required")
-    if columns == set(profiles.OLD):
+    if columns == set(profiles.OLD) and _bootstrap_session_shape(db, profiles.OLD):
         return "legacy"
-    if columns == set(PRE_WINDOWS) and _pre_windows_shape(db):
+    if columns == set(PRE_WINDOWS) and _bootstrap_session_shape(db, PRE_WINDOWS):
         return "legacy-pre-windows"
     raise RuntimeError("unexpected bootstrap catalog schema; operator review required")
 

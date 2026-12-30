@@ -169,6 +169,27 @@ class EnrollmentMaintenanceTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(list(self.backups.iterdir()), [])
 
+    def test_extra_trigger_and_generated_column_are_unrecognized(self):
+        for variant in ("pre-windows-trigger", "full-generated"):
+            with self.subTest(variant=variant):
+                path = Path(self.temp.name) / (variant + ".sqlite3")
+                shutil.copy(self.path, path)
+                with closing(sqlite3.connect(path)) as db:
+                    if variant == "pre-windows-trigger":
+                        db.execute("ALTER TABLE bootstrap_sessions DROP COLUMN windows_public_key")
+                        db.execute("CREATE TRIGGER local_bootstrap AFTER INSERT ON bootstrap_sessions BEGIN SELECT 1; END")
+                    else:
+                        db.execute("ALTER TABLE bootstrap_sessions ADD COLUMN generated_local TEXT GENERATED ALWAYS AS (device) VIRTUAL")
+                    db.commit()
+                    report = schema_report(db)
+                    self.assertEqual(report["schema"], "unrecognized")
+                    self.assertFalse(report["ready"])
+                before = path.read_bytes()
+                with self.assertRaisesRegex(RuntimeError, "unexpected bootstrap"):
+                    migrate_release(path, self.backups)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(list(self.backups.iterdir()), [])
+
     def test_current_schema_still_checks_all_pending_work(self):
         migrate_release(self.path, self.backups)
         with closing(sqlite3.connect(self.path)) as db:
