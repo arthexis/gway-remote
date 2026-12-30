@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.support.ledger_rows import host_row
+from gway_remote.watchtower_enrollment_ledger import SCHEMA
 from gway_remote import node_registry_inventory as nodes
 from gway_remote.watchtower_exec_eligibility import set_eligibility
 
@@ -18,14 +20,10 @@ class NodeRegistryInventoryTests(unittest.TestCase):
         self.base = Path(self.temp.name)
         self.ledger = self.base / "ledger.sqlite3"
         with sqlite3.connect(self.ledger) as db:
-            db.executescript("""
-                CREATE TABLE devices (device TEXT PRIMARY KEY, public_key TEXT, address TEXT, state TEXT);
-                CREATE TABLE host_identities (device TEXT, wireguard_identity TEXT, host_public_key TEXT,
-                  enrollment_binding TEXT, state TEXT, created_at TEXT, valid_until TEXT);
-                CREATE TABLE host_identity_rotations (device TEXT, previous_host_public_key TEXT,
-                  next_host_public_key TEXT, created_at TEXT, state TEXT);
-            """)
-            db.executemany("INSERT INTO devices VALUES (?,?,?,?)", [
+            db.execute("PRAGMA foreign_keys=ON")
+            db.executescript(SCHEMA)
+            db.executemany("INSERT INTO devices(device,public_key,address,state,operation_id) "
+                           "VALUES (?,?,?,?,'synthetic-' || ?1)", [
                 ("gway-001", "wg-one", "10.90.0.2/32", "active"),
                 ("gway-002", "wg-two", "10.90.0.3/32", "active"),
                 ("gway-003", "wg-three", "10.90.0.4/32", "revoked"),
@@ -33,11 +31,11 @@ class NodeRegistryInventoryTests(unittest.TestCase):
                 ("ocpp-abb-1", "wg-five", "10.90.0.6/32", "active"),
             ])
             now = datetime.now(timezone.utc)
-            db.execute("INSERT INTO host_identities VALUES (?,?,?,?,?,?,?)",
+            host_row(db,
                        ("gway-001", "wg-one", "ssh-ed25519 pinned-key",
                         "binding", "active", now.isoformat(),
                         (now + timedelta(days=60)).isoformat()))
-            db.execute("INSERT INTO host_identities VALUES (?,?,?,?,?,?,?)",
+            host_row(db,
                        ("gway-002", "other-wireguard-key", "ssh-ed25519 wrong",
                         "binding", "active", now.isoformat(),
                         (now + timedelta(days=60)).isoformat()))
