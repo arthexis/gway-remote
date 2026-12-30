@@ -50,7 +50,12 @@ ledger, with one verified pre-release backup. This closes the inter-migration
 writer window, and a failure rolls back both. Active bootstrap sessions and
 pending lifecycle operations are never cancelled. The owner is refreshed and
 started only after both schemas are current and the installed package matches
-the reviewed revision. Recovery starts the previous owner exclusively when
+the reviewed revision. Before stopping it, maintenance installs a persistent,
+root-owned, self-blocking systemd drop-in with a condition that prevents owner
+start on reboot while the fence exists. A pre-existing fence refuses admission.
+Only after verifying the new package, launcher, schema and inactive owner does
+maintenance remove the fence, reload systemd and start the service. An abrupt
+interruption after the SQLite commit cannot start the older owner. Recovery starts the previous owner exclusively when
 the original schema is proven intact and neither migration nor refresh has been attempted. Otherwise stop
 and review the retained backup; never replay or start incompatible old code. Verify the actual migration job and service status before the
 separate ordinary backend rollout; the workflow is not an automatic deploy.

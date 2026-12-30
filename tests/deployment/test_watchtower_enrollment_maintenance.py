@@ -12,7 +12,10 @@ from unittest.mock import patch
 import unittest
 
 from gway_remote import bootstrap_profile_migration, enrollment_id_migration
-from gway_remote.enrollment_maintenance_preflight import disposition, migrate_release, ready, verify_installed
+from gway_remote.enrollment_maintenance_preflight import (
+    FENCE_CONTENT, arm_fence, disposition, migrate_release, ready, release_fence,
+    verify_fence, verify_installed,
+)
 from tests.support.ledger_migration_1359 import assert_migrated, legacy_fixture, projection
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -114,6 +117,47 @@ class EnrollmentMaintenanceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "missing or incorrect"):
                 disposition(db)
 
+    def test_current_schema_still_checks_all_pending_work(self):
+        migrate_release(self.path, self.backups)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("INSERT INTO invitations(id,device,token_hash,expires_at) VALUES "
+                       "('inv','gway-901','synthetic','2099-01-01T00:00:00+00:00')")
+            db.execute("INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at) "
+                       "VALUES ('session','synthetic','inv','gway-901','2099-01-01T00:00:00+00:00')")
+            db.commit()
+            with self.assertRaisesRegex(RuntimeError, "live bootstrap"):
+                ready(db, NOW)
+            db.execute("UPDATE bootstrap_sessions SET revoked_at='2001' WHERE id='session'")
+            db.execute("UPDATE operations SET state='reserved' WHERE id='2'")
+            db.commit()
+            with self.assertRaisesRegex(RuntimeError, "pending enrollment"):
+                ready(db, NOW)
+            db.execute("UPDATE operations SET state='committed' WHERE id='2'")
+            db.execute("UPDATE provisioning_resets SET state='pending' WHERE id='past'")
+            db.commit()
+            with self.assertRaisesRegex(RuntimeError, "pending enrollment"):
+                ready(db, NOW)
+
+    def test_fence_is_persistent_exclusive_and_verified(self):
+        parent = Path(self.temp.name) / "dropins"
+        parent.mkdir(mode=0o700)
+        path = parent / "90-enrollment-maintenance.conf"
+        owner = parent.stat().st_uid
+        arm_fence(path, owner)
+        self.assertEqual(path.read_bytes(), FENCE_CONTENT)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        verify_fence(path, owner)
+        with self.assertRaises(FileExistsError):
+            arm_fence(path, owner)
+        self.assertEqual(path.read_bytes(), FENCE_CONTENT)
+        path.write_text("unexpected")
+        with self.assertRaisesRegex(RuntimeError, "unexpected"):
+            release_fence(path, owner)
+        self.assertEqual(path.read_text(), "unexpected")
+        path.write_bytes(FENCE_CONTENT)
+        release_fence(path, owner)
+        self.assertFalse(path.exists())
+
     def test_exact_installed_package_verification(self):
         source = Path(self.temp.name) / "source"
         dest = Path(self.temp.name) / "install"
@@ -138,6 +182,8 @@ class EnrollmentMaintenanceTests(unittest.TestCase):
         self.assertLess(body.index("operator_deploy_lock_acquire"), body.index('state="$(preflight check)"'))
         self.assertLess(body.index('state="$(preflight check)"'), body.index('sudo -n systemctl stop'))
         self.assertLess(body.index("stop_requested=true"), body.index("sudo -n systemctl stop"))
+        self.assertLess(body.index('preflight arm-fence'), body.index("sudo -n systemctl stop"))
+        self.assertLess(body.index('preflight verify-installed'), body.rindex('preflight release-fence'))
         self.assertLess(body.index('[ "$(preflight check)" = "$state" ]'), body.index("watchtower-enrollment-release-migration.yml"))
         self.assertLess(body.index('[ "$(preflight check)" = current ]'), body.index("watchtower-enrollment-refresh.yml"))
         self.assertIn('[ "$(preflight disposition || :)" = legacy ]', body)
@@ -172,6 +218,7 @@ def emit(event):
         print(event, file=log)
 def schema(): return (root/"schema").read_text()
 def state(): return (root/"service").read_text()
+fence = root/"fence"
 if command == "id":
     print("ubuntu" if args == ["-un"] else "1000")
 elif command == "git":
@@ -180,6 +227,11 @@ elif command == "git":
 elif command == "systemctl":
     if args[0] == "cat":
         print("/usr/local/sbin/gway-remote-watchtower watchtower serve --host 127.0.0.1 --port 8788")
+        if fence.exists():
+            print("ConditionPathExists=!/etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf")
+    elif args[0] == "show":
+        if fence.exists():
+            print("/etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf")
     elif args[0] == "is-active":
         if "--quiet" not in args: print(state())
         sys.exit(0 if state() == "active" else 3)
@@ -193,24 +245,39 @@ elif command == "sudo":
             if scenario == "current-after-stop":
                 (root/"schema").write_text("current")
         elif args[2] == "start":
-            emit("start-old")
+            if fence.exists(): sys.exit(1)
+            emit("start-old" if schema() == "legacy" else "start-current")
             (root/"service").write_text("active")
     elif args[1] == "/usr/bin/python3":
         mode = args[-1]
-        if mode == "verify-installed":
+        if mode == "arm-fence":
+            fence.touch(exist_ok=False)
+            emit("arm-fence")
+            print("verified")
+        elif mode == "verify-fence":
+            if not fence.exists(): sys.exit(1)
+            print("verified")
+        elif mode == "release-fence":
+            fence.unlink()
+            emit("release-fence")
+            print("verified")
+        elif mode == "verify-installed":
             emit("verify-installed")
             print("verified")
         else:
             print(schema())
 elif command == "ansible-playbook":
     if any("release-migration" in x for x in args):
+        assert fence.exists() and state() == "inactive"
         emit("migration")
         if scenario == "failure":
             sys.exit(1)
         (root/"schema").write_text("current")
+        if scenario == "power-loss":
+            os.kill(os.getppid(), signal.SIGKILL)
     else:
+        assert fence.exists() and state() == "inactive"
         emit("refresh")
-        (root/"service").write_text("active")
 """)
         fake.chmod(0o755)
         for name in ("git", "id", "systemctl", "sudo", "ansible-playbook"):
@@ -228,26 +295,35 @@ elif command == "ansible-playbook":
     def test_shell_current_still_verifies_reviewed_owner(self):
         result, events, state = self.run_shell("current")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(events, ["stop", "refresh", "verify-installed"])
+        self.assertEqual(events, ["arm-fence", "stop", "refresh", "verify-installed", "release-fence", "start-current"])
         self.assertEqual(state, "active")
 
     def test_shell_never_restarts_old_owner_against_current_schema(self):
         result, events, state = self.run_shell("current-after-stop")
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(events, ["stop"])
+        self.assertEqual(events, ["arm-fence", "stop"])
         self.assertEqual(state, "inactive")
 
     def test_shell_recovers_legacy_when_term_during_stop(self):
         result, events, state = self.run_shell("term")
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(events, ["stop", "start-old"])
+        self.assertEqual(events, ["arm-fence", "stop", "release-fence", "start-old"])
         self.assertEqual(state, "active")
 
     def test_shell_fails_closed_if_migration_outcome_is_uncertain(self):
         result, events, state = self.run_shell("failure")
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(events, ["stop", "migration"])
+        self.assertEqual(events, ["arm-fence", "stop", "migration"])
         self.assertEqual(state, "inactive")
+
+    def test_abrupt_loss_after_commit_keeps_persistent_boot_fence(self):
+        result, events, state = self.run_shell("power-loss")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events, ["arm-fence", "stop", "migration"])
+        self.assertEqual(state, "inactive")
+        root = Path(self.temp.name) / "power-loss"
+        self.assertEqual((root / "schema").read_text(), "current")
+        self.assertTrue((root / "fence").exists())
 
     def test_admission_only_protected_reviewed_main_and_explicit_input(self):
         authorize = runpy.run_path(str(ROOT / "scripts/authorize-backend-release.py"))["authorize"]

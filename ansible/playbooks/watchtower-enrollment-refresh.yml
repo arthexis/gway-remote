@@ -133,16 +133,20 @@
         name: "{{ enrollment_service }}"
         daemon_reload: true
         state: restarted
-      when: enrollment_code.changed or enrollment_managed_dropin.changed
+      when:
+        - not (enrollment_maintenance_activation | bool)
+        - enrollment_code.changed or enrollment_managed_dropin.changed
 
-    - name: Start the intentionally stopped owner even when files did not change
-      ansible.builtin.systemd:
-        name: "{{ enrollment_service }}"
-        daemon_reload: true
-        state: started
+    - name: Require inactive owner behind the persistent maintenance fence
+      ansible.builtin.command:
+        argv: [systemctl, is-active, "{{ enrollment_service }}"]
+      register: enrollment_maintenance_status
+      changed_when: false
+      failed_when: enrollment_maintenance_status.stdout | trim != 'inactive'
       when: enrollment_maintenance_activation | bool
 
     - name: Verify enrollment owner remains active
       ansible.builtin.command:
         argv: [systemctl, is-active, --quiet, "{{ enrollment_service }}"]
       changed_when: false
+      when: not (enrollment_maintenance_activation | bool)

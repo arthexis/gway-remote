@@ -43,19 +43,26 @@ preflight() {
 state="$(preflight check)"
 case "$state" in legacy|current) ;; *) exit 2 ;; esac
 
+fence_armed=false
 stop_requested=false
 migration_attempted=false
 refresh_attempted=false
 cleanup() {
   rc=$?
   trap - EXIT HUP INT TERM
-  if [ "$rc" -ne 0 ] && [ "$stop_requested" = true ]; then
+  if [ "$rc" -ne 0 ] && [ "$fence_armed" = true ]; then
     if [ "$migration_attempted" = false ] && [ "$refresh_attempted" = false ] && [ "$(preflight disposition || :)" = legacy ]; then
       # Only restart before a migration or copy can have started.
-      sudo -n systemctl start "$service" || echo "Original enrollment owner needs operator attention." >&2
+      if [ "$(preflight release-fence || :)" = verified ] && sudo -n systemctl daemon-reload; then
+        if [ "$stop_requested" = true ]; then
+          sudo -n systemctl start "$service" || echo "Original enrollment owner needs operator attention." >&2
+        fi
+      else
+        echo "Enrollment maintenance fence needs operator attention." >&2
+      fi
     else
       # Do not start earlier code against a committed/unknown schema or after a copy.
-      echo "Migration or refresh incomplete; preserve backups, inspect schema and owner before any recovery. Do not replay." >&2
+      echo "Migration or refresh incomplete; preserve backups and persistent enrollment fence, inspect schema and owner before any recovery. Do not replay." >&2
     fi
   fi
   exit "$rc"
@@ -64,6 +71,15 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Persist the boot-time fence before stopping the owner or writing the ledger.
+# Existing fences are never overwritten or adopted.
+[ "$(preflight arm-fence)" = verified ]
+fence_armed=true
+sudo -n systemctl daemon-reload
+systemctl cat "$service" | grep -Fq 'ConditionPathExists=!/etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf'
+# A subsequent drop-in could reset conditions. Require the fence to be last.
+[ "$(systemctl show --property=DropInPaths --value "$service" | awk '{print $NF}')" = /etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf ]
+[ "$(preflight verify-fence)" = verified ]
 # Set before ordering stop, so TERM during systemctl is covered.
 stop_requested=true
 sudo -n systemctl stop "$service"
@@ -83,6 +99,13 @@ ansible-playbook -i localhost, -c local \
   "$source_dir/ansible/playbooks/watchtower-enrollment-refresh.yml" \
   -e '{"enrollment_maintenance_activation":true}'
 [ "$(preflight verify-installed)" = verified ]
+[ "$(preflight check)" = current ]
+[ "$(systemctl is-active "$service" || :)" = inactive ]
+# Only the fully verified schema/package may start at reboot from this point.
+[ "$(preflight release-fence)" = verified ]
+fence_armed=false
+sudo -n systemctl daemon-reload
+sudo -n systemctl start "$service"
 systemctl is-active --quiet "$service"
 stop_requested=false
 echo "Both enrollment migrations and reviewed owner activation verified: $revision"
