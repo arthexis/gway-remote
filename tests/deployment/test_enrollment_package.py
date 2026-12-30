@@ -93,6 +93,46 @@ class EnrollmentPackageTests(unittest.TestCase):
             with self.assertRaises((OSError, RuntimeError)):
                 package.ticket(self.source, self.live, self.owner)
 
+    def test_rejected_matches_are_separate_and_cache_marker_is_explained(self):
+        self.extra.chmod(0o664)
+        cache = self.live / "__pycache__"
+        cache.mkdir()
+        for stem in ("retired", "module", "private"):
+            path = cache / (stem + ".cpython-310.pyc")
+            path.write_bytes(b"private-bytecode")
+            path.chmod(0o664)
+        before = self.extra.stat()
+        report = package.inspect_inventory(self.source, self.live, self.owner)
+        self.assertEqual(report["rejected_retired_match_sha256"], {"retired.py": self.sha})
+        self.assertEqual(report["rejected_group_writable_counts"], {
+            "retired_match": 1, "cache_retired_source": 1,
+            "cache_reviewed_path": 1, "cache_unmatched_source": 1})
+        self.assertEqual(report["observed_extra_file_count"], 0)
+        self.assertEqual(report["observed_unknown_extra_count"], 1)
+        self.assertEqual(report["observed_unknown_directory_count"], 1)
+        self.assertEqual(report["observed_unknown_cache_directory_count"], 1)
+        self.assertTrue(report["observed_retained_matches_checkout"])
+        self.assertNotIn("observed_retired_sha256", report)
+        self.assertNotIn("private", json.dumps(report))
+        self.assertFalse(report["installed_inventory_ready"])
+        self.assertFalse(report["installed_inventory_complete"])
+        self.assertEqual(self.extra.stat(), before)
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+
+    def test_unmatched_or_linked_rejected_file_never_discloses_name_or_hash(self):
+        self.extra.write_bytes(b"private-value")
+        self.extra.chmod(0o664)
+        for kind in ("retired_mismatch", "unsafe_or_changed"):
+            if kind == "unsafe_or_changed":
+                os.link(self.extra, self.root / "alias")
+            report = package.inspect_inventory(self.source, self.live, self.owner)
+            self.assertEqual(report["rejected_group_writable_counts"], {kind: 1})
+            self.assertNotIn("retired.py", json.dumps(report))
+            self.assertNotIn(hashlib.sha256(b"private-value").hexdigest(), json.dumps(report))
+            self.assertNotIn("private", json.dumps(report))
+            self.assertFalse(report["installed_inventory_ready"])
+
     def test_inspection_only_discloses_exact_reviewed_matches(self):
         (self.live / "private-key").write_bytes(b"private-value")
         before = self.live.stat().st_mtime_ns
