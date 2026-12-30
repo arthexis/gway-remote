@@ -226,9 +226,9 @@ elif command == "git":
     elif args[0] == "remote": print("https://github.com/arthexis/gway-remote.git")
 elif command == "systemctl":
     if args[0] == "cat":
+        # The real systemctl client reads a root-only drop-in directly.
+        if fence.exists(): sys.exit(1)
         print("/usr/local/sbin/gway-remote-watchtower watchtower serve --host 127.0.0.1 --port 8788")
-        if fence.exists():
-            print("ConditionPathExists=!/etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf")
     elif args[0] == "show":
         if fence.exists():
             print("/etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf")
@@ -237,7 +237,14 @@ elif command == "systemctl":
         sys.exit(0 if state() == "active" else 3)
 elif command == "sudo":
     if args[1] == "systemctl":
-        if args[2] == "stop":
+        if args[2] == "cat":
+            print("/usr/local/sbin/gway-remote-watchtower watchtower serve --host 127.0.0.1 --port 8788")
+            if fence.exists():
+                print("ConditionPathExists=!/etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf")
+        elif args[2] == "show":
+            if fence.exists():
+                print("/etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf")
+        elif args[2] == "stop":
             (root/"service").write_text("inactive")
             emit("stop")
             if scenario == "term":

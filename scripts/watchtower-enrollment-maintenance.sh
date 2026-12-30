@@ -76,9 +76,9 @@ trap 'exit 143' TERM
 [ "$(preflight arm-fence)" = verified ]
 fence_armed=true
 sudo -n systemctl daemon-reload
-systemctl cat "$service" | grep -Fq 'ConditionPathExists=!/etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf'
+sudo -n systemctl cat "$service" | grep -Fq 'ConditionPathExists=!/etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf'
 # A subsequent drop-in could reset conditions. Require the fence to be last.
-[ "$(systemctl show --property=DropInPaths --value "$service" | awk '{print $NF}')" = /etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf ]
+[ "$(sudo -n systemctl show --property=DropInPaths --value "$service" | awk '{print $NF}')" = /etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf ]
 [ "$(preflight verify-fence)" = verified ]
 # Set before ordering stop, so TERM during systemctl is covered.
 stop_requested=true
