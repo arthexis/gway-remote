@@ -41,18 +41,28 @@ LEGACY_DDL = {
 }
 
 
+CURRENT_DDL = {
+    'devices': LEGACY_DDL['devices'].replace(
+        'device TEXT PRIMARY KEY', 'id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL UNIQUE'),
+    **{name: LEGACY_DDL[name].replace(
+        'device TEXT PRIMARY KEY REFERENCES devices(device)',
+        'device_id INT PRIMARY KEY NOT NULL REFERENCES devices(id), device TEXT NOT NULL UNIQUE')
+       for name in ('host_identities', 'execution_eligibility')},
+}
+
+
 def _ddl_tokens(sql):
-    # Ignore presentation whitespace and the optional creation clause, not
-    # quoted values or constraint expressions.
-    tokens = re.findall(r"'[^']*(?:''[^']*)*'|[A-Za-z_][A-Za-z_0-9]*|[^\s]", sql)
-    normal = [token if token.startswith("'") else token.lower() for token in tokens]
+    # SQLite quotes identifiers during the reviewed table rename. Normalize
+    # simple identifier quotes, not string literals or constraint expressions.
+    tokens = re.findall(r"'[^']*(?:''[^']*)*'|\"[A-Za-z_][A-Za-z_0-9_]*\"|[A-Za-z_][A-Za-z_0-9_]*|[^\s]", sql)
+    normal = [token if token.startswith("'") else token.strip('"').lower() for token in tokens]
     if normal[:5] == ['create', 'table', 'if', 'not', 'exists']:
         del normal[2:5]
     return normal[:-1] if normal and normal[-1] == ';' else normal
 
 
-def _verify_legacy_ddl(db, tables):
-    for name, expected in LEGACY_DDL.items():
+def _verify_ddl(db, tables, definitions):
+    for name, expected in definitions.items():
         if not tables[name]:
             continue
         row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
@@ -75,6 +85,7 @@ def _schema_state(db):
                    (name == 'execution_eligibility' and not tables[name])
                    for name in tables)
     if matches(current) and devices.get('id') == 1 and host.get('device_id') == 1 and (not eligibility or eligibility.get('device_id') == 1):
+        _verify_ddl(db, tables, CURRENT_DDL)
         for table in ['host_identities'] + (['execution_eligibility'] if eligibility else []):
             if not any(row[2:5] == ('devices', 'device_id', 'id') for row in db.execute(f'PRAGMA foreign_key_list({table})')):
                 raise RuntimeError('unexpected enrollment relationship; operator review required')
@@ -83,7 +94,7 @@ def _schema_state(db):
         return 'current'
     if matches(legacy) and devices.get('device') == 1 and host.get('device') == 1 and (not eligibility or eligibility.get('device') == 1):
         # Reconstruct only the reviewed schema. Do not silently discard local DDL.
-        _verify_legacy_ddl(db, tables)
+        _verify_ddl(db, tables, LEGACY_DDL)
         if db.execute("SELECT 1 FROM sqlite_master WHERE tbl_name IN ('devices','host_identities','execution_eligibility') AND type IN ('index','trigger') AND sql IS NOT NULL LIMIT 1").fetchone():
             raise RuntimeError('unexpected enrollment schema objects; operator review required')
         return 'legacy'
