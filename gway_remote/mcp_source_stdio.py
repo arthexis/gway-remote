@@ -24,6 +24,15 @@ class SourceProtocolError(RuntimeError):
         super().__init__(code)
 
 
+class ProviderResponseError(SourceProtocolError):
+    """An authenticated provider returned a matching, well-formed RPC error."""
+
+    def __init__(self, rpc_code):
+        super().__init__("provider_execution_failed")
+        self.result_code = ("provider_invalid_arguments" if rpc_code == -32602
+                            else "provider_execution_failed")
+
+
 _MAX_MESSAGE = 262144
 _PROTOCOL = "2025-03-26"
 
@@ -215,6 +224,13 @@ class _Session:
                     if message.get("id") != request_id:
                         raise SourceProtocolError("unexpected response id")
                     if "error" in message:
+                        error = message["error"]
+                        if ("result" not in message and type(error) is dict
+                                and type(error.get("code")) is int
+                                and type(error.get("message")) is str
+                                and (error["code"] == -32602
+                                     or -32099 <= error["code"] <= -32000)):
+                            raise ProviderResponseError(error["code"])
                         raise SourceProtocolError("provider_execution_failed")
                     if type(message.get("result")) is not dict:
                         raise SourceProtocolError("invalid source result")
@@ -357,7 +373,19 @@ def call_source_tool(registration, name, arguments, declared_tool, *, authorized
         if expected_scope is not None and scope != expected_scope:
             raise SourceProtocolError("tool_declaration_changed")
         started = time.monotonic_ns()
-        result = session.request(rpc_id, "tools/call", {"name": name, "arguments": arguments})
+        try:
+            result = session.request(rpc_id, "tools/call", {"name": name, "arguments": arguments})
+        except ProviderResponseError as exc:
+            if scope != "read":
+                # An execute failure may have an uncertain effect. Preserve
+                # the existing failure path and never retry the invocation.
+                raise
+            # The matching live declaration was validated before this call.
+            # A known provider RPC error is not a Watchtower admission denial.
+            # Discard the provider message/data, exposing only our fixed code.
+            result = {"isError": True, "content": [{"type": "text", "text": json.dumps({
+                "error": exc.result_code, "retryable": False,
+            }, separators=(",", ":"))}]}
         if registration.source_id == "android":
             meta = result.get("_meta")
             if type(meta) is dict and "gway.android_path_timing" in meta:
