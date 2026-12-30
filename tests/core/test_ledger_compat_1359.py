@@ -71,6 +71,8 @@ class LedgerCompatibility(unittest.TestCase):
         with patch.object(eligibility.os, "geteuid", return_value=0):
             with self.assertRaisesRegex(PermissionError, "verified active"):
                 eligibility.set_eligibility(B, True, ledger=self.path)
+        with self.assertRaisesRegex(ValueError, "explicit execution hold"):
+            self.ledger.reset_plan(A)
         first, second = self.ledger.registration_status()
         self.assertTrue(first["execution_hold"])
         self.assertFalse(second["execution_hold"])
@@ -161,3 +163,38 @@ class LedgerCompatibility(unittest.TestCase):
                     db.execute("INSERT INTO devices(device,public_key,address,state,operation_id) "
                                "VALUES (?,?,?,'active','other')", values)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_reset_journal_and_scoped_cleanup(self):
+        _, prior = self.ledger.reset_plan(A)
+        self.assertEqual(prior["peer"]["public_key"], KEY)
+        self.assertEqual(prior["host"]["host_public_key"], HOST)
+        self.assertIsNone(prior["grant"])
+        other = self.ledger.reset_plan(B)
+        ident = self.ledger.begin_reset(A, prior)
+        self.assertEqual(self.ledger.reset_plan(A), (ident, prior))
+        self.assertEqual(self.ledger.registration_status(A)[0]["enrollment"], "revoked")
+        self.ledger.finish_reset(A, ident)
+        self.assertEqual(self.ledger.reset_plan(B), other)
+        self.assertEqual(self.ledger.registration_status(A)[0]["enrollment"], "absent")
+        with self.ledger._connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM operations WHERE device=?", (A,)).fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_advance_only_changes_pending_operation(self):
+        with self.ledger._connect() as db:
+            operation = db.execute("SELECT operation_id FROM devices WHERE device=?", (A,)).fetchone()[0]
+            db.execute("UPDATE devices SET state='pending' WHERE device=?", (A,))
+            db.execute("UPDATE host_identities SET operation_id=?,state='pending' WHERE device=?", (operation, A))
+            db.execute("UPDATE operations SET state='reserved' WHERE id=?", (operation,))
+        other = self.ledger.reset_plan(B)
+        with sqlite3.connect(self.path) as source, sqlite3.connect(self.root / "rollback.sqlite") as target:
+            source.backup(target)
+        rollback = Ledger(self.root / "rollback.sqlite", **POOL)
+        rollback.advance(operation, "rolled_back")
+        status = rollback.registration_status(A)[0]
+        self.assertEqual((status["enrollment"], status["host_attestation"]), ("absent", "absent"))
+        self.assertEqual(rollback.reset_plan(B), other)
+        self.ledger.advance(operation, "committed")
+        status = self.ledger.registration_status(A)[0]
+        self.assertEqual((status["enrollment"], status["host_attestation"]), ("active", "active"))
+        self.assertEqual(self.ledger.reset_plan(B), other)

@@ -9,7 +9,7 @@ All identities are synthetic. No bootstrap flow or transport runs.
 Numbers are start lines of Python string constants on the baseline. Count a
 multi-table statement once. AST search matched FROM, INTO, JOIN, UPDATE,
 REFERENCES or EXISTS followed by devices or host_identities, excluding the
-separate mobile token store. Line tracing of the seven tests reached 23
+separate mobile token store. Line tracing of the initial seven tests reached 23
 statement literals. Two additional schema constants are exercised by database
 creation. Line hits alone do not prove every branch or dynamic SQL path.
 
@@ -28,14 +28,25 @@ creation. Line hits alone do not prove every branch or dynamic SQL path.
 | managed_satellite | 153 | transport_lookup, stop before configuration read |
 | watchtower_enrollment_ledger | 218 | Pending fresh-only rejection for occupied name |
 | | 313 | Pending collector association to committed operation |
-| | 437 448 451 461 462 | Pending reset isolation, verify retained history and holds |
+| | 437 448 451 461 462 | reset_journal_and_scoped_cleanup |
 | | 471 508 | Pending profile-specific session joins, mismatched identity rejection |
 | | 566 573 595 | Pending completion with missing or inconsistent binding |
 | | 818 822 833 839 843 | Pending reservation, conflict, duplicate and host association |
 | | 882 887 905 | Pending repair preserving peer and existing identity |
-| | 923 924 931 932 | Pending commit and failure scoped to pending operation |
+| | 923 924 931 932 | advance_only_changes_pending_operation |
 | | 974 978 994 | Pending rotation preserving device and audit trail |
 | watchtower_attest | 159 162 165 | Pending verified rotation and duplicate refusal |
+
+Two additional baseline tests cover nine more statement sites (437–462 and
+923–932). The reset test also exercises the dynamic SELECT at 396–400 for
+devices and host_identities. With an optional hold, optional_policy exercises
+the third lookup for execution_eligibility. This dynamic query is outside the
+55 literals.
+
+**Pending journal hazard.** At 448–458 finish_reset compares entire rows to
+prior_state JSON. Added IDs will change equality for a reset begun before
+migration. Test rejection before maintenance or safe completion after it.
+Keep the journal byte-for-byte intact and detect any unrelated identity change.
 
 ## Migration review gates
 
