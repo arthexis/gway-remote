@@ -12,6 +12,11 @@ on:
         required: true
         type: boolean
         default: false
+      inspect_schema:
+        description: Read-only enrollment schema report (mutually exclusive with apply)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,6 +32,7 @@ jobs:
       sha: ${{ steps.authorize.outputs.sha }}
       attempt: ${{ steps.authorize.outputs.attempt }}
       enrollment_migrate: ${{ steps.authorize.outputs.enrollment_migrate }}
+      enrollment_inspect: ${{ steps.authorize.outputs.enrollment_inspect }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,13 +45,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.sha }}
           REQUESTED_SHA: ${{ inputs.revision }}
-          REQUESTED_MODE: migrate-enrollment
+          REQUESTED_MODE: ${{ inputs.inspect_schema && 'inspect-enrollment' || 'migrate-enrollment' }}
           REQUESTED_MIGRATIONS: ${{ inputs.apply_migrations }}
+          REQUESTED_INSPECTION: ${{ inputs.inspect_schema }}
         run: python3 scripts/authorize-backend-release.py
 
   migrate:
     needs: admission
-    if: github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && inputs.apply_migrations == true && needs.admission.result == 'success' && needs.admission.outputs.enrollment_migrate == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && inputs.apply_migrations == true && inputs.inspect_schema == false && needs.admission.result == 'success' && needs.admission.outputs.enrollment_migrate == 'true'
     runs-on: [self-hosted, Linux, watchtower]
     timeout-minutes: 15
     steps:
@@ -65,3 +72,28 @@ jobs:
           [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
           test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
           sh scripts/watchtower-enrollment-maintenance.sh "$ADMITTED_SHA"
+
+
+  inspect-schema:
+    needs: admission
+    if: github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && github.triggering_actor == 'arthexis' && github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && inputs.inspect_schema == true && inputs.apply_migrations == false && needs.admission.result == 'success' && needs.admission.outputs.enrollment_inspect == 'true'
+    runs-on: [self-hosted, Linux, watchtower]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Report known enrollment schema and owner state without mutations
+        env:
+          ADMITTED_SHA: ${{ needs.admission.outputs.sha }}
+          ADMITTED_ATTEMPT: ${{ needs.admission.outputs.attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ADMITTED_SHA" =~ ^[0-9a-f]{40}$ && "$ADMITTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ADMITTED_ATTEMPT" =~ ^[1-9][0-9]*$ && "$ADMITTED_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          sudo -n /usr/bin/python3 -B -m gway_remote.enrollment_maintenance_preflight inspect-schema

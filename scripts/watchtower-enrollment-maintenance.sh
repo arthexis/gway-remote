@@ -41,7 +41,7 @@ preflight() {
   sudo -n /usr/bin/python3 -B -m gway_remote.enrollment_maintenance_preflight "$@"
 }
 state="$(preflight check)"
-case "$state" in legacy|current) ;; *) exit 2 ;; esac
+case "$state" in legacy|legacy-pre-windows|current) ;; *) exit 2 ;; esac
 
 fence_armed=false
 stop_requested=false
@@ -51,7 +51,7 @@ cleanup() {
   rc=$?
   trap - EXIT HUP INT TERM
   if [ "$rc" -ne 0 ] && [ "$fence_armed" = true ]; then
-    if [ "$migration_attempted" = false ] && [ "$refresh_attempted" = false ] && [ "$(preflight disposition || :)" = legacy ]; then
+    if [ "$migration_attempted" = false ] && [ "$refresh_attempted" = false ] && [ "$(preflight disposition || :)" = "$state" ] && [ "$state" != current ]; then
       # Only restart before a migration or copy can have started.
       if [ "$(preflight release-fence || :)" = verified ] && sudo -n systemctl daemon-reload; then
         if [ "$stop_requested" = true ]; then
@@ -86,7 +86,7 @@ sudo -n systemctl stop "$service"
 [ "$(systemctl is-active "$service" || :)" = inactive ]
 # Never start the old owner if a second check detects a concurrent schema change.
 [ "$(preflight check)" = "$state" ]
-if [ "$state" = legacy ]; then
+if [ "$state" != current ]; then
   migration_attempted=true
   ansible-playbook -i watchtower, -c local \
     "$source_dir/ansible/playbooks/watchtower-enrollment-release-migration.yml" \
