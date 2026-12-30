@@ -87,6 +87,10 @@ fi
 # Its child repeats the check after the descriptor handoff.
 /usr/bin/python3 -IB "$tmp/source/scripts/backend_publication.py" watchtower "$sha"
 
+# Check the reviewed enrollment schema before any release activation.
+ansible-playbook -i localhost, -c local \
+  "$tmp/source/ansible/playbooks/watchtower-enrollment-id-preflight.yml"
+
 # Opt in only when the private source route is provisioned.
 if [ -f "$HOME/.config/gway-lcd-sound/server-source.json" ] &&
    [ -f "$HOME/.config/gway-lcd-sound/server-source.token" ] &&

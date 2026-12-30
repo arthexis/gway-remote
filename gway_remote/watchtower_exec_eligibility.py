@@ -15,7 +15,8 @@ from .node_inspection import snapshot_from_path
 from .node_registry_inventory import LEDGER, SNAPSHOT, build, publish
 
 DDL = """CREATE TABLE IF NOT EXISTS execution_eligibility (
-    device TEXT PRIMARY KEY REFERENCES devices(device),
+    device_id INT PRIMARY KEY NOT NULL REFERENCES devices(id),
+    device TEXT NOT NULL UNIQUE,
     host_public_key TEXT NOT NULL,
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
     updated_at TEXT NOT NULL,
@@ -49,10 +50,10 @@ def set_eligibility(node, enabled, *, ledger=LEDGER, operator="root"):
                 raise PermissionError("verified active host identity required")
         host_key = identity[0] if identity else ""
         db.execute("""INSERT INTO execution_eligibility
-            (device,host_public_key,enabled,updated_at,updated_by) VALUES(?,?,?,?,?)
+            (device_id,device,host_public_key,enabled,updated_at,updated_by) VALUES((SELECT id FROM devices WHERE device=?),?,?,?,?,?)
             ON CONFLICT(device) DO UPDATE SET host_public_key=excluded.host_public_key,
               enabled=excluded.enabled,updated_at=excluded.updated_at,updated_by=excluded.updated_by""",
-            (node,host_key,int(enabled),_stamp(),operator))
+            (node,node,host_key,int(enabled),_stamp(),operator))
     return {"node":node,"eligible":enabled}
 
 

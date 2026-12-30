@@ -82,14 +82,16 @@ CREATE TABLE IF NOT EXISTS bootstrap_sessions (
     transport_verified_at TEXT
 );
 CREATE TABLE IF NOT EXISTS devices (
-    device TEXT PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device TEXT NOT NULL UNIQUE,
     public_key TEXT NOT NULL UNIQUE,
     address TEXT NOT NULL UNIQUE,
     state TEXT NOT NULL CHECK(state IN ('pending','active','revoked')),
     operation_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS host_identities (
-    device TEXT PRIMARY KEY REFERENCES devices(device),
+    device_id INT PRIMARY KEY NOT NULL REFERENCES devices(id),
+    device TEXT NOT NULL UNIQUE,
     operation_id TEXT NOT NULL UNIQUE,
     wireguard_identity TEXT NOT NULL,
     host_public_key TEXT NOT NULL,
@@ -162,6 +164,9 @@ class Ledger:
         if self.path.is_symlink():
             raise ValueError("unsafe enrollment ledger")
         with self._connect() as connection:
+            device_columns = {row["name"] for row in connection.execute("PRAGMA table_info(devices)")}
+            if device_columns and "id" not in device_columns:
+                raise EnrollmentFailure("enrollment identity schema requires the reviewed SQL migration")
             connection.executescript(SCHEMA)
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(invitations)")}
             if "purpose" not in columns:
@@ -312,7 +317,7 @@ class Ledger:
         row = db.execute(
             "SELECT i.id FROM devices d JOIN operations o ON o.id=d.operation_id "
             "JOIN invitations i ON i.token_hash=o.token_hash "
-            "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
+            "JOIN host_identities h ON h.device_id=d.id AND h.device=d.device AND h.wireguard_identity=d.public_key "
             "WHERE d.device=? AND d.state='active' AND o.state='committed' "
             "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
             "AND h.state='active' AND h.valid_until>?", (device, _now())).fetchone()
@@ -472,7 +477,7 @@ class Ledger:
             "JOIN invitations i ON i.id=s.invitation_id "
             "JOIN devices d ON d.device=s.device "
             "JOIN operations o ON o.id=d.operation_id AND o.token_hash=i.token_hash "
-            "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
+            "JOIN host_identities h ON h.device_id=d.id AND h.device=d.device AND h.wireguard_identity=d.public_key "
             "WHERE s.session_hash=? AND s.device=? AND d.public_key=? AND s.profile=? "
             "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>? "
             "AND i.device=s.device AND i.purpose='enroll' AND i.replace_authorized=0 "
@@ -509,7 +514,7 @@ class Ledger:
                 "JOIN invitations i ON i.id=s.invitation_id "
                 "JOIN devices d ON d.device=s.device "
                 "JOIN operations o ON o.id=d.operation_id AND o.token_hash=i.token_hash "
-                "JOIN host_identities h ON h.device=d.device AND h.wireguard_identity=d.public_key "
+                "JOIN host_identities h ON h.device_id=d.id AND h.device=d.device AND h.wireguard_identity=d.public_key "
                 "WHERE s.session_hash=? AND s.device=? AND d.public_key=? "
                 "AND s.profile IN ('ocpp-satellite-v2','ocpp-satellite-v3','ocpp-satellite-v4','ocpp-satellite-v5','ocpp-satellite-collector-v1','ocpp-satellite-collector-v2') "
                 "AND s.consumed_at IS NULL AND s.revoked_at IS NULL AND s.expires_at>? "
@@ -605,8 +610,8 @@ class Ledger:
                     raise EnrollmentRejected("managed bootstrap held or identity changed")
                 if grant is None:
                     connection.execute(
-                        "INSERT INTO execution_eligibility(device,host_public_key,enabled,updated_at,updated_by) VALUES(?,?,1,?,?)",
-                        (device, managed_host_key, _now(), "managed-bootstrap"))
+                        "INSERT INTO execution_eligibility(device_id,device,host_public_key,enabled,updated_at,updated_by) VALUES((SELECT id FROM devices WHERE device=?),?,?,1,?,?)",
+                        (device, device, managed_host_key, _now(), "managed-bootstrap"))
             completed_at = _now()
             if profile == REMOTE_ONLY_PROFILE:
                 connection.execute("UPDATE bootstrap_sessions SET transport_verified_at=? WHERE id=?",
@@ -717,7 +722,7 @@ class Ledger:
                 if enrollment and enrollment["state"] == "active":
                     eligible = "not eligible"
                     if host_state == "active" and has_grants:
-                        match = connection.execute("SELECT 1 FROM execution_eligibility e JOIN host_identities h ON h.device=e.device JOIN devices d ON d.device=e.device WHERE e.device=? AND e.enabled=1 AND e.host_public_key=h.host_public_key AND h.wireguard_identity=d.public_key", (node,)).fetchone()
+                        match = connection.execute("SELECT 1 FROM execution_eligibility e JOIN host_identities h ON h.device_id=e.device_id AND h.device=e.device JOIN devices d ON d.id=e.device_id AND d.device=e.device WHERE e.device=? AND e.enabled=1 AND e.host_public_key=h.host_public_key AND h.wireguard_identity=d.public_key", (node,)).fetchone()
                         if match:
                             eligible = "eligible"
                 hold = has_grants and connection.execute(
@@ -840,8 +845,8 @@ class Ledger:
             connection.execute("INSERT INTO operations(id,device,public_key,address,token_hash,state,backup_path,created_at,updated_at) VALUES(?,?,?,?,?,'reserved',?,?,?)", (operation_id, device, public_key, address, token_hash, backup_path, now, now))
             if ssh_host_key is not None:
                 connection.execute(
-                    "INSERT INTO host_identities(device,operation_id,wireguard_identity,host_public_key,enrollment_binding,state,created_at,valid_until) VALUES(?,?,?,?,?,'pending',?,?)",
-                    (device, operation_id, public_key, ssh_host_key,
+                    "INSERT INTO host_identities(device_id,device,operation_id,wireguard_identity,host_public_key,enrollment_binding,state,created_at,valid_until) VALUES((SELECT id FROM devices WHERE device=?),?,?,?,?,?,'pending',?,?)",
+                    (device, device, operation_id, public_key, ssh_host_key,
                      hashlib.sha256(invitation["id"].encode("ascii")).hexdigest(), now,
                      (datetime.now(timezone.utc) + timedelta(days=365)).isoformat()))
         return Enrollment(operation_id, device, public_key, address)
@@ -902,9 +907,9 @@ class Ledger:
                 (operation_id, device, public_key, peer["address"], token_hash, now, now),
             )
             connection.execute(
-                "INSERT INTO host_identities(device,operation_id,wireguard_identity,host_public_key,enrollment_binding,state,created_at,valid_until) "
-                "VALUES(?,?,?,?,?,'active',?,?)",
-                (device, operation_id, public_key, host_key, binding, now,
+                "INSERT INTO host_identities(device_id,device,operation_id,wireguard_identity,host_public_key,enrollment_binding,state,created_at,valid_until) "
+                "VALUES((SELECT id FROM devices WHERE device=?),?,?,?,?,?,'active',?,?)",
+                (device, device, operation_id, public_key, host_key, binding, now,
                  (datetime.now(timezone.utc) + timedelta(days=365)).isoformat()),
             )
             connection.execute("UPDATE invitations SET consumed_at=? WHERE id=?", (now, invitation["id"]))

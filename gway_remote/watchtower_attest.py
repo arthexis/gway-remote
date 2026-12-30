@@ -80,9 +80,9 @@ def attest_in_transaction(db, node: str, host_key: str, *, dry_run: bool = False
          hashlib.sha256(("attest-token:" + operation_id).encode("ascii")).hexdigest(), now, now),
     )
     db.execute(
-        "INSERT INTO host_identities(device,operation_id,wireguard_identity,host_public_key,enrollment_binding,"
-        "state,created_at,valid_until) VALUES(?,?,?,?,?,'active',?,?)",
-        (node, operation_id, peer["public_key"], host_key, binding, now,
+        "INSERT INTO host_identities(device_id,device,operation_id,wireguard_identity,host_public_key,enrollment_binding,"
+        "state,created_at,valid_until) VALUES((SELECT id FROM devices WHERE device=?),?,?,?,?,?,'active',?,?)",
+        (node, node, operation_id, peer["public_key"], host_key, binding, now,
          (datetime.now(timezone.utc) + timedelta(days=365)).isoformat()),
     )
     return "attested"

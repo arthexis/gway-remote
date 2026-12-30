@@ -1,6 +1,7 @@
 """Registration lifecycle overview tests; use a disposable enrollment ledger."""
 import pytest
 
+from tests.support.ledger_rows import hold_row
 from gway_remote.registration_status import next_action, render_status
 from gway_remote.watchtower_enrollment_ledger import FreshDeviceRequired
 
@@ -122,8 +123,7 @@ def test_reset_refuses_explicit_hold_and_unowned_config(ledger, tmp_path):
     peer, _ = enroll(provisioner, ledger, "gway-003", "A" * 43 + "=")
     with ledger._transaction() as db:
         db.execute(DDL)
-        db.execute("INSERT INTO execution_eligibility VALUES(?,?,?,?,?)",
-                   ("gway-003", "", 0, "now", "root"))
+        hold_row(db, "gway-003", "", "now", "root")
     assert next_action(ledger.registration_status("gway-003")[0]) == "review_execution_hold"
     assert not ledger.registration_status("gway-006")[0]["execution_hold"]
     with pytest.raises(ValueError, match="explicit execution hold"):

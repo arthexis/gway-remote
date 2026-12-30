@@ -52,6 +52,22 @@
           - "'--port 8788' in enrollment_unit.stdout"
         fail_msg: "Enrollment service is not the expected loopback-only production owner."
 
+    - name: Refuse refreshing the enrollment service before the reviewed schema migration
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -m
+          - gway_remote.enrollment_id_migration
+          - --ledger
+          - /var/lib/gway-remote/watchtower/ledger.sqlite3
+          - --check
+        chdir: "{{ enrollment_source }}"
+      register: enrollment_schema_state
+      changed_when: false
+      failed_when: >-
+        enrollment_schema_state.rc != 0 or
+        enrollment_schema_state.stdout | trim != 'current'
+
     - name: Copy reviewed application modules without touching enrollment state
       ansible.builtin.copy:
         src: "{{ enrollment_source }}/gway_remote/"
