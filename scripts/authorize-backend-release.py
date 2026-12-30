@@ -54,7 +54,7 @@ def authorize(env, checkout, get=read):
     if mode != "deploy-gway-001-only":
         require(not evidence)
     correlation = env.get("REQUESTED_CORRELATION", "")
-    require(mode in ("deploy", "deploy-gway-001-only", "inspect", "finish-original"))
+    require(mode in ("deploy", "deploy-gway-001-only", "inspect", "finish-original", "migrate-enrollment"))
     require(bool(re.fullmatch("[0-9a-f]{64}", correlation)) if mode == "finish-original" else not correlation)
     require(env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_REPOSITORY") == REPO
@@ -66,8 +66,12 @@ def authorize(env, checkout, get=read):
             and re.fullmatch("[1-9][0-9]*", attempt))
     branch = get("branches/main")
     require(branch["commit"]["sha"] == target)
-    if mode == "deploy-gway-001-only":
+    if mode in ("deploy-gway-001-only", "migrate-enrollment"):
         require(branch.get("protected") is True)
+    if mode == "migrate-enrollment":
+        require(env.get("REQUESTED_MIGRATIONS") == "true"
+                and env.get("GITHUB_WORKFLOW_REF") ==
+                "arthexis/gway-remote/.github/workflows/watchtower-enrollment-migrate.yml@refs/heads/main")
     associated = get(f"commits/{target}/pulls?per_page=100")
     require(type(associated) is list and len(associated) < 100)
     matches = [pr for pr in associated if pr.get("merge_commit_sha") == target
@@ -84,6 +88,9 @@ def authorize(env, checkout, get=read):
     latest = max(rows, key=lambda item: (item["run_number"], item["run_attempt"]))
     require(latest["head_sha"] == head and latest["event"] == "pull_request"
             and latest["status"] == "completed" and latest["conclusion"] == "success")
+    if mode == "migrate-enrollment":
+        return {"sha": target, "attempt": attempt, "deploy": "false",
+                "watchtower_deploy": "false", "enrollment_migrate": "true"}
     enabled = "true" if mode == "deploy" else "false"
     if mode == "deploy-gway-001-only":
         stamp = inspection(evidence, target, get, time.time())
