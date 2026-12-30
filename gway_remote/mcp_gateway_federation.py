@@ -671,7 +671,12 @@ def federated_tool_result(selected, *, provider=None):
                     for item in selected["content"])):
         validate_capture_image(selected)
         return selected
-    return {"content": [{"type": "text", "text": json.dumps(selected, separators=(",", ":"))}]}
+    result = {"content": [{"type": "text", "text": json.dumps(selected, separators=(",", ":"))}]}
+    # Keep the legacy nested text shape, but do not report provider errors
+    # as successful tool calls on the outer MCP envelope.
+    if type(selected) is dict and selected.get("isError") is True:
+        result["isError"] = True
+    return result
 
 
 def validate_capture_image(selected):

@@ -148,6 +148,67 @@ class CanonicalHTTPTests(unittest.TestCase):
                     gateway.shutdown()
                     thread.join()
 
+    def test_repo_read_error_has_distinct_http_and_mcp_status(self):
+        from gway_remote.mcp_provider_transport import ProviderUnavailable
+
+        transport = Transport()
+        federation = FederatedProviders(transport=transport,
+            nodes=lambda: ("gway-001",), canonical=True)
+        invoke = transport.invoke
+        state = {"error": "provider_invalid_arguments"}
+
+        def read(node, request, *, trusted_scope):
+            invoke(node, request, trusted_scope=trusted_scope)
+            if request["operation"] != "provider_read":
+                return reply(node)
+            if state["error"] == "permission_denied":
+                raise PermissionError("private-denial")
+            if state["error"] == "provider_unavailable":
+                raise ProviderUnavailable(node, "a"*32, state["error"])
+            return {"isError": True, "content": [{"type": "text",
+                "text": json.dumps({"error": state["error"], "retryable": False})}]}
+
+        with (patch.object(transport, "invoke", side_effect=read),
+              tempfile.TemporaryDirectory() as directory):
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            token = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                    payload = mcp_call("repo__github_workflow_runs", {
+                        "node": "gway-001", "repository": "arthexis/gway-remote", "limit": 5})
+                    for index, (error, status) in enumerate((
+                            ("provider_invalid_arguments", 200),
+                            ("github_http_403", 200),
+                            ("provider_unavailable", 503),
+                            ("permission_denied", 403)), start=1):
+                        state["error"] = error
+                        request = bearer_post(endpoint, payload, token)
+                        if status == 200:
+                            with urlopen(request, timeout=3) as response:
+                                self.assertEqual(response.status, 200)
+                                result = json.loads(response.read())["result"]
+                                self.assertIs(result["isError"], True)
+                                nested = json.loads(result["content"][0]["text"])
+                                self.assertEqual(json.loads(nested["content"][0]["text"])["error"], error)
+                        else:
+                            with self.assertRaises(HTTPError) as caught:
+                                urlopen(request, timeout=3)
+                            with caught.exception as response:
+                                self.assertEqual(response.code, status)
+                                if status == 503:
+                                    self.assertEqual(json.loads(response.read())["error"]["code"],
+                                                     "federation_unavailable")
+                                else:
+                                    self.assertEqual(response.read(), b"")
+                        self.assertEqual(len(transport.sent), index)
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
     def test_transport_rejection_correlates_verified_route_without_retry(self):
         transport = Transport()
         federation = FederatedProviders(transport=transport,
