@@ -18,12 +18,13 @@ from pathlib import Path
 from typing import Iterable
 
 from .bootstrap_script import (
-    COLLECTOR_CONTINUATIONS, REMOTE_ONLY_PROFILE, SATELLITE_PROFILE,
+    COLLECTOR_CONTINUATIONS, REMOTE_ONLY_PROFILE, PRECONNECTED_PROFILE, SATELLITE_PROFILE,
     SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, SATELLITE_PROFILES,
     is_remote_only_device, remote_revision,
 )
 
 MANAGED_FRESH_PROFILES = (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, REMOTE_ONLY_PROFILE)
+from .bootstrap_profiles import BootstrapProfileUnavailable, catalog_sql, select_profile
 from .wireguard_enrollment_contract import DEVICE
 from .native_package import PROFILE as WINDOWS_PROFILE
 
@@ -168,6 +169,9 @@ class Ledger:
             if device_columns and "id" not in device_columns:
                 raise EnrollmentFailure("enrollment identity schema requires the reviewed SQL migration")
             connection.executescript(SCHEMA)
+            if not device_columns:
+                # Fresh database only. Existing ledgers require reviewed SQL 002.
+                connection.executescript(catalog_sql())
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(invitations)")}
             if "purpose" not in columns:
                 connection.execute(
@@ -246,6 +250,8 @@ class Ledger:
 
     def _register_locked(self, db, device, *, minutes, public_url,
                          repair_host_identity=False, replace=False, profile=None, windows_public_key=None):
+        if profile in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS, PRECONNECTED_PROFILE):
+            raise BootstrapProfileUnavailable("profile requires its dedicated authorized installation route")
         from urllib.parse import urlsplit
         origin = urlsplit(public_url)
         if (origin.scheme != "https" or origin.hostname != "register.gelectriic.com"
@@ -304,31 +310,99 @@ class Ledger:
                 windows_public_key=windows_public_key)
 
     def _register_collector_locked(self, db, device: str, *, minutes: int, public_url: str,
-                                        profile: str = "ocpp-satellite-collector-v1") -> dict:
-        """Issue a credential-only session bound to the existing committed peer."""
-        if (device not in ("gway-003", "gway-006") or not 1 <= minutes <= 60
-                or public_url.rstrip("/") != "https://register.gelectriic.com"
-                or profile not in ("ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2")):
-            raise ValueError("unsupported Collector continuation")
+                                   profile: str = "ocpp-satellite-collector-v1") -> dict:
+        raise BootstrapProfileUnavailable("historical Collector continuation not implemented")
+
+    def _preconnected_identity(self, db, device):
+        if not is_remote_only_device(device):
+            raise EnrollmentRejected("existing enrollment unavailable")
+        try:
+            self._check_reset(db, device)
+        except ValueError:
+            raise EnrollmentRejected("existing enrollment unavailable") from None
+        row = db.execute(
+            "SELECT d.id,d.public_key,d.operation_id,h.host_public_key,h.enrollment_binding,i.id AS invitation_id "
+            "FROM devices d JOIN operations o ON o.id=d.operation_id "
+            "JOIN invitations i ON i.token_hash=o.token_hash "
+            "JOIN host_identities h ON h.device_id=d.id AND h.device=d.device AND h.wireguard_identity=d.public_key "
+            "WHERE d.device=? AND d.state='active' AND o.state='committed' AND i.device=d.device "
+            "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL AND h.state='active' AND h.valid_until>?", (device, _now())).fetchone()
+        if row is None:
+            raise EnrollmentRejected("existing attested enrollment unavailable")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_eligibility'").fetchone():
+            grant = db.execute("SELECT enabled,host_public_key FROM execution_eligibility WHERE device_id=?", (row["id"],)).fetchone()
+            if grant is not None and (grant["enabled"] != 1 or grant["host_public_key"] != row["host_public_key"]):
+                raise EnrollmentRejected("existing enrollment held or changed")
+        return row
+
+    @staticmethod
+    def _install_binding(row):
+        return _digest(json.dumps([row["id"], row["operation_id"], row["public_key"], row["host_public_key"],
+                                   row["enrollment_binding"], row["invitation_id"]], separators=(",", ":")))
+
+    def _register_preconnected_locked(self, db, device, *, minutes, public_url):
+        # Existing committed invitation is a historical foreign-key reference, not reused authorization.
+        if not 1 <= minutes <= 60 or public_url.rstrip("/") != "https://register.gelectriic.com":
+            raise ValueError("invalid installation session parameters")
+        current = self._preconnected_identity(db, device)
+        if db.execute("SELECT 1 FROM bootstrap_sessions WHERE device=? AND consumed_at IS NULL "
+                      "AND revoked_at IS NULL AND expires_at>?", (device, _now())).fetchone():
+            raise RegistrationLifecycleError("another live bootstrap session exists; inspect history")
         secret = secrets.token_urlsafe(32)
         ident = secrets.token_hex(16)
         expires = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
-        self._check_reset(db, device)
-        row = db.execute(
-            "SELECT i.id FROM devices d JOIN operations o ON o.id=d.operation_id "
-            "JOIN invitations i ON i.token_hash=o.token_hash "
-            "JOIN host_identities h ON h.device_id=d.id AND h.device=d.device AND h.wireguard_identity=d.public_key "
-            "WHERE d.device=? AND d.state='active' AND o.state='committed' "
-            "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
-            "AND h.state='active' AND h.valid_until>?", (device, _now())).fetchone()
-        if row is None:
-            raise ValueError("active attested enrollment required")
-        db.execute("UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
-                   "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
-        db.execute("INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at,profile) VALUES(?,?,?,?,?,?)",
-                   (ident, _digest(secret), row["id"], device, expires, profile))
+        digest = hashlib.sha256(Path(__file__).with_name("wireguard_satellite.py").read_bytes()).hexdigest()
+        db.execute("INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at,profile,"
+                   "installer_revision,client_sha256,install_enrollment_id,install_binding) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   (ident, _digest(secret), current["invitation_id"], device, expires, PRECONNECTED_PROFILE,
+                    remote_revision(PRECONNECTED_PROFILE), digest, current["id"], self._install_binding(current)))
         return {"id": ident, "device": device, "expires_at": expires,
                 "url": "https://register.gelectriic.com/v1/bootstrap/" + secret}
+
+    def _preconnected_session_row(self, db, secret, device, public_key=None):
+        current = self._preconnected_identity(db, device)
+        row = db.execute("SELECT * FROM bootstrap_sessions WHERE session_hash=? AND device=? AND profile=? "
+                         "AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?",
+                         (_digest(secret), device, PRECONNECTED_PROFILE, _now())).fetchone()
+        if (row is None or row["install_enrollment_id"] != current["id"] or row["invitation_id"] != current["invitation_id"]
+                or row["install_binding"] != self._install_binding(current)
+                or (public_key is not None and current["public_key"] != public_key)
+                or row["installer_revision"] != remote_revision(PRECONNECTED_PROFILE)
+                or not isinstance(row["client_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", row["client_sha256"])):
+            raise EnrollmentRejected("existing installation session rejected")
+        return row, current
+
+    def preconnected_session_identity(self, secret, device, public_key):
+        with self._connect() as db:
+            _, current = self._preconnected_session_row(db, secret, device, public_key)
+            return current["host_public_key"]
+
+    def complete_preconnected_install(self, secret, device, public_key, verified_host_key):
+        """Consume verified install proof only; no transport, invitation or eligibility mutations."""
+        with self._transaction() as db:
+            row, current = self._preconnected_session_row(db, secret, device, public_key)
+            if current["host_public_key"] != verified_host_key:
+                raise EnrollmentRejected("existing installation identity changed")
+            now = _now()
+            db.execute("UPDATE bootstrap_sessions SET consumed_at=?,runtime_verified_at=? WHERE id=?",
+                       (now, now, row["id"]))
+            return True
+
+    def register_catalog(self, device: str, *, profile: str, implementation: str,
+                         minutes: int, public_url: str, windows_public_key=None) -> dict:
+        """Select the reviewed catalog entry before any issuance side effects."""
+        with self._transaction() as db:
+            recipe = select_profile(db, profile, implementation)
+            if recipe == PRECONNECTED_PROFILE:
+                if windows_public_key is not None:
+                    raise ValueError("unexpected Windows key")
+                result = self._register_preconnected_locked(db, device, minutes=minutes, public_url=public_url)
+            else:
+                result = self._register_locked(db, device, minutes=minutes, public_url=public_url,
+                                               profile=recipe, windows_public_key=windows_public_key)
+            db.execute("UPDATE bootstrap_sessions SET selected_profile=?, implementation=? WHERE id=?",
+                       (profile, implementation, result["id"]))
+            return result
 
     def register_collector_continuation(self, device: str, *, minutes: int, public_url: str,
                                         profile: str = "ocpp-satellite-collector-v1") -> dict:
@@ -354,9 +428,10 @@ class Ledger:
             profile = row["profile"]
             if profile == WINDOWS_PROFILE:
                 raise RegistrationLifecycleError("explicitly reissue Windows registration with the approved key")
-            if profile in COLLECTOR_CONTINUATIONS:
-                return self._register_collector_locked(db, device, minutes=minutes,
-                    public_url=public_url, profile=profile)
+            if profile == PRECONNECTED_PROFILE:
+                raise RegistrationLifecycleError("explicitly reissue existing-connectivity installation after checking history")
+            if profile in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS):
+                raise BootstrapProfileUnavailable("historical OCPP bootstrap profile not implemented")
             if row["invitation_consumed"]:
                 raise RegistrationLifecycleError("enrollment already committed; use authorized Collector continuation or inspect status")
             if profile == REMOTE_ONLY_PROFILE:
@@ -365,7 +440,15 @@ class Ledger:
                 if (row["installer_revision"] != remote_revision(profile)
                         or row["client_sha256"] != current_digest):
                     raise RegistrationLifecycleError("remote-only recipe changed; explicitly register a new session")
-            return self._register_locked(db, device, minutes=minutes, public_url=public_url, profile=profile)
+            selected = row["selected_profile"] if "selected_profile" in row.keys() else None
+            implementation = row["implementation"] if "implementation" in row.keys() else None
+            if selected is not None and select_profile(db, selected, implementation) != profile:
+                raise BootstrapProfileUnavailable("bootstrap recipe changed; explicit registration required")
+            result = self._register_locked(db, device, minutes=minutes, public_url=public_url, profile=profile)
+            if selected is not None:
+                db.execute("UPDATE bootstrap_sessions SET selected_profile=?, implementation=? WHERE id=?",
+                           (selected, implementation, result["id"]))
+            return result
 
     @staticmethod
     def _revoke_node_locked(db, device, *, reset=False):
@@ -545,6 +628,11 @@ class Ledger:
                   **({"profile": row["profile"]} if "profile" in row.keys() and row["profile"] else {})}
         if result.get("profile") == WINDOWS_PROFILE:
             result.update(client_sha256=row["client_sha256"], windows_public_key=row["windows_public_key"])
+        if result.get("profile") == PRECONNECTED_PROFILE:
+            with self._connect() as db:
+                bound, current = self._preconnected_session_row(db, secret, row["device"])
+                result.update(installer_revision=bound["installer_revision"], client_sha256=bound["client_sha256"],
+                              existing_public_key=current["public_key"])
         if result.get("profile") == REMOTE_ONLY_PROFILE:
             if (row["installer_revision"] != remote_revision(REMOTE_ONLY_PROFILE)
                     or not isinstance(row["client_sha256"], str)
@@ -556,6 +644,8 @@ class Ledger:
     def complete_bootstrap(self, secret: str, device: str, public_key: str, *,
                            profile: str | None = None, managed_host_key: str | None = None) -> bool:
         """Consume URL after client confirms local installation and startup."""
+        if profile == PRECONNECTED_PROFILE:
+            raise EnrollmentRejected("existing installation requires its dedicated verified completion")
         from .bootstrap_script import MANAGED_SATELLITE_PROFILES
         managed = profile in (*MANAGED_SATELLITE_PROFILES, REMOTE_ONLY_PROFILE)
         if profile == REMOTE_ONLY_PROFILE and (managed_host_key is None or not is_remote_only_device(device)):
@@ -655,6 +745,8 @@ class Ledger:
                 receipt = {k: row[k] for k in ("id", "device", "expires_at", "consumed_at", "revoked_at")}
                 if row["profile"] is not None:
                     receipt["profile"] = row["profile"]
+                if "selected_profile" in row.keys() and row["selected_profile"] is not None:
+                    receipt.update(selected_profile=row["selected_profile"], implementation=row["implementation"])
                 if row["profile"] == REMOTE_ONLY_PROFILE:
                     enrolled = connection.execute(
                         "SELECT o.updated_at FROM operations o JOIN invitations i ON o.token_hash=i.token_hash "
@@ -792,7 +884,7 @@ class Ledger:
                 ).fetchone()
                 if (session is None or session["device"] != device or session["revoked_at"]
                         or session["consumed_at"] or session["expires_at"] <= now
-                        or session["profile"] in COLLECTOR_CONTINUATIONS):
+                        or session["profile"] in (*COLLECTOR_CONTINUATIONS, PRECONNECTED_PROFILE)):
                     raise EnrollmentRejected("enrollment rejected")
                 invitation = connection.execute(
                     "SELECT * FROM invitations WHERE id=?", (session["invitation_id"],),

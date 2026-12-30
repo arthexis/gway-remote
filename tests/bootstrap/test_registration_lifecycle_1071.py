@@ -3,6 +3,7 @@ import pytest
 
 from tests.support.ledger_rows import hold_row
 from gway_remote.registration_status import next_action, render_status
+from gway_remote.bootstrap_script import REMOTE_ONLY_PROFILE
 from gway_remote.watchtower_enrollment_ledger import FreshDeviceRequired
 
 
@@ -45,15 +46,15 @@ def test_fresh_profile_does_not_override_existing_enrollment(ledger):
     ledger.reserve(device="gway-003", public_key="A" * 43 + "=",
                    token=issued["url"].rsplit("/", 1)[-1], occupied=[])
     with pytest.raises(FreshDeviceRequired):
-        ledger.register("gway-003", public_url=ORIGIN, profile="ocpp-satellite-v3")
+        ledger.register("gway-003", public_url=ORIGIN, profile=REMOTE_ONLY_PROFILE)
     assert ledger.registration_status("gway-003")[0]["enrollment"] == "pending"
 
 def test_renew_preserves_exact_profile_and_is_scoped(ledger):
-    first = ledger.register("gway-003", public_url=ORIGIN, profile="ocpp-satellite-v3")
+    first = ledger.register("gway-003", public_url=ORIGIN, profile=REMOTE_ONLY_PROFILE)
     other = ledger.register("gway-006", public_url=ORIGIN)
     following = ledger.renew_bootstrap("gway-003", minutes=30, public_url=ORIGIN)
     assert first["id"] != following["id"]
-    assert ledger.bootstrap_session(following["url"].rsplit("/", 1)[-1])["profile"] == "ocpp-satellite-v3"
+    assert ledger.bootstrap_session(following["url"].rsplit("/", 1)[-1])["profile"] == REMOTE_ONLY_PROFILE
     assert ledger.revoke_node_bootstraps("gway-003") == 1
     assert ledger.revoke_node_bootstraps("gway-003") == 0
     assert ledger.bootstrap_session(other["url"].rsplit("/", 1)[-1])["device"] == "gway-006"
@@ -95,7 +96,7 @@ def test_reset_dry_run_isolation_and_repeat(ledger, tmp_path):
     with ledger._connect() as db:
         assert db.execute("SELECT state FROM operations WHERE id=?", (first.operation_id,)).fetchone()[0] == "committed"
     assert provisioner.reset("gway-003", authorized=True)["state"] == "completed"
-    assert ledger.register("gway-003", public_url=ORIGIN, profile="ocpp-satellite-v3")
+    assert ledger.register("gway-003", public_url=ORIGIN, profile=REMOTE_ONLY_PROFILE)
 
 
 def test_interrupted_reset_fences_issuance_until_reconciled(ledger, tmp_path, monkeypatch):
@@ -162,10 +163,11 @@ def test_reset_archives_attestation_and_eligibility_without_transferring_grant(l
     host = "ssh-ed25519 " + base64.b64encode(blob + bytes(range(32))).decode()
     key = base64.b64encode(bytes(range(32))).decode()
     provisioner = make_provisioner(ledger, tmp_path)
-    first = ledger.register("gway-003", public_url=ORIGIN, profile="ocpp-satellite-v3")
+    first = ledger.register("gway-003", public_url=ORIGIN, profile=REMOTE_ONLY_PROFILE)
     secret = first["url"].rsplit("/", 1)[-1]
     peer = provisioner.enroll("gway-003", key, secret, ssh_host_key=host)
-    assert ledger.complete_bootstrap(secret, "gway-003", key, profile="ocpp-satellite-v3", managed_host_key=host)
+    ledger.record_remote_only_runtime(secret, "gway-003", key, host)
+    assert ledger.complete_bootstrap(secret, "gway-003", key, profile=REMOTE_ONLY_PROFILE, managed_host_key=host)
     assert ledger.registration_status("gway-003")[0]["execution_eligibility"] == "eligible"
     publications = []
     result = provisioner.reset("gway-003", authorized=True,
@@ -182,14 +184,14 @@ def test_reset_archives_attestation_and_eligibility_without_transferring_grant(l
     assert ledger.bootstrap_status("gway-003")[0]["consumed_at"]
     with pytest.raises(EnrollmentRejected):
         ledger.bootstrap_session(secret)
-    following = ledger.register("gway-003", public_url=ORIGIN, profile="ocpp-satellite-v3")
+    following = ledger.register("gway-003", public_url=ORIGIN)
     new_host = "ssh-ed25519 " + base64.b64encode(blob + bytes(range(1, 33))).decode()
     new_key = base64.b64encode(bytes(range(1, 33))).decode()
     new_secret = following["url"].rsplit("/", 1)[-1]
     provisioner.enroll("gway-003", new_key, new_secret, ssh_host_key=new_host)
     assert ledger.registration_status("gway-003")[0]["execution_eligibility"] == "not eligible"
-    assert ledger.complete_bootstrap(new_secret, "gway-003", new_key, profile="ocpp-satellite-v3", managed_host_key=new_host)
-    assert ledger.registration_status("gway-003")[0]["execution_eligibility"] == "eligible"
+    assert ledger.complete_bootstrap(new_secret, "gway-003", new_key)
+    assert ledger.registration_status("gway-003")[0]["execution_eligibility"] == "not eligible"
 
 
 def test_runtime_peer_presence_is_exact_and_malformed_output_fails_closed():
@@ -206,8 +208,8 @@ def test_runtime_peer_presence_is_exact_and_malformed_output_fails_closed():
         wireguard.peer_addresses(key)
 
 
-@pytest.mark.parametrize("profile", ["ocpp-satellite-v4", "ocpp-satellite-v5"])
-def test_managed_reset_reenrollment_is_bound_to_fresh_invitation(ledger, tmp_path, profile):
+def test_managed_reset_reenrollment_is_bound_to_fresh_invitation(ledger, tmp_path):
+    profile = REMOTE_ONLY_PROFILE
     import base64
     from gway_remote.bootstrap_script import render_bootstrap_script
     from gway_remote.watchtower_enrollment_ledger import EnrollmentRejected
@@ -216,28 +218,29 @@ def test_managed_reset_reenrollment_is_bound_to_fresh_invitation(ledger, tmp_pat
     other_host = "ssh-ed25519 " + base64.b64encode(blob + bytes(range(1, 33))).decode()
     key = base64.b64encode(bytes(range(32))).decode()
     provisioner = make_provisioner(ledger, tmp_path)
-    first = ledger.register("gway-003", public_url=ORIGIN, profile="ocpp-satellite-v3")
+    first = ledger.register("gway-003", public_url=ORIGIN, profile=REMOTE_ONLY_PROFILE)
     old_secret = first["url"].rsplit("/", 1)[-1]
     old = provisioner.enroll("gway-003", key, old_secret, ssh_host_key=host)
-    assert ledger.complete_bootstrap(old_secret, "gway-003", key, profile="ocpp-satellite-v3", managed_host_key=host)
+    ledger.record_remote_only_runtime(old_secret, "gway-003", key, host)
+    assert ledger.complete_bootstrap(old_secret, "gway-003", key, profile=REMOTE_ONLY_PROFILE, managed_host_key=host)
     provisioner.reset("gway-003", authorized=True, publish_inventory=lambda: None)
     new = ledger.register("gway-003", public_url=ORIGIN, profile=profile)
     secret = new["url"].rsplit("/", 1)[-1]
     with pytest.raises(EnrollmentRejected):
         provisioner.enroll("gway-003", key, secret, ssh_host_key=other_host)
     with pytest.raises(EnrollmentRejected):
-        ledger.collector_session_identity(secret, "gway-003", key)
+        ledger.remote_only_session_identity(secret, "gway-003", key)
     peer = provisioner.enroll("gway-003", key, secret, ssh_host_key=host)
     assert peer.operation_id != old.operation_id
     assert next_action(ledger.registration_status("gway-003")[0]) == "inspect_completion"
-    assert ledger.collector_session_identity(secret, "gway-003", key) == host
+    assert ledger.remote_only_session_identity(secret, "gway-003", key) == host
     assert ledger.registration_status("gway-003")[0]["execution_eligibility"] == "not eligible"
+    ledger.record_remote_only_runtime(secret, "gway-003", key, host)
     assert ledger.complete_bootstrap(secret, "gway-003", key, profile=profile, managed_host_key=host)
     assert ledger.registration_status("gway-003")[0]["execution_eligibility"] == "eligible"
     with ledger._connect() as db:
         assert db.execute("SELECT state FROM operations WHERE id=?", (old.operation_id,)).fetchone()[0] == "committed"
-    old_script = render_bootstrap_script("a" * 43, "gway-003", key, profile="ocpp-satellite-v3").decode()
-    new_script = render_bootstrap_script("a" * 43, "gway-003", key, profile=profile).decode()
-    assert "--managed-enrollment" not in old_script
-    assert "--managed-enrollment" in new_script
-    assert new_script.index("curl -fsSI") < new_script.index("scripts/provision-satellite.sh")
+    script = render_bootstrap_script("a" * 43, "gway-003", key, profile=profile,
+                                     relay_public_key=host, client_sha256="a"*64).decode()
+    assert "--managed-enrollment" in script
+    assert script.index("curl -fsSI") < script.index("scripts/provision-remote-only.sh")

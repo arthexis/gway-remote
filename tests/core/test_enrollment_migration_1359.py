@@ -210,8 +210,8 @@ class PreflightOrder(unittest.TestCase):
         self.assertLess(activation, notice)
         self.assertLess(notice, apply)
         checks = (root / guard).read_text().split("    - name: ")[1:]
-        self.assertEqual(len(checks), 3)
-        for task, module in zip(checks, ("stat", "assert", "command")):
+        self.assertEqual(len(checks), 4)
+        for task, module in zip(checks, ("stat", "assert", "command", "command")):
             self.assertIn(f"ansible.builtin.{module}:", task)
             self.assertNotIn("--apply", task)
             self.assertNotIn("ignore_errors", task)
@@ -219,8 +219,13 @@ class PreflightOrder(unittest.TestCase):
         self.assertIn("enrollment_ledger_stat.stat.pw_name == 'root'", checks[1])
         play = (root / refresh).read_text()
         self.assertLess(play.index("--check"), play.index("ansible.builtin.copy:"))
-        for check in (checks[-1], play.split("ansible.builtin.copy:")[0]):
+        for check in (checks[2], play.split("ansible.builtin.copy:")[0]):
             self.assertIn("gway_remote.enrollment_id_migration", check)
             self.assertIn("--check", check)
             self.assertIn("enrollment_schema_state.rc != 0", check)
             self.assertIn("enrollment_schema_state.stdout | trim != 'current'", check)
+        for check in (checks[3], play.split("ansible.builtin.copy:")[0]):
+            self.assertIn("gway_remote.bootstrap_profile_migration", check)
+            self.assertIn("--check", check)
+            self.assertIn("bootstrap_catalog_state.rc != 0", check)
+            self.assertIn("bootstrap_catalog_state.stdout | trim != 'current'", check)

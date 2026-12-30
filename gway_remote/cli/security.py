@@ -69,8 +69,10 @@ def register(subparsers, names):
         register_parser.add_argument("--json", action="store_true", help="machine-readable registration metadata")
         register_parser.add_argument("--all", action="store_true", help="include historical bootstrap sessions")
         register_parser.add_argument("--minutes", type=int, default=15)
-        register_parser.add_argument("--profile", choices=("ocpp-satellite", "ocpp-satellite-collector", "remote-only", "windows"),
-                                     help="full satellite, Collector continuation, or managed remote-only bootstrap")
+        register_parser.add_argument("--profile", choices=("remote-wireguard", "remote-only", "windows", "ocpp-satellite", "ocpp-satellite-collector"),
+                                     help="initial Remote connectivity profile (default: remote-wireguard); historical OCPP profiles unavailable")
+        register_parser.add_argument("--implementation", choices=("python", "rust"),
+                                     help="Remote implementation (default: python; unsupported choices are refused)")
         register_parser.add_argument("--windows-public-key", help="approved WireGuard public key for the Windows profile")
         register_parser.add_argument("--collector-config-stdin", action="store_true",
                                      help="import existing authorized forwarder TOML privately from stdin")
@@ -160,6 +162,7 @@ def dispatch(args, parser):
     if args.command == "register":
         from ..watchtower_enrollment import Ledger
         from ..watchtower_enrollment_ledger import FreshDeviceRequired, RegistrationLifecycleError, EnrollmentFailure
+        from ..bootstrap_profiles import BootstrapProfileUnavailable, DEFAULT_PROFILE, DEFAULT_IMPLEMENTATION
         import sqlite3
         from ..wireguard_enrollment_contract import DEVICE
         try:
@@ -177,6 +180,8 @@ def dispatch(args, parser):
             ledger = Ledger(Path(settings["ledger"]), network=settings["network"],
                             gateway=settings["gateway"],
                             read_only=args.target in ("status", "history") or args.dry_run)
+            if args.implementation and (args.target in ("status", "history", "revoke", "renew", "reset") or args.repair_host_identity or args.replace):
+                parser.error("--implementation is only for fresh profile issuance")
             if (args.dry_run or args.confirm_reset) and args.target != "reset":
                 parser.error("reset flags require register reset NODE")
             if args.target in ("status", "history"):
@@ -234,40 +239,28 @@ def dispatch(args, parser):
             else:
                 if args.session_id or args.all or args.json or not DEVICE.fullmatch(args.target):
                     parser.error("register requires exactly one valid node identifier")
-                if args.collector_config_stdin and args.profile not in ("ocpp-satellite", "ocpp-satellite-collector"):
-                    raise ValueError("Collector credential requires a satellite profile")
-                if args.profile:
-                    if args.repair_host_identity or args.replace:
+                if args.profile in ("ocpp-satellite", "ocpp-satellite-collector") or args.collector_config_stdin:
+                    raise BootstrapProfileUnavailable("historical OCPP bootstrap profile not implemented")
+                if args.repair_host_identity or args.replace:
+                    if args.profile:
                         raise ValueError("profile cannot repair or replace enrollment")
-                if args.profile in ("ocpp-satellite", "ocpp-satellite-collector"):
-                    from ..bootstrap_collector import CollectorLookupUnavailable, ensure_staged_config, stage_config
-                    if args.collector_config_stdin:
-                        stage_config(ledger, args.target, sys.stdin.buffer.read(4097))
-                    else:
-                        try:
-                            ensure_staged_config(ledger, args.target)
-                        except CollectorLookupUnavailable:
-                            parser.exit(1, "gway-remote: Collector credential lookup unavailable\n")
-                if args.profile == "windows":
-                    from ..native_package import PROFILE
-                    if not sys.stdout.isatty() or not args.windows_public_key:
-                        parser.error("Windows registration requires a private console and --windows-public-key")
-                    print(ledger.register(args.target, minutes=args.minutes, public_url=settings["public_url"],
-                                          profile=PROFILE, windows_public_key=args.windows_public_key)["url"])
-                    return True
-                if args.profile == "ocpp-satellite-collector":
-                    url = ledger.register_collector_continuation(
-                        args.target, minutes=args.minutes, public_url=settings["public_url"],
-                        profile="ocpp-satellite-collector-v2")["url"]
+                    url = ledger.register(args.target, minutes=args.minutes, public_url=settings["public_url"],
+                                          repair_host_identity=args.repair_host_identity, replace=args.replace)["url"]
                 else:
-                    from ..bootstrap_script import REMOTE_ONLY_PROFILE, SATELLITE_PROFILE_V5
-                    profiles = {"remote-only": REMOTE_ONLY_PROFILE, "ocpp-satellite": SATELLITE_PROFILE_V5}
-                    profile_options = {"profile": profiles[args.profile]} if args.profile else {}
-                    url = ledger.register(args.target, minutes=args.minutes,
-                                          public_url=settings["public_url"],
-                                          repair_host_identity=args.repair_host_identity, replace=args.replace,
-                                          **profile_options)["url"]
+                    selected = args.profile or DEFAULT_PROFILE
+                    implementation = args.implementation or DEFAULT_IMPLEMENTATION
+                    if selected == "windows":
+                        if not sys.stdout.isatty() or not args.windows_public_key:
+                            parser.error("Windows registration requires a private console and --windows-public-key")
+                    url = ledger.register_catalog(args.target, profile=selected, implementation=implementation,
+                                                  minutes=args.minutes, public_url=settings["public_url"],
+                                                  windows_public_key=args.windows_public_key)["url"]
+                    if selected == "windows":
+                        print(url)
+                        return True
                 print(f"curl -fsSL '{url}' | sudo sh")
+        except BootstrapProfileUnavailable as exc:
+            parser.exit(1, "gway-remote: " + str(exc) + "\n")
         except FreshDeviceRequired:
             parser.exit(1, "gway-remote: full-profile registration requires a fresh enrollment; "
                         "inspect register status NODE. Revoking an unused URL is not an enrollment reset.\n")
