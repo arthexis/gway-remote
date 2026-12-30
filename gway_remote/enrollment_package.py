@@ -101,7 +101,7 @@ def inventory(root, owner=None, allowed=None, *, on_error=None):
                              "retired" if str(relative) in RETIRED else
                              "reviewed" if str(relative) in allowed or str(relative) + "/" in allowed
                              else "other")
-                    on_error(scope, exc)
+                    on_error(scope, exc, relative)
             # Exclude only nonempty caches whose every entry passed the checks
             # below. An empty directory alone is never proof of a derived cache.
             if (path != root and path.name == "__pycache__" and children
@@ -147,6 +147,10 @@ def classify(expected, actual):
     required = directories(retained.keys() | known.keys())
     unexpected = observed - required
     return {"installed_extra_file_count": len(extras),
+            "installed_retained_matches_baseline": digest(retained) == BASELINE,
+            "installed_retained_matches_checkout": retained == expected,
+            "installed_unknown_cache_directory_count": sum(
+                Path(name).name == "__pycache__" for name in unexpected),
             "installed_unknown_directory_count": len(unexpected),
             "installed_retired_sha256": known,
             "installed_unknown_extra_count": len(extras) - len(known) + len(unexpected),
@@ -168,13 +172,50 @@ def snapshot(source, installed, owner=0):
     return expected, actual, report
 
 
+def _rejected_kind(root, relative, owner, matched):
+    """Diagnostic only. Never follow links, execute bytecode or release a novel digest."""
+    path = root / relative
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != owner
+            or stat.S_IMODE(info.st_mode) & 0o7002 or not info.st_mode & 0o020):
+        return "unsafe_or_changed"
+    key = str(relative)
+    if key in RETIRED:
+        # Only reviewed top-level paths, bounded reads, no alias or special file.
+        if len(relative.parts) != 1 or info.st_size > 1024 * 1024:
+            return "outside_bounds"
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            def stable():
+                current = os.fstat(stream.fileno())
+                return (current == info and current.st_ctime_ns == info.st_ctime_ns
+                        and current.st_mtime_ns == info.st_mtime_ns)
+
+            if not stable():
+                return "changed"
+            data = stream.read(info.st_size + 1)
+            if len(data) != info.st_size or not stable() or path.lstat() != info:
+                return "changed"
+        if hashlib.sha256(data).hexdigest() != RETIRED[key]:
+            return "retired_mismatch"
+        matched[key] = RETIRED[key]
+        return "retired_match"
+    if relative.parent.name == "__pycache__" and re.fullmatch(
+            r"[\w]+\.cpython-\d+(?:\.opt-\d+)?\.pyc", relative.name):
+        return "cache_shape"
+    return "other_shape"
+
+
 def inspect_inventory(source, installed, owner=0):
     """Report bounded evidence. Partial observations never authorize a ticket."""
     errors = {}
 
-    def record(scope, exc):
+    rejected = []
+
+    def record(scope, exc, relative=None):
         key = scope + "." + _reason(exc)
         errors[key] = errors.get(key, 0) + 1
+        if key in {"retired.file_group_writable", "cache.file_group_writable"}:
+            rejected.append(relative)
 
     result = {"installed_inventory_ready": False, "installed_inventory_complete": False,
               "installed_extra_file_count": None, "installed_inventory_errors": errors}
@@ -192,7 +233,29 @@ def inspect_inventory(source, installed, owner=0):
 
     result["installed_ledger_module_sha256"] = actual.get("watchtower_enrollment_ledger.py")
     if errors:
+        # Keep rejected entries out of actual, readiness and the protected match list.
+        matched, counts = {}, {}
+        for relative in sorted(rejected, key=lambda p: p.parent.name == "__pycache__"):
+            try:
+                kind = _rejected_kind(installed, relative, owner, matched)
+            except (OSError, RuntimeError):
+                kind = "unreadable"
+            if kind == "cache_shape":
+                sibling = str(relative.parent.parent / (relative.name.split(".")[0] + ".py"))
+                if sibling in matched or sibling in evidence["installed_retired_sha256"]:
+                    kind = "cache_retired_source"
+                elif sibling in actual and sibling in expected:
+                    kind = "cache_reviewed_path"
+                else:
+                    kind = "cache_unmatched_source"
+            counts[kind] = counts.get(kind, 0) + 1
+        result["rejected_group_writable_counts"] = counts
+        if matched:
+            result["rejected_retired_match_sha256"] = matched
         # No totals or empty match list on an incomplete traversal.
+        for field in ("retained_matches_baseline", "retained_matches_checkout",
+                      "unknown_directory_count", "unknown_cache_directory_count"):
+            result["observed_" + field] = evidence["installed_" + field]
         result["observed_extra_file_count"] = evidence["installed_extra_file_count"]
         result["observed_unknown_extra_count"] = evidence["installed_unknown_extra_count"]
         if evidence["installed_retired_sha256"]:

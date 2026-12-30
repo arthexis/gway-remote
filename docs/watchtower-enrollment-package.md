@@ -62,3 +62,20 @@ migrated ledger. Stop for investigation if either recovery point is uncertain.
 Run python3 -B -m unittest tests.deployment.test_enrollment_package in a full
 clone to rehearse the old Ledger constructor, eligibility DDL, package exchange,
 SQL upgrade and saved originals without any production paths.
+
+## Interpreting rejected files
+
+A failed child prevents exclusion of its cache directory. The directory then
+contributes to the unknown count even if every observed extra file is known.
+Compare observed_unknown_directory_count and observed_unknown_cache_directory_count
+with observed_unknown_extra_count. Observed retained-tree matches concern only
+the successfully inventoried common paths.
+
+For group-writable entries, rejected_group_writable_counts separates cache naming
+patterns by sibling evidence without reading bytecode. A name is no proof of
+cache provenance. Only a bounded, stable, single-link regular file at a reviewed
+retired path with the exact historical hash can appear in
+rejected_retired_match_sha256. Those files remain rejected even on a match.
+Do not relax permissions, normalize modes, delete files or authorize exchange
+from this diagnostic. A separate recovery plan must preserve and verify the
+original tree and ledger before any remediation.
