@@ -693,21 +693,39 @@ def provision_collector(device, token, relay_checkout, revision):
     return public
 
 
-def complete_remote_only(device, token, revision):
+def verify_existing_tunnel(device, expected_public_key):
+    """Read-only preflight. Never generate a key, write a config or start a tunnel."""
+    import stat
+    if (os.geteuid() != 0 or not re.fullmatch(r"gway-[0-9]{3,}", device)
+            or device == "gway-001" or _run("hostname", "-s") != device):
+        raise PermissionError("intended root console required")
+    info = Path("/etc/wireguard/gway.conf").lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise PermissionError("unsafe existing tunnel")
+    public = _key(_run("wg", "show", "gway", "public-key"))
+    if expected_public_key is not None and public != _key(expected_public_key):
+        raise PermissionError("existing WireGuard identity mismatch")
+    return public
+
+
+def complete_remote_only(device, token, revision, *, existing_connectivity=False):
     """Sign completion using the existing local identity, without Collector access."""
     import stat
     if (os.geteuid() != 0 or not re.fullmatch(r"gway-[0-9]{3,}", device)
             or device == "gway-001" or _run("hostname", "-s") != device
             or not re.fullmatch(r"[0-9a-f]{40}", revision)):
         raise PermissionError("intended root console and reviewed revision required")
-    config = Path("/etc/wireguard/gway.conf")
-    info = config.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
-        raise PermissionError("unsafe existing tunnel")
-    _, public, existing = _identity(config)
-    if (existing is None or f"# GWAY Remote Device = {device}" not in existing.splitlines()
-            or _run("wg", "show", "gway", "public-key") != public):
-        raise ValueError("existing active tunnel required")
+    if existing_connectivity:
+        public = verify_existing_tunnel(device, None)
+    else:
+        config = Path("/etc/wireguard/gway.conf")
+        info = config.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            raise PermissionError("unsafe existing tunnel")
+        _, public, existing = _identity(config)
+        if (existing is None or f"# GWAY Remote Device = {device}" not in existing.splitlines()
+                or _run("wg", "show", "gway", "public-key") != public):
+            raise ValueError("existing active tunnel required")
     key = Path("/etc/ssh/ssh_host_ed25519_key")
     info = key.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
@@ -715,7 +733,7 @@ def complete_remote_only(device, token, revision):
     import hashlib
     client_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     namespace = "gway-remote-only-bootstrap-v1"
-    profile = "remote-only-v1"
+    profile = "remote-only-existing-v1" if existing_connectivity else "remote-only-v1"
     message = ("\n".join((namespace + "-complete", profile, revision, client_sha256,
                          token, device, public)) + "\n").encode("ascii")
     signed = subprocess.run(
@@ -734,8 +752,11 @@ def complete_remote_only(device, token, revision):
                     "execution_eligibility": "eligible", "execution_terminal": "unverified"}
         if response.status != 200 or len(raw) > 1024 or json.loads(raw) != expected:
             raise RuntimeError("managed bootstrap completion rejected")
-    print("WireGuard enrolled; local runtime configured; restricted management transport verified; "
-          "execution eligibility admitted; terminal execution not yet verified.")
+    if existing_connectivity:
+        print("Existing WireGuard verified; local installation receipt accepted; authorization unchanged.")
+    else:
+        print("WireGuard enrolled; local runtime configured; restricted management transport verified; "
+              "execution eligibility admitted; terminal execution not yet verified.")
 
 
 def complete_managed_bootstrap(device, token, profile, public):
@@ -775,12 +796,18 @@ def main(argv=None):
     remote.add_argument("--device", required=True)
     remote.add_argument("--token-file", type=Path, required=True)
     remote.add_argument("--revision", required=True)
+    remote.add_argument("--existing-connectivity", action="store_true")
+    existing = sub.add_parser("verify-existing")
+    existing.add_argument("--device", required=True)
+    existing.add_argument("--expected-public-key", required=True)
     status = sub.add_parser("status")
     status.add_argument("--config", type=Path, default=Path("/etc/wireguard/gway.conf"))
     args = parser.parse_args(argv)
     try:
         if args.action == "status":
             print(json.dumps({"configured": args.config.is_file(), "interface": "gway"}))
+        elif args.action == "verify-existing":
+            verify_existing_tunnel(args.device, args.expected_public_key)
         else:
             if args.token_file:
                 if args.token_file.stat().st_mode & 0o077:
@@ -792,7 +819,7 @@ def main(argv=None):
                 raise ValueError("invalid invitation")
             if args.action == "remote-only-complete":
                 stage = "managed_completion"
-                complete_remote_only(args.device, token, args.revision)
+                complete_remote_only(args.device, token, args.revision, existing_connectivity=args.existing_connectivity)
                 return
             if args.action == "collector":
                 stage = "collector"

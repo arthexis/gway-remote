@@ -87,11 +87,13 @@ def test_register_missing_settings_reports_original_failure(tmp_path, monkeypatc
 
 
 def test_completion_logs_stage_not_secret(monkeypatch, caplog):
-    from gway_remote import bootstrap_collector
+    from gway_remote import bootstrap_remote_only
+    from gway_remote.bootstrap_script import REMOTE_ONLY_PROFILE
     bearer = "a" * 48
     signature = "private-signature-marker"
-    profile = "ocpp-satellite-v3"
-    ledger = SimpleNamespace(bootstrap_session=lambda _: {"profile": profile})
+    profile = REMOTE_ONLY_PROFILE
+    ledger = SimpleNamespace(bootstrap_session=lambda _: {"profile": profile, "device":"gway-003"},
+                             record_remote_only_runtime=lambda *a:None)
     handler = watchtower_enrollment_http.make_handler(
         SimpleNamespace(ledger=ledger), public_url="https://example.invalid",
         wireguard_endpoint="example.invalid:51820")
@@ -105,9 +107,9 @@ def test_completion_logs_stage_not_secret(monkeypatch, caplog):
     request._send = lambda status, payload: replies.append((status, payload))
     monkeypatch.setattr(watchtower_enrollment_http, "validate_enrollment",
                         lambda _: ("gway-003", "public", bearer))
-    monkeypatch.setattr(bootstrap_collector, "verify_host_proof", lambda *a, **kw: "host")
+    monkeypatch.setattr(bootstrap_remote_only, "verify_host_proof", lambda *a, **kw: "host")
 
-    def denied(*args):
+    def denied(*args, **kwargs):
         raise PermissionError(signature + bearer)
 
     monkeypatch.setattr(managed_satellite, "prepare_transport", denied)

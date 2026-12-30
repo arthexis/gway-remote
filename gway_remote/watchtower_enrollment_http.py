@@ -14,7 +14,7 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .bootstrap_script import MANAGED_PROFILES, REMOTE_ONLY_PROFILE, SATELLITE_PROFILE, render_bootstrap_script
+from .bootstrap_script import MANAGED_PROFILES, REMOTE_ONLY_PROFILE, PRECONNECTED_PROFILE, SATELLITE_PROFILE, render_bootstrap_script
 from .watchtower_enrollment_ledger import EnrollmentRejected
 from .watchtower_enrollment_provisioner import Provisioner
 from .wireguard_enrollment_contract import (
@@ -44,14 +44,16 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
 
         def _script(self, secret: str, device: str, server_key: str,
                     *, repair_host_identity: bool = False, profile: str | None = None,
-                    client_sha256: str | None = None) -> bytes:
+                    client_sha256: str | None = None, existing_public_key: str | None = None) -> bytes:
             """HTTPS-distributed stage-one script; never includes an invitation token."""
             # URL bearer characters are restricted by the route regexp.
             options = {}
-            if profile == REMOTE_ONLY_PROFILE:
+            if profile in (REMOTE_ONLY_PROFILE, PRECONNECTED_PROFILE):
                 from .managed_satellite import relay_public_key
                 options["relay_public_key"] = relay_public_key()
                 options["client_sha256"] = client_sha256
+            if profile == PRECONNECTED_PROFILE:
+                options.update(connectivity="existing-wireguard", existing_public_key=existing_public_key)
             return render_bootstrap_script(secret, device, server_key,
                                            repair_host_identity=repair_host_identity, profile=profile,
                                            **options)
@@ -98,11 +100,13 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                                              server_key=key, archive=base64.b64encode(archive).decode("ascii")))
                         return
                     options = {}
-                    if session.get("profile") == REMOTE_ONLY_PROFILE:
+                    if session.get("profile") in (REMOTE_ONLY_PROFILE, PRECONNECTED_PROFILE):
                         client = Path(__file__).with_name("wireguard_satellite.py").read_bytes()
                         if hashlib.sha256(client).hexdigest() != session["client_sha256"]:
                             raise EnrollmentRejected("pinned bootstrap client unavailable")
                         options["client_sha256"] = session["client_sha256"]
+                    if session.get("profile") == PRECONNECTED_PROFILE:
+                        options["existing_public_key"] = session["existing_public_key"]
                     if bootstrap_match.group(2):
                         data = (client if options else
                                 Path(__file__).with_name("wireguard_satellite.py").read_bytes())
@@ -118,7 +122,7 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                                          profile=session.get("profile"), **options),
                             "text/x-shellscript; charset=utf-8",
                         )
-                except (EnrollmentRejected, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                except (EnrollmentRejected, OSError, ValueError, TypeError, KeyError, NotImplementedError, subprocess.SubprocessError):
                     self._send(404, {"error": "not_found"})
                 return
             if self.path == "/health":
@@ -221,9 +225,27 @@ def make_handler(provisioner: Provisioner | None, *, public_url: str, wireguard_
                          "token": completion.group(1)}
                     )
                     if "profile" in data:
-                        if data["profile"] not in (SATELLITE_PROFILE, REMOTE_ONLY_PROFILE, *MANAGED_PROFILES):
+                        if data["profile"] not in (SATELLITE_PROFILE, REMOTE_ONLY_PROFILE, PRECONNECTED_PROFILE, *MANAGED_PROFILES):
                             raise ValueError("bad profile")
-                        if data["profile"] == REMOTE_ONLY_PROFILE:
+                        if data["profile"] == PRECONNECTED_PROFILE:
+                            if set(data) != {"device", "public_key", "profile", "signature"}:
+                                raise ValueError("existing installation proof required")
+                            stage = "session_binding"
+                            session = provisioner.ledger.bootstrap_session(_session)
+                            if session.get("profile") != PRECONNECTED_PROFILE or session["device"] != device:
+                                raise EnrollmentRejected("existing installation profile mismatch")
+                            from .bootstrap_remote_only import verify_host_proof
+                            stage = "host_proof"
+                            host_key = verify_host_proof(provisioner.ledger, _session, device, public_key, data["signature"])
+                            stage = "installation_receipt"
+                            provisioner.ledger.complete_preconnected_install(_session, device, public_key, host_key)
+                            reply = {"complete": True, "profile": PRECONNECTED_PROFILE,
+                                     "installer_revision": session["installer_revision"],
+                                     "client_sha256": session["client_sha256"],
+                                     "wireguard_enrolled": True, "runtime_configured": True,
+                                     "transport_verified": False, "execution_eligibility": "unchanged",
+                                     "execution_terminal": "unverified"}
+                        elif data["profile"] == REMOTE_ONLY_PROFILE:
                             if set(data) != {"device", "public_key", "profile", "signature"}:
                                 raise ValueError("remote-only proof required")
                             stage = "session_binding"

@@ -1,0 +1,70 @@
+---
+# Explicit #1361 catalog maintenance step. Never included from a normal refresh.
+- name: Apply the reviewed bootstrap profile catalog migration
+  hosts: watchtower
+  become: true
+  gather_facts: false
+  vars:
+    enrollment_source: "{{ playbook_dir }}/../.."
+    enrollment_ledger: /var/lib/gway-remote/watchtower/ledger.sqlite3
+    enrollment_backup_dir: /var/backups/gway-remote-watchtower/enrollment
+    enrollment_migration_apply: false
+    enrollment_writers_quiesced: false
+  tasks:
+    - name: Require explicitly approved maintenance and quiesced writers
+      ansible.builtin.assert:
+        that:
+          - enrollment_migration_apply | bool
+          - enrollment_writers_quiesced | bool
+        fail_msg: >-
+          Run only in an independently reviewed Watchtower maintenance window
+          after stopping enrollment writers. This playbook does not enroll nodes.
+
+    - name: Inspect existing protected enrollment ledger
+      ansible.builtin.stat:
+        path: "{{ enrollment_ledger }}"
+        follow: false
+      register: enrollment_ledger_stat
+
+    - name: Inspect existing protected backup directory
+      ansible.builtin.stat:
+        path: "{{ enrollment_backup_dir }}"
+        follow: false
+      register: enrollment_backup_stat
+
+    - name: Require existing root-owned storage
+      ansible.builtin.assert:
+        that:
+          - enrollment_ledger_stat.stat.isreg | default(false)
+          - not (enrollment_ledger_stat.stat.islnk | default(false))
+          - enrollment_ledger_stat.stat.pw_name == 'root'
+          - enrollment_ledger_stat.stat.mode == '0600'
+          - enrollment_backup_stat.stat.isdir | default(false)
+          - not (enrollment_backup_stat.stat.islnk | default(false))
+          - enrollment_backup_stat.stat.pw_name == 'root'
+          - enrollment_backup_stat.stat.mode == '0700'
+
+    - name: Check the enrollment service is inactive
+      ansible.builtin.command:
+        argv: [systemctl, is-active, gway-remote-watchtower-enroll.service]
+      register: enrollment_service_status
+      changed_when: false
+      failed_when: enrollment_service_status.stdout | trim != 'inactive'
+
+    - name: Apply exact reviewed SQL migration with verified backup
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -m
+          - gway_remote.bootstrap_profile_migration
+          - --ledger
+          - "{{ enrollment_ledger }}"
+          - --backup-dir
+          - "{{ enrollment_backup_dir }}"
+          - --apply
+        chdir: "{{ enrollment_source }}"
+      register: enrollment_migration_result
+      changed_when: enrollment_migration_result.stdout | trim == 'migrated'
+      failed_when: >-
+        enrollment_migration_result.rc != 0 or
+        enrollment_migration_result.stdout | trim not in ['migrated', 'already_current']

@@ -17,6 +17,7 @@ class BootstrapProfileUnavailable(NotImplementedError):
 # arbitrary text into an installer. The existing exact recipe remains pinned.
 IMPLEMENTED = {
     ("remote-wireguard", "python"): ("linux", "managed-wireguard", "remote-only-v1"),
+    ("remote-only", "python"): ("linux", "existing-wireguard", "remote-only-existing-v1"),
     ("windows", "python"): ("windows", "existing-wireguard", "windows-user-v1"),
 }
 

@@ -11,7 +11,7 @@ CREATE TABLE bootstrap_profiles (
 );
 INSERT INTO bootstrap_profiles(profile, implementation, platform, connectivity, recipe, enabled) VALUES
     ('remote-wireguard','python','linux','managed-wireguard','remote-only-v1',1),
-    ('remote-only','python','linux','existing-wireguard',NULL,0),
+    ('remote-only','python','linux','existing-wireguard','remote-only-existing-v1',1),
     ('remote-wireguard','rust','linux','managed-wireguard',NULL,0),
     ('remote-only','rust','linux','existing-wireguard',NULL,0),
     ('windows','python','windows','existing-wireguard','windows-user-v1',1),
@@ -27,4 +27,6 @@ INSERT INTO bootstrap_profiles(profile, implementation, platform, connectivity, 
     ('ocpp-satellite-collector-v2','python','linux','existing-wireguard','ocpp-satellite-collector-v2',0);
 ALTER TABLE bootstrap_sessions ADD COLUMN selected_profile TEXT;
 ALTER TABLE bootstrap_sessions ADD COLUMN implementation TEXT;
+ALTER TABLE bootstrap_sessions ADD COLUMN install_enrollment_id INTEGER;
+ALTER TABLE bootstrap_sessions ADD COLUMN install_binding TEXT;
 COMMIT;

@@ -30,5 +30,8 @@ bootstrap session recipe values, adds nullable selection/implementation metadata
 and seeds approved profile combinations with historical/unsupported choices disabled.
 It is initialized for newly created ledgers only; existing ledgers require an explicit
 reviewed maintenance migration with backup, valid-session drain, preflight and rollback.
-The maintenance playbook and the independent existing-connectivity completion contract
-are required before release; this draft is not deployable.
+Use the dedicated `watchtower-bootstrap-profile-migration.yml` only after review
+and an authorized maintenance window. It refuses live bootstrap sessions, backs up
+and verifies the old ledger, preserves all historical session rows, and checks the
+additive schema. Read-only preflights block activation without the catalog.
+This remains a draft and must not be deployed before independent review.

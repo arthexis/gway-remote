@@ -68,6 +68,23 @@
         enrollment_schema_state.rc != 0 or
         enrollment_schema_state.stdout | trim != 'current'
 
+    - name: Refuse activation before reviewed bootstrap profile catalog migration
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -m
+          - gway_remote.bootstrap_profile_migration
+          - --ledger
+          - /var/lib/gway-remote/watchtower/ledger.sqlite3
+          - --check
+        chdir: "{{ enrollment_source }}"
+      register: bootstrap_catalog_state
+      changed_when: false
+      failed_when: >-
+        bootstrap_catalog_state.rc != 0 or
+        bootstrap_catalog_state.stdout | trim != 'current'
+
+
     - name: Copy reviewed application modules without touching enrollment state
       ansible.builtin.copy:
         src: "{{ enrollment_source }}/gway_remote/"

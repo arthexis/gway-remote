@@ -1,4 +1,4 @@
-> Draft #1361 transition: the immutable `remote-only-v1` installation recipe below includes WireGuard. The proposed public name `remote-wireguard` selects that exact recipe; the new `remote-only` (existing verified connectivity) stays unavailable until its matching enrollment/completion contract is independently reviewed. No production activation is implied.
+> Draft #1361 transition: the immutable `remote-only-v1` installation recipe below includes WireGuard. The proposed public name `remote-wireguard` selects that exact recipe; the new `remote-only` (existing Watchtower-attested connectivity) has a draft install-only contract; it must not be activated before independent review and migration approval. No production activation is implied.
 
 # Managed remote-only bootstrap (`remote-only-v1`)
 

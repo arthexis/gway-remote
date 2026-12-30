@@ -14,6 +14,7 @@ from .bootstrap_profiles import BootstrapProfileUnavailable
 # Immutable reviewed composition from #1055. A different recipe needs a
 # new profile version rather than silently changing an issued session.
 REMOTE_ONLY_PROFILE = "remote-only-v1"
+PRECONNECTED_PROFILE = "remote-only-existing-v1"
 REMOTE_ONLY_PROFILES = (REMOTE_ONLY_PROFILE,)
 # Candidate installer commit; preserve ancestry when merging this PR.
 REMOTE_ONLY_REVISION = "446965d74b76d3df5340e148e553579ad9935bee"
@@ -47,7 +48,7 @@ def is_remote_only_device(device: str) -> bool:
 
 
 def remote_revision(profile: str) -> str:
-    if profile == REMOTE_ONLY_PROFILE:
+    if profile in (REMOTE_ONLY_PROFILE, PRECONNECTED_PROFILE):
         return REMOTE_ONLY_REVISION
     if profile == SATELLITE_PROFILE:
         return SATELLITE_REMOTE
@@ -95,13 +96,17 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
                             relay_public_key: str | None = None,
                             client_sha256: str | None = None,
                             implementation: str = "python",
-                            connectivity: str | None = None) -> bytes:
+                            connectivity: str | None = None,
+                            existing_public_key: str | None = None) -> bytes:
     """Return the reviewed shell bytes; unimplemented modes are refused."""
-    if implementation != "python" or connectivity not in (None, "managed-wireguard"):
+    preconnected = profile == PRECONNECTED_PROFILE
+    if implementation != "python" or connectivity not in (None, "managed-wireguard", "existing-wireguard") or (connectivity == "existing-wireguard" and not preconnected) or (connectivity == "managed-wireguard" and preconnected):
         raise BootstrapProfileUnavailable("bootstrap implementation/connectivity not implemented")
+    if preconnected and (not isinstance(existing_public_key, str) or not re.fullmatch(r"[A-Za-z0-9+/]{43}=", existing_public_key)):
+        raise ValueError("verified existing tunnel required")
     if profile in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS):
         raise BootstrapProfileUnavailable("historical OCPP bootstrap profile not implemented")
-    remote_only = profile == REMOTE_ONLY_PROFILE
+    remote_only = profile in (REMOTE_ONLY_PROFILE, PRECONNECTED_PROFILE)
     if remote_only:
         if (repair_host_identity or relay_public_key is None or not isinstance(client_sha256, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", client_sha256)):
@@ -138,6 +143,11 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
     dependencies = """export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 curl wireguard-tools""" + (' git ansible-core python3-venv openssh-server' if profile else '') + '\n'
+    if preconnected:
+        # Remote dependencies only; never install or manipulate WireGuard.
+        dependencies = "export DEBIAN_FRONTEND=noninteractive\napt-get update -qq\napt-get install -y -qq python3 curl git ansible-core python3-venv openssh-server\n"
+        stage_one = f"python3 \"$temp/client.py\" verify-existing --device '{device}' --expected-public-key '{existing_public_key}'\n"
+        profile_preflight += f'''command -v wg >/dev/null && [ "$(wg show gway public-key)" = '{existing_public_key}' ] || {{ echo 'existing tunnel prerequisite missing' >&2; exit 1; }}\n'''
     client_check = ""
     if remote_only:
         client_check = f"""[ "$(sha256sum "$temp/client.py" | cut -d ' ' -f 1)" = "{client_sha256}" ] || exit 1
@@ -194,7 +204,8 @@ curl -fsS --proto '=https' --max-redirs 0 'https://register.gelectriic.com/v1/bo
     if remote_only:
         # Never acknowledge a managed profile through the legacy WireGuard ACK.
         source += (f'python3 "$temp/client.py" remote-only-complete --device {device} '
-                   f'--token-file "$temp/session" --revision {remote_revision(profile)}\\n')
+                   f'--token-file "$temp/session" --revision {remote_revision(profile)}'
+                   + (' --existing-connectivity' if preconnected else '') + '\\n')
     elif profile not in MANAGED_PROFILES:
         source += f"""pub="$(wg show gway public-key)"
 printf '{{"device":"%s","public_key":"%s"{ack_profile}}}' '{device}' "$pub" > "$temp/ack.json"
