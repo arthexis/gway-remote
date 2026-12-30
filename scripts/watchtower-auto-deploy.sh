@@ -87,6 +87,12 @@ fi
 # Its child repeats the check after the descriptor handoff.
 /usr/bin/python3 -IB "$tmp/source/scripts/backend_publication.py" watchtower "$sha"
 
+# Check the reviewed enrollment schema before any release activation. This
+# tag runs only the read-only maintenance prerequisites and schema check.
+ansible-playbook -i localhost, -c local \
+  "$tmp/source/ansible/playbooks/watchtower-enrollment-refresh.yml" \
+  --tags enrollment_schema_preflight
+
 # Opt in only when the private source route is provisioned.
 if [ -f "$HOME/.config/gway-lcd-sound/server-source.json" ] &&
    [ -f "$HOME/.config/gway-lcd-sound/server-source.token" ] &&

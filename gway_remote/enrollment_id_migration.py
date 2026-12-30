@@ -12,21 +12,30 @@ SQL = Path(__file__).with_name('migrations') / '001_enrollment_record_id.sql'
 
 
 def _columns(db, table):
-    return {row[1]: row[5] for row in db.execute(f'PRAGMA table_info({table})')}
+    return {row[1]: row[5] for row in db.execute(f'PRAGMA table_xinfo({table})')}
 
 
 def _schema_state(db):
-    devices = _columns(db, 'devices')
-    host = _columns(db, 'host_identities')
-    eligibility = _columns(db, 'execution_eligibility')
-    if devices.get('id') == 1 and host.get('device_id') == 1 and (not eligibility or eligibility.get('device_id') == 1):
+    tables = {name: _columns(db, name) for name in PROJECTIONS}
+    devices, host, eligibility = (tables[name] for name in PROJECTIONS)
+    legacy = {name: set(columns.split(',')) for name, columns in PROJECTIONS.items()}
+    current = {name: cols | {'id' if name == 'devices' else 'device_id'}
+               for name, cols in legacy.items()}
+    def matches(expected):
+        return all(set(tables[name]) == expected[name] or
+                   (name == 'execution_eligibility' and not tables[name])
+                   for name in tables)
+    if matches(current) and devices.get('id') == 1 and host.get('device_id') == 1 and (not eligibility or eligibility.get('device_id') == 1):
         for table in ['host_identities'] + (['execution_eligibility'] if eligibility else []):
             if not any(row[2:5] == ('devices', 'device_id', 'id') for row in db.execute(f'PRAGMA foreign_key_list({table})')):
                 raise RuntimeError('unexpected enrollment relationship; operator review required')
             if db.execute(f'SELECT 1 FROM {table} AS child LEFT JOIN devices AS parent ON parent.id=child.device_id WHERE parent.id IS NULL OR child.device<>parent.device LIMIT 1').fetchone():
                 raise RuntimeError('enrollment relationship mismatch; operator review required')
         return 'current'
-    if devices.get('device') == 1 and 'id' not in devices and host.get('device') == 1 and 'device_id' not in host and (not eligibility or (eligibility.get('device') == 1 and 'device_id' not in eligibility)):
+    if matches(legacy) and devices.get('device') == 1 and host.get('device') == 1 and (not eligibility or eligibility.get('device') == 1):
+        # Reconstruct only the reviewed schema. Do not silently discard local DDL.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE tbl_name IN ('devices','host_identities','execution_eligibility') AND type IN ('index','trigger') AND sql IS NOT NULL LIMIT 1").fetchone():
+            raise RuntimeError('unexpected enrollment schema objects; operator review required')
         return 'legacy'
     raise RuntimeError('unexpected enrollment schema; operator review required')
 

@@ -12,6 +12,7 @@
     enrollment_service: gway-remote-watchtower-enroll.service
   tasks:
     - name: Inspect existing enrollment owner prerequisites
+      tags: [enrollment_schema_preflight]
       ansible.builtin.stat:
         path: "{{ item }}"
         follow: false
@@ -23,6 +24,7 @@
       register: enrollment_existing
 
     - name: Refuse to provision a new enrollment owner
+      tags: [enrollment_schema_preflight]
       ansible.builtin.assert:
         that:
           - item.stat.isreg | default(false)
@@ -34,17 +36,20 @@
         label: "{{ item.item }}"
 
     - name: Require already-enabled enrollment service
+      tags: [enrollment_schema_preflight]
       ansible.builtin.command:
         argv: [systemctl, is-enabled, --quiet, "{{ enrollment_service }}"]
       changed_when: false
 
     - name: Verify existing service runs the production Watchtower owner
+      tags: [enrollment_schema_preflight]
       ansible.builtin.command:
         argv: [systemctl, cat, "{{ enrollment_service }}"]
       changed_when: false
       register: enrollment_unit
 
     - name: Refuse unexpected service wiring
+      tags: [enrollment_schema_preflight]
       ansible.builtin.assert:
         that:
           - "'/usr/local/sbin/gway-remote-watchtower watchtower serve' in enrollment_unit.stdout"
@@ -53,6 +58,7 @@
         fail_msg: "Enrollment service is not the expected loopback-only production owner."
 
     - name: Refuse refreshing the enrollment service before the reviewed schema migration
+      tags: [enrollment_schema_preflight]
       ansible.builtin.command:
         argv:
           - /usr/bin/python3
