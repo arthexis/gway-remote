@@ -184,7 +184,7 @@ def _rejected_kind(root, relative, owner, matched):
         # Only reviewed top-level paths, bounded reads, no alias or special file.
         if len(relative.parts) != 1 or info.st_size > 1024 * 1024:
             return "outside_bounds"
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOATIME), "rb") as stream:
             def stable():
                 current = os.fstat(stream.fileno())
                 return (current == info and current.st_ctime_ns == info.st_ctime_ns
@@ -287,6 +287,16 @@ def exchange(source, installed, approved, owner=0):
     if not report["installed_inventory_ready"] or digest([expected, actual]) != approved:
         raise RuntimeError("package changed before staging")
     private = Path(tempfile.mkdtemp(prefix=".enrollment-recovery-", dir=installed.parent))
+    saved = _stage(source, installed, expected, private)
+    if inventory(saved, owner) != expected or ticket(source, installed, owner) != approved:
+        raise RuntimeError("package changed during staging")
+    _swap(saved, installed)
+    if ticket(source, saved, owner) != approved or inventory(installed, owner) != expected:
+        raise RuntimeError("recovery or deployed package failed verification")
+    return saved
+
+
+def _stage(source, installed, expected, private):
     saved = private / "gway_remote"
     saved.mkdir(mode=0o755)
     for name, checksum in expected.items():
@@ -308,14 +318,14 @@ def exchange(source, installed, approved, owner=0):
         sync_dir(directory)
     sync_dir(private)
     sync_dir(installed.parent)
-    if inventory(saved, owner) != expected or ticket(source, installed, owner) != approved:
-        raise RuntimeError("package changed during staging")
+    return saved
+
+
+def _swap(saved, installed):
+    private = saved.parent
     # AT_FDCWD, RENAME_EXCHANGE. Fail closed on unsupported libc/filesystems.
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     if rename(-100, os.fsencode(saved), -100, os.fsencode(installed), 2):
         raise RuntimeError("package exchange failed")
     sync_dir(private)
     sync_dir(installed.parent)
-    if ticket(source, saved, owner) != approved or inventory(installed, owner) != expected:
-        raise RuntimeError("recovery or deployed package failed verification")
-    return saved

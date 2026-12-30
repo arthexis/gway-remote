@@ -79,3 +79,44 @@ rejected_retired_match_sha256. Those files remain rejected even on a match.
 Do not relax permissions, normalize modes, delete files or authorize exchange
 from this diagnostic. A separate recovery plan must preserve and verify the
 original tree and ledger before any remediation.
+
+## Explicit quarantine exception for inspection 52828772006
+
+The retired file observation "changed" is inconclusive. A read can update
+atime and trigger the old stat comparison. A digest mismatch has a separate
+code. Never use this evidence to activate or restore rejected files.
+
+The default workflow remains strict. Only after separate operator approval
+covering preservation of untrusted bytes, downtime and the migration may the
+admitted main workflow combine quarantine_legacy=true with apply_migrations=true
+and inspect_schema=false. This exception replaces the complete-inventory
+prerequisite above only for that workflow choice. It requires a new inventory
+under the operator lock before the fence, before stop and again after stop.
+
+Only legacy-pre-windows is eligible. Require the exact 329 retained files,
+the seven protected historical matches, three other group-writable reviewed
+retired paths and four group-writable CPython cache entries with retained
+siblings in one cache directory. No content of the seven writable files is
+trusted. Other protected caches must map to existing package modules. Reject
+unknown paths, links, unexpected modes, writers and unstable identities. The
+Linux filesystem must support read leases and atomic directory exchange.
+Do not bypass an unavailable lease. The operator lock and root-owned directories
+remain prerequisites. A competing privileged administrator is outside this model.
+
+Under the fence, preserve the complete original directory by exchange into a
+fresh root-only 0700 .enrollment-quarantine-* directory under the install root.
+Also store a private 0600 manifest of paths, identities, modes, owners and
+file SHA256 and seven independently verified 0600 .bin copies, at most 56 MiB
+in total, named by SHA256 of the relative path. Keep this evidence private.
+Only the new reviewed tree is staged. No original mode changes, deletion,
+imports or automatic restoration. Verify both sides before the existing
+transactional SQLite backup and migrations. No changes to ordinary refresh.
+
+On interruption retain the fence, both trees, independent copies, manifest
+and ledger evidence. Determine exchange and commit state before recovery.
+Do not execute or swap back the quarantined directory. To roll back, separately
+authorize recovery from an independently reviewed clean historical build
+compatible with the verified pre-migration ledger. If SQL committed, preserve
+the new database and reconcile later writes before restoring the matching
+backup under quiescence. Otherwise verify the original ledger. Verify clean
+code, launcher and schema before any supervised fence release.

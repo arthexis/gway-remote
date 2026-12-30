@@ -42,11 +42,17 @@ preflight() {
 }
 # Include ignored files in the checkout guard before root stages reviewed code.
 [ -z "$(git ls-files --others -- gway_remote/)" ] || exit 2
-inventory="$(preflight inventory)"
+case "${ENROLLMENT_QUARANTINE:-false}" in
+  true) prefix=quarantine- ;;
+  false) prefix= ;;
+  *) exit 2 ;;
+esac
+inventory="$(preflight "${prefix}inventory")"
 [ "${#inventory}" -eq 64 ] || exit 2
 state="$(preflight check)"
 case "$state" in legacy|legacy-pre-windows|current) ;; *) exit 2 ;; esac
 
+[ -z "$prefix" ] || [ "$state" = legacy-pre-windows ] || exit 2
 fence_armed=false
 stop_requested=false
 migration_attempted=false
@@ -55,7 +61,7 @@ cleanup() {
   rc=$?
   trap - EXIT HUP INT TERM
   if [ "$rc" -ne 0 ] && [ "$fence_armed" = true ]; then
-    if [ "$migration_attempted" = false ] && [ "$refresh_attempted" = false ] &&
+    if [ -z "$prefix" ] && [ "$migration_attempted" = false ] && [ "$refresh_attempted" = false ] &&
        [ "$(preflight disposition || :)" = "$state" ] && [ "$state" != current ] &&
        [ "$(preflight inventory || :)" = "$inventory" ]; then
       # Only restart before a migration or copy can have started.
@@ -87,7 +93,7 @@ sudo -n systemctl cat "$service" | grep -Fq 'ConditionPathExists=!/etc/systemd/s
 [ "$(sudo -n systemctl show --property=DropInPaths --value "$service" | awk '{print $NF}')" = /etc/systemd/system/gway-remote-watchtower-enroll.service.d/90-enrollment-maintenance.conf ]
 [ "$(preflight verify-fence)" = verified ]
 # Set before ordering stop, so TERM during systemctl is covered.
-[ "$(preflight inventory)" = "$inventory" ]
+[ "$(preflight "${prefix}inventory")" = "$inventory" ]
 stop_requested=true
 sudo -n systemctl stop "$service"
 [ "$(systemctl is-active "$service" || :)" = inactive ]
@@ -95,7 +101,7 @@ sudo -n systemctl stop "$service"
 [ "$(preflight check)" = "$state" ]
 # From here on, an interrupted exchange must leave the boot fence in place.
 refresh_attempted=true
-[ "$(preflight exchange "$inventory")" = verified ]
+[ "$(preflight "${prefix}exchange" "$inventory")" = verified ]
 if [ "$state" != current ]; then
   migration_attempted=true
   ansible-playbook -i watchtower, -c local \

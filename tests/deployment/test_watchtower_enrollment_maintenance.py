@@ -278,6 +278,8 @@ class EnrollmentMaintenanceTests(unittest.TestCase):
         (scripts / "operator-deploy-lock.sh").write_text("operator_deploy_lock_acquire() { :; }\n")
         (root / "service").write_text("active")
         (root / "schema").write_text("current" if scenario == "current" else "legacy")
+        if scenario.startswith("quarantine-"):
+            (root / "schema").write_text("legacy-pre-windows")
         (root / "events").touch()
         if scenario == "empty-directory":
             (root / "source").mkdir()
@@ -325,7 +327,7 @@ elif command == "sudo":
         elif args[2] == "stop":
             (root/"service").write_text("inactive")
             emit("stop")
-            if scenario == "term":
+            if scenario in ("term", "quarantine-term"):
                 os.kill(os.getppid(), signal.SIGTERM)
             if scenario == "current-after-stop":
                 (root/"schema").write_text("current")
@@ -335,7 +337,9 @@ elif command == "sudo":
             (root/"service").write_text("active")
     elif args[1] == "/usr/bin/python3":
         mode = args[-1]
-        if mode == "inventory":
+        if mode == "quarantine-inventory":
+            print("a"*64)
+        elif mode == "inventory":
             if scenario == "empty-directory":
                 sys.path.insert(0, os.environ["FIXTURE_REPO"])
                 from gway_remote.enrollment_package import ticket
@@ -343,6 +347,10 @@ elif command == "sudo":
                 sys.exit(0)
             if scenario == "unknown": sys.exit(1)
             print("a"*64)
+        elif args[-2] == "quarantine-exchange":
+            assert fence.exists() and state() == "inactive" and mode == "a"*64
+            emit("quarantine")
+            print("verified")
         elif args[-2] == "exchange":
             assert fence.exists() and state() == "inactive" and mode == "a"*64
             if scenario == "changed": sys.exit(1)
@@ -381,6 +389,7 @@ elif command == "ansible-playbook":
             (bin_dir / name).symlink_to(fake)
         result = subprocess.run(["sh", str(scripts / "watchtower-enrollment-maintenance.sh"), "a"*40],
             env={**os.environ, "PATH": str(bin_dir) + ":" + os.environ["PATH"],
+                 "ENROLLMENT_QUARANTINE": "true" if scenario.startswith("quarantine-") else "false",
                  "FIXTURE_REPO": str(ROOT), "FIXTURE_ROOT": str(root), "GITHUB_ACTIONS": "true",
                  "GITHUB_REPOSITORY": "arthexis/gway-remote", "GITHUB_EVENT_NAME": "workflow_dispatch",
                  "GITHUB_ACTOR": "arthexis", "GITHUB_TRIGGERING_ACTOR": "arthexis",
@@ -406,6 +415,19 @@ elif command == "ansible-playbook":
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((events, state), (["arm-fence", "stop"], "inactive"))
         self.assertTrue((Path(self.temp.name) / "changed" / "fence").exists())
+
+    def test_quarantine_precedes_sql_and_activation(self):
+        result, events, state = self.run_shell("quarantine-ok")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(events, ["arm-fence", "stop", "quarantine", "migration", "refresh",
+                                  "verify-installed", "verify-installed", "release-fence", "start-current"])
+        self.assertEqual(state, "active")
+
+    def test_quarantine_never_restarts_legacy_owner(self):
+        result, events, state = self.run_shell("quarantine-term")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((events, state), (["arm-fence", "stop"], "inactive"))
+        self.assertTrue((Path(self.temp.name) / "quarantine-term" / "fence").exists())
 
     def test_shell_current_still_verifies_reviewed_owner(self):
         result, events, state = self.run_shell("current")
