@@ -515,7 +515,10 @@ ForwardToSyslog=no
 ForwardToWall=no
 ```
 
-The transaction wants and orders itself after the namespace socket. It
+Before installing helpers, a short operator probe requires the namespace
+socket and the wrapper must read its unique marker back from the probe unit.
+Failure blocks preparation. The transaction wants and orders itself after
+the socket so stopping a socket cannot stop a live runtime transition. It
 sends bounded, nonblocking native datagrams to
 `/run/systemd/journal.gway-mcp-deploy/socket`. The service discards its
 ordinary stdout and stderr in this mode. Avoid setting `LogNamespace=` on
@@ -527,6 +530,18 @@ Only phase markers, the exact compatible finish witness, reviewed task
 labels with fixed failure categories, and a caught failure's attempt,
 revision, phase and error category or exit status are sent. A failed task
 may have been rescued. Check the final transaction outcome separately.
+If sending fails before Ansible publication, the supervisor aborts. Once
+Ansible is running, the callback cannot interrupt recovery. Failed sends
+produce an error-priority fallback in the default journal. A
+`gway_mcp_transport_v1` event identifies lost evidence. A
+`gway_mcp_fallback_v1` receipt records a caught failure using only the
+attempt, revision, phase and code. Both are best effort if the default
+journal is down. Neither contains task output. The wrapper queries both
+journals on failure, preserves the transaction exit code and requires a
+retained, attempt-specific completion marker before reporting success.
+Missing completion evidence after an applied transaction requires inspection.
+Do not replay or infer rollback from that diagnostic failure.
+
 The inspection path checks the unit, invocation where available, and
 attempt. A dropped packet, abrupt death or missing callback can leave
 incomplete evidence. Journal data never authorizes recovery or deployment.
@@ -543,3 +558,16 @@ nor size is an instantaneous hard bound, especially on an idle or powered
 off host. Verify actual retention and disk use independently. A strict
 seven-day deletion deadline requires separately reviewed scheduled rotation
 and vacuum with margin. Do not vacuum the global journal for this purpose.
+
+
+Proposed Ansibler maintenance rule for separate review only. On Watchtower
+with the dedicated policy, schedule a persistent hourly timer with a
+bounded delay and monitor missed runs. Rotate the named namespace first
+with `journalctl --namespace=gway-mcp-deploy --rotate`. Only after success
+vacuum that same namespace with
+`journalctl --namespace=gway-mcp-deploy --vacuum-time=6days --vacuum-size=32M`.
+Check command support, namespace isolation and oldest retained event on the
+target before enabling it. Fail closed on unsupported flags. Never retry
+without the namespace qualifier. The one-day margin covers normal scheduling
+jitter. An offline host cannot enforce wall-clock deletion. This change
+installs no timer and performs no vacuum.

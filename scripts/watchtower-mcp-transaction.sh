@@ -1,6 +1,12 @@
 # Sourced by deploy.sh and the pinned Watchtower main-push installer.
 # Both callers run with set -eu and hold the ordinary lock on fd 9.
 # A child process cannot close that descriptor for the waiting controller.
+watchtower_event_visible() {
+  observed=$(timeout 5s sudo -n /usr/bin/journalctl --namespace=gway-mcp-deploy --no-pager \
+    --unit="$1" --since '20 min ago' --output=cat --grep="^$2$" -n 1 2>/dev/null) || return 1
+  [ "$observed" = "$2" ]
+}
+
 watchtower_mcp_transaction() {
   [ "$#" -eq 2 ] && [ "$(git -C "$1" rev-parse --verify HEAD)" = "$2" ] || exit 3
   operator_deploy_lock_acquire inherited
@@ -10,6 +16,34 @@ watchtower_mcp_transaction() {
   git -C "$1" diff --quiet "$2" -- scripts/stage-mcp-runtime.py \
     scripts/verify-mcp-writer.py scripts/mcp-deployment-receipt.py ansible/playbooks/watchtower-mcp-supervisor.yml \
     deploy/mcp-bearer/gway-mcp-boot-reconciliation.service deploy.sh scripts/watchtower-mcp-transaction.sh scripts/operator-deploy-lock.sh || exit 3
+  # Send only reviewed fields to the named journal socket. LogNamespace=
+  # would also redirect raw subprocess output and change mount isolation.
+  deploy_namespace=
+  deploy_options=
+  if [ -f /etc/systemd/journald@gway-mcp-deploy.conf.d/60-retention.conf ]; then
+    deploy_namespace=--namespace=gway-mcp-deploy
+    # The real unit checks send failures itself. A socket stop must not kill a live transition.
+    deploy_options="--property=Wants=systemd-journald@gway-mcp-deploy.socket --property=After=systemd-journald@gway-mcp-deploy.socket --setenv=GWAY_MCP_DEPLOY_EVENTS=1 --property=StandardOutput=null --property=StandardError=null"
+    # Require a round trip under the operator identity before helper installation.
+    probe_id=$(/usr/bin/python3 -I -c 'import uuid; print(uuid.uuid4().hex)') || exit 3
+    probe_unit=gway-mcp-event-probe-$probe_id.service
+    if ! timeout 15s sudo -n /usr/bin/systemd-run --unit="$probe_unit" --wait --collect \
+      --uid="$operator" --property=Type=exec --property=RuntimeMaxSec=8s \
+      --property=Requires=systemd-journald@gway-mcp-deploy.socket \
+      --property=After=systemd-journald@gway-mcp-deploy.socket \
+      --property=StandardOutput=null --property=StandardError=null \
+      /usr/bin/python3 -IB -c '
+import socket, sys, time
+with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+    client.setblocking(False)
+    packet = "PRIORITY=6\nSYSLOG_IDENTIFIER=gway-mcp-deploy\nMESSAGE=gway_mcp_probe_v1 " + sys.argv[1] + "\n"
+    client.sendto(packet.encode("ascii"), "/run/systemd/journal.gway-mcp-deploy/socket")
+    time.sleep(0.5)
+' "$probe_id" >/dev/null 2>&1 || ! watchtower_event_visible "$probe_unit" "gway_mcp_probe_v1 $probe_id"; then
+      echo "Watchtower journal preflight failed before preparation" >&2
+      exit 3
+    fi
+  fi
   ansible-playbook "$1/ansible/playbooks/watchtower-mcp-supervisor.yml" -i localhost, -c local \
     -e "mcp_operator=$operator"
   if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
@@ -52,14 +86,6 @@ watchtower_mcp_transaction() {
   # The supervisor owns the same lock. Never hold our descriptor while
   # waiting for it; the local transaction rechecks the journal after locking.
   attempt=$(/usr/bin/python3 -I -c 'import uuid; print(uuid.uuid4().hex)')
-  # Send only reviewed fields to the named journal socket. LogNamespace=
-  # would also redirect raw subprocess output and change mount isolation.
-  deploy_namespace=
-  deploy_options=
-  if [ -f /etc/systemd/journald@gway-mcp-deploy.conf.d/60-retention.conf ]; then
-    deploy_namespace=--namespace=gway-mcp-deploy
-    deploy_options="--property=Wants=systemd-journald@gway-mcp-deploy.socket --property=After=systemd-journald@gway-mcp-deploy.socket --setenv=GWAY_MCP_DEPLOY_EVENTS=1 --property=StandardOutput=null --property=StandardError=null"
-  fi
   exec 9>&-
   if sudo -n /usr/bin/systemd-run --unit=gway-mcp-transaction --wait --collect $deploy_options \
     --setenv="GWAY_MCP_TRANSACTION_ATTEMPT=$attempt" \
@@ -81,6 +107,11 @@ watchtower_mcp_transaction() {
     sudo -n /usr/bin/journalctl --unit=gway-mcp-transaction.service $deploy_namespace --no-pager \
       --since '20 min ago' --output=cat --grep="$pattern" -n 8 2>/dev/null | \
       grep -E "$pattern" >&2 || :
+    if [ -n "$deploy_namespace" ]; then
+      fallback="^(gway_mcp_fallback_v1 $attempt [0-9a-f]{40} (configuration|admission|checkout|publication|ansible|cleanup|postcheck|complete) (permission|missing|os_error|runtime|invalid|other|exit_-?[0-9]{1,3})|gway_mcp_transport_v1 $attempt (configuration|admission|checkout|ansible|cleanup|postcheck|complete|task|witness))$"
+      timeout 5s sudo -n /usr/bin/journalctl --unit=gway-mcp-transaction.service --no-pager \
+        --since '20 min ago' --output=cat --grep="$fallback" -n 8 2>/dev/null | grep -E "$fallback" >&2 || :
+    fi
     echo "Watchtower supervised transaction failed (exit $transaction_rc); reconcile before retry" >&2
     return "$transaction_rc"
   fi
@@ -95,6 +126,10 @@ watchtower_mcp_transaction() {
   if [ -e /opt/gway-mcp/.runtime-transition.json ] ||
      [ -L /opt/gway-mcp/.runtime-transition.json ]; then
     echo "Unfinished Watchtower runtime transition; explicit recovery required." >&2
+    exit 3
+  fi
+  if [ -n "$deploy_namespace" ] && ! watchtower_event_visible gway-mcp-transaction.service "gway_mcp_transaction $attempt complete"; then
+    echo "Watchtower transaction returned without retained completion evidence; inspect before retry" >&2
     exit 3
   fi
   # Ansible's default callback quotes the fixed message. Never copy raw

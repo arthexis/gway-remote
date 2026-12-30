@@ -160,7 +160,7 @@ class WatchtowerAutoDeployTests(unittest.TestCase):
         shell = r"""
 set -eu
 fixture_home() { echo "$HOME"; }
-if [ "$MODE" = failed ] || [ "$MODE" = compatible ]; then touch "$HOME/policy"; fi
+case "$MODE" in failed|compatible|no-socket|no-receipt|lost) touch "$HOME/policy";; esac
 git() {
     case "$3" in
         rev-parse) echo "$SHA" ;;
@@ -172,7 +172,7 @@ check_locked() {
     if flock -n "$lock" true; then exit 81; fi
 }
 timeout() {
-    [ "$1" = 5s ] || exit 87
+    [ "$1" = 5s ] || [ "$1" = 15s ] || exit 87
     shift
     "$@"
 }
@@ -183,6 +183,22 @@ systemctl() {
 sudo() {
     [ "$1" = -n ] || exit 82
     if [ "$2" = /usr/bin/journalctl ]; then
+        case "$*" in
+            *"--unit=gway-mcp-event-probe-"*)
+                check_locked
+                [ "$MODE" != no-receipt ] || return 1
+                echo "gway_mcp_probe_v1 $probe_id"
+                return 0 ;;
+            *"gway_mcp_fallback_v1"*)
+                case "$*" in *"--namespace="*) exit 88;; esac
+                echo "gway_mcp_fallback_v1 $attempt $SHA ansible exit_2"
+                echo "gway_mcp_fallback_v1 $attempt $SHA ansible exit_2 private fixture"
+                return 0 ;;
+            *" complete$"*)
+                [ "$MODE" != lost ] || return 1
+                echo "gway_mcp_transaction $attempt complete"
+                return 0 ;;
+        esac
         if [ "$MODE" = recovery-failed ]; then
             case "$*" in *"_SYSTEMD_INVOCATION_ID=00000000000000000000000000000001"*) ;; *) exit 94;; esac
             echo 'watchtower_recovery_phase frozen'
@@ -228,6 +244,11 @@ sudo() {
     fi
     [ "$2" = /usr/bin/systemd-run ] || exit 82
     case "$*" in
+        *"--unit=gway-mcp-event-probe-"*)
+            check_locked
+            case "$*" in *"--property=Requires=systemd-journald@gway-mcp-deploy.socket"*) ;; *) exit 95;; esac
+            [ "$MODE" != no-socket ] || return 1
+            return 0 ;;
         *"--supervised-deploy --source $HOME/source --revision $SHA") ;;
         *) exit 83 ;;
     esac
@@ -257,6 +278,9 @@ echo continued
             ("recovered", 0, ["prepare", "recovery", "publication",
                               "Watchtower recovery verified; continuing reviewed deployment",
                               "transaction", "watchtower_compatible_archived=unobserved", "continued"]),
+            ("no-socket", 3, []),
+            ("no-receipt", 3, []),
+            ("lost", 3, ["prepare", "transaction"]),
             ("failed", 42, ["prepare", "transaction"]),
             ("wrong", 3, ["prepare", "transaction"]),
             ("interrupted", 3, ["prepare", "transaction"]),
@@ -294,6 +318,7 @@ echo prepare
                     self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} ansible")
                     self.assertRegex(result.stderr, r"gway_mcp_transaction [0-9a-f]{32} cleanup")
                     self.assertRegex(result.stderr, r"gway_mcp_failure_v1 [0-9a-f]{32} a{40} ansible exit_2")
+                    self.assertRegex(result.stderr, r"gway_mcp_fallback_v1 [0-9a-f]{32} a{40} ansible exit_2")
                     self.assertIn("failed (exit 42)", result.stderr)
                     self.assertNotIn("private fixture", result.stderr)
                     self.assertNotIn("00000000000000000000000000000000", result.stderr)

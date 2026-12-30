@@ -759,19 +759,40 @@ DEPLOY_POLICY = Path("/etc/systemd/journald@gway-mcp-deploy.conf.d/60-retention.
 DEPLOY_SOCKET = "/run/systemd/journal.gway-mcp-deploy/socket"
 
 
-def deployment_event(message, priority=6):
-    """Only fixed single-line events from the supervisor or pinned callback."""
+def send_event(path, message, priority):
     import socket
-    if (priority not in (3, 6) or not message.isascii() or not message.isprintable() or len(message) > 256
-            or os.environ.get("GWAY_MCP_DEPLOY_EVENTS") != "1"):
-        return
     packet = f"PRIORITY={priority}\nSYSLOG_IDENTIFIER=gway-mcp-deploy\nMESSAGE={message}\n"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+        client.setblocking(False)
+        client.sendto(packet.encode("ascii"), path)
+
+
+def deployment_event(message, priority=6):
+    """False means the selected transport failed, even when fallback worked."""
+    if os.environ.get("GWAY_MCP_DEPLOY_EVENTS") != "1":
+        return True
+    attempt = os.environ.get("GWAY_MCP_TRANSACTION_ATTEMPT", "")
+    if not TOKEN.fullmatch(attempt) or len(message) > 256:
+        return False
+    if (failure := re.fullmatch(FAILURE_RECEIPT, message)) and failure[1] == attempt:
+        fallback = message.replace("gway_mcp_failure_v1", "gway_mcp_fallback_v1", 1)
+    elif (marker := re.fullmatch(SUPERVISOR_MARKER, message)) and marker[1] == attempt:
+        fallback = f"gway_mcp_transport_v1 {attempt} {marker[2]}"
+    elif (task := re.fullmatch(TASK_EVENT, message)) and task[1] == attempt:
+        fallback = f"gway_mcp_transport_v1 {attempt} task"
+    elif re.fullmatch(r'    "msg": "gway_mcp_compatible ' + attempt + r' [0-9a-f]{40}"', message):
+        fallback = f"gway_mcp_transport_v1 {attempt} witness"
+    else:
+        return False
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
-            client.setblocking(False)
-            client.sendto(packet.encode("ascii"), DEPLOY_SOCKET)
+        send_event(DEPLOY_SOCKET, message, priority)
+        return True
     except OSError:
-        pass  # A missing or full journal cannot change transaction semantics.
+        try:
+            send_event("/run/systemd/journal/socket", fallback, 3)
+        except OSError:
+            pass  # Preserve the original error even when both sockets fail.
+        return False
 
 
 def supervisor_failure(revision, error):
@@ -1093,8 +1114,11 @@ def supervisor_phase(phase):
             "configuration", "admission", "checkout", "ansible", "cleanup", "postcheck", "complete"):
         SUPERVISOR_PHASE.set(phase)
         line = f"gway_mcp_transaction {attempt} {phase}"
-        deployment_event(line)
+        if not deployment_event(line) and phase in ("configuration", "admission", "checkout", "ansible"):
+            raise RuntimeError("selected Watchtower journal unavailable before publication")
         print(line, flush=True)
+    elif os.environ.get("GWAY_MCP_DEPLOY_EVENTS") == "1":
+        raise ValueError("invalid supervisor event identity")
 
 
 def supervised_deploy(source, revision, lock_path, owner_uid):
