@@ -1,3 +1,4 @@
+from tests.support.integration_mode import ci_integration
 import json
 import unittest
 from unittest.mock import Mock, patch
@@ -240,6 +241,7 @@ class ProbeWorkerPurposeTests(unittest.TestCase):
 
 
 class ProbeFullChainCanary(unittest.TestCase):
+    @ci_integration
     def test_authenticated_http_signed_bridge_and_real_worker(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path

@@ -1,4 +1,5 @@
 """Deployment safety and effective-catalog contracts for #487 D+E."""
+from tests.support.integration_mode import ci_integration
 from pathlib import Path
 import subprocess
 import unittest
@@ -43,6 +44,7 @@ class MCPRefactorDeploymentContracts(unittest.TestCase):
             with self.subTest(invariant=invariant):
                 self.assertIn(invariant, content)
 
+    @ci_integration
     def test_production_playbook_ansible_syntax(self):
         import shutil
         if shutil.which("ansible-playbook") is None:

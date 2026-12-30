@@ -1,4 +1,5 @@
 """Run the actual Ansible transaction on disposable files, never systemd."""
+from tests.support.integration_mode import ci_integration
 import os
 from pathlib import Path
 import shutil
@@ -150,27 +151,35 @@ else:
             else:
                 self.fail("unknown case")
 
+    @ci_integration
     def test_default(self):
         self.exercise("default")
 
+    @ci_integration
     def test_activation(self):
         self.exercise("activate")
 
+    @ci_integration
     def test_noop(self):
         self.exercise("noop")
 
+    @ci_integration
     def test_canonical(self):
         self.exercise("canonical")
 
+    @ci_integration
     def test_return_legacy(self):
         self.exercise("legacy")
 
+    @ci_integration
     def test_rollback_absent(self):
         self.exercise("rollback_absent")
 
+    @ci_integration
     def test_rollback_present(self):
         self.exercise("rollback_present")
 
+    @ci_integration
     def test_reject_invalid(self):
         self.exercise("reject")
 

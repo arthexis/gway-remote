@@ -1,4 +1,5 @@
 """Hermetic identity-contract tests for #617, without nodes or root writes."""
+from tests.support.integration_mode import ci_integration
 import json
 import os
 from pathlib import Path
@@ -426,6 +427,7 @@ class WayVNCProvisioningTests(unittest.TestCase):
 
 
 class WayVNCIntegrationTests(unittest.TestCase):
+    @ci_integration
     def test_real_descriptor_acl_on_directory_and_socket(self):
         import shutil
         import socket

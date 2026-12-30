@@ -16,7 +16,24 @@ for root-level `tests/test_*.py` modules with top-level test functions.
 It runs each selected module through pytest, including parametrized cases.
 Prefer the existing subsystem directories for new tests.
 
-The legacy `python3 -m unittest discover -s tests -v` command remains supported.
+The default local pytest run explicitly deselects cases marked `ci_integration`
+that require a capable CI test environment (Unix sockets, Ansible/ACL tools,
+or dedicated isolated fixtures). Its report says **LOCAL SUITE ONLY**, not
+complete coverage. The legacy `python3 -m unittest discover -s tests -v`
+command remains supported and reports these cases as skipped locally.
+
+GitHub Actions enables `GWAY_FULL_TESTS=1` for the existing CI jobs; those
+cases retain their original fixture requirements and are not excluded by the
+local selection. To run them locally only in a capable, isolated environment:
+
+```sh
+GWAY_FULL_TESTS=1 python3 -m pytest tests -v
+GWAY_FULL_TESTS=1 python3 -m pytest tests -m ci_integration -v
+```
+
+Do not change sandbox permissions or use live infrastructure to satisfy test
+prerequisites. Dedicated CI jobs continue to exercise optional fixtures.
+
 
 Before a structural refactor, record the baseline with:
 

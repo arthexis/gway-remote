@@ -2,6 +2,7 @@
 
 No real SSH, node command, or deployment is invoked.
 """
+from tests.support.integration_mode import ci_integration
 import json
 import tempfile
 import threading
@@ -20,6 +21,7 @@ from gway_remote.mcp_bridge_gateway_dispatch import dispatch_node_tool
 
 
 class AuthenticatedReceiptBoundaryTests(unittest.TestCase):
+    @ci_integration
     def test_wrong_principal_session_node_never_poison_receipt_or_dispatch(self):
         with tempfile.TemporaryDirectory() as home:
             registry = BearerRegistry(Path(home) / "tokens.db")

@@ -1,4 +1,5 @@
 """P3.1: the existing role and dedicated backend entrypoints stay isolated."""
+from tests.support.integration_mode import ci_integration
 import os
 from pathlib import Path
 import re
@@ -157,6 +158,7 @@ class AnsibleProfilesTests(unittest.TestCase):
             self.assertIn("ansible.builtin.fail", route["rescue"][-1])
         self.assertEqual([t["ansible.builtin.uri"]["status_code"] for t in feed["block"][3:]], [401, 401])
 
+    @ci_integration
     @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
     def test_watchtower_imports_parse_without_executing_remote_tasks(self):
         for name in ("mcp", "mobile-feed-route", "odoo-pdf-route"):
@@ -167,6 +169,7 @@ class AnsibleProfilesTests(unittest.TestCase):
             self.assertIn("Resolve reviewed repository commit" if name == "mcp" else
                           "Read existing GWay Remote snippet for exact rollback", result.stdout)
 
+    @ci_integration
     @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
     def test_inventory_cannot_silently_reassign_controller_or_inspection(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -184,6 +187,7 @@ class AnsibleProfilesTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Unexpected controller or inspection membership", result.stdout)
 
+    @ci_integration
     @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
     def test_real_ansible_static_imports_preserve_task_order_without_activation(self):
         result = subprocess.run(
@@ -196,6 +200,7 @@ class AnsibleProfilesTests(unittest.TestCase):
         positions = [result.stdout.index(t["name"]) for t in self.tasks if "block" not in t]
         self.assertEqual(positions, sorted(positions))
 
+    @ci_integration
     @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
     def test_profile_guards_with_real_ansible_on_disposable_debug_tasks(self):
         # Use the guards taken from the reviewed task graph, never the effects.

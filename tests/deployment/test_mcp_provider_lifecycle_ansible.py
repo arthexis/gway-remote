@@ -1,4 +1,5 @@
 """Ansible lifecycle and provider failure-isolation regression (#474)."""
+from tests.support.integration_mode import ci_integration
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from gway_remote.mcp_source_stdio import list_source_tools
 
 
 class MCPProviderLifecycleAnsibleTests(unittest.TestCase):
+    @ci_integration
     @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-core unavailable")
     def test_ansible_fixture_lifecycle(self):
         playbook = Path(__file__).resolve().parents[2] / "tests/deployment/fixtures/test-mcp-provider-lifecycle.yml"

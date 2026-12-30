@@ -1,4 +1,5 @@
 """Negotiated runtime profiles: real ledgers, simulated authenticated node RPC."""
+from tests.support.integration_mode import ci_integration
 import json
 import os
 from pathlib import Path
@@ -524,6 +525,7 @@ class NegotiatedProfiles981(unittest.TestCase):
             validate_envelope({**envelope,"scope":"gway:read"},audience=self.node.node,now=now)
         self.assertEqual(self.launch.call_count,1)
 
+    @ci_integration
     def test_verified_https_with_real_signed_bridge_and_durable_recovery(self):
         # Real loopback TLS and Unix bridge; all credentials/policies/node
         # transport are synthetic, and no installed port or service is used.

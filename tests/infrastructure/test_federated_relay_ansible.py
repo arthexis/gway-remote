@@ -1,4 +1,5 @@
 """Regression coverage for node-owned MCP relay provisioning."""
+from tests.support.integration_mode import ci_integration
 import json
 import os
 import shutil
@@ -31,6 +32,7 @@ class FederatedRelayAnsibleTests(unittest.TestCase):
         self.assertIn("is match('^gway-[0-9]+$')", role_source(MAIN))
         self.assertIn("gway_exec_transport_prepare | default(false) | bool", role_source(MAIN))
 
+    @ci_integration
     @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
     def test_relay_preflight_accepts_managed_nodes_and_rejects_invalid_inputs(self):
         # Run the actual first task in isolation; no account or SSH changes.

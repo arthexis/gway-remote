@@ -1,3 +1,4 @@
+from tests.support.integration_mode import ci_integration
 import tempfile
 import threading
 import unittest
@@ -40,6 +41,7 @@ class BridgeTransportTests(unittest.TestCase):
         with self.assertRaises(InvalidBridgeRequest):
             self.bridge.process(self.wire(), now=101)
 
+    @ci_integration
     def test_socket_round_trip(self):
         import time
         self.envelope["issued_at"] = int(time.time())
@@ -59,6 +61,7 @@ class BridgeTransportTests(unittest.TestCase):
                     thread.join(timeout=3)
 
 
+    @ci_integration
     def test_signed_reply_round_trip_and_replay_rejection(self):
         import time
         self.envelope["issued_at"] = int(time.time())
@@ -122,6 +125,7 @@ class BridgeTransportTests(unittest.TestCase):
                             call_unix("/unused", self.key, self.envelope,
                                       require_signed_reply=True)
 
+    @ci_integration
     def test_stale_socket_recovers_after_abrupt_process_exit(self):
         import multiprocessing
         import os
@@ -136,6 +140,7 @@ class BridgeTransportTests(unittest.TestCase):
                 self.assertTrue(path.exists())
             self.assertFalse(path.exists())
 
+    @ci_integration
     def test_active_socket_is_never_replaced(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "bridge.sock"
@@ -156,6 +161,7 @@ class BridgeTransportTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 BridgeUnixServer(path, self.bridge)
 
+    @ci_integration
     def test_server_close_does_not_unlink_replacement(self):
         import socket
         with tempfile.TemporaryDirectory() as directory:
@@ -182,6 +188,7 @@ class BridgeTransportTests(unittest.TestCase):
                 os.chmod(directory, 0o700)
 
 
+    @ci_integration
     def test_recovery_rejects_changed_socket_identity(self):
         import socket
         from unittest.mock import patch
