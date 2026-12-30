@@ -1,0 +1,55 @@
+# Watchtower SQLite compatibility (#1359)
+
+Baseline 1fcf63001d9e90bec66972c1f8acbddd9c05d0cd. Run
+`python -B -m unittest tests.core.test_ledger_compat_1359 -v`.
+All identities are synthetic. No bootstrap flow or transport runs.
+
+## Traceability
+
+Numbers are start lines of Python string constants on the baseline. Count a
+multi-table statement once. AST search matched FROM, INTO, JOIN, UPDATE,
+REFERENCES or EXISTS followed by devices or host_identities, excluding the
+separate mobile token store. Line tracing of the seven tests reached 23
+statement literals. Two additional schema constants are exercised by database
+creation. Line hits alone do not prove every branch or dynamic SQL path.
+
+| Module | Lines | Test suffix or pending case |
+|---|---|---|
+| watchtower_enrollment_ledger | 55 | optional_foreign_keys, fresh Ledger in every fixture |
+| | 678 688 691 720 | optional_policy |
+| | 764 945 | reopen_backup_and_history |
+| | 1016 | bindings |
+| watchtower_adopt | 103 104 124 | bindings |
+| watchtower_attest | 53 57 62 83 | bindings |
+| node_inspection | 35 48 60 | bindings |
+| node_registry_inventory | 172 180 | inventory |
+| watchtower_exec_eligibility | 17 40 44 | optional_policy and optional_foreign_keys |
+| node_reachability | 23 | reachability |
+| managed_satellite | 153 | transport_lookup, stop before configuration read |
+| watchtower_enrollment_ledger | 218 | Pending fresh-only rejection for occupied name |
+| | 313 | Pending collector association to committed operation |
+| | 437 448 451 461 462 | Pending reset isolation, verify retained history and holds |
+| | 471 508 | Pending profile-specific session joins, mismatched identity rejection |
+| | 566 573 595 | Pending completion with missing or inconsistent binding |
+| | 818 822 833 839 843 | Pending reservation, conflict, duplicate and host association |
+| | 882 887 905 | Pending repair preserving peer and existing identity |
+| | 923 924 931 932 | Pending commit and failure scoped to pending operation |
+| | 974 978 994 | Pending rotation preserving device and audit trail |
+| watchtower_attest | 159 162 165 | Pending verified rotation and duplicate refusal |
+
+## Migration review gates
+
+Freeze an old fixture independently of the changed initializer. Compare all
+legacy columns by name and multiplicity before and after the actual versioned
+SQL, including ambiguous historical rows. Repeat without the optional policy
+table and with explicit holds. Check both foreign keys to devices, the session
+reference to invitations, uniqueness, non-null distinct primary identities
+stable across normal updates and maintenance retries, and the same API results.
+Check fresh schema parity. Opening a ledger must not apply maintenance.
+
+Exercise the gated deployment path on disposable files only. Reject unexpected
+schema/version before writing. Inject failure during reconstruction, check
+rollback, schema marker, integrity and release gating, and restore a verified
+backup. Repeat after success and compare all rows including new IDs. The
+baseline backup test only demonstrates the fixture recovery procedure.
+Re-audit dynamic statements and independently review the exact PR and CI.
