@@ -1,0 +1,132 @@
+"""Explicit one-time schema migration for #1359; not called by service startup."""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+
+SQL = Path(__file__).with_name('migrations') / '001_enrollment_record_id.sql'
+
+
+def _columns(db, table):
+    return {row[1]: row[5] for row in db.execute(f'PRAGMA table_info({table})')}
+
+
+def _schema_state(db):
+    devices = _columns(db, 'devices')
+    host = _columns(db, 'host_identities')
+    eligibility = _columns(db, 'execution_eligibility')
+    if devices.get('id') == 1 and host.get('device_id') == 1 and (not eligibility or eligibility.get('device_id') == 1):
+        for table in ['host_identities'] + (['execution_eligibility'] if eligibility else []):
+            if not any(row[2:5] == ('devices', 'device_id', 'id') for row in db.execute(f'PRAGMA foreign_key_list({table})')):
+                raise RuntimeError('unexpected enrollment relationship; operator review required')
+            if db.execute(f'SELECT 1 FROM {table} AS child LEFT JOIN devices AS parent ON parent.id=child.device_id WHERE parent.id IS NULL OR child.device<>parent.device LIMIT 1').fetchone():
+                raise RuntimeError('enrollment relationship mismatch; operator review required')
+        return 'current'
+    if devices.get('device') == 1 and 'id' not in devices and host.get('device') == 1 and 'device_id' not in host and (not eligibility or (eligibility.get('device') == 1 and 'device_id' not in eligibility)):
+        return 'legacy'
+    raise RuntimeError('unexpected enrollment schema; operator review required')
+
+
+def _check_integrity(db):
+    if db.execute('PRAGMA integrity_check').fetchone() != ('ok',):
+        raise RuntimeError('enrollment integrity check failed')
+    if db.execute('PRAGMA foreign_key_check').fetchone() is not None:
+        raise RuntimeError('enrollment foreign-key check failed; operator review required')
+
+
+PROJECTIONS = {
+    'devices': 'device,public_key,address,state,operation_id',
+    'host_identities': 'device,operation_id,wireguard_identity,host_public_key,enrollment_binding,state,created_at,valid_until',
+    'execution_eligibility': 'device,host_public_key,enabled,updated_at,updated_by',
+}
+
+
+def _projection(db, name):
+    return db.execute(f'SELECT {PROJECTIONS[name]} FROM {name} ORDER BY device').fetchall()
+
+
+def _statements(text):
+    buffer = ''
+    for line in text.splitlines(keepends=True):
+        buffer += line
+        if sqlite3.complete_statement(buffer):
+            yield buffer
+            buffer = ''
+    if buffer.strip():
+        raise RuntimeError('incomplete migration SQL')
+
+
+def migrate(path: Path, backup_dir: Path):
+    """Caller has quiesced existing writers. Return status only, never ledger values."""
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError('unsafe or missing enrollment ledger')
+    if backup_dir.is_symlink() or not backup_dir.is_dir():
+        raise RuntimeError('unsafe or missing backup directory')
+    sql = SQL.read_text(encoding='utf-8')
+    with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as db:
+        db.execute('PRAGMA foreign_keys=OFF')  # SQLite table reconstruction connection only.
+        _check_integrity(db)
+        if _schema_state(db) == 'current':
+            return 'already_current'
+        before_version = db.execute('PRAGMA data_version').fetchone()[0]
+        fd, backup = tempfile.mkstemp(prefix='enrollment-pre-001-', suffix='.sqlite3', dir=backup_dir)
+        os.close(fd)
+        with closing(sqlite3.connect(backup)) as saved:
+            db.backup(saved)
+            _check_integrity(saved)
+            if _schema_state(saved) != 'legacy':
+                raise RuntimeError('backup schema mismatch')
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            if db.execute('PRAGMA data_version').fetchone()[0] != before_version:
+                raise RuntimeError('enrollment changed during backup; stop and review')
+            if _schema_state(db) != 'legacy':
+                raise RuntimeError('enrollment schema changed before migration')
+            if db.execute("SELECT 1 FROM provisioning_resets WHERE state='pending' LIMIT 1").fetchone() or db.execute("SELECT 1 FROM operations WHERE state IN ('reserved','config_written','runtime_applied') LIMIT 1").fetchone():
+                raise RuntimeError('pending lifecycle operation; defer migration')
+            has_eligibility = bool(_columns(db, 'execution_eligibility'))
+            names = ['devices', 'host_identities'] + (['execution_eligibility'] if has_eligibility else [])
+            before = {name:_projection(db, name) for name in names}
+            for statement in _statements(sql):
+                db.execute(statement)
+            if not has_eligibility:
+                db.execute('DROP TABLE execution_eligibility')
+            if _schema_state(db) != 'current':
+                raise RuntimeError('target enrollment schema mismatch')
+            if any(_projection(db, name) != before[name] for name in names):
+                raise RuntimeError('enrollment data preservation check failed')
+            _check_integrity(db)
+            db.execute('COMMIT')
+        except BaseException:
+            db.execute('ROLLBACK')
+            raise
+        finally:
+            db.execute('PRAGMA foreign_keys=ON')
+    return 'migrated'
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--ledger', type=Path, required=True)
+    parser.add_argument('--backup-dir', type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--apply', action='store_true')
+    mode.add_argument('--check', action='store_true')
+    args = parser.parse_args(argv)
+    if args.check:
+        if args.ledger.is_symlink() or not args.ledger.is_file():
+            raise RuntimeError('unsafe or missing enrollment ledger')
+        with closing(sqlite3.connect(args.ledger.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            print(_schema_state(db))
+    else:
+        if args.backup_dir is None:
+            parser.error('--backup-dir is required for --apply')
+        print(migrate(args.ledger, args.backup_dir))
+
+
+if __name__ == '__main__':
+    main()
