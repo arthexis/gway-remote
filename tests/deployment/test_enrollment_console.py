@@ -4,6 +4,9 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
+import signal
+import subprocess
+import sys
 import sqlite3
 import tempfile
 import unittest
@@ -80,7 +83,9 @@ class ConsoleTests(unittest.TestCase):
             fn = getattr(obj, name)
             self.override(obj, name, lambda *args, fn=fn: fn(*args, owner=self.owner))
         self.token = c.q.ticket(source, live)
-        c.m.arm_fence()
+        self.sha = "a" * 40
+        c.record(self.sha, "100", self.token, "admitted")
+        self.folder = c.bind(self.sha, "100")
 
     def control(self, action):
         self.events.append(action)
@@ -141,11 +146,86 @@ class ConsoleTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.resume()
         self.assertFalse(self.events)
-        c.m.arm_fence()
+        c.arm_owned(self.folder)
         self.token = "0" * 64
         with self.assertRaises(RuntimeError):
             self.resume()
         self.assertFalse(self.active)
+
+    def test_previous_run_cannot_claim_next_fence_even_after_release(self):
+        # Same reviewed SHA, ledger inode and ticket. Only RUN differs.
+        c.record(self.sha, "100", self.token, "starting")
+        c.record(self.sha, "101", self.token, "admitted")
+        newer, _, _ = c.receipt(self.sha, "101")
+        with self.assertRaises(RuntimeError):
+            c.receipt(self.sha, "100")
+        with self.assertRaises(RuntimeError):
+            self.resume()
+        self.assertFalse(self.events)
+        c.check_owner(newer)
+        c.record(self.sha, "101", self.token, "starting")
+        with self.assertRaises(RuntimeError):
+            c.receipt(self.sha, "100")
+        with self.assertRaises(RuntimeError):
+            c.arm_owned(self.folder)
+        self.assertFalse(self.fence.exists())
+        c.arm_owned(newer)
+        c.check_owner(newer)
+
+    def test_identical_unbound_dropin_rejected_before_stop(self):
+        c.m.release_fence()
+        c.m.arm_fence()
+        with self.assertRaises(RuntimeError):
+            self.resume()
+        self.assertFalse(self.events)
+
+    def test_killed_writer_hot_journal_is_preserved_before_engine_recovery(self):
+        path = c.m.LEDGER
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("UPDATE operations SET detail=zeroblob(1048576) WHERE id='2'")
+            db.commit()
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", """
+import os,signal,sqlite3,sys
+db=sqlite3.connect(sys.argv[1])
+assert db.execute("PRAGMA journal_mode=DELETE").fetchone()[0]=='delete'
+db.execute("PRAGMA synchronous=FULL")
+db.execute("PRAGMA cache_size=3")
+db.execute("BEGIN IMMEDIATE")
+db.execute("UPDATE operations SET detail=randomblob(1048576) WHERE id='2'")
+os.kill(os.getpid(), signal.SIGKILL)
+""", str(path)], timeout=20)
+        self.assertEqual(result.returncode, -signal.SIGKILL)
+        journal = Path(str(path) + "-journal")
+        raw = {f.name: f.read_bytes() for f in (path, journal)}
+        with self.assertRaises(sqlite3.OperationalError):
+            c.schema()
+        self.resume()
+        evidence, = self.folder.glob("incident-*")
+        for name, data in raw.items():
+            self.assertEqual((evidence / name).read_bytes(), data)
+        self.assertEqual(c.schema(), "current")
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT detail=zeroblob(1048576) FROM operations WHERE id='2'").fetchone(), (1,))
+        self.assertTrue(self.active)
+
+    def test_unverified_incident_stops_before_sqlite_write(self):
+        journal = Path(str(c.m.LEDGER) + "-journal")
+        journal.write_bytes(b"synthetic")
+        incident = c.capture(self.folder)
+        (incident / journal.name).write_bytes(b"tampered")
+        with patch.object(c.sqlite3, "connect", side_effect=AssertionError), self.assertRaises(RuntimeError):
+            c.recover_journal(incident, self.folder, lambda: None)
+        self.assertTrue(self.fence.exists())
+
+    def test_invalid_ledger_stays_fenced_without_replay(self):
+        c.m.LEDGER.write_bytes(b"broken" * 256)
+        Path(str(c.m.LEDGER) + "-journal").write_bytes(b"unusable")
+        with patch.object(c.m, "migrate_release", side_effect=AssertionError), self.assertRaises(sqlite3.DatabaseError):
+            self.resume()
+        self.assertTrue(self.fence.exists())
+        self.assertFalse(self.active)
+        evidence, = self.folder.glob("incident-*")
+        self.assertEqual((evidence / "ledger-journal").read_bytes(), b"unusable")
 
     def test_wal_capture_includes_receipt_without_checkpoint(self):
         with closing(sqlite3.connect(c.m.LEDGER)) as db:

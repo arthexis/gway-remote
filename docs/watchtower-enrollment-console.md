@@ -52,7 +52,12 @@ Detente ante cualquier error. Conserva el clon intacto y el acceso por consola
 durante la ventana. No abras un segundo lock manual. El despliegue inicial sigue
 siendo exclusivo del workflow admitido en main con la revisión indicada,
 apply_migrations y quarantine_legacy activados e inspect_schema desactivado.
-No simules Actions ni generes recibos manualmente.
+No simules Actions ni generes recibos manualmente. La guardia de cuarentena
+usa enlaces físicos dentro del directorio de drop-ins. El fichero oculto de
+cada intento se identifica con la huella del recibo (RUN, SHA, ticket e
+identidad del ledger). El marcador .enrollment-current continúa vigente tras
+retirar la guardia. Solo la admisión de otro intento puede sustituirlo.
+No copies, borres, renombres ni reconstruyas estos archivos.
 
 ## Incidente · comprobar antes de autorizar
 
@@ -88,8 +93,19 @@ if sudo test -e "$F"; then
 else
   sudo test -f "$R/starting"
 fi
+sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/python3 -I -B - "$NEW" "$SHA" "$RUN" <<'PY'
+import runpy,sys
+tool=runpy.run_path(sys.argv[1]+"/scripts/enrollment_console.py")
+tool["checkout"](sys.argv[2])
+tool["load_release"]()
+tool["receipt"](sys.argv[2],sys.argv[3])
+print("Recibo vigente y guardia compatibles")
+PY
 ```
 
+Si falla esta verificación, detente. Un recibo antiguo no puede adoptar la
+guardia de otro RUN aunque coincidan el SHA, el paquete y el ledger. Tampoco
+puede usar el intervalo entre retirada y arranque de un intento posterior.
 Sin guardia ni starting no hubo traspaso recuperable. Si el servicio sigue
 activo antes del corte, no lo pares. Si ya existe complete, no repitas el
 intento. Un fallo posterior a la recuperación verificada es otro incidente.
@@ -97,7 +113,8 @@ intento. Un fallo posterior a la recuperación verificada es otro incidente.
 ## Orden de recuperación autorizada
 
 Obtén autorización expresa para el SHA y RUN, parar el proceso si procede,
-preservar evidencia privada, terminar el intercambio y las migraciones
+preservar evidencia privada, permitir la recuperación automática de SQLite
+si quedó un journal de rollback, terminar el intercambio y las migraciones
 pendientes, converger el drop-in y arrancar el servicio. Ejecuta **solo**
 este bloque en la misma consola tras las comprobaciones anteriores.
 
@@ -120,6 +137,24 @@ Estas son las ramas automáticas de la misma orden.
 | Paquete nuevo y current | Preserva DB y WAL actuales. Verifica código, lanzador, configuración y drop-in. Retira la guardia solo tras revalidar. |
 | Caída después de retirar la guardia o fallo de arranque | Exige starting y código exacto. Si ya está sano verifica y cierra. En otro caso vuelve a armar la guardia, detiene y recupera la versión actual. |
 | Error de escucha o inicio durante recuperación | Intenta volver a armar la guardia y parar. Comprueba el resultado en consola. Corrige la causa, vuelve a obtener autorización y ejecuta la misma orden con el mismo recibo incompleto. |
+
+### Corte durante una transacción SQLite
+
+No abras el ledger con sqlite3 ni ejecutes check sobre la copia activa antes
+de la captura. Usa la misma orden de consola. Con lock, propietario detenido
+y guardia del intento verificada, guarda el conjunto original en incident-*,
+sincroniza archivos y directorio, compara hashes e identidades y vuelve a
+comprobar que no haya escritores. Si existe -journal, solo admite DB y journal
+juntos. Abre la base existente en modo rw sin crearla y pide BEGIN EXCLUSIVE.
+El motor SQLite puede revertir páginas y retirar su propio journal al recuperar.
+El operador no debe borrar, truncar ni reproducir archivos auxiliares. Se
+conserva la copia previa del journal. Si hay WAL sin journal de rollback se
+mantiene la vía normal de lectura y conservación del WAL.
+
+La consola exige integridad, claves foráneas, esquema y disponibilidad, y
+confirma el mismo estado en lectura antes de decidir si procede la migración.
+Si falta evidencia, hay sidecars incompatibles, bloqueo, corrupción o esquema
+ambiguo, detente con la guardia puesta. Conserva todo para revisión.
 
 ## Evidencia de éxito y límites
 

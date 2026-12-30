@@ -337,9 +337,17 @@ elif command == "sudo":
             (root/"service").write_text("active")
     elif args[1] == "/usr/bin/python3":
         mode = args[-1]
-        if mode in ("admitted", "starting", "complete"):
+        if mode == "verify":
+            assert fence.exists()
+        elif mode in ("admitted", "starting", "complete"):
             assert args[-3] == "123" and args[-2] == "a"*64
             emit(mode)
+            if mode == "admitted":
+                fence.touch(exist_ok=False)
+                emit("arm-fence")
+            if mode == "starting":
+                fence.unlink()
+                emit("release-fence")
         elif mode == "quarantine-inventory":
             print("a"*64)
         elif mode == "inventory":

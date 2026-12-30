@@ -100,6 +100,52 @@ def mark(folder, phase, data=b"verified"):
     pkg.sync_dir(folder)
 
 
+def anchor(folder):
+    protected(folder, True, 0o700)
+    protected(folder / "admitted", mode=0o600)
+    fingerprint = hashlib.sha256((folder / "admitted").read_bytes()).hexdigest()
+    return m.FENCE.parent / (".enrollment-owner-" + fingerprint)
+
+
+def check_owner(folder, *, armed=True):
+    """The immutable admission, current generation and live guard must agree."""
+    ref = anchor(folder)
+    m._fence_parent(m.FENCE, os.geteuid())
+    info = ref.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o600 and ref.read_bytes() == m.FENCE_CONTENT)
+    require(os.path.samestat(info, (ref.parent / ".enrollment-current").lstat()))
+    if armed:
+        m.verify_fence()
+        require(os.path.samestat(info, m.FENCE.lstat()) and info.st_nlink == 3)
+    else:
+        require(not os.path.lexists(m.FENCE) and info.st_nlink == 2)
+
+
+def arm_owned(folder, *, new=False):
+    # Only a new admitted run may advance the generation. Keep the hidden
+    # anchor after release so inode reuse cannot revive an earlier receipt.
+    ref = anchor(folder)
+    m._fence_parent(m.FENCE, os.geteuid())
+    require(not os.path.lexists(m.FENCE))
+    if new:
+        current = ref.parent / ".enrollment-current"
+        if os.path.lexists(current):
+            info = current.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                    and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 2
+                    and current.read_bytes() == m.FENCE_CONTENT)
+        q._save(ref, m.FENCE_CONTENT)
+        pending = ref.with_suffix(".pending")
+        os.link(ref, pending)
+        os.replace(pending, current)
+        pkg.sync_dir(ref.parent)
+    check_owner(folder, armed=False)
+    os.link(ref, m.FENCE)
+    pkg.sync_dir(ref.parent)
+    check_owner(folder)
+
+
 def record(sha, run_id, ticket, phase):
     """Called from the already admitted, locked quarantine workflow only."""
     load_release()
@@ -111,12 +157,27 @@ def record(sha, run_id, ticket, phase):
         pkg.sync_dir(folder.parent)
         info = m.LEDGER.stat()
         mark(folder, phase, json.dumps([sha, run_id, ticket, info.st_dev, info.st_ino]).encode())
+        arm_owned(folder, new=True)
     else:
+        _, approved, started = receipt(sha, run_id)
+        require(approved == ticket)
+        if phase == "verify":
+            require(not started)
+            check_owner(folder)
+            return
+        if phase == "starting":
+            require(not started)
+            check_owner(folder)
+            mark(folder, phase)
+            m.release_fence()
+            return
         if phase == "complete":
+            require(started)
+            check_owner(folder, armed=False)
             try:
                 healthy()
             except BaseException:
-                contain()
+                contain(folder)
                 raise
         mark(folder, phase)
 
@@ -134,6 +195,9 @@ def receipt(sha, run_id):
     if os.path.lexists(started):
         protected(started, mode=0o600)
         require(started.read_bytes() == b"verified")
+    armed = os.path.lexists(m.FENCE)
+    require(armed or started.exists())
+    check_owner(folder, armed=armed)
     return folder, data[2], started.exists()
 
 
@@ -157,8 +221,8 @@ def wiring():
     m.verify_launcher()
 
 
-def fenced():
-    m.verify_fence()
+def fenced(folder):
+    check_owner(folder)
     require(prop("DropInPaths").split()[-1] == str(m.FENCE))
     require(prop("ActiveState") == "inactive" and prop("MainPID") == "0")
 
@@ -183,6 +247,49 @@ def idle(before):
             continue
 
 
+def checksum(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for data in iter(lambda: stream.read(1048576), b""):
+            h.update(data)
+    return h.hexdigest()
+
+
+def recover_journal(incident, folder, recheck):
+    """Let SQLite recover a hot rollback journal only after verified custody."""
+    journal = Path(str(m.LEDGER) + "-journal")
+    if not (incident / journal.name).exists():
+        require(not os.path.lexists(journal))
+        return
+    recheck()
+    fenced(folder)
+    hashes = json.loads((incident / "hashes.json").read_bytes())
+    require(set(hashes) == {m.LEDGER.name, journal.name})
+    before = {}
+    for path in (m.LEDGER, journal):
+        protected(path)
+        before[path] = q.identity(path.stat())
+        require(checksum(path) == hashes[path.name] == checksum(incident / path.name))
+    idle(before)
+    require(all(q.identity(path.stat()) == info for path, info in before.items()))
+    # mode=rw never creates a missing ledger. SQLite's pager alone handles
+    # rollback on lock acquisition. Never edit or replay the journal ourselves.
+    with closing(sqlite3.connect(m.LEDGER.as_uri() + "?mode=rw", uri=True,
+                                 timeout=0, isolation_level=None)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        try:
+            require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
+            require(not db.execute("PRAGMA foreign_key_check").fetchall())
+            state = m.ready(db, m.now())
+        finally:
+            db.execute("ROLLBACK")
+    pkg.sync_dir(m.LEDGER.parent)
+    recheck()
+    fenced(folder)
+    require(state == schema())
+    print("SQLite journal checked under exclusive lock", flush=True)
+
+
 def capture(folder):
     """Preserve the complete quiescent SQLite set before opening it, including WAL."""
     target = Path(tempfile.mkdtemp(prefix="incident-", dir=folder))
@@ -198,19 +305,13 @@ def capture(folder):
         require(m.LEDGER in found)
         return found
 
-    def checksum(path):
-        h = hashlib.sha256()
-        with path.open("rb") as stream:
-            for data in iter(lambda: stream.read(1048576), b""):
-                h.update(data)
-        return h.hexdigest()
-
     before = scan()
     idle(before)
     hashes = {}
     for path in before:
         copy = target / path.name
-        with path.open("rb") as src, copy.open("xb") as dst:
+        with path.open("rb") as src, os.fdopen(
+                os.open(copy, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600), "wb") as dst:
             shutil.copyfileobj(src, dst)
             dst.flush()
             os.fsync(dst.fileno())
@@ -296,22 +397,23 @@ def healthy():
     raise RuntimeError("startup failed")
 
 
-def contain():
+def contain(folder):
     if not os.path.lexists(m.FENCE):
-        m.arm_fence()
-    m.verify_fence()
+        arm_owned(folder)
+    check_owner(folder)
     run("systemctl", "daemon-reload")
     ctl("stop")
     if prop("ActiveState") == "failed":
         ctl("reset-failed")
-    fenced()
+    fenced(folder)
 
 
 def forward(folder, ticket, starting, recheck):
     wiring()
     if os.path.lexists(m.FENCE):
-        m.verify_fence()
+        check_owner(folder)
     else:
+        check_owner(folder, armed=False)
         # Only an admitted launch may have already released the fence.
         require(starting)
         installed()
@@ -329,9 +431,10 @@ def forward(folder, ticket, starting, recheck):
                 print("RECOVERED: already active and verified")
                 return
         require(prop("ActiveState") in ("inactive", "failed", "activating", "active"))
-    contain()
+    contain(folder)
     print("Owner stopped and fenced", flush=True)
     incident = capture(folder)
+    recover_journal(incident, folder, recheck)
     state = schema()
     require(state in ("legacy-pre-windows", "current"))
     print("Evidence saved. Ledger:", state, flush=True)
@@ -342,11 +445,11 @@ def forward(folder, ticket, starting, recheck):
     except (RuntimeError, OSError):
         require(state == "legacy-pre-windows" and not starting)
         require(q.ticket(m.SOURCE, m.INSTALLED) == ticket)
-        fenced()
+        fenced(folder)
         q.exchange(m.SOURCE, m.INSTALLED, ticket)
         installed()
     original(ticket)
-    fenced()
+    fenced(folder)
     recheck()
     if state == "legacy-pre-windows":
         require(m.migrate_release(m.LEDGER, m.BACKUPS) == "migrated")
@@ -356,7 +459,7 @@ def forward(folder, ticket, starting, recheck):
     refresh(incident)
     run("systemctl", "daemon-reload")
     wiring()
-    fenced()
+    fenced(folder)
     installed()
     require(schema() == "current")
     original(ticket)
@@ -364,7 +467,9 @@ def forward(folder, ticket, starting, recheck):
     if not starting:
         mark(folder, "starting")
     try:
+        check_owner(folder)
         m.release_fence()
+        check_owner(folder, armed=False)
         run("systemctl", "daemon-reload")
         ctl("reset-failed")
         ctl("start")
@@ -372,7 +477,7 @@ def forward(folder, ticket, starting, recheck):
         installed()
         mark(folder, "complete")
     except BaseException:
-        contain()
+        contain(folder)
         raise
     print("RECOVERED: stable enrollment PID on 127.0.0.1:8788", flush=True)
 
