@@ -279,6 +279,11 @@ class EnrollmentMaintenanceTests(unittest.TestCase):
         (root / "service").write_text("active")
         (root / "schema").write_text("current" if scenario == "current" else "legacy")
         (root / "events").touch()
+        if scenario == "empty-directory":
+            (root / "source").mkdir()
+            (root / "source" / "module.py").write_text("reviewed")
+            shutil.copytree(root / "source", root / "live")
+            (root / "live" / "private-directory").mkdir()
         fake = bin_dir / "fake"
         fake.write_text("#!" + sys.executable + "\n" + """import os, sys, signal
 from pathlib import Path
@@ -331,6 +336,11 @@ elif command == "sudo":
     elif args[1] == "/usr/bin/python3":
         mode = args[-1]
         if mode == "inventory":
+            if scenario == "empty-directory":
+                sys.path.insert(0, os.environ["FIXTURE_REPO"])
+                from gway_remote.enrollment_package import ticket
+                print(ticket(root / "source", root / "live", os.getuid()))
+                sys.exit(0)
             if scenario == "unknown": sys.exit(1)
             print("a"*64)
         elif args[-2] == "exchange":
@@ -371,13 +381,22 @@ elif command == "ansible-playbook":
             (bin_dir / name).symlink_to(fake)
         result = subprocess.run(["sh", str(scripts / "watchtower-enrollment-maintenance.sh"), "a"*40],
             env={**os.environ, "PATH": str(bin_dir) + ":" + os.environ["PATH"],
-                 "FIXTURE_ROOT": str(root), "GITHUB_ACTIONS": "true",
+                 "FIXTURE_REPO": str(ROOT), "FIXTURE_ROOT": str(root), "GITHUB_ACTIONS": "true",
                  "GITHUB_REPOSITORY": "arthexis/gway-remote", "GITHUB_EVENT_NAME": "workflow_dispatch",
                  "GITHUB_ACTOR": "arthexis", "GITHUB_TRIGGERING_ACTOR": "arthexis",
                  "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "a"*40,
                  "GITHUB_WORKFLOW_REF": "arthexis/gway-remote/.github/workflows/watchtower-enrollment-migrate.yml@refs/heads/main"},
             capture_output=True, text=True, timeout=15)
         return result, (root / "events").read_text().splitlines(), (root / "service").read_text()
+
+    def test_empty_directory_keeps_owner_active_before_fence_or_backup(self):
+        result, events, state = self.run_shell("empty-directory")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unrecognized installed package", result.stderr)
+        self.assertNotIn("private-directory", result.stderr)
+        self.assertEqual((events, state), ([], "active"))
+        root = Path(self.temp.name) / "empty-directory"
+        self.assertFalse(list(root.glob(".enrollment-recovery-*")))
 
     def test_unknown_before_stop_and_change_after_stop(self):
         result, events, state = self.run_shell("unknown")

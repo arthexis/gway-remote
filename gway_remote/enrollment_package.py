@@ -36,6 +36,12 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def directories(names):
+    """Git stores paths, so only their non-root ancestors are reviewed directories."""
+    return {str(parent) + "/" for name in names for parent in Path(name).parents
+            if parent != Path(".")}
+
+
 def inventory(root, owner=None, allowed=None):
     """Fail on traversal errors, special files, links and writable installed paths."""
     files = {}
@@ -48,14 +54,24 @@ def inventory(root, owner=None, allowed=None):
             raise RuntimeError("unprotected package entry")
         key = str(path.relative_to(root))
         if stat.S_ISDIR(info.st_mode):
-            for child in path.iterdir():
+            children = list(path.iterdir())
+            if path != root:
+                files[key + "/"] = None
+            before = len(files)
+            for child in children:
                 visit(child)
+            # Exclude only nonempty caches whose every entry passed the checks
+            # below. An empty directory alone is never proof of a derived cache.
+            if (path != root and path.name == "__pycache__" and children
+                    and len(files) == before and all(child.is_file() for child in children)):
+                del files[key + "/"]
         elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path == root:
             raise RuntimeError("unsafe package entry")
         elif path.parent.name == "__pycache__" and re.fullmatch(
                 r"[\w]+\.cpython-\d+(?:\.opt-\d+)?\.pyc", path.name):
             sibling = path.parent.parent / (path.name.split(".")[0] + ".py")
-            if not sibling.is_file() and str(sibling.relative_to(root)) not in RETIRED:
+            if (not sibling.is_file() or
+                    (allowed is not None and str(sibling.relative_to(root)) not in allowed)):
                 if allowed is None:
                     raise RuntimeError("unrecognized checkout cache")
                 files[key] = None
@@ -67,17 +83,28 @@ def inventory(root, owner=None, allowed=None):
             files[key] = hashlib.sha256(path.read_bytes()).hexdigest()
 
     visit(root)
+    if allowed is None:
+        paths = {key for key in files if not key.endswith("/")}
+        if files.keys() - paths != directories(paths):
+            raise RuntimeError("unexpected package directory")
     return files
 
 
 def classify(expected, actual):
+    observed = {key for key in actual if key.endswith("/")}
+    actual = {key: value for key, value in actual.items() if key not in observed}
+    expected = {key: value for key, value in expected.items() if not key.endswith("/")}
     extras = actual.keys() - expected.keys()
     known = {key: actual[key] for key in extras if key in RETIRED and actual[key] == RETIRED[key]}
     retained = {key: actual[key] for key in actual.keys() & expected.keys()}
+    # Derive the historical or current layout from the authenticated file set.
+    required = directories(retained.keys() | known.keys())
+    unexpected = observed - required
     return {"installed_extra_file_count": len(extras),
+            "installed_unknown_directory_count": len(unexpected),
             "installed_retired_sha256": known,
-            "installed_unknown_extra_count": len(extras) - len(known),
-            "installed_inventory_ready": bool(expected) and len(known) == len(extras)
+            "installed_unknown_extra_count": len(extras) - len(known) + len(unexpected),
+            "installed_inventory_ready": bool(expected) and observed == required and len(known) == len(extras)
             and (retained == expected or digest(retained) == BASELINE)}
 
 
@@ -116,6 +143,8 @@ def exchange(source, installed, approved, owner=0):
     saved = private / "gway_remote"
     saved.mkdir(mode=0o755)
     for name, checksum in expected.items():
+        if name.endswith("/"):
+            continue
         target = saved / name
         target.parent.mkdir(parents=True, exist_ok=True)
         data = (source / name).read_bytes()

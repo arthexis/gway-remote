@@ -53,6 +53,46 @@ class EnrollmentPackageTests(unittest.TestCase):
         self.assertEqual(report["installed_unknown_extra_count"], 2)
         self.assertNotIn("retired.py", json.dumps(report))
 
+    def test_empty_directory_blocks_inventory_and_invalidates_prior_ticket(self):
+        token = package.ticket(self.source, self.live, self.owner)
+        extra = self.live / "private-directory"
+        extra.mkdir()
+        before = self.live.stat().st_mtime_ns
+        expected, actual, report = package.snapshot(self.source, self.live, self.owner)
+        self.assertNotIn(extra.name, json.dumps(report))
+        self.assertEqual(report["installed_unknown_directory_count"], 1)
+        self.assertEqual(report["installed_unknown_extra_count"], 1)
+        self.assertEqual(report["installed_extra_file_count"], 1)  # reviewed retired file
+        self.assertFalse(report["installed_inventory_ready"])
+        self.assertNotEqual(package.digest([expected, actual]), token)
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+        with self.assertRaises(RuntimeError):
+            package.exchange(self.source, self.live, token, self.owner)
+        self.assertEqual(before, self.live.stat().st_mtime_ns)
+        self.assertTrue(extra.is_dir())
+        self.assertFalse(list(self.root.glob(".enrollment-recovery-*")))
+        self.extra.unlink()
+        with self.assertRaisesRegex(RuntimeError, "inventory differs"):
+            maintenance.verify_installed(self.source, self.live, self.owner)
+
+    def test_only_protected_derived_caches_are_excluded(self):
+        token = package.ticket(self.source, self.live, self.owner)
+        cache = self.live / "__pycache__"
+        cache.mkdir()
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+        entry = cache / "module.cpython-312.pyc"
+        entry.write_bytes(b"cache")
+        self.assertEqual(package.ticket(self.source, self.live, self.owner), token)
+        entry.chmod(0o666)
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+        entry.chmod(0o600)
+        (cache / "empty").mkdir()
+        with self.assertRaises(RuntimeError):
+            package.ticket(self.source, self.live, self.owner)
+
     def test_preserves_original_and_rejects_drift(self):
         token = package.ticket(self.source, self.live, self.owner)
         self.extra.unlink()

@@ -17,7 +17,11 @@ covers sorted JSON mapping all 329 remaining paths to hex SHA256. A matching
 ledger module alone cannot certify this package. A different retained tree,
 unrecognized extra or changed retired blob requires separate review. The other
 accepted tree is the exact reviewed checkout with optional accredited residues.
-Only derived CPython caches are excluded from the source comparison.
+Tickets include directories. Only ancestors of authenticated files belong to
+the expected layout. Unexpected directories, even empty ones, contribute to
+installed_unknown_directory_count and installed_unknown_extra_count. Inspection
+never prints their names. Only protected, nonempty CPython cache directories
+containing exclusively derived entries with matching source files are excluded.
 
 The operator lock covers inventory through activation. After the boot fence
 and stop, the helper verifies the original ticket, stages only reviewed source
