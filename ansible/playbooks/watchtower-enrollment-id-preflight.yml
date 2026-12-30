@@ -1,0 +1,37 @@
+---
+# Read-only guard, before activation of either Watchtower release component.
+- name: Preflight the existing enrollment identity schema
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: true
+  vars:
+    enrollment_source: "{{ playbook_dir }}/../.."
+  tasks:
+    - name: Inspect existing protected enrollment ledger
+      ansible.builtin.stat:
+        path: /var/lib/gway-remote/watchtower/ledger.sqlite3
+        follow: false
+      register: enrollment_ledger_stat
+    - name: Require the existing protected enrollment ledger
+      ansible.builtin.assert:
+        that:
+          - enrollment_ledger_stat.stat.isreg | default(false)
+          - not (enrollment_ledger_stat.stat.islnk | default(false))
+          - enrollment_ledger_stat.stat.pw_name == 'root'
+          - enrollment_ledger_stat.stat.mode == '0600'
+    - name: Check exact enrollment schema without modifying state
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -m
+          - gway_remote.enrollment_id_migration
+          - --ledger
+          - /var/lib/gway-remote/watchtower/ledger.sqlite3
+          - --check
+        chdir: "{{ enrollment_source }}"
+      register: enrollment_schema_state
+      changed_when: false
+      failed_when: >-
+        enrollment_schema_state.rc != 0 or
+        enrollment_schema_state.stdout | trim != 'current'

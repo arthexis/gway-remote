@@ -4,11 +4,60 @@ from __future__ import annotations
 import argparse
 from contextlib import closing
 import os
+import re
 from pathlib import Path
 import sqlite3
 import tempfile
 
 SQL = Path(__file__).with_name('migrations') / '001_enrollment_record_id.sql'
+
+# Exact reviewed source definitions. A reconstruction must not discard an
+# unrecognized inline CHECK, UNIQUE, default, or foreign-key constraint.
+LEGACY_DDL = {
+    'devices': """CREATE TABLE devices (
+        device TEXT PRIMARY KEY,
+        public_key TEXT NOT NULL UNIQUE,
+        address TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL CHECK(state IN ('pending','active','revoked')),
+        operation_id TEXT NOT NULL
+    )""",
+    'host_identities': """CREATE TABLE host_identities (
+        device TEXT PRIMARY KEY REFERENCES devices(device),
+        operation_id TEXT NOT NULL UNIQUE,
+        wireguard_identity TEXT NOT NULL,
+        host_public_key TEXT NOT NULL,
+        enrollment_binding TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('pending','active','revoked')),
+        created_at TEXT NOT NULL,
+        valid_until TEXT NOT NULL
+    )""",
+    'execution_eligibility': """CREATE TABLE execution_eligibility (
+        device TEXT PRIMARY KEY REFERENCES devices(device),
+        host_public_key TEXT NOT NULL,
+        enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL
+    )""",
+}
+
+
+def _ddl_tokens(sql):
+    # Ignore presentation whitespace and the optional creation clause, not
+    # quoted values or constraint expressions.
+    tokens = re.findall(r"'[^']*(?:''[^']*)*'|[A-Za-z_][A-Za-z_0-9]*|[^\s]", sql)
+    normal = [token if token.startswith("'") else token.lower() for token in tokens]
+    if normal[:5] == ['create', 'table', 'if', 'not', 'exists']:
+        del normal[2:5]
+    return normal[:-1] if normal and normal[-1] == ';' else normal
+
+
+def _verify_legacy_ddl(db, tables):
+    for name, expected in LEGACY_DDL.items():
+        if not tables[name]:
+            continue
+        row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        if not row or not row[0] or _ddl_tokens(row[0]) != _ddl_tokens(expected):
+            raise RuntimeError('unexpected enrollment schema definition; operator review required')
 
 
 def _columns(db, table):
@@ -34,6 +83,7 @@ def _schema_state(db):
         return 'current'
     if matches(legacy) and devices.get('device') == 1 and host.get('device') == 1 and (not eligibility or eligibility.get('device') == 1):
         # Reconstruct only the reviewed schema. Do not silently discard local DDL.
+        _verify_legacy_ddl(db, tables)
         if db.execute("SELECT 1 FROM sqlite_master WHERE tbl_name IN ('devices','host_identities','execution_eligibility') AND type IN ('index','trigger') AND sql IS NOT NULL LIMIT 1").fetchone():
             raise RuntimeError('unexpected enrollment schema objects; operator review required')
         return 'legacy'
