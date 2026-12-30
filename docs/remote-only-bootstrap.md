@@ -1,3 +1,5 @@
+> Draft #1361 transition: the immutable `remote-only-v1` installation recipe below includes WireGuard. The proposed public name `remote-wireguard` selects that exact recipe; the new `remote-only` (existing verified connectivity) stays unavailable until its matching enrollment/completion contract is independently reviewed. No production activation is implied.
+
 # Managed remote-only bootstrap (`remote-only-v1`)
 
 Use the existing privileged Watchtower registration command for a **fresh**, explicitly
@@ -8,7 +10,7 @@ Set the target's hostname and connect it to the Internet first.
 On Watchtower, issue a short-lived URL:
 
 ```sh
-sudo gway-remote register gway-014 --profile remote-only --minutes 30
+sudo gway-remote register gway-014 --profile remote-wireguard --minutes 30
 ```
 
 Run the printed command locally on that exact node as the intended non-root

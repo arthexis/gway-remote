@@ -22,3 +22,13 @@ If either step fails, do not start the incompatible release. The existing
 protected backup is retained for operator-reviewed restoration with the
 matching prior code and quiesced writers. Do not disclose the backup or
 its contents. No suspension or new enrollment functionality is included.
+
+## 002 — bootstrap profile catalog (draft #1361)
+
+`002_bootstrap_profiles.sql` is additive and transactional. It preserves existing
+bootstrap session recipe values, adds nullable selection/implementation metadata,
+and seeds approved profile combinations with historical/unsupported choices disabled.
+It is initialized for newly created ledgers only; existing ledgers require an explicit
+reviewed maintenance migration with backup, valid-session drain, preflight and rollback.
+The maintenance playbook and the independent existing-connectivity completion contract
+are required before release; this draft is not deployable.

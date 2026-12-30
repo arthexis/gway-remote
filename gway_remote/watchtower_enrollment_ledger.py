@@ -24,6 +24,7 @@ from .bootstrap_script import (
 )
 
 MANAGED_FRESH_PROFILES = (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5, REMOTE_ONLY_PROFILE)
+from .bootstrap_profiles import BootstrapProfileUnavailable, catalog_sql, select_profile
 from .wireguard_enrollment_contract import DEVICE
 from .native_package import PROFILE as WINDOWS_PROFILE
 
@@ -168,6 +169,9 @@ class Ledger:
             if device_columns and "id" not in device_columns:
                 raise EnrollmentFailure("enrollment identity schema requires the reviewed SQL migration")
             connection.executescript(SCHEMA)
+            if not device_columns:
+                # Fresh database only. Existing ledgers require reviewed SQL 002.
+                connection.executescript(catalog_sql())
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(invitations)")}
             if "purpose" not in columns:
                 connection.execute(
@@ -246,6 +250,8 @@ class Ledger:
 
     def _register_locked(self, db, device, *, minutes, public_url,
                          repair_host_identity=False, replace=False, profile=None, windows_public_key=None):
+        if profile in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS):
+            raise BootstrapProfileUnavailable("historical OCPP bootstrap profile not implemented")
         from urllib.parse import urlsplit
         origin = urlsplit(public_url)
         if (origin.scheme != "https" or origin.hostname != "register.gelectriic.com"
@@ -304,31 +310,19 @@ class Ledger:
                 windows_public_key=windows_public_key)
 
     def _register_collector_locked(self, db, device: str, *, minutes: int, public_url: str,
-                                        profile: str = "ocpp-satellite-collector-v1") -> dict:
-        """Issue a credential-only session bound to the existing committed peer."""
-        if (device not in ("gway-003", "gway-006") or not 1 <= minutes <= 60
-                or public_url.rstrip("/") != "https://register.gelectriic.com"
-                or profile not in ("ocpp-satellite-collector-v1", "ocpp-satellite-collector-v2")):
-            raise ValueError("unsupported Collector continuation")
-        secret = secrets.token_urlsafe(32)
-        ident = secrets.token_hex(16)
-        expires = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
-        self._check_reset(db, device)
-        row = db.execute(
-            "SELECT i.id FROM devices d JOIN operations o ON o.id=d.operation_id "
-            "JOIN invitations i ON i.token_hash=o.token_hash "
-            "JOIN host_identities h ON h.device_id=d.id AND h.device=d.device AND h.wireguard_identity=d.public_key "
-            "WHERE d.device=? AND d.state='active' AND o.state='committed' "
-            "AND i.consumed_at IS NOT NULL AND i.revoked_at IS NULL "
-            "AND h.state='active' AND h.valid_until>?", (device, _now())).fetchone()
-        if row is None:
-            raise ValueError("active attested enrollment required")
-        db.execute("UPDATE bootstrap_sessions SET revoked_at=? WHERE device=? "
-                   "AND consumed_at IS NULL AND revoked_at IS NULL", (_now(), device))
-        db.execute("INSERT INTO bootstrap_sessions(id,session_hash,invitation_id,device,expires_at,profile) VALUES(?,?,?,?,?,?)",
-                   (ident, _digest(secret), row["id"], device, expires, profile))
-        return {"id": ident, "device": device, "expires_at": expires,
-                "url": "https://register.gelectriic.com/v1/bootstrap/" + secret}
+                                   profile: str = "ocpp-satellite-collector-v1") -> dict:
+        raise BootstrapProfileUnavailable("historical Collector continuation not implemented")
+
+    def register_catalog(self, device: str, *, profile: str, implementation: str,
+                         minutes: int, public_url: str, windows_public_key=None) -> dict:
+        """Select the reviewed catalog entry before any issuance side effects."""
+        with self._transaction() as db:
+            recipe = select_profile(db, profile, implementation)
+            result = self._register_locked(db, device, minutes=minutes, public_url=public_url,
+                                           profile=recipe, windows_public_key=windows_public_key)
+            db.execute("UPDATE bootstrap_sessions SET selected_profile=?, implementation=? WHERE id=?",
+                       (profile, implementation, result["id"]))
+            return result
 
     def register_collector_continuation(self, device: str, *, minutes: int, public_url: str,
                                         profile: str = "ocpp-satellite-collector-v1") -> dict:
@@ -354,9 +348,8 @@ class Ledger:
             profile = row["profile"]
             if profile == WINDOWS_PROFILE:
                 raise RegistrationLifecycleError("explicitly reissue Windows registration with the approved key")
-            if profile in COLLECTOR_CONTINUATIONS:
-                return self._register_collector_locked(db, device, minutes=minutes,
-                    public_url=public_url, profile=profile)
+            if profile in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS):
+                raise BootstrapProfileUnavailable("historical OCPP bootstrap profile not implemented")
             if row["invitation_consumed"]:
                 raise RegistrationLifecycleError("enrollment already committed; use authorized Collector continuation or inspect status")
             if profile == REMOTE_ONLY_PROFILE:
@@ -365,7 +358,15 @@ class Ledger:
                 if (row["installer_revision"] != remote_revision(profile)
                         or row["client_sha256"] != current_digest):
                     raise RegistrationLifecycleError("remote-only recipe changed; explicitly register a new session")
-            return self._register_locked(db, device, minutes=minutes, public_url=public_url, profile=profile)
+            selected = row["selected_profile"] if "selected_profile" in row.keys() else None
+            implementation = row["implementation"] if "implementation" in row.keys() else None
+            if selected is not None and select_profile(db, selected, implementation) != profile:
+                raise BootstrapProfileUnavailable("bootstrap recipe changed; explicit registration required")
+            result = self._register_locked(db, device, minutes=minutes, public_url=public_url, profile=profile)
+            if selected is not None:
+                db.execute("UPDATE bootstrap_sessions SET selected_profile=?, implementation=? WHERE id=?",
+                           (selected, implementation, result["id"]))
+            return result
 
     @staticmethod
     def _revoke_node_locked(db, device, *, reset=False):
@@ -655,6 +656,8 @@ class Ledger:
                 receipt = {k: row[k] for k in ("id", "device", "expires_at", "consumed_at", "revoked_at")}
                 if row["profile"] is not None:
                     receipt["profile"] = row["profile"]
+                if "selected_profile" in row.keys() and row["selected_profile"] is not None:
+                    receipt.update(selected_profile=row["selected_profile"], implementation=row["implementation"])
                 if row["profile"] == REMOTE_ONLY_PROFILE:
                     enrolled = connection.execute(
                         "SELECT o.updated_at FROM operations o JOIN invitations i ON o.token_hash=i.token_hash "

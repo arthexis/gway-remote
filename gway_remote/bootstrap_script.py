@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 import shlex
 
+from .bootstrap_profiles import BootstrapProfileUnavailable
+
 # Immutable reviewed composition from #1055. A different recipe needs a
 # new profile version rather than silently changing an issued session.
 REMOTE_ONLY_PROFILE = "remote-only-v1"
@@ -58,54 +60,6 @@ def remote_revision(profile: str) -> str:
     raise ValueError("unsupported or not yet installable bootstrap profile")
 
 
-def satellite_install_script(profile: str = SATELLITE_PROFILE, device: str = 'gway-003') -> str:
-    """Run the existing composition as the selected non-root operator."""
-    if (profile not in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS)
-            or device not in ("gway-003", "gway-006")
-            or (profile == SATELLITE_PROFILE and device != "gway-003")):
-        raise ValueError("unsupported satellite profile")
-    remote = remote_revision(profile)
-    reports = SATELLITE_REPORTS_V3 if profile in (SATELLITE_PROFILE_V3, SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5) else SATELLITE_REPORTS
-    csms = SATELLITE_CSMS_V5 if profile == SATELLITE_PROFILE_V5 else SATELLITE_CSMS
-    # Legacy v1 keeps its existing checkout check; v2 verifies once in the
-    # canonical installation preflight, shared with manual commissioning.
-    verify_checkout = '\n    [ "$(git -C "$work/$1" rev-parse HEAD)" = "$2" ]' if profile == SATELLITE_PROFILE else ''
-    checkout_ref = "FETCH_HEAD" if profile == SATELLITE_PROFILE else '"$2"'
-    if profile == SATELLITE_PROFILE:
-        install_command = f'''ansible-playbook -i ansible/inventory/satellite-staging.yml ansible/playbooks/provision-satellite.yml --limit gway-003 -e satellite_action=apply -e satellite_console_approved=true -e satellite_remote_revision={remote} -e "satellite_csms_checkout=$work/ocpp-csms" -e "satellite_reports_checkout=$work/ocpp-reports"'''
-    elif profile == SATELLITE_PROFILE_V5:
-        install_command = f'sh scripts/provision-satellite.sh --apply-read-provider {remote} "$work/ocpp-csms" "$work/ocpp-reports"'
-    else:
-        install_command = f'sh scripts/provision-satellite.sh --apply {remote} "$work/ocpp-csms" "$work/ocpp-reports"'
-    if profile in COLLECTOR_CONTINUATIONS:
-        owner_install = ""
-    else:
-        owner_install = f'''checkout ocpp-csms {csms}
-checkout ocpp-reports {reports}
-cd "$work/gway-remote"
-{install_command}
-'''
-    return f'''set -eu
-umask 022
-export PYTHONDONTWRITEBYTECODE=1
-unset SUDO_USER SUDO_UID SUDO_GID SUDO_COMMAND
-[ "$(id -u)" != 0 ] && [ "$(hostname -s)" = {device} ] || exit 1
-# Respect normal local sudo policy; never install a new sudoers rule.
-if ! sudo -n true 2>/dev/null; then sudo -v </dev/tty; fi
-sudo -n true
-work="$1"
-[ -d "$work" ] && [ "$(stat -c %u "$work")" = "$(id -u)" ] || exit 1
-checkout() {{
-    git init -q "$work/$1"
-    git -C "$work/$1" remote add origin "https://github.com/arthexis/$1.git"
-    git -C "$work/$1" -c http.sslVerify=true fetch --no-tags --depth=1 origin "$2"
-    git -C "$work/$1" checkout -q --detach {checkout_ref}{verify_checkout}
-}}
-checkout gway-remote {remote}
-{owner_install}'''
-
-
-
 def remote_only_install_script(device: str, relay_public_key: str) -> str:
     """Render only the local installer; central completion is a separate stage."""
     if not is_remote_only_device(device):
@@ -135,41 +89,30 @@ package_digest=$(git archive --format=tar HEAD -- gway_remote | sha256sum | cut 
 '''
 
 
-def satellite_workspace_script(profile: str, device: str = 'gway-003') -> str:
-    """Root-owned parent; only its source child is owned by the operator.
-
-    No token file is placed here. The root parent cannot be renamed by the
-    operator, and rm does not follow symlinks or cross mount boundaries.
-    The caller owns cleanup in its EXIT trap.
-    """
-    return ('workspace="$(mktemp -d)"\n'
-            'chmod 0711 "$workspace"\n'
-            'install -d -m 0700 -o "$operator" "$workspace/source"\n'
-            'runuser -u "$operator" -- /bin/sh -c '
-            + shlex.quote(satellite_install_script(profile, device))
-            + ' satellite-install "$workspace/source"\n')
-
-
 def render_bootstrap_script(secret: str, device: str, server_key: str,
                             *, repair_host_identity: bool = False,
                             profile: str | None = None,
                             relay_public_key: str | None = None,
-                            client_sha256: str | None = None) -> bytes:
-    """Return the established stage-one shell bytes, without side effects."""
+                            client_sha256: str | None = None,
+                            implementation: str = "python",
+                            connectivity: str | None = None) -> bytes:
+    """Return the reviewed shell bytes; unimplemented modes are refused."""
+    if implementation != "python" or connectivity not in (None, "managed-wireguard"):
+        raise BootstrapProfileUnavailable("bootstrap implementation/connectivity not implemented")
+    if profile in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS):
+        raise BootstrapProfileUnavailable("historical OCPP bootstrap profile not implemented")
     remote_only = profile == REMOTE_ONLY_PROFILE
     if remote_only:
         if (repair_host_identity or relay_public_key is None or not isinstance(client_sha256, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", client_sha256)):
             raise ValueError("remote-only requires fresh profile, relay key and pinned client")
         local_install = remote_only_install_script(device, relay_public_key)
-    if not remote_only and profile is not None and (profile not in (*SATELLITE_PROFILES, *COLLECTOR_CONTINUATIONS) or device not in ("gway-003", "gway-006")
-                                or (profile == SATELLITE_PROFILE and device != "gway-003")
-                                or repair_host_identity):
-        raise ValueError("unsupported bootstrap profile")
+    if profile is not None and not remote_only:
+        raise BootstrapProfileUnavailable("bootstrap profile not implemented")
     profile_preflight = ""
     profile_install = ""
     ack_profile = ""
-    continuation = profile in COLLECTOR_CONTINUATIONS
+    continuation = False  # Preserve the existing rendered compatibility recipe.
     collector_install = ""
     if remote_only:
         profile_preflight = """case "$(uname -m)" in aarch64|x86_64) ;; *) exit 1;; esac
@@ -183,32 +126,16 @@ def render_bootstrap_script(secret: str, device: str, server_key: str,
                            + 'runuser -u "$operator" -- /bin/sh -c '
                            + shlex.quote(local_install)
                            + ' remote-only-install "$workspace/source"\n')
-    elif profile:
-        profile_preflight = """[ "$(uname -m)" = aarch64 ] && [ -e /sys/class/net/eth0 ] || { echo 'unsupported satellite hardware' >&2; exit 1; }
-"""
-        ack_profile = ',"profile":"' + profile + '"'
-        operator_read = 'import runpy,sys; print(runpy.run_path(sys.argv[1])["read_executor_policy"]())'
-        profile_install = ('operator="$(python3 -c ' + shlex.quote(operator_read)
-                           + ' "$temp/client.py")"\n'
-                           + satellite_workspace_script(profile, device))
-        if profile in MANAGED_PROFILES:
-            collector_install = (f'python3 "$temp/client.py" collector --device \'{device}\' '
-                                 f'--token-file "$temp/session" --relay-checkout "$workspace/source/gway-remote" '
-                                 f'--revision {remote_revision(profile)} --profile {profile}\n')
-    if remote_only or profile in (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5):
+    if remote_only:
         # The existing authenticated artifact HEAD route checks live session lifetime.
         # Do not start expensive owner installers on an expired or revoked session.
         profile_install = ("curl -fsSI --proto '=https' --max-redirs 0 "
                            + "'https://register.gelectriic.com/v1/bootstrap/" + secret
                            + "/client.py' >/dev/null 2>&1 || { echo 'bootstrap session unavailable or expired' >&2; exit 1; }\n"
                            + profile_install)
-    if continuation:
-        stage_one = ""
-        dependencies = ""
-    else:
-        stage_one = f"""python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''}{' --managed-enrollment' if remote_only or profile in (SATELLITE_PROFILE_V4, SATELLITE_PROFILE_V5) else ''} "$@"
+    stage_one = f"""python3 "$temp/client.py" bootstrap --device '{device}' --server-public-key '{server_key}' --token-file "$temp/session"{' --repair' if repair_host_identity else ''}{' --managed-enrollment' if remote_only else ''} "$@"
 """
-        dependencies = """export DEBIAN_FRONTEND=noninteractive
+    dependencies = """export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq python3 curl wireguard-tools""" + (' git ansible-core python3-venv openssh-server' if profile else '') + '\n'
     client_check = ""

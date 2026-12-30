@@ -85,36 +85,9 @@ writes, or certifies charger routing, replication or physical reboot recovery.
 A successful signed completion is not a substitute for a real scoped MCP
 `node_exec hostname` / `id -un` and `node_result` acceptance.
 
-## Recover an already enrolled 003 (failed v1 component installation only)
+## Historical recovery (retired)
 
-Use only when the owner installers did not finish. The physically recovered
-003 should use the managed continuation above, not repeat installation.
-After this repair is accepted by exact-head CI, run the following on 003 as
-the original enrolled operator, with the charger disconnected. Verify the
-Watchtower active peer and host identity separately before proceeding. Do
-not delete the WireGuard config, change executor identity, manually thaw a
-gate, remove a journal or grant remote execution. Use the reviewed recovery
-checkout, not the earlier v1 source or its leftover temporary checkout.
-
-```sh
-work="$(mktemp -d "$HOME/gway-003-recovery.XXXXXXXX")"
-git -C "$work" init
-git -C "$work" remote add origin https://github.com/arthexis/gway-remote.git
-git -C "$work" fetch --no-tags --depth=1 origin a83e5c6619288729a0d0a13dfbf944fb22cb80f4
-git -C "$work" checkout --detach FETCH_HEAD
-test "$(git -C "$work" rev-parse HEAD)" = a83e5c6619288729a0d0a13dfbf944fb22cb80f4
-sudo /usr/bin/python3 -B "$work/scripts/recover-satellite-profile.py"
-```
-
-The helper verifies the existing local tunnel and original root-controlled
-executor selection, runs the corrected pinned composition as that operator,
-and cleans only its own isolated workspace. It does not contact the enrollment
-API, acknowledge an old session, grant execution, or configure Collector
-credentials. Keep the original failed session as incomplete evidence; the
-Watchtower operator can revoke the exposed unused completion bearer by session
-ID without revoking its active peer. Verify installed services and the
-unchanged enrollment independently. A gate-journal conflict must stop recovery
-for review rather than bypass the barrier.
+The old v1 installation recovery script was specific to a failed 003 bootstrap and pinned obsolete component revisions. It is retained in Git history, not an operational recovery route. Use the current separately reviewed owner deployment procedure; do not reset or migrate trust to recover application provisioning.
 
 ## Local recovery / separate commissioning steps
 
