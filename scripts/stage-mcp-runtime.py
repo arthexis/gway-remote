@@ -742,6 +742,76 @@ SUPERVISOR_UNIT = "gway-mcp-transaction.service"
 SUPERVISOR_MARKER = r"gway_mcp_transaction ([0-9a-f]{32}) (configuration|admission|checkout|ansible|cleanup|postcheck|complete)"
 
 
+SUPERVISOR_PHASE = ContextVar("supervisor_phase", default="configuration")
+FAILURE_RECEIPT = (
+    r"gway_mcp_failure_v1 ([0-9a-f]{32}) ([0-9a-f]{40}) "
+    r"(configuration|admission|checkout|publication|ansible|cleanup|postcheck|complete) "
+    r"(permission|missing|os_error|runtime|invalid|other|exit_-?[0-9]{1,3})"
+)
+
+
+TASK_EVENT = (
+    r"gway_mcp_task_v1 ([0-9a-f]{32}) "
+    r"(task_failed|unreachable|gate_(?:owner|freeze)_(?:owner_mismatch|permission_denied|ledger_busy|"
+    r"ledger_error|helper_timeout|helper_exit_failed|drain_blocked)) ([A-Za-z0-9][A-Za-z0-9 /_-]{0,127})"
+)
+DEPLOY_POLICY = Path("/etc/systemd/journald@gway-mcp-deploy.conf.d/60-retention.conf")
+DEPLOY_SOCKET = "/run/systemd/journal.gway-mcp-deploy/socket"
+
+
+def send_event(path, message, priority):
+    import socket
+    packet = f"PRIORITY={priority}\nSYSLOG_IDENTIFIER=gway-mcp-deploy\nMESSAGE={message}\n"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+        client.setblocking(False)
+        client.sendto(packet.encode("ascii"), path)
+
+
+def deployment_event(message, priority=6):
+    """False means the selected transport failed, even when fallback worked."""
+    if os.environ.get("GWAY_MCP_DEPLOY_EVENTS") != "1":
+        return True
+    attempt = os.environ.get("GWAY_MCP_TRANSACTION_ATTEMPT", "")
+    if not TOKEN.fullmatch(attempt) or len(message) > 256:
+        return False
+    if (failure := re.fullmatch(FAILURE_RECEIPT, message)) and failure[1] == attempt:
+        fallback = message.replace("gway_mcp_failure_v1", "gway_mcp_fallback_v1", 1)
+    elif (marker := re.fullmatch(SUPERVISOR_MARKER, message)) and marker[1] == attempt:
+        fallback = f"gway_mcp_transport_v1 {attempt} {marker[2]}"
+    elif (task := re.fullmatch(TASK_EVENT, message)) and task[1] == attempt:
+        fallback = f"gway_mcp_transport_v1 {attempt} task"
+    elif re.fullmatch(r'    "msg": "gway_mcp_compatible ' + attempt + r' [0-9a-f]{40}"', message):
+        fallback = f"gway_mcp_transport_v1 {attempt} witness"
+    else:
+        return False
+    try:
+        send_event(DEPLOY_SOCKET, message, priority)
+        return True
+    except OSError:
+        try:
+            send_event("/run/systemd/journal/socket", fallback, 3)
+        except OSError:
+            pass  # Preserve the original error even when both sockets fail.
+        return False
+
+
+def supervisor_failure(revision, error):
+    """One bounded error line. Never serialize exception text, argv or child output."""
+    attempt = os.environ.get("GWAY_MCP_TRANSACTION_ATTEMPT", "")
+    code = "other"
+    if isinstance(error, subprocess.CalledProcessError):
+        code = f"exit_{error.returncode}"
+    else:
+        for kind, label in ((PermissionError, "permission"), (FileNotFoundError, "missing"),
+                            (OSError, "os_error"), (ValueError, "invalid"), (RuntimeError, "runtime")):
+            if isinstance(error, kind):
+                code = label
+                break
+    line = f"gway_mcp_failure_v1 {attempt} {revision} {SUPERVISOR_PHASE.get()} {code}"
+    if re.fullmatch(FAILURE_RECEIPT, line):
+        deployment_event(line, 3)
+
+
 def reviewed_watchtower_task_names():
     """Only static task labels from the protected checkout can be published."""
     root = Path(__file__).resolve().parent.parent / "ansible"
@@ -768,6 +838,14 @@ def supervisor_evidence(lines, attempt, task_names):
                 raise ValueError("mixed Watchtower supervisor transcript")
             phase = marker[2]
             task = None
+        elif (failure := re.fullmatch(FAILURE_RECEIPT, line)):
+            if failure[1] != attempt:
+                raise ValueError("mixed Watchtower failure receipt")
+            failures.append({"revision": failure[2], "phase": failure[3], "code": failure[4]})
+        elif phase == "ansible" and (event := re.fullmatch(TASK_EVENT, line)):
+            if event[1] != attempt:
+                raise ValueError("mixed Watchtower task receipt")
+            failures.append({"task": event[3] if event[3] in task_names else None, "code": event[2]})
         elif phase == "ansible":
             heading = re.fullmatch(r"TASK \[(.*)\] +\*+", line)
             if heading:
@@ -798,6 +876,8 @@ def inspect_supervisor():
                               timeout=10).stdout
 
     journal = ["/usr/bin/journalctl", "--no-pager", "--unit=" + SUPERVISOR_UNIT]
+    if DEPLOY_POLICY.is_file():
+        journal.append("--namespace=gway-mcp-deploy")
     found = query([*journal, "--output=json", "--output-fields=MESSAGE,_SYSTEMD_INVOCATION_ID",
                    "-n", "1", "--grep=^" + SUPERVISOR_MARKER + "$"])
     if not found:
@@ -809,7 +889,7 @@ def inspect_supervisor():
         return {"status": "invalid_marker"}
     invocation = row.get("_SYSTEMD_INVOCATION_ID")
     filters = ["--output=cat", "-n", "250",
-               r"--grep=^(gway_mcp_transaction |TASK \[|fatal: \[)"]
+               r"--grep=^(gway_mcp_transaction |gway_mcp_failure_v1 |gway_mcp_task_v1 |TASK \[|fatal: \[)"]
     if isinstance(invocation, str) and TOKEN.fullmatch(invocation):
         try:
             lines = query([*journal, "_SYSTEMD_INVOCATION_ID=" + invocation, *filters]).splitlines()
@@ -1032,7 +1112,13 @@ def supervisor_phase(phase):
     attempt = os.environ.get("GWAY_MCP_TRANSACTION_ATTEMPT", "")
     if TOKEN.fullmatch(attempt) and phase in (
             "configuration", "admission", "checkout", "ansible", "cleanup", "postcheck", "complete"):
-        print(f"gway_mcp_transaction {attempt} {phase}", flush=True)
+        SUPERVISOR_PHASE.set(phase)
+        line = f"gway_mcp_transaction {attempt} {phase}"
+        if not deployment_event(line) and phase in ("configuration", "admission", "checkout", "ansible"):
+            raise RuntimeError("selected Watchtower journal unavailable before publication")
+        print(line, flush=True)
+    elif os.environ.get("GWAY_MCP_DEPLOY_EVENTS") == "1":
+        raise ValueError("invalid supervisor event identity")
 
 
 def supervised_deploy(source, revision, lock_path, owner_uid):
@@ -1053,6 +1139,7 @@ def supervised_deploy(source, revision, lock_path, owner_uid):
             actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
             if actual != revision:
                 raise RuntimeError("supervised checkout revision mismatch")
+            SUPERVISOR_PHASE.set("publication")
             # Re-read current after fd handoff, immediately before publication.
             subprocess.run(["/usr/bin/python3", "-IB", str(checkout / "scripts/backend_publication.py"),
                             "watchtower", revision], cwd=checkout, check=True)
@@ -1060,10 +1147,17 @@ def supervised_deploy(source, revision, lock_path, owner_uid):
             import runpy
             helper = checkout / "scripts/ansible_transaction.py"
             publish = runpy.run_path(str(helper))["publish"]
+            env = os.environ.copy()
+            if env.get("GWAY_MCP_DEPLOY_EVENTS") == "1":
+                callbacks = str(checkout / "scripts/watchtower_callbacks")
+                if env.get("ANSIBLE_CALLBACK_PLUGINS"):
+                    callbacks += os.pathsep + env["ANSIBLE_CALLBACK_PLUGINS"]
+                env["ANSIBLE_CALLBACK_PLUGINS"] = callbacks
+                env["GWAY_MCP_EVENT_REVISION"] = revision
             publish(["/usr/bin/python3", "-IB", str(helper),
                             str(deploy_fd), "0", "ansible-playbook", str(checkout / "ansible/playbooks/watchtower-mcp.yml"),
                             "-i", "localhost,", "-c", "local", "-e", "mcp_supervised=true"],
-                    deploy_fd, cwd=checkout)
+                    deploy_fd, cwd=checkout, env=env)
             supervisor_phase("cleanup")
         supervisor_phase("postcheck")
         if os.path.lexists(journal):
@@ -1767,9 +1861,16 @@ def main():
                     or args.stage_only or args.local_converge or args.token or args.previous
                     or args.verified or args.helper_revision or args.maintenance_transition):
                 parser.error("standalone supervised deployment requires exact revision")
-            supervisor_phase("configuration")
-            lock, uid = configured_deployment_lock(Path("/etc/gway-remote/watchtower-recovery.json"))
-            supervised_deploy(args.source, args.revision, lock, uid)
+            state = SUPERVISOR_PHASE.set("configuration")
+            try:
+                supervisor_phase("configuration")
+                lock, uid = configured_deployment_lock(Path("/etc/gway-remote/watchtower-recovery.json"))
+                supervised_deploy(args.source, args.revision, lock, uid)
+            except Exception as error:
+                supervisor_failure(args.revision, error)
+                raise
+            finally:
+                SUPERVISOR_PHASE.reset(state)
             return
         if (os.geteuid() != 0 or args.prefix != Path("/opt/gway-mcp")
                 or args.revision or args.operation or args.stage_only or args.local_converge
