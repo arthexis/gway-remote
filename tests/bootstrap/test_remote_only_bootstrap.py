@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.ledger_rows import hold_row
 from gway_remote import bootstrap_remote_only as proof
 from gway_remote import bootstrap_script as recipe
 from gway_remote import managed_satellite
@@ -220,8 +221,7 @@ def test_emergency_hold_never_cleared(ledger, provisioner, host):
     provisioner.enroll(DEVICE, KEY, secret, ssh_host_key=host[1])
     with ledger._transaction() as db:
         db.execute(DDL)
-        db.execute("INSERT INTO execution_eligibility(device,host_public_key,enabled,updated_at,updated_by) "
-                   "VALUES(?,?,0,?,?)", (DEVICE, host[1], "2026-12-19T00:00:00+00:00", "test-hold"))
+        hold_row(db, DEVICE, host[1], "2026-12-19T00:00:00+00:00", "test-hold")
     ledger.record_remote_only_runtime(secret, DEVICE, KEY, host[1])
     with pytest.raises(EnrollmentRejected):
         ledger.complete_bootstrap(secret, DEVICE, KEY, profile=PROFILE, managed_host_key=host[1])
