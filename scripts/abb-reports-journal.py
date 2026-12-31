@@ -1,6 +1,7 @@
 """Require a verified DELETE backup before a bounded journal transition."""
 
 from contextlib import closing
+import _sqlite3
 import grp
 import hashlib
 import json
@@ -31,43 +32,132 @@ def command(*args):
     ).strip()
 
 
-def runtime():
-    libs = {
-        Path(line.split()[-1])
-        for line in Path("/proc/self/maps").read_text().splitlines()
-        if "/libsqlite3.so" in line
+# Reviewed Ubuntu archive chain in docs/abb-reports-journal.md. No ranges.
+PACKAGE = "libsqlite3-0:amd64"
+LIBRARY = Path("/usr/lib/x86_64-linux-gnu/libsqlite3.so.0.8.6")
+BUILDS = {
+    "3.45.1-1ubuntu2.15": {
+        "source": "a90c73bd8f06b8cb167b7d5391635a32c003e960d29f5e5fa41c2be1fed4ba5a",
+        "patch": "24c87cda0cf0e47c045a6ade0e935482208ab184d4265fd7770c73e83f7e9aa2",
+        "deb": "56085db09d8aa11091fcc7d419df102a77ef4fefa8a197724069db2ca6d1df79",
+        "elf": "d6f693bbe436937f429ed0456790d772fdb7e0c39b046761a26f032201fbd0b4",
     }
-    require(len(libs) == 1, "unexpected sqlite library")
-    library = libs.pop()
+}
+CLIENTS = {
+    "ocpp-reports-" + role + ".service"
+    for role in ("collector", "ingest", "lcd-hook", "dashboard",
+                 "dashboard-admin", "dashboard-audi")
+}
+PROC = Path("/proc")
+CGROUP = Path("/sys/fs/cgroup")
+CSMS = "ocpp-csms.service"
+
+
+def approved(version, sha):
+    build = BUILDS.get(version)
     require(
-        library.is_file() and library.stat().st_uid == 0, "sqlite library ownership"
+        build and set(build) == {"source", "patch", "deb", "elf"}
+        and all(re.fullmatch("[0-9a-f]{64}", v) for v in build.values())
+        and build["elf"] == sha,
+        "WAL-reset fix not verified",
     )
-    version = command("dpkg-query", "-W", "-f=${Version}", "libsqlite3-0:amd64")
+    return dict(version=version, **build)
+
+
+def mapped(pid, library, extension):
+    # The name alone survives upgrades and may point at a different inode.
+    expected = {LIBRARY: library, Path(_sqlite3.__file__).resolve(): extension}
+    seen = set()
+    for line in (PROC / str(pid) / "maps").read_text().splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) != 6 or "sqlite" not in fields[5].lower():
+            continue
+        _, flags, _, device, inode, filename = fields
+        path = Path(filename)
+        require(path in expected, "unexpected or deleted SQLite mapping")
+        info = expected[path]
+        major, minor = device.split(":")
+        require(
+            (os.makedev(int(major, 16), int(minor, 16)), int(inode))
+            == (info.st_dev, info.st_ino),
+            "SQLite mapping identity changed",
+        )
+        if "x" in flags:
+            seen.add(path)
+    require(seen == set(expected), "SQLite client mappings incomplete")
+
+
+def runtime():
+    require("VERSION_CODENAME=noble" in Path("/etc/os-release").read_text().splitlines()
+            and sqlite3.sqlite_version_info == (3, 45, 1), "unreviewed platform")
+    version = command("dpkg-query", "-W", "-f=${Version}", PACKAGE)
     require(
-        command("dpkg-query", "-S", str(library)).startswith("libsqlite3-0:amd64:"),
+        command("dpkg-query", "-S", str(LIBRARY)) == f"{PACKAGE}: {LIBRARY}",
         "unverified sqlite package",
     )
-    print("SQLite runtime", sqlite3.sqlite_version, "package", version, flush=True)
-    fixed = sqlite3.sqlite_version_info >= (
-        3,
-        51,
-        3,
-    ) or sqlite3.sqlite_version_info in ((3, 44, 6), (3, 50, 7))
-    if (
-        not fixed
-        and sqlite3.sqlite_version_info == (3, 45, 1)
-        and re.fullmatch(r"3\.45\.1-1ubuntu2\.[0-9]+", version)
-    ):
-        fixed = (
-            int(version.rsplit(".", 1)[1]) >= 13
-            and "VERSION_CODENAME=noble"
-            in Path("/etc/os-release").read_text().splitlines()
-        )
-    require(fixed, "WAL-reset fix not verified")
-    return version, library.stat().st_ctime
+    library = LIBRARY.lstat()
+    extension = Path(_sqlite3.__file__).resolve().stat()
+    for info in (library, extension):
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
+                and not info.st_mode & 0o022, "sqlite library ownership")
+    evidence = approved(version, digest(LIBRARY))
+    dynamic = command("readelf", "-d", str(Path(_sqlite3.__file__).resolve()))
+    require(any("(NEEDED)" in line and "[libsqlite3.so.0]" in line
+                for line in dynamic.splitlines()), "unverified SQLite linkage")
+    mapped("self", library, extension)
+    require(library == LIBRARY.lstat(), "library changed during inspection")
+    evidence["objects"] = [
+        [s.st_dev, s.st_ino, s.st_ctime_ns, s.st_size]
+        for s in (library, extension)
+    ]
+    return evidence, (library, extension)
 
 
-def services(updated):
+def members(group, pid):
+    require(group.startswith("/system.slice/") and ".." not in group.split("/"),
+            "unexpected service cgroup")
+    folder = CGROUP / group.lstrip("/")
+    require(not any(p.is_dir() for p in folder.iterdir()), "nested service cgroup")
+    result = {int(p) for p in (folder / "cgroup.procs").read_text().splitlines()}
+    require(pid in result and min(result) > 0, "missing service process")
+    return result
+
+
+def client_identity(pid, objects):
+    def start():
+        return int((PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[19])
+
+    ticks = start()
+    started = (time.time() - float((PROC / "uptime").read_text().split()[0])
+               + ticks / os.sysconf("SC_CLK_TCK"))
+    require(started > max(s.st_ctime for s in objects), "service predates sqlite library")
+    mapped(pid, *objects)
+    require(start() == ticks, "client changed")
+    return [pid, ticks]
+
+
+def check_holders(clients):
+    # Never treat unreadable process descriptors as evidence of no open clients.
+    require("hidepid" not in command("findmnt", "-n", "-o", "OPTIONS", "-T", "/proc"),
+            "restricted process inventory")
+    warehouse = DB.stat()
+    for process in PROC.iterdir():
+        if not process.name.isdecimal() or int(process.name) in clients:
+            continue
+        try:
+            for fd in (process / "fd").iterdir():
+                try:
+                    info = fd.stat()
+                except FileNotFoundError:
+                    continue
+                require(not os.path.samestat(info, warehouse), "unreviewed warehouse client")
+        except PermissionError:
+            raise ValueError("warehouse client inventory unavailable") from None
+        except FileNotFoundError:
+            require(not process.exists(), "incomplete process inventory")
+
+
+def services(objects):
     units = command(
         "systemctl",
         "list-units",
@@ -79,41 +169,30 @@ def services(updated):
         "ocpp-csms.service",
     )
     names = {line.split()[0] for line in units.splitlines()}
-    require(
-        {
-            "ocpp-csms.service",
-            "ocpp-reports-collector.service",
-            "ocpp-reports-ingest.service",
-            "ocpp-reports-dashboard-admin.service",
-        }
-        <= names,
-        "service missing",
-    )
+    require((CLIENTS | {CSMS}) <= names, "service missing")
     state = {}
+    clients = set()
     for name in sorted(names):
         props = dict(
             line.split("=", 1)
             for line in command(
-                "systemctl", "show", name, "-p", "MainPID,User,Group,ActiveState"
+                "systemctl", "show", name, "-p", "MainPID,User,Group,ActiveState,ControlGroup"
             ).splitlines()
         )
         pid = int(props["MainPID"])
         require(pid > 0 and props["ActiveState"] == "active", "inactive unit")
-        if name != "ocpp-csms.service":
-            require(
-                (props["User"], props["Group"]) == ("ocpp-reports", "ocpp"),
-                "unexpected service identity",
-            )
-            ticks = int(
-                Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-            )
-            started = (
-                time.time()
-                - float(Path("/proc/uptime").read_text().split()[0])
-                + ticks / os.sysconf("SC_CLK_TCK")
-            )
-            require(started > updated, "service predates sqlite library")
-        state[name] = pid
+        if name == CSMS:
+            state[name] = pid
+            continue
+        require((props["User"], props["Group"]) == ("ocpp-reports", "ocpp"),
+                "unexpected service identity")
+        group = props["ControlGroup"]
+        require(group == "/system.slice/" + name, "unexpected unit identity")
+        pids = members(group, pid)
+        state[name] = [pid, [client_identity(p, objects) for p in sorted(pids)]]
+        require(members(group, pid) == pids, "service workers changed")
+        clients.update(pids)
+    check_holders(clients)
     return state
 
 
@@ -392,6 +471,7 @@ def check_backup(path, folder, proof):
 def main():
     op = os.environ["OP"]
     require(op in ("inspect", "backup-delete", *MODES), "operation")
+    package, objects = runtime()
     STATE.mkdir(mode=0o700, exist_ok=True)
     st = STATE.lstat()
     require(
@@ -400,8 +480,7 @@ def main():
         and stat.S_IMODE(st.st_mode) == 0o700,
         "private state",
     )
-    package, updated = runtime()
-    units = services(updated)
+    units = services(objects)
     identity = storage()
     mode, _ = observe(DB)
     print("mode", mode, "services", len(units), flush=True)
@@ -418,6 +497,14 @@ def main():
         revision=os.environ["REV"],
         workflow=os.environ["GITHUB_SHA"],
     )
+
+    def unchanged():
+        return (
+            runtime()[0] == package
+            and services(objects) == units
+            and storage() == identity
+        )
+
     if op == "inspect":
         raw = json.dumps(dict(proof=proof, issued=time.time()), sort_keys=True).encode()
         key = hashlib.sha256(raw).hexdigest()
@@ -440,22 +527,19 @@ def main():
     if op == "backup-delete":
         require(mode == "delete", "wrong journal mode")
         protect(DB, STATE / os.environ["GITHUB_RUN_ID"], proof)
-        require(
-            services(updated) == units and storage() == identity, "postflight changed"
-        )
+        require(unchanged(), "postflight changed")
         return
     if op == "enable-wal":
         previous = os.environ["DELETE_RUN"]
         require(re.fullmatch("[1-9][0-9]{0,18}", previous), "backup id")
         check_backup(DB, STATE / previous, proof)
-        require(
-            services(updated) == units and storage() == identity, "preflight changed"
-        )
+    require(unchanged(), "preflight changed")
+    require(0 <= time.time() - record["issued"] < 600, "inspection expired")
     # The warehouse directory is setgid. SQLite derives the sidecar mode from the DB.
     os.umask(0o007)
     elapsed = transition(DB, op)
     print("transition ms", elapsed, flush=True)
-    require(services(updated) == units and storage() == identity, "postflight changed")
+    require(unchanged(), "postflight changed")
 
 
 if __name__ == "__main__":
