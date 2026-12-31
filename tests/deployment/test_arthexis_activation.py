@@ -1,6 +1,7 @@
 """Disposable offline activation. Full pinned build requires an explicit lab invocation."""
 from contextlib import contextmanager, ExitStack, closing
 import socket
+import fcntl
 import hashlib
 import importlib.util
 import os
@@ -176,6 +177,20 @@ class ActivationTests(unittest.TestCase):
                 self.api, self.base / "lock", self.rid, "deploy", wrong_pid=True):
             self.fail("accepted a different process")
 
+    def test_retained_descriptions_must_be_held_and_ordered(self):
+        with ExitStack() as stack:
+            first, second = [stack.enter_context((self.base / n).open("a+")) for n in ("one", "two")]
+            probe = stack.enter_context((self.base / "one").open("r"))
+            with self.assertRaises(ValueError):
+                self.api.content.verify_owners([(probe.fileno(), second.fileno())])
+            fcntl.flock(first, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.api.content.verify_owners([(probe.fileno(), first.fileno())])
+            with (self.base / "one").open() as impostor, self.assertRaises(BlockingIOError):
+                self.api.content.verify_owners([(probe.fileno(), impostor.fileno())])
+            fcntl.flock(first, fcntl.LOCK_UN)
+            with self.assertRaises(ValueError):
+                self.api.content.verify_owners([(probe.fileno(), first.fileno())])
+
     def test_activation(self):
         b = self.broker
         root = self.child(self.anchor, "app")
@@ -197,7 +212,8 @@ class ActivationTests(unittest.TestCase):
             self.fail("duplicate reservation")
         evidence = self.api.content.Evidence(releases, state, locks, private[0], self.uid, pin, self.uid)
         jobs = Jobs(self.base / "jobs.db")
-        session = self.api.Activation(evidence, root, private, jobs)
+        session = None
+        barrier = self.stack.enter_context(ExitStack())
         spec = importlib.util.spec_from_file_location("activation", ROOT / "deploy/abb/arthexis-activate.py")
         act = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(act)
@@ -231,14 +247,16 @@ class ActivationTests(unittest.TestCase):
                      "r=Client().get('/health/',HTTP_HOST='0.0.0.0'); "
                      "assert r.status_code==200 and r.json()=={'status':'ok'}"])
 
-        def invoke(argv, **options):
+        def invoke(argv, borrowed=None, **options):
+            nonlocal session
             self.assertEqual(argv, [str(runner)])
             with ExitStack() as owners:
-                pair = [owners.enter_context(owner(self.api, self.base / "locks" / name,
-                                                  self.rid, role))
-                        for name, role in (("arthexis-main-reconcile.lock", "reconcile"),
-                                           ("ocpp-abb-1-deploy.lock", "deploy"))]
-                owners.enter_context(session.new_release(owner_fds=pair))
+                pair = [owners.enter_context(owner(self.api, self.base / "locks/arthexis-main-reconcile.lock",
+                                                    self.rid, "reconcile"))]
+                pair.append(borrowed if borrowed is not None else owners.enter_context(
+                    owner(self.api, self.base / "locks/ocpp-abb-1-deploy.lock", self.rid, "deploy")))
+                session = barrier.enter_context(self.api.continuous(evidence, root, private, jobs, pair))
+                owners.enter_context(session.new_release())
                 source.parent.mkdir()
                 if INPUT:
                     full_build(source, run)
@@ -264,6 +282,7 @@ class ActivationTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0)
 
         options = dict(state_dir=self.base / "state", resolve=lambda app: declaration)
+        real_cleanup = b._cleanup_evidence
         original = b.run
         with patch.object(b, "_require_current_package"), patch.object(b.canary_deploy, "publication_checks"), \
                 patch.object(b, "_capture_cgroup", return_value=("lab", "lab", "lab")), \
@@ -272,10 +291,19 @@ class ActivationTests(unittest.TestCase):
                 patch.object(b, "run", side_effect=lambda *a, **kw: original(*a, invoke=invoke, **kw)), \
                 patch.object(b, "_cleanup_evidence", side_effect=[False, True]):
             b.accept("arthexis", self.rid, expected_revision=REV, jobs=jobs, spawn=lambda *a, **k: None, **options)
-            pending = b.worker("arthexis", self.rid, jobs=jobs, **options)
-            self.assertTrue(pending["cleanup_pending"])
-            self.assertNotEqual(b.request_status("arthexis", self.rid, **options)["state"], "succeeded")
-            receipt = b.request_status("arthexis", self.rid, **options)
+            if hasattr(self, "vm_worker"):
+                with patch.object(b, "_cleanup_evidence", real_cleanup):
+                    self.vm_worker(self, invoke, runner, REV)
+            else:
+                pending = b.worker("arthexis", self.rid, jobs=jobs, **options)
+                self.assertTrue(pending["cleanup_pending"])
+                self.assertNotEqual(b.request_status("arthexis", self.rid, **options)["state"], "succeeded")
+            for path in (self.base / "locks").iterdir():
+                with path.open() as probe, self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(b, "_cleanup_evidence", real_cleanup if hasattr(self, "vm_worker")
+                              else b._cleanup_evidence):
+                receipt = b.request_status("arthexis", self.rid, **options)
             self.assertEqual(receipt["state"], "succeeded")
         publish = self.api.content.publish
 
@@ -290,8 +318,14 @@ class ActivationTests(unittest.TestCase):
         with patch.object(self.api.content, "publish", blocked):
             self.assertEqual(session.finish(), "match")
         self.assertEqual(session.observe(), "match")
+        if hasattr(self, "after_confirm"):
+            self.after_confirm(self.base, pin)
         act.point(str(source))
         self.assertEqual(session.observe(), "unknown")
+        barrier.close()
+        for path in (self.base / "locks").iterdir():
+            with path.open() as probe:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.assertEqual(session.observe(), "unknown")
 
 

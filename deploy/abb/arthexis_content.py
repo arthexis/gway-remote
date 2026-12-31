@@ -193,6 +193,18 @@ def terminal(row):
     require(times == sorted(times) and times[-1] <= datetime.now(timezone.utc))
 
 
+def verify_owners(probes):
+    """An independent description must conflict, the retained description must own."""
+    for probe, held in probes:
+        require(os.path.samestat(os.fstat(probe), os.fstat(held)))
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            raise ValueError("owner lock was not held")
+
+
 @dataclass(frozen=True)
 class Evidence:
     """Trusted parent directory descriptors supplied by the local activation owner."""
@@ -203,6 +215,7 @@ class Evidence:
     operator_uid: int
     pin: Binding
     owner_uid: int = 0
+    retained: tuple = ()
 
     def validate(self):
         self.pin.fields()
@@ -282,8 +295,17 @@ class Evidence:
             def existing(parent, name):
                 lock(stack.enter_context(opened(parent, name, self.operator_uid, private=True)))
 
-            for name in ("arthexis-main-reconcile.lock", "ocpp-abb-1-deploy.lock"):
-                existing(self.locks, name)
+            names = ("arthexis-main-reconcile.lock", "ocpp-abb-1-deploy.lock")
+            probes = []
+            if self.retained:
+                require(len(self.retained) == 2)
+                for name, held in zip(names, self.retained, strict=True):
+                    probe = stack.enter_context(opened(self.locks, name, self.operator_uid, private=True))
+                    probes.append((probe, held))
+                verify_owners(probes)
+            else:
+                for name in names:
+                    existing(self.locks, name)
             state = stack.enter_context(opened(self.broker, ".", self.operator_uid,
                                                 directory=True, private=True))
             lock(state)
@@ -295,6 +317,7 @@ class Evidence:
                 if name.startswith(".request-lock-"):
                     existing(state, name)
             yield state, listing
+            verify_owners(probes)
             require(sorted(os.listdir(state)) == listing)
             self.validate()
 
