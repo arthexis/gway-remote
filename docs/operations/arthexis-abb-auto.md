@@ -71,7 +71,7 @@ is a diagnostic, not an application readiness gate.
 ## Explicit recovery of a clean failed deployment
 
 A failed ordinary attempt is never automatically replayed. After reviewing
-the cause, confirm the exact current Arthexis main pin has green hosted CI,
+the cause, confirm the intended Arthexis main SHA,
 the previous release remains healthy, the activation journal is absent,
 and the failed broker receipt has verified cleanup. Correct and review the
 GWay installer through its ordinary PR process.
@@ -123,6 +123,7 @@ application restart, broker accept or receipt rewrite is needed.
 OCPP and Arthexis process identity must remain unchanged.
 
 Install the compatible Remote reader before publishing the stable manifest.
+The play checks reader compatibility before changing the application.
 Only arthexis.json accepts the exact source_id arthexis, executable
 /opt/arthexis/current/scripts/drive-provider-bridge.py and its singleton argv.
 Discovery checks the root-owned pointer, completion marker and release tree

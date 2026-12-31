@@ -127,7 +127,11 @@ class ProviderReconcileTests(unittest.TestCase):
                 bridge.chmod(0o755)
                 (root / ".activation-pending").touch()
                 with self.assertRaises(ValueError):
-                    installed.discover_installed_providers(manifests)
+                    installed._active_arthexis()
+                other = dict(source_id="other", revision="c"*40, executable=str(bridge), argv=[str(bridge)])
+                (manifests / "other.json").write_text(json.dumps(other))
+                visible, = installed.discover_installed_providers(manifests)
+                self.assertEqual(visible.source_id, "other")
 
     def test_workflow_only_metadata_can_skip_admission(self):
         import yaml

@@ -79,6 +79,9 @@ def discover_installed_providers(directory=INSTALL_DIR):
             raise ValueError("oversized provider manifest")
         data = json.loads(path.read_bytes())
         if path.name == "arthexis.json" and data == ARTHEXIS_MANIFEST:
+            # Keep unrelated providers discoverable during a guarded switch.
+            if os.path.lexists(ARTHEXIS_ROOT / ".activation-pending"):
+                continue
             data = _active_arthexis()
         if type(data) is not dict or set(data) not in (MANIFEST_FIELDS_V1, MANIFEST_FIELDS_V2):
             raise ValueError("invalid provider manifest")
