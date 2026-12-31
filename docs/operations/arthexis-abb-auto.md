@@ -2,10 +2,21 @@
 
 Only the owner can start Reconcile Arthexis main on ABB from GitHub Actions
 on the Remote main branch. The historical filename is retained for existing
-dispatch clients. There is no scheduled reconciliation. Merging Arthexis
-runs hosted CI without requesting deployment. A manual dispatch admits
-only the current exact SHA with all four successful push workflows. A newer main supersedes an older one;
-the workflow does not install stale intermediate revisions.
+dispatch clients. There is no scheduled reconciliation. A manual request must resolve the current main to one owner-merged,
+same-repository PR with an exact base, tested tree and squash or merge
+parentage. Owner merge is the authorization under the current zero-review
+ruleset. A policy change requires a fresh review of this adapter. Require
+the three effective GitHub Actions contexts plus clean installation,
+classification, Python 3.12 tests and Gitleaks within seven days.
+Only the latest exact PR evidence is eligible. Duplicate, partial, skipped
+or ambiguous evidence prevents admission. Before the scanner emits its
+exact PR marker, all four legacy push workflows must also pass.
+
+Roll out this adapter first, after review and separate authorization.
+Verify the public GitHub read permissions and exact evidence through the
+hosted admission step before authorizing the consumer cutover. A missing
+revision means stop. Never use a real deployment as a test. Both admission
+and the existing last-minute recheck must agree on the current main SHA.
 
 Hosted CI admission stays on GitHub. The deployment lane runs directly
 on the `ocpp-abb-1` Linux X64 runner as the existing ABB owner account,

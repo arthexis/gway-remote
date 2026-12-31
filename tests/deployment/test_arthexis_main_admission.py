@@ -29,10 +29,10 @@ class ArthexisMainAdmissionTests(unittest.TestCase):
         return get
 
     def test_exact_four_successes(self):
-        self.assertEqual(admission.admit(self.fixture()), SHA)
+        self.assertEqual(admission.push_verified(self.fixture(), SHA), True)
 
     def test_missing_run(self):
-        self.assertIsNone(admission.admit(self.fixture(override=lambda row: [])))
+        self.assertIsNone(admission.push_verified(self.fixture(override=lambda row: []), SHA))
 
     def test_reject_wrong_identity_or_incomplete(self):
         for key, value in (("head_sha", "b" * 40), ("head_branch", "other"),
@@ -40,11 +40,8 @@ class ArthexisMainAdmissionTests(unittest.TestCase):
                            ("status", "in_progress"), ("conclusion", "failure"),
                            ("conclusion", "skipped")):
             with self.subTest(key=key, value=value):
-                self.assertIsNone(admission.admit(self.fixture(
-                    override=lambda row: [row, {**row, "id": 2, key: value}])))
-
-    def test_superseded(self):
-        self.assertIsNone(admission.admit(self.fixture(moved=True)))
+                self.assertIsNone(admission.push_verified(self.fixture(
+                    override=lambda row: [row, {**row, "id": 2, key: value}]), SHA))
 
     def test_workflow_is_main_only_and_has_no_pr_runner(self):
         workflow = (ROOT / ".github/workflows/arthexis-abb-auto.yml").read_text()

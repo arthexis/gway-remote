@@ -1,0 +1,135 @@
+"""Exercise the manual admission CLI against an isolated GitHub API emulator."""
+import contextlib
+from datetime import datetime, timedelta, timezone
+import io
+import json
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts/arthexis-main-admission.py"
+BASE, HEAD, TARGET, TREE = (c * 40 for c in "abcd")
+MARKER = f"Reusable full CI v1 PR 7 {BASE} {HEAD}"
+REPO = "arthexis/arthexis"
+ROOT = f"/repos/{REPO}/"
+
+
+class AdmissionCLI(unittest.TestCase):
+    def setUp(self):
+        self.main_reads = self.check_reads = 0
+        self.push = False
+        self.race = ""
+        now = datetime.now(timezone.utc).isoformat()
+        repo = dict(id=1352560928, full_name=REPO)
+        self.pr = dict(number=7, merged=True, merge_commit_sha=TARGET, merged_by=dict(id=780437),
+                       merged_at=now, created_at=now, base=dict(ref="main", sha=BASE, repo=repo),
+                       head=dict(ref="feature", sha=HEAD, repo=repo))
+        self.required = [dict(context="python / " + n, integration_id=15368)
+                         for n in ("Quality", "Package", "Python compatibility")]
+        self.merged = dict(sha=TARGET, tree=dict(sha=TREE), parents=[dict(sha=BASE)])
+        self.checks, self.runs, self.jobs = [], [], []
+        self.data = {
+            "branches/main": dict(commit=dict(sha=TARGET)),
+            "rules/branches/main": [
+                dict(type="pull_request", parameters=dict(required_approving_review_count=0)),
+                dict(type="required_status_checks", parameters=dict(
+                    strict_required_status_checks_policy=True, required_status_checks=self.required))],
+            f"commits/{TARGET}/pulls": [dict(number=7)], "pulls/7": self.pr,
+            f"git/commits/{TARGET}": self.merged, f"git/commits/{HEAD}": dict(sha=HEAD, tree=dict(sha=TREE)),
+            f"compare/{BASE}...{HEAD}": dict(merge_base_commit=dict(sha=BASE)),
+        }
+        for rid, (workflow, names) in enumerate([
+            ("python-quality", ["python / Quality"]),
+            ("python-package", ["python / Package", "python / Clean install"]),
+            ("python-compatibility", ["Classify test scope", "Tests (Python 3.12)", "python / Python compatibility"]),
+            ("secret-scan", ["gitleaks"]),
+        ], 1):
+            common = dict(head_sha=HEAD, status="completed", conclusion="success")
+            run = dict(**common, id=rid, head_branch="feature", event="pull_request",
+                       repository=repo, head_repository=repo, run_attempt=1, pull_requests=[],
+                       path=f".github/workflows/{workflow}.yml", updated_at=now, created_at=now)
+            self.runs.append(run)
+            self.data[f"actions/workflows/{workflow}.yml/runs"] = dict(total_count=1, workflow_runs=[run])
+            jobs = []
+            for name in names:
+                jid = len(self.jobs) + 1
+                result = dict(**common, name=name, id=jid, completed_at=now)
+                url = f"https://github.com/{REPO}/actions/runs/{rid}/job/{jid}"
+                self.checks.append(dict(**result, app=dict(id=15368), details_url=url))
+                steps = [dict(name=MARKER, conclusion="success")]
+                if name == "gitleaks":
+                    steps.append(dict(name="Scan pull request commits", conclusion="success"))
+                jobs.append(dict(**result, run_id=rid, run_attempt=1, steps=steps))
+            self.jobs.extend(jobs)
+            self.data[f"actions/runs/{rid}/attempts/1/jobs"] = dict(total_count=len(jobs), jobs=jobs)
+        self.data[f"commits/{HEAD}/check-runs"] = dict(total_count=len(self.checks), check_runs=self.checks)
+
+    def respond(self, request, timeout):
+        url = urlsplit(request.full_url)
+        self.assertEqual((url.scheme, url.netloc, request.get_method()),
+                         ("https", "api.github.com", "GET"))
+        self.assertTrue(url.path.startswith(ROOT))
+        path = url.path[len(ROOT):]
+        result = self.data[path]
+        if path == "branches/main":
+            self.main_reads += 1
+            if self.main_reads == 2 and self.race == "main":
+                result = dict(commit=dict(sha=BASE))
+        if path.endswith("/check-runs"):
+            self.check_reads += 1
+            if self.check_reads == 2 and self.race == "checks":
+                self.checks[0]["status"] = "in_progress"
+        if parse_qs(url.query).get("event") == ["push"]:
+            run = dict(result["workflow_runs"][0], event="push", head_sha=TARGET, head_branch="main")
+            result = dict(workflow_runs=[run] if self.push else [])
+        return io.BytesIO(json.dumps(result).encode())
+
+    def cli(self):
+        out = io.StringIO()
+        with patch.dict("os.environ", {}, clear=True), patch("urllib.request.urlopen", self.respond), \
+                contextlib.redirect_stdout(out):
+            runpy.run_path(str(SCRIPT), run_name="__main__")
+        return out.getvalue().strip()
+
+    def test_squash_and_merge(self):
+        self.assertEqual(self.cli(), TARGET)
+        self.merged["parents"].append(dict(sha=HEAD))
+        self.assertEqual(self.cli(), TARGET)
+
+    def test_legacy_needs_push_too(self):
+        self.jobs[-1]["steps"].pop(0)
+        self.assertEqual(self.cli(), "")
+        self.push = True
+        self.assertEqual(self.cli(), TARGET)
+
+    def test_deny(self):
+        old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+        for mutate in (
+            lambda: self.data[f"commits/{TARGET}/pulls"].clear(),
+            lambda: self.data[f"commits/{TARGET}/pulls"].append(dict(number=8)),
+            lambda: self.pr.update(merged_by=dict(id=42)),
+            lambda: self.pr["base"].update(sha=TREE),
+            lambda: self.merged.update(tree=dict(sha=BASE)),
+            lambda: self.merged["parents"].append(dict(sha=TREE)),
+            lambda: self.runs[0].update(event="workflow_dispatch"),
+            lambda: self.runs[0].update(head_sha=BASE),
+            lambda: self.runs[0].update(repository=dict(id=1)),
+            lambda: self.runs[0].update(status="queued"),
+            lambda: self.jobs[0].update(run_attempt=2),
+            lambda: self.jobs[0].update(completed_at=old),
+            lambda: self.jobs[0].update(steps=[]),
+            lambda: self.jobs[-1].update(conclusion="skipped"),
+            lambda: self.checks[0].update(app=dict(id=1)),
+            lambda: self.checks[0].update(conclusion="failure"),
+            lambda: self.checks.pop(),
+            lambda: self.required.pop(),
+            lambda: self.required[0].update(integration_id=1),
+            lambda: setattr(self, "race", "main"),
+            lambda: setattr(self, "race", "checks"),
+        ):
+            with self.subTest(line=mutate.__code__.co_firstlineno):
+                self.setUp()
+                mutate()
+                self.assertEqual(self.cli(), "")
