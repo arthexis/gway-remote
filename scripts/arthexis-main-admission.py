@@ -45,24 +45,30 @@ def require(condition):
         raise ValueError("incomplete or inconsistent release evidence")
 
 
+def positive(value):
+    require(type(value) is int and value > 0)
+    return value
+
+
 def official(repo):
-    return repo["id"] == REPOSITORY and repo["full_name"] == REPO
+    return positive(repo["id"]) == REPOSITORY and repo["full_name"] == REPO
 
 
 def instant(value):
+    require(isinstance(value, str))
     stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
     require(stamp.tzinfo is not None)
     return stamp
 
 
 def unique(rows):
-    require(len(rows) == 1)
+    require(isinstance(rows, list) and len(rows) == 1)
     return rows[0]
 
 
 def complete(page, key):
     rows = page[key]
-    require(len(rows) == page["total_count"] < 100)
+    require(isinstance(rows, list) and len(rows) == positive(page["total_count"]) < 100)
     return rows
 
 
@@ -73,23 +79,26 @@ def success(row, sha):
 
 def rules(get):
     active = get("rules/branches/main", {"per_page": 100})
-    require(len(active) < 100)
+    require(isinstance(active, list) and len(active) < 100)
     pull = unique([r["parameters"] for r in active if r["type"] == "pull_request"])
     # Owner merge is the explicit decision under the current zero-review rule.
     # Never silently reinterpret a new approval policy.
-    require(pull["required_approving_review_count"] == 0)
+    count = pull["required_approving_review_count"]
+    require(type(count) is int and count == 0)
     policy = unique([r["parameters"] for r in active if r["type"] == "required_status_checks"])
     require(policy["strict_required_status_checks_policy"] is True)
     checks = policy["required_status_checks"]
-    require(len(checks) == 3 and {(c["context"], c["integration_id"]) for c in checks}
+    require(isinstance(checks, list) and len(checks) == 3
+            and {(c["context"], positive(c["integration_id"])) for c in checks}
             == {(name, APP) for name in (QUALITY, PACKAGE, COMPAT)})
 
 
 def merged_pr(get, target):
     linked = unique(get(f"commits/{target}/pulls", {"per_page": 100}))
-    pr = get(f"pulls/{linked['number']}")
-    require(pr["number"] == linked["number"] and pr["merged"] is True
-            and pr["merge_commit_sha"] == target and pr["merged_by"]["id"] == OWNER
+    number = positive(linked["number"])
+    pr = get(f"pulls/{number}")
+    require(positive(pr["number"]) == number and pr["merged"] is True
+            and pr["merge_commit_sha"] == target and positive(pr["merged_by"]["id"]) == OWNER
             and pr["base"]["ref"] == "main" and official(pr["base"]["repo"])
             and official(pr["head"]["repo"]))
     base, head = pr["base"]["sha"], pr["head"]["sha"]
@@ -109,6 +118,57 @@ def snapshot(get, head):
                         {"filter": "all", "per_page": 100}), "check_runs")
 
 
+TREE_STEP = "Verify tested tree eligibility"
+REQUIRED = {
+    QUALITY: ("Install actionlint", "GitHub Actions workflow lint"),
+    PACKAGE: ("Install build tooling", "Build distributions", "Check distributions exist",
+              "Clean wheel install", "Installed package smoke check"),
+    INSTALL: ("Install into an empty data directory", "Verify the installed schema"),
+    "Classify test scope": ("Determine test scope",),
+    TEST: ("Install test runtime", "Compile rebuilt source", "Django startup check",
+           "Run test suite", "Require all validation checks"),
+    COMPAT: ("Require all Python versions",),
+    "gitleaks": ("Install Gitleaks", "Scan pull request commits"),
+}
+# Only manual, version-only and legacy push paths are inactive on full PRs.
+INACTIVE = {
+    "Fence label-driven CI to its requested commit": set(REQUIRED) - {COMPAT},
+    "Validate version-only PR": {QUALITY, PACKAGE, TEST, "gitleaks"},
+    "Reconcile equivalent pre-merge CI": {QUALITY, PACKAGE, INSTALL, "Classify test scope"},
+    "Scan current tree": {"gitleaks"},
+    "Scan pushed commits": {"gitleaks"},
+}
+
+
+def verify_steps(job, marker, start, end):
+    name = job["name"]
+    seen = set()
+    successful = []
+    for step in job["steps"]:
+        label = step["name"]
+        require(isinstance(label, str) and label and label not in seen
+                and step["status"] == "completed")
+        seen.add(label)
+        if label in INACTIVE:
+            require(name in INACTIVE[label] and step["conclusion"] == "skipped")
+            continue
+        require(step["conclusion"] == "success"
+                and start <= instant(step["started_at"]) <= instant(step["completed_at"]) <= end)
+        if label.startswith("Reusable full CI"):
+            require(label == marker)
+        successful.append(label)
+    expected = REQUIRED[name]
+    legacy = name == "gitleaks" and marker not in seen and TREE_STEP not in seen
+    if legacy:
+        require("Scan pushed commits" in seen)
+    elif name in {QUALITY, PACKAGE, INSTALL, TEST, "gitleaks"}:
+        expected += (TREE_STEP, marker)
+    else:
+        require(marker not in seen)
+    require(tuple(s for s in successful if s in expected) == expected)
+    return legacy
+
+
 def verify(get, target):
     rules(get)
     pr = merged_pr(get, target)
@@ -118,6 +178,7 @@ def verify(get, target):
     require(now - timedelta(days=7) <= merged <= now)
     marker = f"Reusable full CI v1 PR {pr['number']} {base} {head}"
     checks = snapshot(get, head)
+    runs_seen, jobs_seen = set(), set()
     for workflow, names in JOBS.items():
         page = get(f"actions/workflows/{workflow}/runs",
                    {"head_sha": head, "event": "pull_request", "per_page": 100})
@@ -130,30 +191,33 @@ def verify(get, target):
                 <= instant(run["updated_at"]) <= merged)
         # GitHub can clear pull_requests after the merge. The successful
         # step markers below bind the exact number, base and tested head.
+        require(isinstance(run["pull_requests"], list))
         if run["pull_requests"]:
-            require(unique(run["pull_requests"])["number"] == pr["number"])
-        rid, attempt = run["id"], run["run_attempt"]
+            require(positive(unique(run["pull_requests"])["number"]) == pr["number"])
+        rid, attempt = positive(run["id"]), positive(run["run_attempt"])
+        require(rid not in runs_seen)
+        runs_seen.add(rid)
         page = get(f"actions/runs/{rid}/attempts/{attempt}/jobs", {"per_page": 100})
         jobs = complete(page, "jobs")
         require(len(jobs) == len(names) and {j["name"] for j in jobs} == names)
         for job in jobs:
             name = job["name"]
             check = unique([c for c in checks if c["name"] == name])
+            jid = positive(job["id"])
+            require(jid not in jobs_seen)
+            jobs_seen.add(jid)
+            url = f"https://github.com/{REPO}/actions/runs/{rid}/job/{jid}"
+            start, end = instant(job["started_at"]), instant(job["completed_at"])
             require(success(job, head) and success(check, head)
-                    and job["run_id"] == rid and job["run_attempt"] == attempt
-                    and check["id"] == job["id"] and check["app"]["id"] == APP
-                    and check["details_url"] == f"https://github.com/{REPO}/actions/runs/{rid}/job/{job['id']}"
-                    and now - timedelta(days=7) <= instant(job["completed_at"]) <= merged
-                    and instant(check["completed_at"]) <= merged)
-            if name in {QUALITY, PACKAGE, INSTALL, TEST, "gitleaks"}:
-                successful = [s["name"] for s in job["steps"] if s["conclusion"] == "success"]
-                if name == "gitleaks":
-                    require(successful.count("Scan pull request commits") == 1)
-                    if marker not in successful:
-                        # Pre-cutover PRs still require the original four push runs.
-                        require(push_verified(get, target))
-                else:
-                    require(successful.count(marker) == 1)
+                    and positive(job["run_id"]) == rid and positive(job["run_attempt"]) == attempt
+                    and positive(check["id"]) == jid and positive(check["app"]["id"]) == APP
+                    and check["details_url"] == job["html_url"] == url
+                    and instant(run["created_at"]) <= start <= end <= instant(run["updated_at"])
+                    and now - timedelta(days=7) <= start
+                    and instant(check["started_at"]) == start
+                    and instant(check["completed_at"]) == end)
+            if verify_steps(job, marker, start, end):
+                require(push_verified(get, target))
     require(snapshot(get, head) == checks)
     rules(get)
 
@@ -165,7 +229,7 @@ def push_verified(get, head):
         rows = result["workflow_runs"]
         if not rows:
             return None
-        run = max(rows, key=lambda row: row["id"])
+        run = max(rows, key=lambda row: positive(row["id"]))
         if (run["head_sha"] != head or run["head_branch"] != "main"
                 or run["event"] != "push" or run["path"] != ".github/workflows/" + workflow
                 or run["status"] != "completed" or run["conclusion"] != "success"):

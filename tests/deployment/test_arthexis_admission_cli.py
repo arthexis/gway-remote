@@ -16,6 +16,58 @@ REPO = "arthexis/arthexis"
 ROOT = f"/repos/{REPO}/"
 
 
+STEPS = {
+    "gitleaks": [
+        "Fence label-driven CI to its requested commit",
+        "Validate version-only PR",
+        "Install Gitleaks",
+        "Scan pull request commits",
+        "Scan current tree",
+        "Verify tested tree eligibility"
+    ],
+    "python / Clean install": [
+        "Fence label-driven CI to its requested commit",
+        "Install into an empty data directory",
+        "Verify the installed schema",
+        "Verify tested tree eligibility"
+    ],
+    "python / Package": [
+        "Fence label-driven CI to its requested commit",
+        "Validate version-only PR",
+        "Install build tooling",
+        "Build distributions",
+        "Check distributions exist",
+        "Clean wheel install",
+        "Installed package smoke check",
+        "Verify tested tree eligibility"
+    ],
+    "Classify test scope": [
+        "Fence label-driven CI to its requested commit",
+        "Determine test scope"
+    ],
+    "Tests (Python 3.12)": [
+        "Fence label-driven CI to its requested commit",
+        "Validate version-only PR",
+        "Install test runtime",
+        "Compile rebuilt source",
+        "Django startup check",
+        "Run test suite",
+        "Require all validation checks",
+        "Verify tested tree eligibility"
+    ],
+    "python / Python compatibility": [
+        "Require all Python versions"
+    ],
+    "python / Quality": [
+        "Fence label-driven CI to its requested commit",
+        "Validate version-only PR",
+        "Install actionlint",
+        "GitHub Actions workflow lint",
+        "Verify tested tree eligibility"
+    ]
+}
+
+
 class AdmissionCLI(unittest.TestCase):
     def setUp(self):
         self.main_reads = self.check_reads = 0
@@ -54,14 +106,18 @@ class AdmissionCLI(unittest.TestCase):
             self.data[f"actions/workflows/{workflow}.yml/runs"] = dict(total_count=1, workflow_runs=[run])
             jobs = []
             for name in names:
-                jid = len(self.jobs) + 1
-                result = dict(**common, name=name, id=jid, completed_at=now)
+                jid = len(self.checks) + 1
+                result = dict(**common, name=name, id=jid, started_at=now, completed_at=now)
                 url = f"https://github.com/{REPO}/actions/runs/{rid}/job/{jid}"
                 self.checks.append(dict(**result, app=dict(id=15368), details_url=url))
-                steps = [dict(name=MARKER, conclusion="success")]
-                if name == "gitleaks":
-                    steps.append(dict(name="Scan pull request commits", conclusion="success"))
-                jobs.append(dict(**result, run_id=rid, run_attempt=1, steps=steps))
+                steps = []
+                for label in STEPS[name]:
+                    inactive = label.startswith(("Fence label", "Validate version", "Scan current"))
+                    steps.append(dict(name=label, status="completed", started_at=now, completed_at=now,
+                                      conclusion="skipped" if inactive else "success"))
+                if "Verify tested tree eligibility" in STEPS[name]:
+                    steps.append(dict(steps[-1], name=MARKER))
+                jobs.append(dict(**result, html_url=url, run_id=rid, run_attempt=1, steps=steps))
             self.jobs.extend(jobs)
             self.data[f"actions/runs/{rid}/attempts/1/jobs"] = dict(total_count=len(jobs), jobs=jobs)
         self.data[f"commits/{HEAD}/check-runs"] = dict(total_count=len(self.checks), check_runs=self.checks)
@@ -99,10 +155,33 @@ class AdmissionCLI(unittest.TestCase):
         self.assertEqual(self.cli(), TARGET)
 
     def test_legacy_needs_push_too(self):
-        self.jobs[-1]["steps"].pop(0)
+        steps = self.jobs[-1]["steps"]
+        steps[-2:] = [dict(steps[0], name="Scan pushed commits")]
         self.assertEqual(self.cli(), "")
         self.push = True
         self.assertEqual(self.cli(), TARGET)
+
+    def test_invalid_job_ids_even_with_matching_url(self):
+        for jid in (None, False, True, 0, -1, 1.0, "1"):
+            with self.subTest(jid=jid):
+                self.setUp()
+                url = f"https://github.com/{REPO}/actions/runs/1/job/{jid}"
+                self.jobs[0].update(id=jid, html_url=url)
+                self.checks[0].update(id=jid, details_url=url)
+                self.assertEqual(self.cli(), "")
+
+    def test_missing_or_skipped_work_despite_marker(self):
+        for label in ("Run test suite", "Require all validation checks", "Verify tested tree eligibility"):
+            for missing in (True, False):
+                with self.subTest(label=label, missing=missing):
+                    self.setUp()
+                    steps = self.jobs[4]["steps"]
+                    step = next(s for s in steps if s["name"] == label)
+                    if missing:
+                        steps.remove(step)
+                    else:
+                        step["conclusion"] = "skipped"
+                    self.assertEqual(self.cli(), "")
 
     def test_deny(self):
         old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
@@ -123,6 +202,18 @@ class AdmissionCLI(unittest.TestCase):
             lambda: self.jobs[-1].update(conclusion="skipped"),
             lambda: self.checks[0].update(app=dict(id=1)),
             lambda: self.checks[0].update(conclusion="failure"),
+            lambda: self.checks[0].update(completed_at="2020-01-01T00:00:00Z"),
+            lambda: self.checks[0].update(started_at=old),
+            lambda: self.checks[0].update(details_url=self.checks[0]["details_url"] + "?x"),
+            lambda: self.jobs[0].update(html_url="https://example.invalid"),
+            lambda: self.jobs[-1]["steps"].append(self.jobs[-1]["steps"][-1]),
+            lambda: self.jobs[-1]["steps"][-1].update(conclusion="skipped"),
+            lambda: self.jobs[0]["steps"][-1].update(completed_at=old),
+            lambda: self.jobs[0]["steps"][0].update(name="Other skipped step"),
+            lambda: self.data["rules/branches/main"][0]["parameters"].update(
+                required_approving_review_count=False),
+            lambda: self.runs[0].update(id=True),
+            lambda: self.jobs[0].update(run_attempt=True),
             lambda: self.checks.pop(),
             lambda: self.required.pop(),
             lambda: self.required[0].update(integration_id=1),
