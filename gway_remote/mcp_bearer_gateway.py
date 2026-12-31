@@ -1113,7 +1113,12 @@ class Handler(BaseHTTPRequestHandler):
                             return self.reject(401, scope="gway:execute")
                         unavailable = getattr(routes, "temporarily_unavailable", None)
                         if callable(unavailable) and unavailable(name, arguments, has_exec=has_exec):
-                            return self.reject(503, failure_code="federation_unavailable")
+                            context = None
+                            if name in getattr(routes, "provider_outages", {}).get(
+                                    arguments.get("node", "gway-001"), ()):
+                                context = {"stage": "admission", "detail": "provider_catalog_unavailable"}
+                            return self.reject(503, failure_code="federation_unavailable",
+                                               federation_context=context)
                         if name not in routes:
                             return self.reject(403, reason="federated_route_missing")
                         if routes[name][1] == INTERNAL_SOURCE or (getattr(self.server, "artifact_api", None)
