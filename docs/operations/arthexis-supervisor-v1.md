@@ -89,6 +89,8 @@ The forked CLI test uses descriptor 3 and disposable roots. The kill test
 interrupts a child after durable publication. These are process faults,
 not power-loss tests. A new disposable stdlib venv uses copied binaries
 without pip and drops only its newly created lib64 alias before measurement.
+It checks owner and link counts, compares the copied interpreter bytes to
+the base executable and strips unsafe modes in that temporary tree.
 The profile still rejects all symlinks. No production recipe or existing
 venv is changed. This does not qualify native packages, system libraries,
 the deployed interpreter, or a live ABB host.

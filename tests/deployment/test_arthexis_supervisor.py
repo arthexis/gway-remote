@@ -218,7 +218,19 @@ class SupervisorTests(unittest.TestCase):
         if alias.is_symlink():
             self.assertEqual(os.readlink(alias), "lib")
             alias.unlink()  # Only this fresh disposable build, before measurement.
-        self.assertFalse(any(p.is_symlink() for p in root.rglob("*")))
+        # Hosted Python can copy writable tool-cache modes. Harden only the
+        # disposable build after excluding aliases to the host interpreter.
+        entries = [lab.release, root.parent, root, *root.rglob("*")]
+        for path in entries:
+            self.assertFalse(path.is_symlink())
+            self.assertEqual(path.stat().st_uid, os.getuid())
+            if not path.is_dir():
+                self.assertTrue(path.is_file())
+                self.assertEqual(path.stat().st_nlink, 1)
+        interpreter = root / "bin/python"
+        self.assertEqual(interpreter.read_bytes(), Path(sys._base_executable).read_bytes())
+        for path in entries:
+            path.chmod(path.stat().st_mode & 0o755)
         lab.put(lab.bridge, b"fixture", 0o755)
         lab.put(next((root / "lib").glob("python*/site-packages")) / "fixture.py", b"# lab")
         lab.put(lab.release / ".complete", (lab.pin.revision + "\n").encode())
