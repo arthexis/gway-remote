@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 
 APP = "arthexis"
@@ -44,6 +45,8 @@ def parse(data):
 
 def stamp(value):
     require(type(value) is str)
+    require(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                         r"(?:\.[0-9]{1,6})?(?:Z|\+00:00)", value))
     instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
     require(instant.tzinfo is not None)
     return instant
@@ -303,7 +306,7 @@ class Evidence:
             if not name.startswith(("request-", "status-", "archive-")):
                 continue
             raw = read(state, name, self.operator_uid, limit=100000)
-            records[name] = sha(raw)
+            records[name] = (sha(raw), identity(os.stat(name, dir_fd=state, follow_symlinks=False)))
             if name.startswith("archive-"):
                 continue
             row = parse(raw)
@@ -324,6 +327,8 @@ class Evidence:
                 require(archive in archives)
                 archives.remove(archive)
                 audit = parse(read(state, archive, self.operator_uid, limit=100000))
+                require(set(audit) == {"digest", "consent_sha256", "original"}
+                        and re.fullmatch("[0-9a-f]{64}", audit["consent_sha256"]))
                 original = base64.b64decode(audit["original"], validate=True)
                 require(sha(original) == row["archive_sha256"] == audit["digest"])
                 full = parse(original)
@@ -331,20 +336,15 @@ class Evidence:
                         "state", "phase", "cleanup_verified", "exit_code", "finished_at"}
                 require(canonical(row) == canonical(dict(
                     {k: full[k] for k in keys}, archive_sha256=sha(original))))
-                terminal(full)
                 row = full
-            require(row["state"] in {"succeeded", "failed"} and row["phase"] == "terminal"
-                    and row["cleanup_verified"] is True and "revocation" not in row)
-            if row["state"] == "failed":
-                require(type(row["exit_code"]) is int and row["exit_code"] != 0)
-            else:
-                require(type(row["exit_code"]) is int and row["exit_code"] == 0)
+            # Only the complete successful terminal schema is supported in v1.
+            terminal(row)
             if row["application"] == APP and row["revision"] == self.pin.revision:
-                if row["state"] == "succeeded" and name.startswith("request-"):
+                if name.startswith("request-"):
                     matches.append(rid)
         require(not archives and matches == [self.pin.request_id])
         raw = self.request()
-        require(records["status-arthexis.json"] == records["request-" + self.pin.request_id + ".json"]
+        require(records["status-arthexis.json"][0] == records["request-" + self.pin.request_id + ".json"][0]
                 == sha(raw))
         row = parse(raw)
         bound(row, self.pin)
@@ -354,7 +354,7 @@ class Evidence:
     def _same_request(self, state, rid, raw):
         return read(state, "request-" + rid + ".json", self.operator_uid) == raw
 
-    def _inspect(self, state, listing, publish_seal):
+    def _inspect(self, state, listing, *, witness=None, preparing=False):
         rid = self.pin.request_id
         before, row, receipt = self.receipts(state, listing)
         candidate = read(self.store, rid + ".candidate", self.owner_uid)
@@ -378,31 +378,56 @@ class Evidence:
         with opened(self.store, ".", self.owner_uid, directory=True, private=True) as directory:
             entries = {x for x in os.listdir(directory) if x.startswith(rid + ".")}
             required = {rid + ".intent", rid + ".candidate"}
-            require(entries == (required if publish_seal else required | {name}))
-            if not publish_seal:
-                require(read(directory, name, self.owner_uid) == canonical(seal))
+            if preparing:
+                require(entries == required)
+            else:
+                require(entries == required | {name, rid + ".commit"})
+                require(type(witness) is bytes and len(witness) == 32)
+                commit = canonical(self._commit(seal, witness))
+                require(read(directory, name, self.owner_uid) == canonical(seal)
+                        and read(directory, rid + ".commit", self.owner_uid) == commit)
             actual = self.content()
             require(actual == self.content())
             require(before == self.receipts(state, listing)[0]
                     and read(directory, rid + ".candidate", self.owner_uid) == candidate
                     and read(directory, rid + ".intent", self.owner_uid) == intent)
-            if not publish_seal:
-                require(read(directory, name, self.owner_uid) == canonical(seal))
-        return actual == record["content_sha256"], name, seal
+            if not preparing:
+                require(read(directory, name, self.owner_uid) == canonical(seal)
+                        and read(directory, rid + ".commit", self.owner_uid) == commit)
+        return actual == record["content_sha256"], seal, before
+
+    def _commit(self, seal, witness):
+        return dict(self.pin.fields(), seal_sha256=sha(canonical(seal)),
+                    witness_sha256=sha(witness))
 
     def finalize(self):
-        """Trusted post-cleanup hook. Never called by observe."""
+        """Return a private witness only after successful publication and lock exit."""
+        rid = self.pin.request_id
         with self.snapshot() as (state, listing):
-            matched, name, seal = self._inspect(state, listing, True)
+            initial = identity(os.fstat(state))
+            matched, seal, records = self._inspect(state, listing, preparing=True)
             require(matched)
-            publish(self.store, name, seal)
-            require(read(self.store, name, self.owner_uid) == canonical(seal))
 
-    def observe(self):
+            def stable():
+                require(identity(os.fstat(state)) == initial and sorted(os.listdir(state)) == listing)
+                require(self.receipts(state, listing)[0] == records)
+
+            stable()
+            publish(self.store, rid + ".seal", seal)
+            stable()
+            require(read(self.store, rid + ".seal", self.owner_uid) == canonical(seal))
+            witness = secrets.token_bytes(32)
+            publish(self.store, rid + ".commit", self._commit(seal, witness))
+            stable()
+            require(self._inspect(state, listing, witness=witness) == (True, seal, records))
+            stable()
+        return witness
+
+    def observe(self, witness=None):
         """Point-in-time evidence only. Never confer permission to act."""
         try:
             with self.snapshot() as (state, listing):
-                matched, _, _ = self._inspect(state, listing, False)
+                matched, _, _ = self._inspect(state, listing, witness=witness)
             return "match" if matched else "mismatch"
         except (OSError, ValueError, KeyError, TypeError, OverflowError,
                 RecursionError, StopIteration, AttributeError):
@@ -434,6 +459,18 @@ def installed(pin):
                        directory("var/lib/arthexis-content-v1", (0, 0, 0)), uid, pin)
 
 
+def supervisor_witness(fd=3):
+    """Only an immutable, exactly sized memfd handed off by the trusted supervisor."""
+    info = os.fstat(fd)
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 0 and info.st_size == 32)
+    # Linux UAPI linux/fcntl.h, also on Python builds missing these constants.
+    seals = 0x000F  # SEAL | SHRINK | GROW | WRITE
+    require(fcntl.fcntl(fd, getattr(fcntl, "F_GET_SEALS", 1034)) & seals == seals)
+    data = os.pread(fd, 33, 0)
+    require(len(data) == 32)
+    return data
+
+
 def main(argv=None):
     import argparse
 
@@ -446,7 +483,7 @@ def main(argv=None):
                   args.request_id, args.declaration_sha256)
     try:
         with installed(pin) as evidence:
-            status = evidence.observe()
+            status = evidence.observe(supervisor_witness())
     except (OSError, ValueError, KeyError, StopIteration):
         status = "unknown"
     print(canonical(dict(schema=SCHEMA, result=status)).decode())

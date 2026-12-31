@@ -18,7 +18,11 @@ python3 -I -B -m unittest discover -s tests/deployment -p test_arthexis_content.
 The tests use disposable regular files, directory descriptors, real flock
 contention and synthetic receipt data. The CLI test replaces the host
 directory binding with this lab. The bridge and interpreter stand-ins are
-bytes only. No application code from the measured release is imported.
+bytes only. Faults include EIO at the last directory sync of each publication,
+a transient pending claim, changed receipts, incomplete failure history and
+four real child-process SIGKILL points through snapshot exit. The CLI test
+uses a real sealed Linux memfd with the descriptor number relocated.
+No application code from the measured release is imported.
 
 ## Trust and lifecycle
 
@@ -49,10 +53,21 @@ path from untrusted workflow data. No such adapter is installed by this PR.
 3. After the installer, broker cleanup and owner locks have been released,
    a trusted supervisor can separately call `finalize()`. It acquires locks
    itself, verifies the candidate, repeated measurement, terminal success,
-   health, cleanup and exact current status. Never retry an interrupted
-   publication automatically. Preserve any pending or conflicting evidence
-   for independent operator review. A candidate alone yields unknown.
-4. Only `observe` is exposed via the local command. It cannot issue evidence,
+   health, cleanup and exact current status. Under the same locks it syncs a
+   provisional .seal, rechecks the broker snapshot and syncs a .commit binding
+   the seal and a fresh random 32-byte witness. It reopens and verifies the
+   entire chain, including two more measurements, before leaving the snapshot.
+   Only normal return after all context exits hands the witness to the caller.
+4. The trusted supervisor must durably record this successful return in an
+   independent protected transactional journal keyed by the full binding.
+   Use a single attempt recorded before invoking finalize. Require positive
+   acknowledgment of the transaction before serving the witness. On error,
+   interruption, missing acknowledgment or ambiguous recovery, quarantine the
+   attempt and withhold the witness. Never infer completion from local files,
+   delete remnants to retry, recover a witness from a traceback, log it or
+   backfill a historical deployment. No journal adapter ships in this change.
+   Without a trusted handoff the observer always returns unknown.
+5. Only `observe` is exposed via the local command. It cannot issue evidence,
    install, recover, select a filesystem root or call a provider. The
    intended invocation for a separately installed trusted copy is
 
@@ -62,6 +77,10 @@ python3 -I -B arthexis_content.py observe --revision "$REV" \
   --declaration-sha256 "$DECLARATION_SHA256"
 ```
 
+The supervisor must pass the exact 32 raw bytes in an inherited anonymous
+Linux memfd at descriptor 3, sealed against writing, shrinking, growing and
+further seal changes. No secrets in arguments, environment or stdout.
+Library callers supply the same bytes to `observe(witness)`.
 Run in the existing trusted context only. It never elevates privileges.
 The fixed binding checks root execution, ocpp-abb-1 identity and ubuntu home.
 Output is a JSON object with schema `arthexis-installed-content/v1` and result
@@ -83,7 +102,7 @@ lowercase SHA-256 of exact bytes. All records have these common fields
 - `schema` = `arthexis-installed-content/v1`, `application` = `arthexis`,
   `node`, `revision` and `recipe_revision` (40 lowercase hex each),
   `request_id` (32 lowercase hex), `declaration_sha256` (64 lowercase hex).
-- `started_at`, `worker_at` and `activation_at` are the original timezone-aware
+- Except on .commit, `started_at`, `worker_at` and `activation_at` are the original UTC (T separator, optional 1–6 fractional digits, Z or +00:00)
   timestamps from the broker. The final receipt must preserve all three.
 
 Additional exact fields per request ID
@@ -93,6 +112,18 @@ Additional exact fields per request ID
 | .intent | running_sha256 and pending_sha256 over the activating request and cleanup files |
 | .candidate | intent_sha256, content_sha256, measured_at (UTC, between activation and verification) |
 | .seal | All candidate fields plus candidate_sha256 and receipt_sha256 over the original terminal request file |
+| .commit | Identity fields only plus seal_sha256 and witness_sha256 over the exact seal bytes and raw witness respectively |
+
+The private witness is never written to the local evidence store. Even a
+complete visible .commit can precede a failed directory sync or lock exit.
+The previous draft's unconfirmed seals remain ineligible. The on-disk format
+is pre-release. Publication assumes a trusted local Linux filesystem, honest
+flushes through the storage controller, functional directory fsync and a
+trusted supervisor that protects process memory, crash dumps and its journal.
+SIGKILL exercises process loss only. These tests cannot certify power-loss
+behavior, detect a lying device or exclude privileged rollback. A crash
+after the supervisor has durably acknowledged success is a completed
+transaction. Ambiguity at any earlier boundary must yield unknown.
 
 The terminal receipt must be a single verified success with the exact
 installed revision, integer exit code zero, health and cleanup true and
@@ -100,9 +131,13 @@ ordered timestamps. The current status and request bytes must match. The
 seal binds those bytes including formatting. No broker schema extension.
 Old receipts remain readable by the existing broker. They cannot create
 new evidence. An unrelated archived request is accepted only after verifying
-the archive digest, original success and exact stub. An archived target,
+the archive digest, consent digest format, original success and exact stub. An archived target,
 orphan archive, superseded status, legacy record without required evidence,
-unverified failure or duplicate successful target yields unknown.
+any failed receipt or duplicate successful target yields unknown. This strict
+profile validates every request and status against the complete successful
+terminal schema. Failure records can omit observation and verification.
+Their presence blocks this optional observer even for unrelated requests.
+Do not prune history to gain eligibility. Existing recovery is unchanged.
 
 ## Measurement and concurrency limits
 
